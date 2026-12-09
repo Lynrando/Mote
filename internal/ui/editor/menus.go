@@ -13,9 +13,9 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 // --- 1. Structured Grouped "/" Slash Command Menu ---
@@ -48,37 +48,39 @@ type slashMenuState struct {
 
 var baseSlashCommands = []SlashCommandItem{
 	// Group 1: Basic
-	{ID: "paragraph", Group: "Basic", Label: "Text", Description: "Plain body paragraph", Shortcut: "p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
-	{ID: "h1", Group: "Basic", Label: "Heading 1", Description: "Large section heading", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
-	{ID: "h2", Group: "Basic", Label: "Heading 2", Description: "Medium section heading", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
-	{ID: "h3", Group: "Basic", Label: "Heading 3", Description: "Small section heading", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
-	{ID: "toggleBlock", Group: "Basic", Label: "Toggle list", Description: "Collapsible toggle list", Shortcut: "toggle", Keywords: []string{"toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "blue"},
-	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible large heading", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
-	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible medium heading", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
-	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible small heading", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
-	{ID: "tag", Group: "Basic", Label: "Add tag", Description: "Add or edit page #tags", Shortcut: "tag", Keywords: []string{"tag", "tags", "label", "bq", "标签"}, IconName: "hash", IconHue: "purple"},
+	{ID: "paragraph", Group: "Basic", Label: "Text", Shortcut: "/p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
+	{ID: "h1", Group: "Basic", Label: "Heading 1", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "h2", Group: "Basic", Label: "Heading 2", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "h3", Group: "Basic", Label: "Heading 3", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
+	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible section", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible section", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible section", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
 
 	// Group 2: Lists & Quotes
-	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Description: "Track tasks with checkboxes", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
-	{ID: "bulletList", Group: "Lists & Quotes", Label: "Bulleted list", Description: "Simple bulleted list", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
-	{ID: "orderedList", Group: "Lists & Quotes", Label: "Numbered list", Description: "Ordered numbered list", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "numbered", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
-	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Description: "Capture a quotation", Shortcut: ">", Keywords: []string{">", "\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
-	{ID: "callout", Group: "Lists & Quotes", Label: "Callout", Description: "Highlighted callout block", Shortcut: "callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
-	{ID: "horizontalRule", Group: "Lists & Quotes", Label: "Divider", Description: "Visual horizontal divider", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
+	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
+	{ID: "bulletList", Group: "Lists & Quotes", Label: "Bulleted list", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
+	{ID: "orderedList", Group: "Lists & Quotes", Label: "Numbered list", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "numbered", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
+	{ID: "toggleBlock", Group: "Lists & Quotes", Label: "Toggle list", Description: "Collapsible nested items", Shortcut: "/toggle", Keywords: []string{"toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "purple"},
+	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Shortcut: ">", Keywords: []string{">", "\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
+	{ID: "callout", Group: "Lists & Quotes", Label: "Callout", Description: "Highlighted note box", Shortcut: "/callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
+	{ID: "horizontalRule", Group: "Lists & Quotes", Label: "Divider", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
 
 	// Group 3: Layout & Data
-	{ID: "columns2", Group: "Layout & Data", Label: "Two columns", Description: "Side-by-side 2-column layout", Shortcut: "2col", Keywords: []string{"2col", "col2", "columns", "two", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
-	{ID: "columns3", Group: "Layout & Data", Label: "Three columns", Description: "Side-by-side 3-column layout", Shortcut: "3col", Keywords: []string{"3col", "col3", "columns", "three", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
-	{ID: "table", Group: "Layout & Data", Label: "Table", Description: "Structured data table", Shortcut: "table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
-	{ID: "collection", Group: "Layout & Data", Label: "Collection", Description: "Embed a live Collection view", Shortcut: "col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
-	{ID: "codeBlock", Group: "Layout & Data", Label: "Code block", Description: "Syntax-highlighted code snippet", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
+	{ID: "columns2", Group: "Layout & Data", Label: "Two columns", Shortcut: "/2col", Keywords: []string{"2col", "col2", "columns", "two", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
+	{ID: "columns3", Group: "Layout & Data", Label: "Three columns", Shortcut: "/3col", Keywords: []string{"3col", "col3", "columns", "three", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-3", IconHue: "purple"},
+	{ID: "table", Group: "Layout & Data", Label: "Table", Shortcut: "/table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
+	{ID: "collection", Group: "Layout & Data", Label: "Collection", Description: "Embed a live Collection view", Shortcut: "/col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
 
 	// Group 4: Diagrams & Media
-	{ID: "whiteboard", Group: "Diagrams & Media", Label: "Canvas", Description: "Embed an infinite vector canvas", Shortcut: "board", Keywords: []string{"board", "wb", "whiteboard", "canvas", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
-	{ID: "blockMath", Group: "Diagrams & Media", Label: "Math equation", Description: "Display LaTeX math block", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
-	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or diagram", Shortcut: "mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "list-tree", IconHue: "green"},
-	{ID: "image", Group: "Diagrams & Media", Label: "Image", Description: "Insert local or clipboard image", Shortcut: "img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
-	{ID: "attachment", Group: "Diagrams & Media", Label: "File / Attachment", Description: "Attach a local file", Shortcut: "file", Keywords: []string{"file", "attach", "attachment", "pdf", "doc", "fj", "wj", "附件", "文件"}, IconName: "paperclip", IconHue: "blue"},
+	{ID: "codeBlock", Group: "Diagrams & Media", Label: "Code block", Description: "Syntax-highlighted snippet", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
+	{ID: "whiteboard", Group: "Diagrams & Media", Label: "Canvas", Description: "Infinite vector canvas", Shortcut: "/canvas", Keywords: []string{"canvas", "board", "wb", "whiteboard", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
+	{ID: "blockMath", Group: "Diagrams & Media", Label: "Equation", Description: "Formatted math expression", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
+	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or state", Shortcut: "/mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "list-tree", IconHue: "green"},
+	{ID: "image", Group: "Diagrams & Media", Label: "Image", Shortcut: "/img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
+	{ID: "attachment", Group: "Diagrams & Media", Label: "File / Attachment", Shortcut: "/file", Keywords: []string{"file", "attach", "attachment", "pdf", "doc", "fj", "wj", "附件", "文件"}, IconName: "paperclip", IconHue: "blue"},
+
+	// Group 5: Page
+	{ID: "tag", Group: "Page", Label: "Add tag", Description: "Edit page #tags", Shortcut: "/tag", Keywords: []string{"tag", "tags", "label", "bq", "标签"}, IconName: "hash", IconHue: "purple"},
 }
 
 // FilterSlashCommands returns slash commands across all structured groups matching query
@@ -118,10 +120,11 @@ func FilterSlashCommands(query string, _ []contracts.TemplateSummary) []SlashCom
 func rankSlashItem(item SlashCommandItem, q string) (int, bool) {
 	labelLow := strings.ToLower(item.Label)
 	descLow := strings.ToLower(item.Description)
-	shortLow := strings.ToLower(item.Shortcut)
+	shortRaw := strings.ToLower(item.Shortcut)
+	shortLow := strings.TrimPrefix(shortRaw, "/")
 	groupLow := strings.ToLower(item.Group)
 
-	if labelLow == q || shortLow == q {
+	if labelLow == q || shortRaw == q || shortLow == q {
 		return 0, true
 	}
 	for _, kw := range item.Keywords {
@@ -129,7 +132,7 @@ func rankSlashItem(item SlashCommandItem, q string) (int, bool) {
 			return 0, true
 		}
 	}
-	if strings.HasPrefix(labelLow, q) || strings.HasPrefix(shortLow, q) {
+	if strings.HasPrefix(labelLow, q) || strings.HasPrefix(shortRaw, q) || strings.HasPrefix(shortLow, q) {
 		return 1, true
 	}
 	for _, kw := range item.Keywords {
@@ -137,7 +140,7 @@ func rankSlashItem(item SlashCommandItem, q string) (int, bool) {
 			return 1, true
 		}
 	}
-	if strings.Contains(labelLow, q) || strings.Contains(descLow, q) || strings.Contains(shortLow, q) {
+	if strings.Contains(labelLow, q) || strings.Contains(descLow, q) || strings.Contains(shortRaw, q) {
 		return 2, true
 	}
 	for _, kw := range item.Keywords {
@@ -498,7 +501,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 	if cmd.ID == "collection" {
 		if e.deps.ListCollections != nil {
 			cols := e.deps.ListCollections()
-			if len(cols) > 1 {
+			if len(cols) > 1 || (len(cols) == 1 && e.deps.OnCreateCollection != nil) {
 				anchor := e.caretAnchorRect(48, 100)
 				if fromHandle && (e.slashMenu.handleAnchorRect.W > 0 || e.slashMenu.handleAnchorRect.H > 0) {
 					anchor = e.slashMenu.handleAnchorRect
@@ -1140,9 +1143,9 @@ func (e *BlockEditor) caretAnchorRect(fallbackX, fallbackY float32) ui.Rect {
 // --- 3. Structured Grouped Slash Command Menu Renderer ---
 
 const (
-	slashMenuW    float32 = 312
-	slashMenuMaxH float32 = 380
-	slashMenuRowH float32 = 46
+	slashMenuW    float32 = 304
+	slashMenuMaxH float32 = 420
+	slashMenuRowH float32 = 36
 )
 
 func estimateSlashMenuHeight(items []SlashCommandItem) float32 {
@@ -1238,7 +1241,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 							design.MenuLabel(c, item.Group)
 						}
 
-						row := ui.ButtonBase(c.Key("slash-" + item.ID)).
+						row := ui.ButtonBase(c.Key("slash-"+item.ID)).
 							Margin(0, g.MenuPad).
 							Height(slashMenuRowH).
 							Padding(0, 8).
@@ -1289,38 +1292,46 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 						}
 
 						r.el.Children(func() {
-							// Left: crisp 34x34 Mote rounded square icon preview tile
+							// Left: compact 26x26 rounded square icon preview tile
+							isToggleHeading := chosen.ID == "toggleH1" || chosen.ID == "toggleH2" || chosen.ID == "toggleH3"
 							ui.Box(c).
-								Size(34, 34).
+								Size(26, 26).
 								Radius(6).
 								Background(tileBg).
 								Border(1, design.ColorBorder()).
 								Center().
 								Shrink(0).
 								Children(func() {
-									design.Icon(c, chosen.IconName, 16, iconCol)
+									if isToggleHeading {
+										ui.Row(c).AlignItems(ui.Center).Gap(0).Children(func() {
+											design.Icon(c, "chevron-right", 8, design.ColorMutedForeground())
+											design.Icon(c, chosen.IconName, 12, iconCol)
+										})
+									} else {
+										design.Icon(c, chosen.IconName, 14, iconCol)
+									}
 								})
 
-							// Middle: Title (13.5pt medium) + 1-line subtitle (11.5pt muted)
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							// Middle: Title (13pt medium) + optional concise subtitle (11pt muted)
+							ui.Column(c).Grow(1).MinWidth(0).Gap(0).Justify(ui.Center).Children(func() {
 								ui.Text(c, chosen.Label).
 									SingleLine().
 									Font(theme.UIFamily()).
-									FontSize(13.5).
+									FontSize(13).
 									FontWeight(500).
-									FixedLineHeight(18).
+									FixedLineHeight(16).
 									TextColor(fg)
 								if chosen.Description != "" {
 									ui.Text(c, chosen.Description).
 										SingleLine().
 										Font(theme.UIFamily()).
-										FontSize(11.5).
-										FixedLineHeight(15).
+										FontSize(11).
+										FixedLineHeight(13).
 										TextColor(design.ColorMutedForeground())
 								}
 							})
 
-							// Right: subtle shortcut hint (11pt muted)
+							// Right: subtle shortcut hint (Markdown trigger or /slash alias)
 							if chosen.Shortcut != "" {
 								ui.Text(c, chosen.Shortcut).
 									SingleLine().
@@ -1729,12 +1740,31 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 		e.invalidate()
 	}
 
+	applyCollection := func(st collectionPickerState, id, name string) {
+		if st.replaceBlockID != "" {
+			e.mutateStructural(props, func() bool {
+				loc, ok := e.doc.FindBlock(st.replaceBlockID)
+				if !ok || loc.Block == nil || loc.Block.Type != "moteCollection" {
+					return false
+				}
+				loc.Block.SetAttr("databaseId", id)
+				if strings.TrimSpace(name) != "" {
+					loc.Block.SetAttr("title", strings.TrimSpace(name))
+				}
+				return true
+			})
+			e.selectBlock(st.replaceBlockID)
+			return
+		}
+		e.insertCollectionBlockAt(st.blockID, st.startRune, st.endRune, st.fromHandle, id, name, props)
+	}
+
 	chooseIdx := func(idx int) {
 		st := e.collectionPicker
 		e.collectionPicker = collectionPickerState{}
 		if idx >= 0 && idx < len(filtered) {
 			chosen := filtered[idx]
-			e.insertCollectionBlockAt(st.blockID, st.startRune, st.endRune, st.fromHandle, chosen.ID, chosen.Name, props)
+			applyCollection(st, chosen.ID, chosen.Name)
 			return
 		}
 		if canCreate && idx == len(filtered) {
@@ -1742,11 +1772,13 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 			if err != nil {
 				e.notifyToast("error", "Failed to create collection", err.Error())
 			} else if id != "" {
-				e.insertCollectionBlockAt(st.blockID, st.startRune, st.endRune, st.fromHandle, id, title, props)
+				applyCollection(st, id, title)
 				return
 			}
 		}
-		if st.blockID != "" {
+		if st.replaceBlockID != "" {
+			e.selectBlock(st.replaceBlockID)
+		} else if st.blockID != "" {
 			e.focusedBlockID = st.blockID
 			e.requestFocusBlockID = st.blockID
 		}
@@ -1849,7 +1881,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 							} else if col.RecordCount > 1 {
 								hint = fmt.Sprintf("%d items", col.RecordCount)
 							}
-							el := design.NewMenuItem("col-pick-"+col.ID).
+							el := design.NewMenuItem("col-pick-" + col.ID).
 								Icon("layers").
 								Label(col.Name).
 								Shortcut(hint).
@@ -2188,681 +2220,716 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		if left < design.MenuEdge {
 			left = design.MenuEdge
 		}
+		minTop := design.MenuEdge
+		if !props.Compact && e.rootBounds.Y > 0 {
+			minTop = max(design.SurfaceHeaderBottom()+4, e.rootBounds.Y+4)
+		}
 		top := selTopY - design.ToolbarH - 8
-		if top < design.MenuEdge {
-			top = selBottomY + 8
+		if top < minTop {
+			top = max(minTop, selBottomY+8)
 		}
 		if top+design.ToolbarH > winH-design.MenuEdge {
-			top = max(design.MenuEdge, winH-design.ToolbarH-design.MenuEdge)
+			top = max(minTop, winH-design.ToolbarH-design.MenuEdge)
 		}
 
 		btnR := design.InnerRadius(design.SurfaceRadiusPopover(), design.ToolbarPad)
+		var turnBtn, linkBtn, colorBtn ui.Element
 		tb := design.NewToolbar("selection-toolbar").Render(c, func(c *ui.Context) {
-				// 1. Mote-parity Turn-into dropdown trigger showing current block label + chevron-down
-				design.GhostButton("tb-turn").
+			// 1. Mote-parity Turn-into dropdown trigger showing current block label + chevron-down
+			turnBtn = design.GhostButton("tb-turn").
+				Size(design.ButtonSm).
+				Radius(btnR).
+				Label(turnLabel).
+				IconEnd("chevron-down").
+				Selected(e.toolbarDropdown == tbDropTurn).
+				Tooltip("Turn into").
+				KeepFocus().
+				OnClick(func() {
+					if e.toolbarDropdown == tbDropTurn {
+						e.toolbarDropdown = tbDropNone
+					} else {
+						e.toolbarDropdown = tbDropTurn
+					}
+					e.invalidate()
+				}).
+				Render(c)
+
+			design.ButtonGroupSeparator(c)
+
+			// 2. Seven inline formatting & equation/link Toggle buttons
+			design.NewToggle("tb-bold").
+				Icon("bold").
+				Pressed(fmtState.Bold == richtext.FormatOn).
+				Tooltip("Bold (⌘B)").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					st.doc.ToggleBold()
+					syncAfterFormat()
+				}).
+				Render(c).Label("Bold")
+
+			design.NewToggle("tb-italic").
+				Icon("italic").
+				Pressed(fmtState.Italic == richtext.FormatOn).
+				Tooltip("Italic (⌘I)").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					st.doc.ToggleItalic()
+					syncAfterFormat()
+				}).
+				Render(c).Label("Italic")
+
+			design.NewToggle("tb-underline").
+				Icon("underline").
+				Pressed(fmtState.Underline == richtext.FormatOn).
+				Tooltip("Underline (⌘U)").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					st.doc.ToggleUnderline()
+					syncAfterFormat()
+				}).
+				Render(c).Label("Underline")
+
+			design.NewToggle("tb-strike").
+				Icon("strikethrough").
+				Pressed(fmtState.Strikethrough == richtext.FormatOn).
+				Tooltip("Strikethrough (⌘⇧S)").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					st.doc.ToggleStrikethrough()
+					syncAfterFormat()
+				}).
+				Render(c).Label("Strikethrough")
+
+			design.NewToggle("tb-code").
+				Icon("code").
+				Pressed(fmtState.Code == richtext.FormatOn).
+				Tooltip("Inline code (⌘E)").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					st.doc.ToggleCode()
+					syncAfterFormat()
+				}).
+				Render(c).Label("Inline code")
+
+			design.NewToggle("tb-equation").
+				Icon("sigma").
+				Pressed(e.inlineMathEditBlockID == blk.ID).
+				Tooltip("Create equation (⌘⇧E)").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					e.convertSelectionToInlineMath(blk, st, props)
+				}).
+				Render(c).Label("Inline equation")
+
+			linkBtn = design.NewToggle("tb-link").
+				Icon("link").
+				Pressed(fmtState.Link != "" || e.toolbarDropdown == tbDropLink).
+				Tooltip("Link (⌘K)").
+				KeepFocus().
+				OnClick(func() {
+					if e.toolbarDropdown == tbDropLink {
+						e.toolbarDropdown = tbDropNone
+					} else {
+						e.toolbarDropdown = tbDropLink
+						e.linkInputBlock = blk.ID
+						e.linkInputText = initialLinkInputText(st, fmtState.Link)
+						e.linkInputFocus = true
+						e.linkSelectedIdx = 0
+						e.linkNoteNavigated = false
+					}
+					e.invalidate()
+				}).
+				Render(c)
+			linkBtn.Label("Link")
+
+			if !props.DisableComments {
+				design.GhostButton("tb-comment").
 					Size(design.ButtonSm).
 					Radius(btnR).
-					Label(turnLabel).
-					IconEnd("chevron-down").
-					Selected(e.toolbarDropdown == tbDropTurn).
-					Tooltip("Turn into").
+					Icon("message-square").
+					Label("Comment").
+					Tooltip("Comment (⌘⇧M)").
 					KeepFocus().
 					OnClick(func() {
-						if e.toolbarDropdown == tbDropTurn {
-							e.toolbarDropdown = tbDropNone
-						} else {
-							e.toolbarDropdown = tbDropTurn
-						}
-						e.invalidate()
+						e.toolbarDropdown = tbDropNone
+						e.openInlineCommentComposer(blk, loc, st, props)
 					}).
 					Render(c)
-
-				design.ButtonGroupSeparator(c)
-
-				// 2. Seven inline formatting & equation/link Toggle buttons
-				design.NewToggle("tb-bold").
-					Icon("bold").
-					Pressed(fmtState.Bold == richtext.FormatOn).
-					Tooltip("Bold (⌘B)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						st.doc.ToggleBold()
-						syncAfterFormat()
-					}).
-					Render(c).Label("Bold")
-
-				design.NewToggle("tb-italic").
-					Icon("italic").
-					Pressed(fmtState.Italic == richtext.FormatOn).
-					Tooltip("Italic (⌘I)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						st.doc.ToggleItalic()
-						syncAfterFormat()
-					}).
-					Render(c).Label("Italic")
-
-				design.NewToggle("tb-underline").
-					Icon("underline").
-					Pressed(fmtState.Underline == richtext.FormatOn).
-					Tooltip("Underline (⌘U)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						st.doc.ToggleUnderline()
-						syncAfterFormat()
-					}).
-					Render(c).Label("Underline")
-
-				design.NewToggle("tb-strike").
-					Icon("strikethrough").
-					Pressed(fmtState.Strikethrough == richtext.FormatOn).
-					Tooltip("Strikethrough (⌘⇧S)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						st.doc.ToggleStrikethrough()
-						syncAfterFormat()
-					}).
-					Render(c).Label("Strikethrough")
-
-				design.NewToggle("tb-code").
-					Icon("code").
-					Pressed(fmtState.Code == richtext.FormatOn).
-					Tooltip("Inline code (⌘E)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						st.doc.ToggleCode()
-						syncAfterFormat()
-					}).
-					Render(c).Label("Inline code")
-
-				design.NewToggle("tb-equation").
-					Icon("sigma").
-					Pressed(e.inlineMathEditBlockID == blk.ID).
-					Tooltip("Create equation (⌘⇧E)").
-					KeepFocus().
-					OnClick(func() {
-						e.toolbarDropdown = tbDropNone
-						e.convertSelectionToInlineMath(blk, st, props)
-					}).
-					Render(c).Label("Inline equation")
-
-				design.NewToggle("tb-link").
-					Icon("link").
-					Pressed(fmtState.Link != "" || e.toolbarDropdown == tbDropLink).
-					Tooltip("Link (⌘K)").
-					KeepFocus().
-					OnClick(func() {
-						if e.toolbarDropdown == tbDropLink {
-							e.toolbarDropdown = tbDropNone
-						} else {
-							e.toolbarDropdown = tbDropLink
-							e.linkInputBlock = blk.ID
-							if fmtState.Link != "" && !strings.HasPrefix(fmtState.Link, noteLinkScheme) && !strings.HasPrefix(fmtState.Link, inlineMathScheme) {
-								e.linkInputText = fmtState.Link
-							} else {
-								e.linkInputText = ""
-							}
-							e.linkInputFocus = true
-							e.linkSelectedIdx = 0
-							e.linkNoteNavigated = false
-						}
-						e.invalidate()
-					}).
-					Render(c).Label("Link")
-
-				if !props.DisableComments {
-					design.GhostButton("tb-comment").
-						Size(design.ButtonSm).
-						Radius(btnR).
-						Icon("message-square").
-						Label("Comment").
-						Tooltip("Comment (⌘⇧M)").
-						KeepFocus().
-						OnClick(func() {
-							e.toolbarDropdown = tbDropNone
-							e.openInlineCommentComposer(blk, loc, st, props)
-						}).
-						Render(c)
-				}
-
-				design.ButtonGroupSeparator(c)
-
-				// 3. Color swatch dropdown trigger
-				curInk := design.ColorForeground()
-				if fmtState.Attributes.Color.A > 0 {
-					curInk = fmtState.Attributes.Color
-				}
-				curBg := fmtState.Attributes.Background
-				colorBtn := design.GhostButton("tb-color").
-					Size(design.ButtonSm).
-					Radius(btnR).
-					IconEnd("chevron-down").
-					Selected(e.toolbarDropdown == tbDropColor).
-					Tooltip("Text & background color").
-					KeepFocus().
-					Child(func(c *ui.Context) {
-						chip := ui.Box(c).Size(18, 18).Radius(4).Center()
-						if curBg.A > 0 {
-							chip.Background(curBg)
-						}
-						chip.Children(func() {
-							ui.Text(c, "A").Font(theme.UIFamily()).FontSize(13).FontWeight(600).TextColor(curInk).SingleLine()
-						})
-					}).
-					OnClick(func() {
-						if e.toolbarDropdown == tbDropColor {
-							e.toolbarDropdown = tbDropNone
-						} else {
-							e.toolbarDropdown = tbDropColor
-						}
-						e.invalidate()
-					}).
-					Render(c)
-				colorBtn.Label("Color")
-			})
-			tb.Absolute().Left(left).Top(top).KeepFocus()
-			e.trackOverlay(tb)
-			tbAnchor := ui.Rect{X: left, Y: top, W: barEstW, H: design.ToolbarH}
-			if b := tb.Bounds(); b.W > 0 {
-				tbAnchor.W = b.W
 			}
 
-			// Turn-into dropdown popover
-			if e.toolbarDropdown == tbDropTurn {
-				turnItems := blockTurnIntoItems()
-				turnEstH := float32(len(turnItems))*design.MenuRowH + 2*design.GeoOf().MenuPad + 4
-				turnLeft, turnTop, turnFitH, _ := placePopover(c, tbAnchor, design.AlignStart, design.MenuWSM, turnEstH, 540)
-				turnPop := design.NewPopover("tb-turn-menu").
-					Menu().
-					Width(design.MenuWSM).
-					Fit(turnFitH).
-					OnClickOutside(func() {
-						e.toolbarDropdown = tbDropNone
-					}).
-					Render(c, func(c *ui.Context) {
-						for _, cv := range turnItems {
-							kind := cv.Kind
-							design.NewMenuItem("tb-turn-"+kind).
-								Icon(cv.Icon).
-								Label(cv.Label).
-								Checked(blockMatchesTurnKind(turnTarget, kind)).
-								KeepFocus().
-								OnClick(func() {
-									e.toolbarDropdown = tbDropNone
-									before := e.doc.Clone()
-									prevLang := ""
-									if turnTarget != nil && turnTarget.Type == "codeBlock" {
-										if nl := tiptap.NormalizeCodeLanguage(turnTarget.AttrString("language")); nl != "mermaid" {
-											prevLang = nl
-										}
-									}
-									nextID, ok := e.doc.ConvertBlock(convertTargetID, kind)
-									if ok {
-										delete(e.richStates, blk.ID)
-										delete(e.richStates, nextID)
-										if targetLoc, found := e.doc.FindBlock(nextID); found {
-											if kind == "codeBlock" && targetLoc.Block.Type == "codeBlock" {
-												if prevLang != "" {
-													targetLoc.Block.SetAttr("language", prevLang)
-												} else {
-													targetLoc.Block.SetAttr("language", e.preferredCodeLanguage())
-												}
-											} else if isInlineBearingBlock(targetLoc.Block.Type) {
-												stNext := e.getOrSyncRichState(targetLoc.Block)
-												n := stNext.doc.Text().Len()
-												stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
-											}
-										}
-										e.focusedBlockID = nextID
-										e.requestFocusBlockID = nextID
-										e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-										if e.find.open {
-											e.recomputeFindMatches()
-										}
-										e.emitChange(props)
-										e.invalidate()
-									}
-								}).
-								Render(c)
-						}
-					})
-				turnPop.Absolute().Left(turnLeft).Top(turnTop).KeepFocus()
-				e.trackOverlay(turnPop)
-			}
+			design.ButtonGroupSeparator(c)
 
-			// Color swatch dropdown popover (theme.FontColors / theme.TextColor + theme.BgColors / theme.BgColor)
-			if e.toolbarDropdown == tbDropColor {
-				const colorPopEstH float32 = 182
-				colLeft, colTop, colFitH, _ := placePopover(c, tbAnchor, design.AlignStart, 240, colorPopEstH, 240)
-				colBuilder := design.NewPopover("tb-color-menu").
-					Width(240).
-					OnClickOutside(func() {
-						e.toolbarDropdown = tbDropNone
+			// 3. Color swatch dropdown trigger
+			curInk := design.ColorForeground()
+			if fmtState.Attributes.Color.A > 0 {
+				curInk = fmtState.Attributes.Color
+			}
+			curBg := fmtState.Attributes.Background
+			colorBtn = design.GhostButton("tb-color").
+				Size(design.ButtonSm).
+				Radius(btnR).
+				IconEnd("chevron-down").
+				Selected(e.toolbarDropdown == tbDropColor).
+				Tooltip("Text & background color").
+				KeepFocus().
+				Child(func(c *ui.Context) {
+					chip := ui.Box(c).Size(18, 18).Radius(4).Center()
+					if curBg.A > 0 {
+						chip.Background(curBg)
+					}
+					chip.Children(func() {
+						ui.Text(c, "A").Font(theme.UIFamily()).FontSize(13).FontWeight(600).TextColor(curInk).SingleLine()
 					})
-				if colFitH > 0 && colFitH < colorPopEstH {
-					colBuilder.Fit(colFitH)
+				}).
+				OnClick(func() {
+					if e.toolbarDropdown == tbDropColor {
+						e.toolbarDropdown = tbDropNone
+					} else {
+						e.toolbarDropdown = tbDropColor
+					}
+					e.invalidate()
+				}).
+				Render(c)
+			colorBtn.Label("Color")
+		})
+		tb.Absolute().Left(left).Top(top).KeepFocus()
+		e.trackOverlay(tb)
+		tbAnchor := ui.Rect{X: left, Y: top, W: barEstW, H: design.ToolbarH}
+		if b := tb.Bounds(); b.W > 0 {
+			tbAnchor.W = b.W
+		}
+		buttonAnchor := func(btn ui.Element, fallbackOffX, fallbackW float32) ui.Rect {
+			if b := btn.Bounds(); b.W > 0 && b.H > 0 {
+				return ui.Rect{X: b.X, Y: top, W: b.W, H: design.ToolbarH}
+			}
+			return ui.Rect{X: left + fallbackOffX, Y: top, W: fallbackW, H: design.ToolbarH}
+		}
+
+		// Turn-into dropdown popover (filtered by container nesting rules, anchored to Turn button)
+		if e.toolbarDropdown == tbDropTurn {
+			allTurnItems := blockTurnIntoItems()
+			turnItems := make([]blockTurnItem, 0, len(allTurnItems))
+			for _, cv := range allTurnItems {
+				if canNestTargetKindInLocation(loc, cv.Kind) {
+					turnItems = append(turnItems, cv)
 				}
-				colPop := colBuilder.
-					Render(c, func(c *ui.Context) {
-						ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
-							ui.Text(c, "Text color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
-							ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-								for i, fc := range theme.FontColors {
-									swatch := fc
-									ink := design.ColorForeground()
-									if swatch.Name != "" {
-										if resolved, ok := theme.TextColor(swatch.Name); ok {
-											ink = resolved
-										}
+			}
+			turnAnchor := buttonAnchor(turnBtn, 4, 72)
+			turnEstH := float32(len(turnItems))*design.MenuRowH + 2*design.GeoOf().MenuPad + 4
+			turnLeft, turnTop, turnFitH, _ := placePopover(c, turnAnchor, design.AlignStart, design.MenuWSM, turnEstH, 540)
+			turnPop := design.NewPopover("tb-turn-menu").
+				Menu().
+				Width(design.MenuWSM).
+				Fit(turnFitH).
+				OnClickOutside(func() {
+					e.toolbarDropdown = tbDropNone
+				}).
+				Render(c, func(c *ui.Context) {
+					for _, cv := range turnItems {
+						kind := cv.Kind
+						design.NewMenuItem("tb-turn-" + kind).
+							Icon(cv.Icon).
+							Label(cv.Label).
+							Checked(blockMatchesTurnKind(turnTarget, kind)).
+							KeepFocus().
+							OnClick(func() {
+								e.toolbarDropdown = tbDropNone
+								before := e.doc.Clone()
+								prevLang := ""
+								if turnTarget != nil && turnTarget.Type == "codeBlock" {
+									if nl := tiptap.NormalizeCodeLanguage(turnTarget.AttrString("language")); nl != "mermaid" {
+										prevLang = nl
 									}
-									sel := (swatch.Name == "" && fmtState.Attributes.Color.A == 0) ||
-										(swatch.Name != "" && fmtState.Attributes.Color == ink)
-									design.Swatch(c, "tb-fc-"+itoa(i), design.ColorBackground(), 22, sel, func() {
-										st.doc.Format(func(at *richtext.Attributes) {
-											if swatch.Name == "" {
-												at.Color = ui.Color{}
+								}
+								nextID, ok := e.doc.ConvertBlock(convertTargetID, kind)
+								if ok {
+									delete(e.richStates, blk.ID)
+									delete(e.richStates, nextID)
+									if targetLoc, found := e.doc.FindBlock(nextID); found {
+										if kind == "codeBlock" && targetLoc.Block.Type == "codeBlock" {
+											if prevLang != "" {
+												targetLoc.Block.SetAttr("language", prevLang)
 											} else {
-												at.Color = ink
-												st.reg.setColorSpec(ink, fmt.Sprintf("#%06x", swatch.Hex))
+												targetLoc.Block.SetAttr("language", e.preferredCodeLanguage())
+											}
+										} else if isInlineBearingBlock(targetLoc.Block.Type) {
+											stNext := e.getOrSyncRichState(targetLoc.Block)
+											n := stNext.doc.Text().Len()
+											stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
+										}
+									}
+									e.focusedBlockID = nextID
+									e.requestFocusBlockID = nextID
+									e.history.PushOwned(before, blk.ID, a, z, "", e.now())
+									if e.find.open {
+										e.recomputeFindMatches()
+									}
+									e.emitChange(props)
+									e.invalidate()
+								}
+							}).
+							Render(c)
+					}
+				})
+			turnPop.Absolute().Left(turnLeft).Top(turnTop).KeepFocus()
+			e.trackOverlay(turnPop)
+		}
+
+		// Color swatch dropdown popover (anchored to Color trigger button)
+		if e.toolbarDropdown == tbDropColor {
+			const colorPopEstH float32 = 182
+			colorAnchor := buttonAnchor(colorBtn, max(0, tbAnchor.W-46), 42)
+			colLeft, colTop, colFitH, _ := placePopover(c, colorAnchor, design.AlignEnd, 240, colorPopEstH, 240)
+			colBuilder := design.NewPopover("tb-color-menu").
+				Width(240).
+				OnClickOutside(func() {
+					e.toolbarDropdown = tbDropNone
+				})
+			if colFitH > 0 && colFitH < colorPopEstH {
+				colBuilder.Fit(colFitH)
+			}
+			colPop := colBuilder.
+				Render(c, func(c *ui.Context) {
+					ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
+						ui.Text(c, "Text color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							for i, fc := range theme.FontColors {
+								swatch := fc
+								swatchLabel := friendlyColorName(swatch.Name, "Default")
+								ink := design.ColorForeground()
+								if swatch.Name != "" {
+									if resolved, ok := theme.TextColor(swatch.Name); ok {
+										ink = resolved
+									}
+								}
+								sel := (swatch.Name == "" && fmtState.Attributes.Color.A == 0) ||
+									(swatch.Name != "" && fmtState.Attributes.Color == ink)
+								design.Swatch(c, "tb-fc-"+itoa(i), design.ColorBackground(), 22, sel, func() {
+									st.doc.Format(func(at *richtext.Attributes) {
+										if swatch.Name == "" {
+											at.Color = ui.Color{}
+										} else {
+											at.Color = ink
+											st.reg.setColorSpec(ink, fmt.Sprintf("#%06x", swatch.Hex))
+										}
+									})
+									e.toolbarDropdown = tbDropNone
+									syncAfterFormat()
+								}, func(c *ui.Context) {
+									ui.Text(c, "A").Font(theme.UIFamily()).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
+								}).Tooltip(swatchLabel).Label("Text color: " + swatchLabel).KeepFocus()
+							}
+						})
+
+						ui.Text(c, "Background color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+						for rowIdx := 0; rowIdx < 2; rowIdx++ {
+							ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+								for colIdx := 0; colIdx < 8; colIdx++ {
+									i := rowIdx*8 + colIdx
+									if i >= len(theme.BgColors) {
+										break
+									}
+									name := theme.BgColors[i]
+									bgLabel := friendlyColorName(name, "No background")
+									var fill ui.Color
+									if name == "" {
+										fill = design.ColorBackground()
+									} else if cBg, ok := theme.BgColor(name); ok {
+										fill = cBg
+									}
+									sel := (name == "" && fmtState.Attributes.Background.A == 0) ||
+										(name != "" && fmtState.Attributes.Background == fill)
+									var childFn func(*ui.Context)
+									if name == "" {
+										childFn = func(c *ui.Context) {
+											design.Icon(c, "swatch-none", 14, design.ColorMutedForeground())
+										}
+									}
+									design.Swatch(c, "tb-bg-"+itoa(i), fill, 22, sel, func() {
+										st.doc.Format(func(at *richtext.Attributes) {
+											if name == "" {
+												at.Background = ui.Color{}
+											} else {
+												at.Background = fill
+												st.reg.setBgSpec(fill, name)
 											}
 										})
 										e.toolbarDropdown = tbDropNone
 										syncAfterFormat()
-									}, func(c *ui.Context) {
-										ui.Text(c, "A").Font(theme.UIFamily()).FontSize(12).FontWeight(600).TextColor(ink).SingleLine()
-									}).KeepFocus()
+									}, childFn).Tooltip(bgLabel).Label("Background color: " + bgLabel).KeepFocus()
 								}
 							})
-
-							ui.Text(c, "Background color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
-							for rowIdx := 0; rowIdx < 2; rowIdx++ {
-								ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-									for colIdx := 0; colIdx < 8; colIdx++ {
-										i := rowIdx*8 + colIdx
-										if i >= len(theme.BgColors) {
-											break
-										}
-										name := theme.BgColors[i]
-										var fill ui.Color
-										if name == "" {
-											fill = design.ColorBackground()
-										} else if cBg, ok := theme.BgColor(name); ok {
-											fill = cBg
-										}
-										sel := (name == "" && fmtState.Attributes.Background.A == 0) ||
-											(name != "" && fmtState.Attributes.Background == fill)
-										var childFn func(*ui.Context)
-										if name == "" {
-											childFn = func(c *ui.Context) {
-												design.Icon(c, "swatch-none", 14, design.ColorMutedForeground())
-											}
-										}
-										design.Swatch(c, "tb-bg-"+itoa(i), fill, 22, sel, func() {
-											st.doc.Format(func(at *richtext.Attributes) {
-												if name == "" {
-													at.Background = ui.Color{}
-												} else {
-													at.Background = fill
-													st.reg.setBgSpec(fill, name)
-												}
-											})
-											e.toolbarDropdown = tbDropNone
-											syncAfterFormat()
-										}, childFn).KeepFocus()
-									}
-								})
-							}
-
-							design.OutlineButton("tb-color-reset").
-								Size(design.ButtonXs).
-								Label("Reset to default").
-								KeepFocus().
-								OnClick(func() {
-									st.doc.Format(func(at *richtext.Attributes) {
-										at.Color = ui.Color{}
-										at.Background = ui.Color{}
-									})
-									e.toolbarDropdown = tbDropNone
-									syncAfterFormat()
-								}).
-								Render(c).FillWidth()
-						})
-					})
-				colPop.Absolute().Left(colLeft).Top(colTop).KeepFocus()
-				e.trackOverlay(colPop)
-			}
-
-			// Unified URL + Internal Note Link Picker popover
-			if e.toolbarDropdown == tbDropLink && e.linkInputBlock == blk.ID {
-				var (
-					allLinkable        []contracts.LinkableNote
-					loadedLinkable     bool
-					isURL              bool
-					filteredNotes      []contracts.LinkableNote
-					hasHighlightedNote bool
-				)
-				recomputeLinkMatches := func() {
-					isURL = looksLikeLinkURL(e.linkInputText)
-					filteredNotes = nil
-					if !isURL && e.deps.ListLinkableNotes != nil {
-						if !loadedLinkable {
-							allLinkable = e.deps.ListLinkableNotes()
-							loadedLinkable = true
 						}
-						filteredNotes = FilterLinkableNotes(allLinkable, e.currentNoteFolderID(), e.linkInputText)
+
+						design.OutlineButton("tb-color-reset").
+							Size(design.ButtonXs).
+							Label("Reset to default").
+							KeepFocus().
+							OnClick(func() {
+								st.doc.Format(func(at *richtext.Attributes) {
+									at.Color = ui.Color{}
+									at.Background = ui.Color{}
+								})
+								e.toolbarDropdown = tbDropNone
+								syncAfterFormat()
+							}).
+							Render(c).FillWidth()
+					})
+				})
+			colPop.Absolute().Left(colLeft).Top(colTop).KeepFocus()
+			e.trackOverlay(colPop)
+		}
+
+		// Unified URL + Internal Note Link Picker popover (anchored to Link trigger button)
+		if e.toolbarDropdown == tbDropLink && e.linkInputBlock == blk.ID {
+			linkAnchor := buttonAnchor(linkBtn, 276, 28)
+			hasNonEmptySel := a != z
+			isExistingNoteLink := strings.HasPrefix(fmtState.Link, noteLinkScheme)
+			showReplaceSelHint := hasNonEmptySel && !isExistingNoteLink
+			var (
+				allLinkable        []contracts.LinkableNote
+				loadedLinkable     bool
+				isURL              bool
+				filteredNotes      []contracts.LinkableNote
+				hasHighlightedNote bool
+			)
+			recomputeLinkMatches := func() {
+				isURL = looksLikeLinkURL(e.linkInputText)
+				filteredNotes = nil
+				if !isURL && e.deps.ListLinkableNotes != nil {
+					if !loadedLinkable {
+						allLinkable = e.deps.ListLinkableNotes()
+						loadedLinkable = true
 					}
-					hasHighlightedNote = !isURL && len(filteredNotes) > 0 && (strings.TrimSpace(e.linkInputText) != "" || e.linkNoteNavigated)
+					filteredNotes = FilterLinkableNotes(allLinkable, e.currentNoteFolderID(), e.linkInputText)
 				}
-				recomputeLinkMatches()
-				calcLinkEstH := func() (totalH, chromeH float32) {
-					chromeH = 48
-					if fmtState.Link != "" {
-						chromeH += design.MenuRowH + 9
+				hasHighlightedNote = !isURL && len(filteredNotes) > 0 && (strings.TrimSpace(e.linkInputText) != "" || e.linkNoteNavigated)
+			}
+			recomputeLinkMatches()
+			calcLinkEstH := func() (totalH, chromeH float32) {
+				chromeH = 48
+				if fmtState.Link != "" {
+					chromeH += design.MenuRowH + 9
+				}
+				totalH = chromeH
+				if !isURL && e.deps.ListLinkableNotes != nil {
+					chromeH += design.MenuLabelH + 9
+					if showReplaceSelHint {
+						chromeH += 16
 					}
 					totalH = chromeH
-					if !isURL && e.deps.ListLinkableNotes != nil {
-						chromeH += design.MenuLabelH + 9
-						totalH = chromeH
-						if len(filteredNotes) == 0 {
-							totalH += design.MenuRowH
-						} else {
-							totalH += min(float32(196), float32(len(filteredNotes))*design.MenuRowH)
-						}
+					if len(filteredNotes) == 0 {
+						totalH += design.MenuRowH
+					} else {
+						totalH += min(float32(196), float32(len(filteredNotes))*design.MenuRowH)
 					}
-					return totalH, chromeH
 				}
+				return totalH, chromeH
+			}
 
-				applyURL := func(raw string) {
-					url := strings.TrimSpace(raw)
-					if url == "" {
+			applyURL := func(raw string) {
+				url := strings.TrimSpace(raw)
+				if url == "" {
+					e.toolbarDropdown = tbDropNone
+					e.linkNoteNavigated = false
+					e.requestFocusBlockID = blk.ID
+					e.invalidate()
+					return
+				}
+				before := e.doc.Clone()
+				lo, hi := min(a, z), max(a, z)
+				if lo == hi {
+					st.doc.Edit(func(ed *richtext.Edit) {
+						ed.ReplaceString(lo, hi, url, richtext.Attributes{Link: url})
+						end := lo + utf8.RuneCountInString(url)
+						ed.Select(end, end)
+					})
+				} else {
+					st.doc.SetLink(url)
+				}
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
+				e.toolbarDropdown = tbDropNone
+				e.linkNoteNavigated = false
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.emitChange(props)
+				e.invalidate()
+			}
+
+			applyNoteLink := func(chosen contracts.LinkableNote) {
+				before := e.doc.Clone()
+				title := strings.TrimSpace(chosen.Title)
+				if title == "" {
+					title = "Untitled"
+				}
+				attrs := map[string]any{
+					"targetId": chosen.ID,
+					"label":    title,
+					"heading":  "",
+					"trigger":  "wikilink",
+				}
+				if chosen.ID == "" {
+					attrs["targetId"] = nil
+				}
+				nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
+				key := st.reg.nextKey("nl_")
+				st.reg.setNoteLink(key, nlNode)
+				displayText := noteLinkDisplayLabel(attrs)
+				tag := noteLinkTagUnres + key
+				if chosen.ID != "" {
+					tag = noteLinkTagRes + key
+				}
+				textLen := st.doc.Text().Len()
+				lo := clampInt(min(a, z), 0, textLen)
+				hi := clampInt(max(a, z), lo, textLen)
+				st.doc.Edit(func(ed *richtext.Edit) {
+					ed.ReplaceString(lo, hi, displayText, richtext.Attributes{
+						Tag:  tag,
+						Link: noteLinkScheme + key,
+					})
+					end := lo + utf8.RuneCountInString(displayText)
+					ed.Select(end, end)
+				})
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
+				e.toolbarDropdown = tbDropNone
+				e.linkNoteNavigated = false
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.emitChange(props)
+				e.invalidate()
+			}
+
+			removeLink := func() {
+				before := e.doc.Clone()
+				if strings.HasPrefix(fmtState.Link, noteLinkScheme) {
+					st.doc.Format(func(at *richtext.Attributes) {
+						at.Link = ""
+						at.Tag = ""
+					})
+				} else {
+					st.doc.SetLink("")
+				}
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+				e.history.PushOwned(before, blk.ID, a, z, "", e.now())
+				e.toolbarDropdown = tbDropNone
+				e.linkNoteNavigated = false
+				e.focusedBlockID = blk.ID
+				e.requestFocusBlockID = blk.ID
+				e.emitChange(props)
+				e.invalidate()
+			}
+
+			submitLinkInput := func() {
+				recomputeLinkMatches()
+				trimmed := strings.TrimSpace(e.linkInputText)
+				if trimmed == "" && !e.linkNoteNavigated {
+					// Never silently delete an existing link on empty Enter/Apply —
+					// removal requires the explicit "Remove link" button.
+					if fmtState.Link == "" {
 						e.toolbarDropdown = tbDropNone
 						e.linkNoteNavigated = false
 						e.requestFocusBlockID = blk.ID
 						e.invalidate()
-						return
 					}
-					before := e.doc.Clone()
-					lo, hi := min(a, z), max(a, z)
-					if lo == hi {
-						st.doc.Edit(func(ed *richtext.Edit) {
-							ed.ReplaceString(lo, hi, url, richtext.Attributes{Link: url})
-							end := lo + utf8.RuneCountInString(url)
-							ed.Select(end, end)
-						})
-					} else {
-						st.doc.SetLink(url)
-					}
-					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
-					st.syncedVer = st.doc.Version()
-					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
+					return
+				}
+				if looksLikeLinkURL(trimmed) {
+					applyURL(trimmed)
+					return
+				}
+				if hasHighlightedNote {
+					idx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
+					applyNoteLink(filteredNotes[idx])
+					return
+				}
+				if trimmed != "" {
+					applyURL(trimmed)
+					return
+				}
+				e.toolbarDropdown = tbDropNone
+				e.linkNoteNavigated = false
+				e.requestFocusBlockID = blk.ID
+				e.invalidate()
+			}
+
+			linkPop := design.NewPopover("tb-link-menu").
+				Width(320).
+				OnClickOutside(func() {
 					e.toolbarDropdown = tbDropNone
 					e.linkNoteNavigated = false
-					e.focusedBlockID = blk.ID
-					e.requestFocusBlockID = blk.ID
-					e.emitChange(props)
-					e.invalidate()
-				}
-
-				applyNoteLink := func(chosen contracts.LinkableNote) {
-					before := e.doc.Clone()
-					title := strings.TrimSpace(chosen.Title)
-					if title == "" {
-						title = "Untitled"
-					}
-					attrs := map[string]any{
-						"targetId": chosen.ID,
-						"label":    title,
-						"heading":  "",
-						"trigger":  "wikilink",
-					}
-					if chosen.ID == "" {
-						attrs["targetId"] = nil
-					}
-					nlNode := InlineNode{Type: "noteLink", Attrs: attrs}
-					key := st.reg.nextKey("nl_")
-					st.reg.setNoteLink(key, nlNode)
-					displayText := noteLinkDisplayLabel(attrs)
-					tag := noteLinkTagUnres + key
-					if chosen.ID != "" {
-						tag = noteLinkTagRes + key
-					}
-					textLen := st.doc.Text().Len()
-					lo := clampInt(min(a, z), 0, textLen)
-					hi := clampInt(max(a, z), lo, textLen)
-					st.doc.Edit(func(ed *richtext.Edit) {
-						ed.ReplaceString(lo, hi, displayText, richtext.Attributes{
-							Tag:  tag,
-							Link: noteLinkScheme + key,
-						})
-						end := lo + utf8.RuneCountInString(displayText)
-						ed.Select(end, end)
-					})
-					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
-					st.syncedVer = st.doc.Version()
-					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-					e.toolbarDropdown = tbDropNone
-					e.linkNoteNavigated = false
-					e.focusedBlockID = blk.ID
-					e.requestFocusBlockID = blk.ID
-					e.emitChange(props)
-					e.invalidate()
-				}
-
-				removeLink := func() {
-					before := e.doc.Clone()
-					if strings.HasPrefix(fmtState.Link, noteLinkScheme) {
-						st.doc.Format(func(at *richtext.Attributes) {
-							at.Link = ""
-							at.Tag = ""
-						})
-					} else {
-						st.doc.SetLink("")
-					}
-					blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
-					st.syncedVer = st.doc.Version()
-					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-					e.toolbarDropdown = tbDropNone
-					e.linkNoteNavigated = false
-					e.focusedBlockID = blk.ID
-					e.requestFocusBlockID = blk.ID
-					e.emitChange(props)
-					e.invalidate()
-				}
-
-				submitLinkInput := func() {
-					recomputeLinkMatches()
-					trimmed := strings.TrimSpace(e.linkInputText)
-					if trimmed == "" && !e.linkNoteNavigated {
-						if fmtState.Link != "" {
-							removeLink()
-						} else {
-							e.toolbarDropdown = tbDropNone
-							e.linkNoteNavigated = false
-							e.requestFocusBlockID = blk.ID
-							e.invalidate()
-						}
-						return
-					}
-					if looksLikeLinkURL(trimmed) {
-						applyURL(trimmed)
-						return
-					}
-					if hasHighlightedNote {
-						idx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
-						applyNoteLink(filteredNotes[idx])
-						return
-					}
-					if trimmed != "" {
-						applyURL(trimmed)
-						return
-					}
-					e.toolbarDropdown = tbDropNone
-					e.linkNoteNavigated = false
-					e.requestFocusBlockID = blk.ID
-					e.invalidate()
-				}
-
-				linkPop := design.NewPopover("tb-link-menu").
-					Width(320).
-					OnClickOutside(func() {
-						e.toolbarDropdown = tbDropNone
-						e.linkNoteNavigated = false
-						e.linkScrollToSelected = false
-					}).
-					Render(c, func(c *ui.Context) {
-						ui.Column(c).Padding(4, 0).Children(func() {
-							ui.Row(c).Padding(4, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-									var linkIn ui.Element
-									linkField := design.NewField("tb-link-url").
-										Size(design.FieldSm).
-										PaddingRight(7).
-										Render(c, func(c *ui.Context) {
-											inp := ui.TextInputBase(c.Key("tb-link-url:input"), &e.linkInputText).
-												Grow(1).
-												FillHeight().
-												MinWidth(0).
-												Font(theme.UIFamily()).
-												FontSize(design.GeoOf().Text).
-												TextColor(design.ColorForeground()).
-												Placeholder("Paste link or search notes…").
-												PlaceholderColor(design.ColorFieldPlaceholder()).
-												CaretColor(theme.Caret()).
-												SelectionColor(theme.Selection()).
-												FocusRing(false).
-												Label("Paste link or search notes…")
-											linkIn = inp
-											if e.linkInputFocus {
-												inp.Focus()
-												e.linkInputFocus = false
-											}
-											if e.linkInputText != "" {
-												design.FieldClearButton(c, "tb-link-url-clear", "Clear", func() {
-													e.linkInputText = ""
-													e.linkSelectedIdx = 0
-													e.linkNoteNavigated = false
-													e.linkScrollToSelected = true
-													recomputeLinkMatches()
-													inp.Focus()
-												})
-											}
-											if inp.Changed() {
+					e.linkScrollToSelected = false
+				}).
+				Render(c, func(c *ui.Context) {
+					ui.Column(c).Padding(4, 0).Children(func() {
+						ui.Row(c).Padding(4, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+								var linkIn ui.Element
+								linkField := design.NewField("tb-link-url").
+									Size(design.FieldSm).
+									PaddingRight(7).
+									Render(c, func(c *ui.Context) {
+										inp := ui.TextInputBase(c.Key("tb-link-url:input"), &e.linkInputText).
+											Grow(1).
+											FillHeight().
+											MinWidth(0).
+											Font(theme.UIFamily()).
+											FontSize(design.GeoOf().Text).
+											TextColor(design.ColorForeground()).
+											Placeholder("Paste link or search notes…").
+											PlaceholderColor(design.ColorFieldPlaceholder()).
+											CaretColor(theme.Caret()).
+											SelectionColor(theme.Selection()).
+											FocusRing(false).
+											Label("Paste link or search notes…")
+										linkIn = inp
+										if e.linkInputFocus {
+											inp.Focus()
+											e.linkInputFocus = false
+										}
+										if e.linkInputText != "" {
+											design.FieldClearButton(c, "tb-link-url-clear", "Clear", func() {
+												e.linkInputText = ""
 												e.linkSelectedIdx = 0
 												e.linkNoteNavigated = false
 												e.linkScrollToSelected = true
 												recomputeLinkMatches()
+												inp.Focus()
+											})
+										}
+										if inp.Changed() {
+											e.linkSelectedIdx = 0
+											e.linkNoteNavigated = false
+											e.linkScrollToSelected = true
+											recomputeLinkMatches()
+										}
+										if inp.Shortcut(0, ui.KeyEscape) {
+											e.toolbarDropdown = tbDropNone
+											e.linkNoteNavigated = false
+											e.linkScrollToSelected = false
+											e.requestFocusBlockID = blk.ID
+											e.invalidate()
+										}
+										if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyDown) {
+											if !hasHighlightedNote {
+												e.linkSelectedIdx = 0
+											} else {
+												e.linkSelectedIdx = (e.linkSelectedIdx + 1) % len(filteredNotes)
 											}
-											if inp.Shortcut(0, ui.KeyEscape) {
-												e.toolbarDropdown = tbDropNone
-												e.linkNoteNavigated = false
-												e.linkScrollToSelected = false
-												e.requestFocusBlockID = blk.ID
-												e.invalidate()
+											e.linkNoteNavigated = true
+											e.linkScrollToSelected = true
+											e.invalidate()
+										}
+										if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyUp) {
+											if !hasHighlightedNote {
+												e.linkSelectedIdx = len(filteredNotes) - 1
+											} else {
+												e.linkSelectedIdx = (e.linkSelectedIdx - 1 + len(filteredNotes)) % len(filteredNotes)
 											}
-											if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyDown) {
-												if !hasHighlightedNote {
-													e.linkSelectedIdx = 0
-												} else {
-													e.linkSelectedIdx = (e.linkSelectedIdx + 1) % len(filteredNotes)
-												}
-												e.linkNoteNavigated = true
-												e.linkScrollToSelected = true
-												e.invalidate()
-											}
-											if len(filteredNotes) > 0 && inp.Shortcut(0, ui.KeyUp) {
-												if !hasHighlightedNote {
-													e.linkSelectedIdx = len(filteredNotes) - 1
-												} else {
-													e.linkSelectedIdx = (e.linkSelectedIdx - 1 + len(filteredNotes)) % len(filteredNotes)
-												}
-												e.linkNoteNavigated = true
-												e.linkScrollToSelected = true
-												e.invalidate()
-											}
-											if inp.Submitted() {
-												submitLinkInput()
-											}
-										})
-									design.AttachFieldFocus(linkField, linkIn)
-								})
-								design.PrimaryButton("tb-link-ok").
-									Size(design.ButtonSm).
-									Label("Apply").
-									KeepFocus().
-									OnClick(submitLinkInput).
-									Render(c)
+											e.linkNoteNavigated = true
+											e.linkScrollToSelected = true
+											e.invalidate()
+										}
+										if inp.Submitted() {
+											submitLinkInput()
+										}
+									})
+								design.AttachFieldFocus(linkField, linkIn)
 							})
-
-							if fmtState.Link != "" {
-								design.MenuSeparator(c)
-								design.NewMenuItem("tb-link-rm").
-									Icon("unlink").
-									Label("Remove link").
-									Destructive(true).
-									KeepFocus().
-									OnClick(removeLink).
-									Render(c)
-							}
-
-							if !isURL && e.deps.ListLinkableNotes != nil {
-								design.MenuSeparator(c)
-								design.MenuLabel(c, "Link to note")
-								if len(filteredNotes) == 0 {
-									ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, "No matching notes").
-											Font(theme.UIFamily()).
-											FontSize(design.TextXS).
-											TextColor(design.ColorMutedForeground())
-									})
-								} else {
-									activeIdx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
-									curEstH, curChromeH := calcLinkEstH()
-									_, _, curFitH, _ := placePopover(c, tbAnchor, design.AlignStart, 320, curEstH, 320)
-									linkListMaxH := min(float32(196), max(float32(72), curFitH-curChromeH))
-									sc := ui.Scroll(c).MaxHeight(linkListMaxH)
-									design.ApplyScrollbar(sc, design.GeoOf().MenuR)
-									sc.Children(func() {
-										ui.Column(c).Children(func() {
-											for idx, n := range filteredNotes {
-												chosen := n
-												title := strings.TrimSpace(chosen.Title)
-												if title == "" {
-													title = "Untitled"
-												}
-												item := design.NewMenuItem("tb-link-note-" + chosen.ID).
-													Icon("doc-blue-lines").
-													Label(title).
-													Description(chosen.FolderPath).
-													Selected(hasHighlightedNote && idx == activeIdx).
-													KeepFocus().
-													OnClick(func() {
-														applyNoteLink(chosen)
-													})
-												rowEl := item.Render(c)
-												if hasHighlightedNote && idx == activeIdx && e.linkScrollToSelected {
-													rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
-													e.linkScrollToSelected = false
-												}
-											}
-										})
-									})
-								}
-							}
+							canApplyLink := strings.TrimSpace(e.linkInputText) != "" || hasHighlightedNote
+							design.PrimaryButton("tb-link-ok").
+								Size(design.ButtonSm).
+								Label("Apply").
+								Disabled(!canApplyLink).
+								KeepFocus().
+								OnClick(submitLinkInput).
+								Render(c)
 						})
+
+						if fmtState.Link != "" {
+							design.MenuSeparator(c)
+							design.NewMenuItem("tb-link-rm").
+								Icon("unlink").
+								Label("Remove link").
+								Destructive(true).
+								KeepFocus().
+								OnClick(removeLink).
+								Render(c)
+						}
+
+						if !isURL && e.deps.ListLinkableNotes != nil {
+							design.MenuSeparator(c)
+							design.MenuLabel(c, "Link to note")
+							if showReplaceSelHint {
+								ui.Text(c, "Replaces selection with note title").
+									SingleLine().
+									Padding(0, 12, 3, 12).
+									Font(theme.UIFamily()).
+									FontSize(10.5).
+									TextColor(design.ColorMutedForeground())
+							}
+							if len(filteredNotes) == 0 {
+								ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+									ui.Text(c, "No matching notes").
+										Font(theme.UIFamily()).
+										FontSize(design.TextXS).
+										TextColor(design.ColorMutedForeground())
+								})
+							} else {
+								activeIdx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
+								curEstH, curChromeH := calcLinkEstH()
+								_, _, curFitH, _ := placePopover(c, linkAnchor, design.AlignStart, 320, curEstH, 320)
+								linkListMaxH := min(float32(196), max(float32(72), curFitH-curChromeH))
+								sc := ui.Scroll(c).MaxHeight(linkListMaxH)
+								design.ApplyScrollbar(sc, design.GeoOf().MenuR)
+								sc.Children(func() {
+									ui.Column(c).Children(func() {
+										for idx, n := range filteredNotes {
+											chosen := n
+											title := strings.TrimSpace(chosen.Title)
+											if title == "" {
+												title = "Untitled"
+											}
+											item := design.NewMenuItem("tb-link-note-" + chosen.ID).
+												Icon("doc-blue-lines").
+												Label(title).
+												Description(chosen.FolderPath).
+												Selected(hasHighlightedNote && idx == activeIdx).
+												KeepFocus().
+												OnClick(func() {
+													applyNoteLink(chosen)
+												})
+											rowEl := item.Render(c)
+											if hasHighlightedNote && idx == activeIdx && e.linkScrollToSelected {
+												rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
+												e.linkScrollToSelected = false
+											}
+										}
+									})
+								})
+							}
+						}
 					})
-				linkEstH, _ := calcLinkEstH()
-				linkLeft, linkTop, linkFitH, _ := placePopover(c, tbAnchor, design.AlignStart, 320, linkEstH, 320)
-				if linkFitH > 0 {
-					linkPop.MaxHeight(linkFitH)
-				}
-				linkPop.Absolute().Left(linkLeft).Top(linkTop).KeepFocus()
-				e.trackOverlay(linkPop)
+				})
+			linkEstH, _ := calcLinkEstH()
+			linkLeft, linkTop, linkFitH, _ := placePopover(c, linkAnchor, design.AlignStart, 320, linkEstH, 320)
+			if linkFitH > 0 {
+				linkPop.MaxHeight(linkFitH)
 			}
+			linkPop.Absolute().Left(linkLeft).Top(linkTop).KeepFocus()
+			e.trackOverlay(linkPop)
+		}
 	})
 }
 
@@ -3007,7 +3074,7 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 
 	const popW float32 = 360
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, popW, 48, 120)
+		left, top, _, _ := placePopover(c, anchor, design.AlignStart, popW, 66, 130)
 		pop := design.NewPopover("inline-math-popover").
 			Width(popW).
 			OnClickOutside(func() {
@@ -3015,39 +3082,83 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 				closePopover(shouldRestore)
 			}).
 			Render(c, func(c *ui.Context) {
-				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-					inp := ui.TextInputBase(c.Key("imath-input-"+blk.ID+":input"), &e.inlineMathEditLatex).
-						Grow(1).
-						MinWidth(0).
-						Font(theme.MonoFamily()).
-						FontSize(13).
-						TextColor(design.ColorForeground()).
-						Placeholder(`E = mc^2`).
-						PlaceholderColor(design.ColorPlaceholder()).
-						CaretColor(theme.Caret()).
-						SelectionColor(theme.Selection()).
-						FocusRing(false).
-						Label("Inline LaTeX equation")
-					if e.inlineMathEditFocus {
-						inp.Focus()
-						e.inlineMathEditFocus = false
-					}
-					if inp.Changed() {
-						commitInlineLatex(e.inlineMathEditLatex)
-					}
-					if inp.Submitted() || inp.Shortcut(ui.Cmd, ui.KeyEnter) {
-						closePopover(true)
-					}
-					if inp.Shortcut(0, ui.KeyEscape) {
-						e.cancelInlineMathEdit(props)
-					}
+				ui.Column(c).Padding(10, 12, 7, 12).Gap(5).Children(func() {
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						inp := ui.TextInputBase(c.Key("imath-input-"+blk.ID+":input"), &e.inlineMathEditLatex).
+							Grow(1).
+							MinWidth(0).
+							Font(theme.MonoFamily()).
+							FontSize(13).
+							TextColor(design.ColorForeground()).
+							Placeholder(`E = mc^2`).
+							PlaceholderColor(design.ColorPlaceholder()).
+							CaretColor(theme.Caret()).
+							SelectionColor(theme.Selection()).
+							FocusRing(false).
+							Label("Inline LaTeX equation")
+						if e.inlineMathEditFocus {
+							inp.Focus()
+							e.inlineMathEditFocus = false
+						}
+						if inp.Changed() {
+							commitInlineLatex(e.inlineMathEditLatex)
+						}
+						if inp.Submitted() || inp.Shortcut(ui.Cmd, ui.KeyEnter) {
+							closePopover(true)
+						}
+						if inp.Shortcut(0, ui.KeyEscape) {
+							e.cancelInlineMathEdit(props)
+						}
 
-					renderEquationDoneButton(c, "imath-done", func() {
-						closePopover(true)
+						renderEquationDoneButton(c, "imath-done", func() {
+							closePopover(true)
+						})
 					})
+					ui.Text(c, "↵ done · Esc cancel").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(10.5).
+						TextColor(design.ColorMutedForeground())
 				})
 			})
 		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
 		e.trackOverlay(pop)
 	})
+}
+
+// initialLinkInputText pre-populates the bubble link popover input for both external URLs
+// and existing internal noteLink chips so editing never opens with a confusing blank field.
+func initialLinkInputText(st *blockRichState, rawLink string) string {
+	if rawLink == "" || strings.HasPrefix(rawLink, inlineMathScheme) {
+		return ""
+	}
+	if strings.HasPrefix(rawLink, noteLinkScheme) {
+		if st != nil && st.reg != nil {
+			key := strings.TrimPrefix(rawLink, noteLinkScheme)
+			if nl, ok := st.reg.noteLinks[key]; ok {
+				return strings.TrimSpace(noteLinkDisplayLabel(nl.Attrs))
+			}
+		}
+		return ""
+	}
+	return rawLink
+}
+
+// friendlyColorName turns internal palette swatch identifiers (e.g. "light-blue", "")
+// into human-readable tooltip and accessibility labels.
+func friendlyColorName(raw, emptyLabel string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return emptyLabel
+	}
+	parts := strings.Split(s, "-")
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		if i == 0 {
+			parts[i] = strings.ToUpper(p[:1]) + p[1:]
+		}
+	}
+	return strings.Join(parts, " ")
 }

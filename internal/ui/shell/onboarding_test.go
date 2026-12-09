@@ -158,8 +158,8 @@ func TestOnboardingFirstRunDemoWorkspaceSeedingOnFinish(t *testing.T) {
 	}
 
 	clickOnboardingButton(t, tt, "Next ↵")
-	if !tt.HasText("Sample workspace") {
-		t.Fatalf("expected 'Sample workspace' card on Step 2; texts=%v", tt.Texts())
+	if !tt.HasText("Demo workspace") {
+		t.Fatalf("expected 'Demo workspace' card on Step 2; texts=%v", tt.Texts())
 	}
 
 	clickOnboardingButton(t, tt, "Get started ↵")
@@ -409,8 +409,8 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	if !tt.HasText("Imported 2 notes") {
 		t.Errorf("expected detailed import summary 'Imported 2 notes'; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Import complete") {
-		t.Errorf("expected ToastSuccess 'Import complete'; texts=%v", tt.Texts())
+	if tt.HasText("Import complete") {
+		t.Errorf("expected single inline import summary without duplicate ToastSuccess; texts=%v", tt.Texts())
 	}
 	if tt.HasText("(original files untouched)") {
 		t.Errorf("expected duplicate '(original files untouched)' copy removed; texts=%v", tt.Texts())
@@ -580,8 +580,8 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 		return ready
 	})
 	ttLight.Frame()
-	if !ttLight.HasText("Import complete") {
-		t.Errorf("expected Toaster 'Import complete' visible above onboarding; texts=%v", ttLight.Texts())
+	if !ttLight.HasText("1 imported") {
+		t.Errorf("expected inline '1 imported' summary visible on Step 2; texts=%v", ttLight.Texts())
 	}
 	saveOnboardingShot(t, "calm-onboarding-step2-imported", ttLight)
 }

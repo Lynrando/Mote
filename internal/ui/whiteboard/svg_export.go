@@ -11,9 +11,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 // SVGExportOptions customizes standalone vector SVG generation.
@@ -176,7 +176,7 @@ func RenderSceneToPNG(scene Scene, dark bool, deps contracts.WhiteboardDeps) ([]
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
-		return nil, fmt.Errorf("encode whiteboard png: %w", err)
+		return nil, fmt.Errorf("encode canvas png: %w", err)
 	}
 	return buf.Bytes(), nil
 }

@@ -33,8 +33,8 @@ func TestSidebarFilterDecoupledAndHidesEmptyFolders(t *testing.T) {
 	}
 
 	// Sidebar funnel is a pure Filter popover (no duplicate "Sort by" or inline search input).
-	if err := tt.Click("Filter workspace"); err != nil {
-		t.Fatalf("click Filter workspace failed: %v", err)
+	if err := tt.Click("Filter sidebar"); err != nil {
+		t.Fatalf("click Filter sidebar failed: %v", err)
 	}
 	tt.Frame()
 	if tt.HasText("Sort by") {

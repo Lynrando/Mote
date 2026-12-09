@@ -1358,7 +1358,8 @@ func (a *App) renderNoteView(
 				}
 				targetRightOverlayW := float32(0)
 				if a.commentsDrawerOpen || a.historyOpen {
-					targetRightOverlayW = CommentsDrawerW + 8
+					_, drawerEdge := floatingDrawerInsets()
+					targetRightOverlayW = CommentsDrawerW + drawerEdge + 16
 				}
 				rightOverlayW := targetRightOverlayW
 				if !c.Preferences().ReduceMotion && !c.Instant() {
@@ -1726,61 +1727,102 @@ func (a *App) renderBlankNoteTemplateFooter(
 					Render(c)
 			})
 
-			ui.Row(c).Key("note-tpl-chips-row").
+			chipsRow := ui.Row(c).Key("note-tpl-chips-row").
 				FillWidth().
 				Gap(6).
 				Wrap().
-				AlignItems(ui.Center).
-				Children(func() {
-					limit := len(templates)
-					if limit > 6 {
-						limit = 6
+				AlignItems(ui.Center)
+			showAllTpls := ui.Local(chipsRow, "show-all", func() bool { return false })
+			chipsRow.Children(func() {
+				limit := len(templates)
+				if !*showAllTpls && limit > 6 {
+					limit = 6
+				}
+				for _, tpl := range templates[:limit] {
+					t := tpl
+					label := strings.TrimSpace(t.Name)
+					if label == "" {
+						label = "Template"
 					}
-					for _, tpl := range templates[:limit] {
-						t := tpl
-						label := strings.TrimSpace(t.Name)
-						if label == "" {
-							label = "Template"
-						}
-						var pillBtn ui.Element
-						pillBtn = ui.ButtonBase(c.Key("note-tpl-apply-"+t.ID)).
-							Label("Use template "+label).
-							Tooltip("Apply "+label+" (right-click for options)").
-							Height(28).
-							Padding(0, 10).
-							Radius(design.SurfaceRadiusControl()).
-							Row().
-							AlignItems(ui.Center).
-							Gap(6).
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							Transition(design.WithMotion(c, design.TransitionColors())).
-							OnClick(func() {
-								a.applyNoteTemplateToBlankNote(t.ID, blankNote)
-							})
-						if pillBtn.Hovered() {
-							pillBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
-						} else {
-							pillBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorSurfaceRim())
-						}
-						if pillBtn.RightClicked() {
-							a.closeAllMenus()
-							a.noteTplSubSource = "blank"
-							a.noteTplActionID = t.ID
-							a.noteTplActionRect = pillBtn.Bounds()
-							a.st.Invalidate()
-						}
-						pillBtn.Children(func() {
-							design.Icon(c, "template", 12, design.ColorMutedForeground())
-							ui.Text(c, truncateRunes(label, 28)).
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								FontWeight(500).
-								TextColor(design.ColorForeground())
+					var pillBtn ui.Element
+					pillBtn = ui.ButtonBase(c.Key("note-tpl-apply-"+t.ID)).
+						Label("Use template "+label).
+						Tooltip("Apply "+label+" (right-click for options)").
+						Height(28).
+						Padding(0, 10).
+						Radius(design.SurfaceRadiusControl()).
+						Row().
+						AlignItems(ui.Center).
+						Gap(6).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors())).
+						OnClick(func() {
+							a.applyNoteTemplateToBlankNote(t.ID, blankNote)
 						})
+					if pillBtn.Hovered() {
+						pillBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
+					} else {
+						pillBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorSurfaceRim())
 					}
-				})
+					if pillBtn.RightClicked() {
+						a.closeAllMenus()
+						a.noteTplSubSource = "blank"
+						a.noteTplActionID = t.ID
+						a.noteTplActionRect = pillBtn.Bounds()
+						a.st.Invalidate()
+					}
+					pillBtn.Children(func() {
+						design.Icon(c, "template", 12, design.ColorMutedForeground())
+						ui.Text(c, truncateRunes(label, 28)).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorForeground())
+					})
+				}
+				if !*showAllTpls && len(templates) > 6 {
+					hidden := templates[6:]
+					hiddenNames := make([]string, 0, len(hidden))
+					for _, h := range hidden {
+						n := strings.TrimSpace(h.Name)
+						if n == "" {
+							n = "Template"
+						}
+						hiddenNames = append(hiddenNames, n)
+					}
+					moreLbl := fmt.Sprintf("+%d more", len(hidden))
+					moreBtn := ui.ButtonBase(c.Key("note-tpl-more")).
+						Label(moreLbl).
+						Tooltip(strings.Join(hiddenNames, ", ")).
+						Height(28).
+						Padding(0, 10).
+						Radius(design.SurfaceRadiusControl()).
+						Row().
+						AlignItems(ui.Center).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors())).
+						OnClick(func() {
+							*showAllTpls = true
+							a.st.Invalidate()
+						})
+					if moreBtn.Hovered() {
+						moreBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
+					} else {
+						moreBtn.Border(0.5, design.ColorSurfaceRim())
+					}
+					moreBtn.Children(func() {
+						ui.Text(c, moreLbl).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground())
+					})
+				}
+			})
 		})
 	})
 }

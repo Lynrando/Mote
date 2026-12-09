@@ -705,7 +705,8 @@ func (a *App) renderFolderCard(
 	batchMode := hs.batchMode
 	selected := batchMode && hs.selectedKeys[itemKey]
 	idx := a.workspaceIdx(snap)
-	totalItems := idx.folderCounts[f.ID]
+	totalItems := idx.folderTotalItems[f.ID]
+	countLabel := folderDisplayCountLabel(idx, f.ID)
 	peekDocs := idx.peekDocsForFolder(node, folderPaperSlots)
 	dark := theme.Dark()
 
@@ -792,9 +793,13 @@ func (a *App) renderFolderCard(
 
 					// Dynamic paper stack count reflecting real contents:
 					// 0 items -> clean empty pocket; 1 -> 1 upright sheet; 2 -> 2 fanned; 3+ -> full 3 fanned.
+					// Keep peeking sheets for subfolder-only folders so the front sheet displays the subfolder index.
 					realCount := totalItems
 					if realCount < len(peekDocs) {
 						realCount = len(peekDocs)
+					}
+					if realCount == 0 && len(node.Children) > 0 {
+						realCount = len(node.Children)
 					}
 					paperCount := min(folderPaperSlots, max(0, realCount))
 					pose := computeFolderCardPose(cardW, cardH, fx, paperCount)
@@ -880,7 +885,7 @@ func (a *App) renderFolderCard(
 										FixedLineHeight(20).
 										TextColor(design.ColorForeground())
 									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, formatItemCount(totalItems)).
+										ui.Text(c, countLabel).
 											SingleLine().
 											Font(theme.UIFamily()).
 											FontSize(design.TextXS).
@@ -889,13 +894,19 @@ func (a *App) renderFolderCard(
 										if hasSubs || hasCols || hasBoards {
 											ui.Row(c).Gap(3.5).AlignItems(ui.Center).Children(func() {
 												if hasSubs {
-													design.Icon(c, "folder", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+													ui.Row(c).Tooltip("Contains folders").AlignItems(ui.Center).Children(func() {
+														design.Icon(c, "folder", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+													})
 												}
 												if hasCols {
-													design.Icon(c, "layers", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+													ui.Row(c).Tooltip("Contains collections").AlignItems(ui.Center).Children(func() {
+														design.Icon(c, "layers", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+													})
 												}
 												if hasBoards {
-													design.Icon(c, "board", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+													ui.Row(c).Tooltip("Contains canvases").AlignItems(ui.Center).Children(func() {
+														design.Icon(c, "board", 10, design.Alpha(design.ColorMutedForeground(), 0.72))
+													})
 												}
 											})
 										}
@@ -1067,7 +1078,11 @@ func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIn
 					continue
 				}
 				subTone := folderToneForID(sub.Info.ID, theme.Dark(), theme.IsGlassSurface())
-				cnt := idx.folderCounts[sub.Info.ID]
+				cnt := idx.folderTotalItems[sub.Info.ID]
+				cntText := fmt.Sprintf("%d", cnt)
+				if cnt == 0 && len(sub.Children) > 0 {
+					cntText = formatFolderCount(len(sub.Children))
+				}
 				ui.Row(c).Key("fpeek-sub-" + sub.Info.ID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 					design.Icon(c, "folder", 10, subTone.accent)
 					ui.Text(c, truncateRunes(sub.Info.Name, 18)).
@@ -1079,7 +1094,7 @@ func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIn
 						FontWeight(500).
 						FixedLineHeight(13.5).
 						TextColor(design.ColorForeground())
-					ui.Text(c, fmt.Sprintf("%d", cnt)).
+					ui.Text(c, cntText).
 						SingleLine().
 						Shrink(0).
 						Font(theme.UIFamily()).

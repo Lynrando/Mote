@@ -14,12 +14,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const templateEditRowPrefix = "__tpl__:"
@@ -117,7 +117,7 @@ func (a *App) renderCollectionNewSplitButton(
 	menuOpen := cs.tplMenuOpen && cs.tplMenuDBID == db.ID && cs.tplMenuBlockID == ""
 
 	var splitWrap ui.Element
-	splitWrap = ui.Row(c).Key("col-new-split-"+db.ID).
+	splitWrap = ui.Row(c).Key("col-new-split-" + db.ID).
 		AlignItems(ui.Center).
 		Radius(newBtnR).
 		Shrink(0).
@@ -522,9 +522,9 @@ func (a *App) renderCollectionTemplatesPopover(
 						}
 						rowBox.Children(func() {
 							// Primary template click area -> instantiates new record and opens in Side-Peek
-							useBtn := ui.ButtonBase(c.Key("col-tpl-use-"+tpl.ID)).
-								Label("Template: "+tplName).
-								Tooltip("Create record from "+tplName).
+							useBtn := ui.ButtonBase(c.Key("col-tpl-use-" + tpl.ID)).
+								Label("Template: " + tplName).
+								Tooltip("Create record from " + tplName).
 								Grow(1).Shrink(1).MinWidth(0).Height(g.MenuRowH).
 								Row().Gap(g.MenuGap).AlignItems(ui.Center).Justify(ui.Start).
 								FocusRing(false).Cursor(ui.CursorPointer).
@@ -539,7 +539,7 @@ func (a *App) renderCollectionTemplatesPopover(
 								if icon := strings.TrimSpace(tpl.Icon); icon != "" {
 									ui.Text(c, icon).SingleLine().Font(theme.UIFamily()).FontSize(14).TextColor(rowFg)
 								} else {
-									design.Icon(c, "file-text", 15, rowFg)
+									design.Icon(c, "template", 15, rowFg)
 								}
 								ui.Text(c, tplName).
 									SingleLine().
@@ -660,8 +660,12 @@ func (a *App) renderCollectionTemplatesPopover(
 						Icon("pencil").
 						Label("Edit").
 						OnClick(func() {
+							srcViewID := activeView.ID
 							closeMenu()
 							a.openCollectionTemplateEditor(db.ID, tpl.ID, true)
+							if cs.editingTemplateID == tpl.ID {
+								cs.tplEditSourceViewID = srcViewID
+							}
 						}).
 						Render(c)
 					if editEl.Pressed() {
@@ -907,7 +911,10 @@ func (a *App) openCollectionTemplateEditor(dbID, tplID string, focusName bool) {
 		a.st.Invalidate()
 		return
 	}
-	a.flushTemplateEditor()
+	if !a.flushTemplateEditor() {
+		a.st.Invalidate()
+		return
+	}
 	cs := a.colState()
 	cs.peekNoteID = ""
 	cs.peekDBID = ""
@@ -917,6 +924,10 @@ func (a *App) openCollectionTemplateEditor(dbID, tplID string, focusName bool) {
 	cs.tplEditDBID = dbID
 	cs.tplEditScope = "collection"
 	cs.tplEditLoadedID = ""
+	cs.tplEditLoadErr = ""
+	cs.tplEditLoadAttemptID = ""
+	cs.tplEditSourceViewID = ""
+	cs.tplPatCaretRune = -1
 	cs.tplEditFocusName = focusName
 	cs.tplEditTagAdding = false
 	cs.tplEditTagDraft = ""
@@ -935,7 +946,10 @@ func (a *App) openNoteTemplateEditor(tplID string, focusName bool) {
 		a.st.Invalidate()
 		return
 	}
-	a.flushTemplateEditor()
+	if !a.flushTemplateEditor() {
+		a.st.Invalidate()
+		return
+	}
 	cs := a.colState()
 	cs.peekNoteID = ""
 	cs.peekDBID = ""
@@ -945,6 +959,10 @@ func (a *App) openNoteTemplateEditor(tplID string, focusName bool) {
 	cs.tplEditDBID = ""
 	cs.tplEditScope = "note"
 	cs.tplEditLoadedID = ""
+	cs.tplEditLoadErr = ""
+	cs.tplEditLoadAttemptID = ""
+	cs.tplEditSourceViewID = ""
+	cs.tplPatCaretRune = -1
 	cs.tplEditFocusName = focusName
 	cs.tplEditTagAdding = false
 	cs.tplEditTagDraft = ""
@@ -990,11 +1008,18 @@ func (a *App) closeCollectionTemplateEditor() {
 	if cs.editingTemplateID == "" {
 		return
 	}
-	a.flushTemplateEditor()
+	if !a.flushTemplateEditor() {
+		a.st.Invalidate()
+		return
+	}
 	cs.editingTemplateID = ""
 	cs.tplEditDBID = ""
 	cs.tplEditScope = ""
 	cs.tplEditLoadedID = ""
+	cs.tplEditLoadErr = ""
+	cs.tplEditLoadAttemptID = ""
+	cs.tplEditSourceViewID = ""
+	cs.tplPatCaretRune = -1
 	cs.tplEditDirty = false
 	cs.tplEditTagAdding = false
 	cs.tplEditTagDraft = ""
@@ -1008,20 +1033,40 @@ func (a *App) ensureTemplateEditorLoaded(dbID, tplID string) {
 	if cs.tplEditLoadedID == tplID {
 		return
 	}
+	if cs.tplEditLoadAttemptID == tplID && cs.tplEditLoadErr != "" {
+		return
+	}
 	ops := a.st.NoteOps()
 	if ops == nil {
+		cs.tplEditLoadAttemptID = tplID
+		cs.tplEditLoadErr = "Workspace storage is unavailable."
+		a.ToastError("Failed to load template", cs.tplEditLoadErr)
 		return
 	}
 	var tpl model.Template
 	if dbID != "" {
 		detail, err := ops.GetCollectionTemplate(context.Background(), dbID, tplID)
 		if err != nil || detail == nil {
+			msg := "Template could not be found."
+			if err != nil {
+				msg = err.Error()
+			}
+			cs.tplEditLoadAttemptID = tplID
+			cs.tplEditLoadErr = msg
+			a.ToastError("Failed to load template", msg)
 			return
 		}
 		tpl = detail.Template
 	} else {
 		got, err := ops.GetTemplate(context.Background(), tplID)
 		if err != nil || got == nil {
+			msg := "Template could not be found."
+			if err != nil {
+				msg = err.Error()
+			}
+			cs.tplEditLoadAttemptID = tplID
+			cs.tplEditLoadErr = msg
+			a.ToastError("Failed to load template", msg)
 			return
 		}
 		tpl = *got
@@ -1031,6 +1076,8 @@ func (a *App) ensureTemplateEditorLoaded(dbID, tplID string) {
 		raw = tiptap.EmptyDocBytes()
 	}
 	cs.tplEditLoadedID = tpl.ID
+	cs.tplEditLoadErr = ""
+	cs.tplEditLoadAttemptID = ""
 	cs.tplEditDBID = dbID
 	if dbID != "" {
 		cs.tplEditScope = "collection"
@@ -1064,11 +1111,11 @@ func (a *App) ensureTemplateEditorLoaded(dbID, tplID string) {
 	}
 }
 
-func (a *App) flushTemplateEditor() {
+func (a *App) flushTemplateEditor() bool {
 	a.stopTemplateSaveTimer()
 	cs := a.colState()
 	if cs.tplEditLoadedID == "" {
-		return
+		return true
 	}
 	if a.peekEditor != nil && cs.tplEditDirty {
 		a.peekEditor.Flush()
@@ -1085,11 +1132,13 @@ func (a *App) flushTemplateEditor() {
 	bodyChanged := cs.tplEditDirty && !bytes.Equal(bytes.TrimSpace(cs.tplEditContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON))
 	if !nameChanged && !patChanged && !tagsChanged && !bodyChanged {
 		cs.tplEditDirty = false
-		return
+		return true
 	}
 	ops := a.st.NoteOps()
 	if ops == nil {
-		return
+		cs.tplEditDirty = true
+		a.ToastError("Failed to save template", "Workspace storage is unavailable.")
+		return false
 	}
 	if cs.tplEditDBID != "" {
 		in := noteops.UpdateCollectionTemplateInput{}
@@ -1111,7 +1160,7 @@ func (a *App) flushTemplateEditor() {
 		if err != nil {
 			cs.tplEditDirty = true
 			a.ToastError("Failed to save template", err.Error())
-			return
+			return false
 		}
 		if updated != nil {
 			cs.tplEditOrigName = updated.Name
@@ -1121,7 +1170,7 @@ func (a *App) flushTemplateEditor() {
 			cs.tplEditUpdatedAt = updated.UpdatedAt
 			cs.tplEditDirty = false
 		}
-		return
+		return true
 	}
 
 	// Standalone Note Template persistence
@@ -1144,7 +1193,7 @@ func (a *App) flushTemplateEditor() {
 	if err != nil {
 		cs.tplEditDirty = true
 		a.ToastError("Failed to save template", err.Error())
-		return
+		return false
 	}
 	if updated != nil {
 		cs.tplEditOrigName = updated.Name
@@ -1154,6 +1203,7 @@ func (a *App) flushTemplateEditor() {
 		cs.tplEditUpdatedAt = updated.UpdatedAt
 		cs.tplEditDirty = false
 	}
+	return true
 }
 
 func (a *App) saveTemplateTagsNow(dbID, tplID string, nextTags []string) {
@@ -1368,6 +1418,17 @@ func (a *App) renderTemplateSidePeek(
 		Transition(design.WithMotion(c, design.TransitionDrawerRight()))
 	design.ApplyShadows(drawer, design.ShadowDialog())
 
+	recomputeTplDirty := func() {
+		dn := strings.TrimSpace(cs.tplEditName)
+		if dn == "" {
+			dn = "Untitled"
+		}
+		cs.tplEditDirty = dn != cs.tplEditOrigName ||
+			strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern ||
+			!slices.Equal(cs.tplEditTags, cs.tplEditOrigTags) ||
+			!bytes.Equal(bytes.TrimSpace(cs.tplEditContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON))
+	}
+
 	persistNameNow := func() {
 		a.stopTemplateSaveTimer()
 		ops := a.st.NoteOps()
@@ -1379,6 +1440,7 @@ func (a *App) renderTemplateSidePeek(
 			desired = "Untitled"
 		}
 		if desired == cs.tplEditOrigName {
+			recomputeTplDirty()
 			return
 		}
 		if isCollection {
@@ -1386,11 +1448,13 @@ func (a *App) renderTemplateSidePeek(
 				Name: &desired,
 			})
 			if err != nil {
+				cs.tplEditDirty = true
 				a.ToastError("Failed to save template", err.Error())
 				return
 			}
 			if updated != nil {
 				cs.tplEditOrigName = updated.Name
+				recomputeTplDirty()
 				_ = a.st.Refresh(context.Background())
 			}
 		} else {
@@ -1398,11 +1462,13 @@ func (a *App) renderTemplateSidePeek(
 				Name: &desired,
 			})
 			if err != nil {
+				cs.tplEditDirty = true
 				a.ToastError("Failed to save template", err.Error())
 				return
 			}
 			if updated != nil {
 				cs.tplEditOrigName = updated.Name
+				recomputeTplDirty()
 				_ = a.st.Refresh(context.Background())
 			}
 		}
@@ -1416,6 +1482,7 @@ func (a *App) renderTemplateSidePeek(
 		}
 		desired := strings.TrimSpace(cs.tplEditTitlePattern)
 		if desired == cs.tplEditOrigPattern {
+			recomputeTplDirty()
 			return
 		}
 		if isCollection {
@@ -1423,11 +1490,13 @@ func (a *App) renderTemplateSidePeek(
 				TitlePattern: &desired,
 			})
 			if err != nil {
+				cs.tplEditDirty = true
 				a.ToastError("Failed to save template", err.Error())
 				return
 			}
 			if updated != nil {
 				cs.tplEditOrigPattern = updated.TitlePattern
+				recomputeTplDirty()
 				_ = a.st.Refresh(context.Background())
 			}
 		} else {
@@ -1435,11 +1504,13 @@ func (a *App) renderTemplateSidePeek(
 				TitlePattern: &desired,
 			})
 			if err != nil {
+				cs.tplEditDirty = true
 				a.ToastError("Failed to save template", err.Error())
 				return
 			}
 			if updated != nil {
 				cs.tplEditOrigPattern = updated.TitlePattern
+				recomputeTplDirty()
 				_ = a.st.Refresh(context.Background())
 			}
 		}
@@ -1448,400 +1519,391 @@ func (a *App) renderTemplateSidePeek(
 	drawer.Children(func() {
 		design.InRaised(func() {
 			// 1. Calm Accent-Tinted Mote Template Editing Banner
-		bannerText := "Editing note template"
-		if isCollection {
-			bannerText = fmt.Sprintf("You're editing a template in %s", truncateRunes(colLabel, 22))
-		}
-		ui.Row(c).Key("tpl-edit-banner-"+tplID).
-			FillWidth().
-			Padding(10, 14).
-			Gap(6).
-			AlignItems(ui.Center).
-			Background(design.ColorBrandAccentSoft()).
-			BorderWidth(0, 0, 0.5, 0).
-			BorderColor(design.ColorSurfaceRim()).
-			Shrink(0).
-			Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					design.Icon(c, "template", 14, design.ColorBrandAccent())
-					ui.Text(c, bannerText).
-						SingleLine().
-						Shrink(1).
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FontWeight(500).
-						TextColor(design.ColorBrandAccent())
-				})
+			bannerText := "Editing note template"
+			if isCollection {
+				bannerText = fmt.Sprintf("You're editing a template in %s", truncateRunes(colLabel, 22))
+			}
+			ui.Row(c).Key("tpl-edit-banner-"+tplID).
+				FillWidth().
+				Padding(10, 14).
+				Gap(6).
+				AlignItems(ui.Center).
+				Background(design.ColorBrandAccentSoft()).
+				BorderWidth(0, 0, 0.5, 0).
+				BorderColor(design.ColorSurfaceRim()).
+				Shrink(0).
+				Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						design.Icon(c, "template", 14, design.ColorBrandAccent())
+						ui.Text(c, bannerText).
+							SingleLine().
+							Shrink(1).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorBrandAccent())
+						if cs.tplEditDirty {
+							renderUnsavedStatusPill(c, "tpl", "Unsaved template changes")
+						}
+					})
 
-				// Collection-only "Set as default" / "Default" toggle pill
-				if isCollection {
-					defLabel := "Set as default"
-					defIcon := "check-circle"
-					defTip := "Make this the default template for + New"
-					if cs.tplEditIsDefault {
-						defLabel = "Default"
-						defIcon = "check"
-						defTip = "Click to remove default template"
+					// Collection-only "Set as default" / "Default" toggle pill
+					if isCollection {
+						defLabel := "Set as default"
+						defIcon := "check-circle"
+						defTip := "Make this the default template for + New"
+						if cs.tplEditIsDefault {
+							defLabel = "Default"
+							defIcon = "check"
+							defTip = "Click to remove default template"
+						}
+						defBtn := ui.ButtonBase(c.Key("tpl-edit-default-btn")).
+							Label(defLabel).
+							Tooltip(defTip).
+							Height(24).
+							MinWidth(108).
+							Padding(0, 9).
+							Radius(design.RadiusPill).
+							Row().Gap(4).Center().
+							Shrink(0).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() {
+								ops := a.st.NoteOps()
+								if ops == nil {
+									return
+								}
+								target := tplID
+								if cs.tplEditIsDefault {
+									target = ""
+								}
+								if _, err := ops.SetDefaultCollectionTemplate(context.Background(), db.ID, target); err != nil {
+									a.ToastError("Failed to update default template", err.Error())
+									return
+								}
+								cs.tplEditIsDefault = target != ""
+								_ = a.st.Refresh(context.Background())
+								if cs.tplEditIsDefault {
+									a.ToastSuccess("Set as default template")
+								} else {
+									a.ToastSuccess("Default template cleared")
+								}
+							})
+						// Soft accent-tinted outline when active so "Done" remains the single solid primary CTA.
+						if cs.tplEditIsDefault {
+							defBtn.Background(design.ColorSurfaceCard()).Border(1, design.ColorBrandAccent())
+						} else if defBtn.Hovered() {
+							defBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
+						} else {
+							defBtn.Background(design.ColorSurfaceCard()).Border(0.5, design.ColorBorder())
+						}
+						defFg := design.ColorForeground()
+						if cs.tplEditIsDefault {
+							defFg = design.ColorBrandAccent()
+						}
+						defBtn.Children(func() {
+							design.Icon(c, defIcon, 11.5, defFg)
+							ui.Text(c, defLabel).SingleLine().Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(defFg)
+						})
 					}
-					defBtn := ui.ButtonBase(c.Key("tpl-edit-default-btn")).
-						Label(defLabel).
-						Tooltip(defTip).
+
+					// 1-step "Use template" action -> flushes, closes editor, and instantiates immediately!
+					useBtn := ui.ButtonBase(c.Key("tpl-edit-use-btn")).
+						Label("Use template").
+						Tooltip("Create from this template").
 						Height(24).
-						MinWidth(108).
 						Padding(0, 9).
 						Radius(design.RadiusPill).
-						Row().Gap(4).Center().
+						Row().Gap(4).AlignItems(ui.Center).
 						Shrink(0).
 						FocusRing(false).
 						Cursor(ui.CursorPointer).
-						Transition(design.WithMotion(c, design.TransitionColors())).
 						OnClick(func() {
-							ops := a.st.NoteOps()
-							if ops == nil {
-								return
-							}
-							target := tplID
-							if cs.tplEditIsDefault {
-								target = ""
-							}
-							if _, err := ops.SetDefaultCollectionTemplate(context.Background(), db.ID, target); err != nil {
-								a.ToastError("Failed to update default template", err.Error())
-								return
-							}
-							cs.tplEditIsDefault = target != ""
-							_ = a.st.Refresh(context.Background())
-							if cs.tplEditIsDefault {
-								a.ToastSuccess("Set as default template")
-							} else {
-								a.ToastSuccess("Default template cleared")
-							}
-						})
-					if cs.tplEditIsDefault {
-						defBtn.Background(design.ColorBrandAccent()).Border(0.5, design.ColorBrandAccent())
-					} else if defBtn.Hovered() {
-						defBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
-					} else {
-						defBtn.Background(design.ColorSurfaceCard()).Border(0.5, design.ColorBorder())
-					}
-					defFg := design.ColorForeground()
-					if cs.tplEditIsDefault {
-						defFg = design.ColorBrandAccentForeground()
-					}
-					defBtn.Children(func() {
-						design.Icon(c, defIcon, 11.5, defFg)
-						ui.Text(c, defLabel).SingleLine().Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(defFg)
-					})
-				}
-
-				// 1-step "Use template" action -> flushes, closes editor, and instantiates immediately!
-				useBtn := ui.ButtonBase(c.Key("tpl-edit-use-btn")).
-					Label("Use template").
-					Tooltip("Create from this template").
-					Height(24).
-					Padding(0, 9).
-					Radius(design.RadiusPill).
-					Row().Gap(4).AlignItems(ui.Center).
-					Shrink(0).
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					OnClick(func() {
-						idCopy := tplID
-						a.closeCollectionTemplateEditor()
-						if isCollection {
-							views := collectionViewsForDB(snap, db.ID)
-							var activeV model.View
-							for _, v := range views {
-								if v.ID == cs.activeViewID {
-									activeV = v
-									break
-								}
-							}
-							if activeV.ID == "" && len(views) > 0 {
-								activeV = views[0]
-							}
-							a.instantiateCollectionTemplateFromView(db.ID, idCopy, props, activeV, "", "")
-						} else {
-							a.InstantiateNoteTemplateAndOpen(idCopy, a.activeContextFolderID())
-						}
-					})
-				if useBtn.Hovered() {
-					useBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
-				} else {
-					useBtn.Background(design.ColorSurfaceCard()).Border(0.5, design.ColorBorder())
-				}
-				useBtn.Children(func() {
-					design.Icon(c, "file-plus", 11.5, design.ColorForeground())
-					ui.Text(c, "Use template").SingleLine().Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(design.ColorForeground())
-				})
-
-				// Delete template button (with ToastUndo)
-				delBtn := design.GhostButton("tpl-edit-del-btn").
-					Size(design.ButtonXs).
-					Width(24).Height(24).PaddingX(0).
-					Icon("bin").
-					Tooltip("Delete template").
-					OnClick(func() {
-						a.flushTemplateEditor()
-						var targetTpl model.Template
-						if currentTplSnap != nil {
-							targetTpl = *currentTplSnap
-						} else {
-							targetTpl = model.Template{
-								ID:           tplID,
-								Name:         strings.TrimSpace(cs.tplEditName),
-								TitlePattern: strings.TrimSpace(cs.tplEditTitlePattern),
-								ContentJSON:  append(json.RawMessage(nil), cs.tplEditContentJSON...),
-								Tags:         append([]string(nil), cs.tplEditTags...),
-								IsDefault:    cs.tplEditIsDefault,
-							}
-						}
-						if isCollection {
-							a.deleteCollectionTemplateWithUndo(db.ID, targetTpl)
-						} else {
+							idCopy := tplID
+							srcViewID := cs.tplEditSourceViewID
 							a.closeCollectionTemplateEditor()
-							a.deleteNoteTemplateWithUndo(targetTpl)
-						}
-					}).
-					Render(c).
-					Label("Delete template")
-				_ = delBtn
-
-				// "Done" button
-				design.AccentButton("tpl-edit-done-btn").
-					Size(design.ButtonXs).
-					Label("Done").
-					OnClick(func() {
-						a.closeCollectionTemplateEditor()
-					}).
-					Render(c)
-			})
-
-		// 2. Unified Template Editor Page (Title + Title Pattern + Tags + Pre-filled Properties + Rich BlockEditor)
-		ui.Box(c).Key("tpl-editor-host-"+tplID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
-			if a.peekEditor == nil {
-				a.peekEditor = editor.New(a.buildEditorDeps())
-			}
-			a.wireNoteEditorDirectActions(a.peekEditor)
-			if setter, ok := a.peekEditor.(backspaceToTitleSetter); ok {
-				if prefs.BackspaceToTitle {
-					setter.SetOnBackspaceToTitle(func() {
-						cs.tplEditFocusName = true
-						a.st.Invalidate()
-					})
-				} else {
-					setter.SetOnBackspaceToTitle(nil)
-				}
-			}
-			a.peekEditor.Render(c, contracts.BlockEditorProps{
-				NoteID:          "tpl:" + tplID,
-				InitialJSON:     cs.tplEditContentJSON,
-				Compact:         false,
-				SidePeek:        true,
-				ReadOnly:        false,
-				DisableComments: true,
-				ShowTOC:         false,
-				EmitJSONOnly: true,
-				Typography:   prefs.Typography,
-				PageWidth:   "full",
-				Placeholder: "Write template content, or '/' for blocks…",
-				Renderer:    a.renderer,
-				Header: func(c *ui.Context) {
-					ui.Column(c).Key("tpl-hdr-col-"+tplID).FillWidth().Padding(18, 0, 10, 48).Gap(10).Shrink(0).Children(func() {
-						// Template Name H1 Input
-						prevName := cs.tplEditName
-						nameInp := ui.TextInputBase(c.Key("tpl-edit-name-"+tplID), &cs.tplEditName).
-							Label("Template name").
-							FillWidth().
-							Font(theme.UIFamily()).
-							FontSize(24).
-							FontWeight(700).
-							TextColor(design.ColorForeground()).
-							Placeholder("Untitled template").
-							PlaceholderColor(theme.BlockPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false)
-						if cs.tplEditFocusName {
-							nameInp.Focus()
-							cs.tplEditFocusName = false
-						}
-						if nameInp.Submitted() || nameInp.FocusLeft() {
-							persistNameNow()
-						} else if cs.tplEditName != prevName {
-							cs.tplEditDirty = true
-							a.scheduleTemplateEditorSave()
-						}
-						if (nameInp.Submitted() || nameInp.Shortcut(0, ui.KeyDown)) && a.peekEditor != nil {
-							focusEditorStart(a.peekEditor)
-						}
-
-						// Optional Title Pattern row + human-friendly variable chips & live resolved preview
-						ui.Row(c).Key("tpl-pattern-row-"+tplID).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
-							ui.Row(c).Width(132).Height(26).Shrink(0).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
-								design.Icon(c, "type", 12, design.ColorMutedForeground())
-								ui.Text(c, "Title pattern").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									TextColor(design.ColorMutedForeground())
-							})
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
-								// Optional Title Pattern row + @Today/@Now/@Time/@Weekday chips, inline @ autocomplete & live preview
-								type tplVarSpec struct {
-									token   string
-									icon    string
-									desc    string
-									tooltip string
+							if cs.editingTemplateID != "" {
+								return // keep drawer open if flush failed
+							}
+							if isCollection {
+								views := collectionViewsForDB(snap, db.ID)
+								var activeV model.View
+								wantViewID := srcViewID
+								if wantViewID == "" {
+									wantViewID = cs.activeViewID
 								}
-								allVarSpecs := []tplVarSpec{
-									{token: "@Today", icon: "calendar", desc: "Date when created", tooltip: "Insert @Today (creation date)"},
-									{token: "@Now", icon: "timer", desc: "Date & time when created", tooltip: "Insert @Now (creation date & time)"},
-									{token: "@Time", icon: "clock", desc: "Time when created", tooltip: "Insert @Time (creation time)"},
-									{token: "@Weekday", icon: "calendar", desc: "Weekday when created", tooltip: "Insert @Weekday (creation weekday)"},
-									{token: "@Tomorrow", icon: "calendar", desc: "Next day when created", tooltip: "Insert @Tomorrow (next day)"},
-								}
-								chipSpecs := allVarSpecs[:4]
-
-								// Detect "@<asciiQuery>" ending at the current caret rune (works at start, middle, or end of Title pattern).
-								detectPatMention := func(pat string, caretRune int) (startRune, endRune int, matches []tplVarSpec) {
-									if pat == "" || pat == cs.tplPatMentionCancel {
-										return -1, -1, nil
-									}
-									runes := []rune(pat)
-									if caretRune < 0 || caretRune > len(runes) {
-										caretRune = len(runes)
-									}
-									scan := caretRune
-									qRunes := 0
-									for scan > 0 && qRunes <= 12 {
-										ch := runes[scan-1]
-										if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
-											scan--
-											qRunes++
-											continue
-										}
+								for _, v := range views {
+									if v.ID == wantViewID {
+										activeV = v
 										break
 									}
-									if scan == 0 || runes[scan-1] != '@' || qRunes > 12 {
+								}
+								if activeV.ID == "" && len(views) > 0 {
+									activeV = views[0]
+								}
+								a.instantiateCollectionTemplateFromView(db.ID, idCopy, props, activeV, "", "")
+							} else {
+								a.InstantiateNoteTemplateAndOpen(idCopy, a.activeContextFolderID())
+							}
+						})
+					if useBtn.Hovered() {
+						useBtn.Background(design.ColorWashHover()).Border(0.5, design.ColorBorder())
+					} else {
+						useBtn.Background(design.ColorSurfaceCard()).Border(0.5, design.ColorBorder())
+					}
+					useBtn.Children(func() {
+						design.Icon(c, "file-plus", 11.5, design.ColorForeground())
+						ui.Text(c, "Use template").SingleLine().Font(theme.UIFamily()).FontSize(11).FontWeight(500).TextColor(design.ColorForeground())
+					})
+
+					// Delete template button (destructive tint + ToastUndo)
+					delBtn := ui.ButtonBase(c.Key("tpl-edit-del-btn")).
+						Label("Delete template").
+						Tooltip("Delete template").
+						Size(24, 24).
+						Radius(design.SurfaceRadiusControl()).
+						Center().
+						Shrink(0).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						OnClick(func() {
+							a.flushTemplateEditor()
+							var targetTpl model.Template
+							if currentTplSnap != nil {
+								targetTpl = *currentTplSnap
+							} else {
+								targetTpl = model.Template{
+									ID:           tplID,
+									Name:         strings.TrimSpace(cs.tplEditName),
+									TitlePattern: strings.TrimSpace(cs.tplEditTitlePattern),
+									ContentJSON:  append(json.RawMessage(nil), cs.tplEditContentJSON...),
+									Tags:         append([]string(nil), cs.tplEditTags...),
+									IsDefault:    cs.tplEditIsDefault,
+								}
+							}
+							if isCollection {
+								a.deleteCollectionTemplateWithUndo(db.ID, targetTpl)
+							} else {
+								a.closeCollectionTemplateEditor()
+								a.deleteNoteTemplateWithUndo(targetTpl)
+							}
+						})
+					if delBtn.Hovered() {
+						delBtn.Background(design.ColorDestructiveSoft())
+					}
+					delBtn.Children(func() {
+						design.Icon(c, "trash-2", 13, design.ColorDestructive())
+					})
+
+					// "Done" button (single solid primary CTA)
+					design.AccentButton("tpl-edit-done-btn").
+						Size(design.ButtonXs).
+						Label("Done").
+						Tooltip("Close (Esc)").
+						OnClick(func() {
+							a.closeCollectionTemplateEditor()
+						}).
+						Render(c)
+				})
+
+			// 2. Unified Template Editor Page (or honest load-error banner with Retry / no-body notice when !Content)
+			if cs.tplEditLoadErr != "" && cs.tplEditLoadedID != tplID {
+				ui.Column(c).Key("tpl-load-err-"+tplID).
+					FillWidth().Grow(1).Shrink(1).MinHeight(0).
+					Padding(32, 24).
+					Center().
+					Gap(10).
+					Children(func() {
+						design.Icon(c, "triangle-alert", 22, design.ColorDestructive())
+						ui.Text(c, "Unable to load template").
+							Font(theme.UIFamily()).
+							FontSize(14).
+							FontWeight(600).
+							TextColor(design.ColorForeground())
+						design.MutedLabel(c, cs.tplEditLoadErr)
+						design.OutlineButton("tpl-retry-load").
+							Size(design.ButtonXs).
+							Label("Retry").
+							OnClick(func() {
+								cs.tplEditLoadErr = ""
+								cs.tplEditLoadAttemptID = ""
+								a.ensureTemplateEditorLoaded(dbID, tplID)
+								a.st.Invalidate()
+							}).
+							Render(c)
+					})
+				return
+			}
+
+			contentEnabled := !isCollection || db.ParseSystemProps().Content
+			renderTplHeader := func(c *ui.Context, padLeft, padRight float32) {
+				ui.Column(c).Key("tpl-hdr-col-"+tplID).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0).Children(func() {
+					// Template Name H1 Input
+					prevName := cs.tplEditName
+					nameInp := ui.TextInputBase(c.Key("tpl-edit-name-"+tplID), &cs.tplEditName).
+						Label("Template name").
+						FillWidth().
+						Font(theme.UIFamily()).
+						FontSize(24).
+						FontWeight(700).
+						TextColor(design.ColorForeground()).
+						Placeholder("Untitled template").
+						PlaceholderColor(theme.BlockPlaceholder()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false)
+					if cs.tplEditFocusName {
+						nameInp.Focus()
+						cs.tplEditFocusName = false
+					}
+					if nameInp.Submitted() || nameInp.FocusLeft() {
+						persistNameNow()
+					} else if cs.tplEditName != prevName {
+						cs.tplEditDirty = true
+						a.scheduleTemplateEditorSave()
+					}
+					if (nameInp.Submitted() || nameInp.Shortcut(0, ui.KeyDown)) && a.peekEditor != nil {
+						focusEditorStart(a.peekEditor)
+					}
+
+					// Optional Title Pattern row + human-friendly variable chips & live resolved preview
+					ui.Row(c).Key("tpl-pattern-row-" + tplID).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
+						ui.Row(c).Width(132).Height(26).Shrink(0).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
+							design.Icon(c, "type", 12, design.ColorMutedForeground())
+							ui.Text(c, "Title pattern").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorMutedForeground())
+						})
+						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
+							// Optional Title Pattern row + @Today/@Now/@Time/@Weekday chips, inline @ autocomplete & live preview
+							type tplVarSpec struct {
+								token   string
+								icon    string
+								desc    string
+								tooltip string
+							}
+							allVarSpecs := []tplVarSpec{
+								{token: "@Today", icon: "calendar", desc: "Date when created", tooltip: "Insert @Today (creation date)"},
+								{token: "@Now", icon: "timer", desc: "Date & time when created", tooltip: "Insert @Now (creation date & time)"},
+								{token: "@Time", icon: "clock", desc: "Time when created", tooltip: "Insert @Time (creation time)"},
+								{token: "@Weekday", icon: "calendar", desc: "Weekday when created", tooltip: "Insert @Weekday (creation weekday)"},
+								{token: "@Tomorrow", icon: "calendar", desc: "Next day when created", tooltip: "Insert @Tomorrow (next day)"},
+							}
+							chipSpecs := allVarSpecs[:4]
+
+							// Detect "@<asciiQuery>" ending at the current caret rune (works at start, middle, or end of Title pattern).
+							detectPatMention := func(pat string, caretRune int) (startRune, endRune int, matches []tplVarSpec) {
+								if pat == "" || pat == cs.tplPatMentionCancel {
+									return -1, -1, nil
+								}
+								runes := []rune(pat)
+								if caretRune < 0 || caretRune > len(runes) {
+									caretRune = len(runes)
+								}
+								scan := caretRune
+								qRunes := 0
+								for scan > 0 && qRunes <= 12 {
+									ch := runes[scan-1]
+									if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+										scan--
+										qRunes++
+										continue
+									}
+									break
+								}
+								if scan == 0 || runes[scan-1] != '@' || qRunes > 12 {
+									return -1, -1, nil
+								}
+								atRune := scan - 1
+								if atRune > 0 {
+									prev := runes[atRune-1]
+									if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '.' || prev == '_' || prev == '-' {
 										return -1, -1, nil
 									}
-									atRune := scan - 1
-									if atRune > 0 {
-										prev := runes[atRune-1]
-										if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '.' || prev == '_' || prev == '-' {
-											return -1, -1, nil
-										}
-									}
-									qLow := strings.ToLower(string(runes[atRune+1 : caretRune]))
-									for _, sp := range allVarSpecs {
-										nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
-										// Once user already completed the exact @Token (e.g. "@Today"), close popup cleanly.
-										if qLow == nameLow {
-											return -1, -1, nil
-										}
-									}
-									for _, sp := range allVarSpecs {
-										nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
-										if qLow == "" || strings.HasPrefix(nameLow, qLow) {
-											matches = append(matches, sp)
-										}
-									}
-									if len(matches) == 0 {
+								}
+								qLow := strings.ToLower(string(runes[atRune+1 : caretRune]))
+								for _, sp := range allVarSpecs {
+									nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
+									// Once user already completed the exact @Token (e.g. "@Today"), close popup cleanly.
+									if qLow == nameLow {
 										return -1, -1, nil
 									}
-									return atRune, caretRune, matches
 								}
-
-								patRunesLen := len([]rune(cs.tplEditTitlePattern))
-								caretForDetect := cs.tplPatCaretRune
-								if caretForDetect <= 0 && !cs.tplPatMentionOpen {
-									caretForDetect = patRunesLen
-								}
-								mentionStart, mentionEnd, mentionMatches := detectPatMention(cs.tplEditTitlePattern, caretForDetect)
-								applyPatMention := func(tok string) {
-									runes := []rune(cs.tplEditTitlePattern)
-									if mentionStart >= 0 && mentionStart <= mentionEnd && mentionEnd <= len(runes) {
-										cs.tplEditTitlePattern = string(runes[:mentionStart]) + tok + string(runes[mentionEnd:])
-										cs.tplPatCaretRune = mentionStart + len([]rune(tok))
-									} else {
-										cs.tplEditTitlePattern += tok
-										cs.tplPatCaretRune = len([]rune(cs.tplEditTitlePattern))
+								for _, sp := range allVarSpecs {
+									nameLow := strings.ToLower(strings.TrimPrefix(sp.token, "@"))
+									if qLow == "" || strings.HasPrefix(nameLow, qLow) {
+										matches = append(matches, sp)
 									}
-									cs.tplPatMentionOpen = false
-									cs.tplPatMentionIdx = 0
-									cs.tplPatMentionCancel = cs.tplEditTitlePattern
-									persistPatternNow()
-									a.st.Invalidate()
 								}
+								if len(matches) == 0 {
+									return -1, -1, nil
+								}
+								return atRune, caretRune, matches
+							}
 
-								prevPat := cs.tplEditTitlePattern
-								patMentionHandled := false
-								patInp := ui.TextInputBase(c.Key("tpl-edit-pattern-"+tplID), &cs.tplEditTitlePattern).
-									Label("Template title pattern").
-									FillWidth().
-									Height(26).
-									Font(theme.UIFamily()).
-									FontSize(design.TextXS).
-									TextColor(design.ColorForeground()).
-									Placeholder("Optional, e.g. Weekly Sync — @Today").
-									PlaceholderColor(design.ColorPlaceholder()).
-									CaretColor(theme.Caret()).
-									SelectionColor(theme.Selection()).
-									FocusRing(false).
-									OnTextKey(func(k ui.TextKey) bool {
-										if !cs.tplPatMentionOpen {
-											return false
-										}
-										livePat := k.Text()
-										liveRunes := []rune(livePat)
-										liveCaret := caretForDetect
-										if livePat != cs.tplEditTitlePattern {
-											delta := len(liveRunes) - len([]rune(cs.tplEditTitlePattern))
-											if cs.tplPatCaretRune >= 0 && cs.tplPatCaretRune+delta >= 0 && cs.tplPatCaretRune+delta <= len(liveRunes) {
-												liveCaret = cs.tplPatCaretRune + delta
-											} else {
-												liveCaret = len(liveRunes)
-											}
-										}
-										if liveCaret < 0 || liveCaret > len(liveRunes) {
+							patRunesLen := len([]rune(cs.tplEditTitlePattern))
+							caretForDetect := cs.tplPatCaretRune
+							if caretForDetect <= 0 && !cs.tplPatMentionOpen {
+								caretForDetect = patRunesLen
+							}
+							mentionStart, mentionEnd, mentionMatches := detectPatMention(cs.tplEditTitlePattern, caretForDetect)
+							applyPatMention := func(tok string) {
+								runes := []rune(cs.tplEditTitlePattern)
+								if mentionStart >= 0 && mentionStart <= mentionEnd && mentionEnd <= len(runes) {
+									cs.tplEditTitlePattern = string(runes[:mentionStart]) + tok + string(runes[mentionEnd:])
+									cs.tplPatCaretRune = mentionStart + len([]rune(tok))
+								} else {
+									cs.tplEditTitlePattern += tok
+									cs.tplPatCaretRune = len([]rune(cs.tplEditTitlePattern))
+								}
+								cs.tplPatMentionOpen = false
+								cs.tplPatMentionIdx = 0
+								cs.tplPatMentionCancel = cs.tplEditTitlePattern
+								persistPatternNow()
+								a.st.Invalidate()
+							}
+
+							prevPat := cs.tplEditTitlePattern
+							patMentionHandled := false
+							patInp := ui.TextInputBase(c.Key("tpl-edit-pattern-"+tplID), &cs.tplEditTitlePattern).
+								Label("Template title pattern").
+								FillWidth().
+								Height(26).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								TextColor(design.ColorForeground()).
+								Placeholder("Optional, e.g. Weekly Sync — @Today").
+								PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								OnTextKey(func(k ui.TextKey) bool {
+									if !cs.tplPatMentionOpen {
+										return false
+									}
+									livePat := k.Text()
+									liveRunes := []rune(livePat)
+									liveCaret := caretForDetect
+									if livePat != cs.tplEditTitlePattern {
+										delta := len(liveRunes) - len([]rune(cs.tplEditTitlePattern))
+										if cs.tplPatCaretRune >= 0 && cs.tplPatCaretRune+delta >= 0 && cs.tplPatCaretRune+delta <= len(liveRunes) {
+											liveCaret = cs.tplPatCaretRune + delta
+										} else {
 											liveCaret = len(liveRunes)
 										}
-										mStart, mEnd, mMatches := detectPatMention(livePat, liveCaret)
-										if len(mMatches) == 0 && livePat != cs.tplEditTitlePattern && liveCaret != len(liveRunes) {
-											mStart, mEnd, mMatches = detectPatMention(livePat, len(liveRunes))
-										}
-										if len(mMatches) == 0 {
-											if k.Key == ui.KeyEscape {
-												cs.tplEditTitlePattern = livePat
-												cs.tplPatMentionOpen = false
-												cs.tplPatMentionIdx = 0
-												cs.tplPatMentionCancel = livePat
-												a.st.Invalidate()
-												return true
-											}
-											return false
-										}
-										switch k.Key {
-										case ui.KeyDown:
-											cs.tplPatMentionIdx = (cs.tplPatMentionIdx + 1) % len(mMatches)
-											a.st.Invalidate()
-											return true
-										case ui.KeyUp:
-											cs.tplPatMentionIdx = (cs.tplPatMentionIdx - 1 + len(mMatches)) % len(mMatches)
-											a.st.Invalidate()
-											return true
-										case ui.KeyEnter, ui.KeyTab:
-											idx := cs.tplPatMentionIdx
-											if idx < 0 || idx >= len(mMatches) {
-												idx = 0
-											}
-											cs.tplEditTitlePattern = livePat
-											mentionStart, mentionEnd, mentionMatches = mStart, mEnd, mMatches
-											patMentionHandled = true
-											applyPatMention(mMatches[idx].token)
-											k.SetText(cs.tplEditTitlePattern)
-											return true
-										case ui.KeyEscape:
+									}
+									if liveCaret < 0 || liveCaret > len(liveRunes) {
+										liveCaret = len(liveRunes)
+									}
+									mStart, mEnd, mMatches := detectPatMention(livePat, liveCaret)
+									if len(mMatches) == 0 && livePat != cs.tplEditTitlePattern && liveCaret != len(liveRunes) {
+										mStart, mEnd, mMatches = detectPatMention(livePat, len(liveRunes))
+									}
+									if len(mMatches) == 0 {
+										if k.Key == ui.KeyEscape {
 											cs.tplEditTitlePattern = livePat
 											cs.tplPatMentionOpen = false
 											cs.tplPatMentionIdx = 0
@@ -1850,212 +1912,317 @@ func (a *App) renderTemplateSidePeek(
 											return true
 										}
 										return false
-									})
-								if !patMentionHandled {
-									if patInp.Focused() {
-										_, selEnd := patInp.TextSelection()
-										if selEnd >= 0 {
-											cs.tplPatCaretRune = selEnd
-										}
 									}
-									if cs.tplEditTitlePattern != prevPat {
-										cs.tplPatMentionCancel = ""
+									switch k.Key {
+									case ui.KeyDown:
+										cs.tplPatMentionIdx = (cs.tplPatMentionIdx + 1) % len(mMatches)
+										a.st.Invalidate()
+										return true
+									case ui.KeyUp:
+										cs.tplPatMentionIdx = (cs.tplPatMentionIdx - 1 + len(mMatches)) % len(mMatches)
+										a.st.Invalidate()
+										return true
+									case ui.KeyEnter, ui.KeyTab:
+										idx := cs.tplPatMentionIdx
+										if idx < 0 || idx >= len(mMatches) {
+											idx = 0
+										}
+										cs.tplEditTitlePattern = livePat
+										mentionStart, mentionEnd, mentionMatches = mStart, mEnd, mMatches
+										patMentionHandled = true
+										applyPatMention(mMatches[idx].token)
+										k.SetText(cs.tplEditTitlePattern)
+										return true
+									case ui.KeyEscape:
+										cs.tplEditTitlePattern = livePat
+										cs.tplPatMentionOpen = false
+										cs.tplPatMentionIdx = 0
+										cs.tplPatMentionCancel = livePat
+										a.st.Invalidate()
+										return true
+									}
+									return false
+								})
+							if !patMentionHandled {
+								if patInp.Focused() {
+									_, selEnd := patInp.TextSelection()
+									if selEnd >= 0 {
+										cs.tplPatCaretRune = selEnd
+									}
+								}
+								if cs.tplEditTitlePattern != prevPat {
+									cs.tplPatMentionCancel = ""
+									cs.tplPatMentionIdx = 0
+								}
+								if patInp.Focused() {
+									mentionStart, mentionEnd, mentionMatches = detectPatMention(cs.tplEditTitlePattern, cs.tplPatCaretRune)
+								}
+								if patInp.Focused() && len(mentionMatches) > 0 {
+									cs.tplPatMentionOpen = true
+									cs.tplPatMentionRect = patInp.Bounds()
+									if cs.tplPatMentionIdx >= len(mentionMatches) {
 										cs.tplPatMentionIdx = 0
 									}
-									if patInp.Focused() {
-										mentionStart, mentionEnd, mentionMatches = detectPatMention(cs.tplEditTitlePattern, cs.tplPatCaretRune)
-									}
-									if patInp.Focused() && len(mentionMatches) > 0 {
-										cs.tplPatMentionOpen = true
-										cs.tplPatMentionRect = patInp.Bounds()
-										if cs.tplPatMentionIdx >= len(mentionMatches) {
-											cs.tplPatMentionIdx = 0
-										}
-									} else if !patInp.Focused() || len(mentionMatches) == 0 {
-										cs.tplPatMentionOpen = false
-									}
+								} else if !patInp.Focused() || len(mentionMatches) == 0 {
+									cs.tplPatMentionOpen = false
 								}
-								if !patMentionHandled {
-									if patInp.Submitted() || patInp.FocusLeft() {
-										persistPatternNow()
-									} else if cs.tplEditTitlePattern != prevPat {
-										cs.tplEditDirty = true
-										a.scheduleTemplateEditorSave()
-									}
+							}
+							if !patMentionHandled {
+								if patInp.Submitted() || patInp.FocusLeft() {
+									persistPatternNow()
+								} else if cs.tplEditTitlePattern != prevPat {
+									cs.tplEditDirty = true
+									a.scheduleTemplateEditorSave()
 								}
+							}
 
-								if cs.tplPatMentionOpen && len(mentionMatches) > 0 {
-									rep := tiptap.TemplateVariableReplacer(a.templateNow())
-									anchor := cs.tplPatMentionRect
-									if anchor.W <= 0 {
-										anchor = ui.Rect{X: 760, Y: 160, W: 260, H: 26}
-									}
-									mLeft, mTop, mFitH, _ := placePopover(c, anchor, design.AlignStart, 240, float32(28+len(mentionMatches)*36), 240)
-									ui.Overlay(c, func() {
-										design.NewPopover("tpl-pat-mention-pop").
-											Menu().
-											Width(240).
-											Fit(mFitH).
-											OnClickOutside(func() {
-												cs.tplPatMentionOpen = false
-												cs.tplPatMentionCancel = cs.tplEditTitlePattern
-												a.st.Invalidate()
-											}).
-											Render(c, func(c *ui.Context) {
-												design.MenuLabel(c, "Date & time")
-												for i, sp := range mentionMatches {
-													chosen := sp
-													idx := i
-													design.NewMenuItem("tpl-pat-m-" + chosen.token).
-														Icon(chosen.icon).
-														Label(chosen.token).
-														Shortcut(rep.Replace(chosen.token)).
-														Selected(idx == cs.tplPatMentionIdx).
-														KeepFocus().
-														OnClick(func() {
-															applyPatMention(chosen.token)
-														}).
-														Render(c)
-												}
-											}).
-											Absolute().Left(mLeft).Top(mTop).KeepFocus()
-									})
+							if cs.tplPatMentionOpen && len(mentionMatches) > 0 {
+								rep := tiptap.TemplateVariableReplacer(a.templateNow())
+								anchor := cs.tplPatMentionRect
+								if anchor.W <= 0 {
+									anchor = ui.Rect{X: 760, Y: 160, W: 260, H: 26}
 								}
-
-								// Clickable @Today / @Now / @Time / @Weekday variable chips
-								ui.Row(c).Key("tpl-var-chips-"+tplID).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
-									for _, spec := range chipSpecs {
-										s := spec
-										chipBtn := ui.ButtonBase(c.Key("tpl-var-chip-" + tplID + "-" + s.token)).
-											Label(s.token).
-											Tooltip(s.tooltip).
-											Height(22).
-											Padding(0, 8).
-											Radius(design.RadiusPill).
-											Row().Gap(4).Center().
-											FocusRing(false).
-											Cursor(ui.CursorPointer).
-											Transition(design.WithMotion(c, design.TransitionColors())).
-											OnClick(func() {
-												cur := cs.tplEditTitlePattern
-												switch {
-												case cur == "":
-													cs.tplEditTitlePattern = s.token
-												case strings.HasSuffix(cur, " ") || strings.HasSuffix(cur, "-") || strings.HasSuffix(cur, "—") || strings.HasSuffix(cur, "(") || strings.HasSuffix(cur, "["):
-													cs.tplEditTitlePattern = cur + s.token
-												default:
-													cs.tplEditTitlePattern = cur + " " + s.token
-												}
-												cs.tplPatMentionOpen = false
-												persistPatternNow()
-												a.st.Invalidate()
-											})
-										fg := design.ColorMutedForeground()
-										if chipBtn.Hovered() {
-											chipBtn.Background(design.ColorBrandAccentSoft()).Border(0.5, design.ColorBrandAccent())
-											fg = design.ColorBrandAccent()
-										} else {
-											chipBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorBorder())
-										}
-										chipBtn.Children(func() {
-											design.Icon(c, s.icon, 11, fg)
-											ui.Text(c, s.token).
-												SingleLine().
-												Font(theme.UIFamily()).
-												FontSize(11).
-												FontWeight(500).
-												TextColor(fg)
-										})
-									}
+								mLeft, mTop, mFitH, _ := placePopover(c, anchor, design.AlignStart, 240, float32(28+len(mentionMatches)*36), 240)
+								ui.Overlay(c, func() {
+									design.NewPopover("tpl-pat-mention-pop").
+										Menu().
+										Width(240).
+										Fit(mFitH).
+										OnClickOutside(func() {
+											cs.tplPatMentionOpen = false
+											cs.tplPatMentionCancel = cs.tplEditTitlePattern
+											a.st.Invalidate()
+										}).
+										Render(c, func(c *ui.Context) {
+											design.MenuLabel(c, "Date & time")
+											for i, sp := range mentionMatches {
+												chosen := sp
+												idx := i
+												design.NewMenuItem("tpl-pat-m-" + chosen.token).
+													Icon(chosen.icon).
+													Label(chosen.token).
+													Shortcut(rep.Replace(chosen.token)).
+													Selected(idx == cs.tplPatMentionIdx).
+													KeepFocus().
+													OnClick(func() {
+														applyPatMention(chosen.token)
+													}).
+													Render(c)
+											}
+										}).
+										Absolute().Left(mLeft).Top(mTop).KeepFocus()
 								})
+							}
 
-								// Live resolved preview whenever Title pattern is non-empty
-								if patTrim := strings.TrimSpace(cs.tplEditTitlePattern); patTrim != "" {
-									resolved := tiptap.TemplateVariableReplacer(a.templateNow()).Replace(patTrim)
-									ui.Row(c).Key("tpl-pattern-preview-"+tplID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-										design.Icon(c, "eye", 11, design.ColorMutedForeground())
-										ui.Text(c, "Preview:").
+							// Clickable @Today / @Now / @Time / @Weekday variable chips
+							ui.Row(c).Key("tpl-var-chips-" + tplID).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+								for _, spec := range chipSpecs {
+									s := spec
+									chipBtn := ui.ButtonBase(c.Key("tpl-var-chip-"+tplID+"-"+s.token)).
+										Label(s.token).
+										Tooltip(s.tooltip).
+										Height(22).
+										Padding(0, 8).
+										Radius(design.RadiusPill).
+										Row().Gap(4).Center().
+										FocusRing(false).
+										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
+										OnClick(func() {
+											cur := cs.tplEditTitlePattern
+											runes := []rune(cur)
+											caret := cs.tplPatCaretRune
+											isJoinChar := func(r rune) bool {
+												return r == ' ' || r == '-' || r == '—' || r == '(' || r == '['
+											}
+											if cur == "" {
+												cs.tplEditTitlePattern = s.token
+												cs.tplPatCaretRune = len([]rune(s.token))
+											} else if caret >= 0 && caret <= len(runes) {
+												before := string(runes[:caret])
+												after := string(runes[caret:])
+												prefix := ""
+												if len(runes[:caret]) > 0 && !isJoinChar(runes[caret-1]) {
+													prefix = " "
+												}
+												suffix := ""
+												if len(runes[caret:]) > 0 && runes[caret] != ' ' && runes[caret] != ')' && runes[caret] != ']' && runes[caret] != ',' && runes[caret] != '.' {
+													suffix = " "
+												}
+												ins := prefix + s.token + suffix
+												cs.tplEditTitlePattern = before + ins + after
+												cs.tplPatCaretRune = caret + len([]rune(prefix+s.token))
+											} else if isJoinChar(runes[len(runes)-1]) {
+												cs.tplEditTitlePattern = cur + s.token
+												cs.tplPatCaretRune = len([]rune(cs.tplEditTitlePattern))
+											} else {
+												cs.tplEditTitlePattern = cur + " " + s.token
+												cs.tplPatCaretRune = len([]rune(cs.tplEditTitlePattern))
+											}
+											cs.tplPatMentionOpen = false
+											persistPatternNow()
+											a.st.Invalidate()
+										})
+									fg := design.ColorMutedForeground()
+									if chipBtn.Hovered() {
+										chipBtn.Background(design.ColorBrandAccentSoft()).Border(0.5, design.ColorBrandAccent())
+										fg = design.ColorBrandAccent()
+									} else {
+										chipBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorBorder())
+									}
+									chipBtn.Children(func() {
+										design.Icon(c, s.icon, 11, fg)
+										ui.Text(c, s.token).
 											SingleLine().
-											Font(theme.UIFamily()).
-											FontSize(11).
-											TextColor(design.ColorMutedForeground())
-										ui.Text(c, resolved).
-											SingleLine().
-											Shrink(1).
 											Font(theme.UIFamily()).
 											FontSize(11).
 											FontWeight(500).
-											TextColor(design.ColorForeground())
+											TextColor(fg)
 									})
 								}
 							})
+
+							// Live resolved preview whenever Title pattern is non-empty
+							if patTrim := strings.TrimSpace(cs.tplEditTitlePattern); patTrim != "" {
+								resolved := tiptap.TemplateVariableReplacer(a.templateNow()).Replace(patTrim)
+								ui.Row(c).Key("tpl-pattern-preview-" + tplID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+									design.Icon(c, "eye", 11, design.ColorMutedForeground())
+									ui.Text(c, "Preview:").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11).
+										TextColor(design.ColorMutedForeground())
+									ui.Text(c, resolved).
+										SingleLine().
+										Shrink(1).
+										Font(theme.UIFamily()).
+										FontSize(11).
+										FontWeight(500).
+										TextColor(design.ColorForeground())
+								})
+							}
 						})
-
-						// Pre-filled Tags row (works for both Note Templates & Collection Templates!)
-						a.renderTemplateTagsRow(c, dbID, tplID)
-
-						// Pre-filled Collection Properties (Collection Templates only)
-						if isCollection {
-							a.renderTemplatePropertiesList(c, db, tplID, props)
-						}
-
-						ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
 					})
-				},
-				OnUpAtDocStart: func() {
-					cs.tplEditFocusName = true
-					a.st.Invalidate()
-				},
-				OnChange: func(ch contracts.EditorChange) {
-					if bytes.Equal(bytes.TrimSpace(ch.ContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON)) {
-						return
+
+					// Pre-filled Tags row (works for both Note Templates & Collection Templates!)
+					a.renderTemplateTagsRow(c, dbID, tplID)
+
+					// Pre-filled Collection Properties (Collection Templates only)
+					if isCollection {
+						a.renderTemplatePropertiesList(c, db, tplID, props)
 					}
-					cs.tplEditContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
-					cs.tplEditDirty = true
-					if ops := a.st.NoteOps(); ops != nil {
-						raw := ch.ContentJSON
-						var (
-							updatedAt int64
-							err       error
-						)
-						if isCollection {
-							var updated *model.Template
-							updated, err = ops.UpdateCollectionTemplate(context.Background(), db.ID, tplID, noteops.UpdateCollectionTemplateInput{
-								ContentJSON: &raw,
+
+					ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
+				})
+			}
+
+			if contentEnabled {
+				ui.Box(c).Key("tpl-editor-host-" + tplID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+					if a.peekEditor == nil {
+						a.peekEditor = editor.New(a.buildEditorDeps())
+					}
+					a.wireNoteEditorDirectActions(a.peekEditor)
+					if setter, ok := a.peekEditor.(backspaceToTitleSetter); ok {
+						if prefs.BackspaceToTitle {
+							setter.SetOnBackspaceToTitle(func() {
+								cs.tplEditFocusName = true
+								a.st.Invalidate()
 							})
-							if updated != nil {
-								updatedAt = updated.UpdatedAt
-							}
 						} else {
-							var updated *model.Template
-							updated, err = ops.UpdateTemplate(context.Background(), tplID, noteops.UpdateTemplateInput{
-								ContentJSON: &raw,
-							})
-							if updated != nil {
-								updatedAt = updated.UpdatedAt
-							}
+							setter.SetOnBackspaceToTitle(nil)
 						}
-						if err != nil {
+					}
+					a.peekEditor.Render(c, contracts.BlockEditorProps{
+						NoteID:          "tpl:" + tplID,
+						InitialJSON:     cs.tplEditContentJSON,
+						Compact:         false,
+						SidePeek:        true,
+						ReadOnly:        false,
+						DisableComments: true,
+						ShowTOC:         false,
+						EmitJSONOnly:    true,
+						Typography:      prefs.Typography,
+						PageWidth:       "full",
+						Placeholder:     "Write template content, or '/' for blocks…",
+						Renderer:        a.renderer,
+						Header: func(c *ui.Context) {
+							renderTplHeader(c, 48, 0)
+						},
+						OnUpAtDocStart: func() {
+							cs.tplEditFocusName = true
+							a.st.Invalidate()
+						},
+						OnEscape: func() {
+							a.closeCollectionTemplateEditor()
+						},
+						OnChange: func(ch contracts.EditorChange) {
+							if bytes.Equal(bytes.TrimSpace(ch.ContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON)) {
+								return
+							}
+							cs.tplEditContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
 							cs.tplEditDirty = true
-							a.ToastError("Failed to save template", err.Error())
-						} else {
-							cs.tplEditOrigJSON = append(json.RawMessage(nil), ch.ContentJSON...)
-							if updatedAt > 0 {
-								cs.tplEditUpdatedAt = updatedAt
+							if ops := a.st.NoteOps(); ops != nil {
+								raw := ch.ContentJSON
+								var (
+									updatedAt int64
+									err       error
+								)
+								if isCollection {
+									var updated *model.Template
+									updated, err = ops.UpdateCollectionTemplate(context.Background(), db.ID, tplID, noteops.UpdateCollectionTemplateInput{
+										ContentJSON: &raw,
+									})
+									if updated != nil {
+										updatedAt = updated.UpdatedAt
+									}
+								} else {
+									var updated *model.Template
+									updated, err = ops.UpdateTemplate(context.Background(), tplID, noteops.UpdateTemplateInput{
+										ContentJSON: &raw,
+									})
+									if updated != nil {
+										updatedAt = updated.UpdatedAt
+									}
+								}
+								if err != nil {
+									cs.tplEditDirty = true
+									a.ToastError("Failed to save template", err.Error())
+								} else {
+									cs.tplEditOrigJSON = append(json.RawMessage(nil), ch.ContentJSON...)
+									if updatedAt > 0 {
+										cs.tplEditUpdatedAt = updatedAt
+									}
+									desiredName := strings.TrimSpace(cs.tplEditName)
+									if desiredName == "" {
+										desiredName = "Untitled"
+									}
+									nameDirty := desiredName != cs.tplEditOrigName
+									patDirty := strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern
+									tagsDirty := !slices.Equal(cs.tplEditTags, cs.tplEditOrigTags)
+									cs.tplEditDirty = nameDirty || patDirty || tagsDirty
+								}
 							}
-							desiredName := strings.TrimSpace(cs.tplEditName)
-							if desiredName == "" {
-								desiredName = "Untitled"
-							}
-							nameDirty := desiredName != cs.tplEditOrigName
-							patDirty := strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern
-							tagsDirty := !slices.Equal(cs.tplEditTags, cs.tplEditOrigTags)
-							cs.tplEditDirty = nameDirty || patDirty || tagsDirty
-						}
-					}
-				},
-			})
-		})
+						},
+					})
+				})
+			} else {
+				sc := ui.Scroll(c).Key("tpl-props-scroll-" + tplID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+				design.ApplyScrollbar(sc, 0)
+				sc.Children(func() {
+					renderTplHeader(c, 50, 28)
+					ui.Column(c).FillWidth().Padding(24, 20).Center().Gap(8).Children(func() {
+						design.MutedLabel(c, "Document body is turned off for this collection.")
+						design.OutlineButton("tpl-enable-content").
+							Size(design.ButtonXs).
+							Icon("file-text").
+							Label("Enable Content").
+							OnClick(func() {
+								a.toggleCollectionSystemProp(db, "content")
+							}).
+							Render(c)
+					})
+				})
+			}
 		})
 	})
 
@@ -2066,9 +2233,9 @@ func (a *App) renderTemplateSidePeek(
 
 func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 	cs := a.colState()
-	ui.Row(c).Key("tpl-tags-row-"+tplID).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
+	ui.Row(c).Key("tpl-tags-row-" + tplID).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Row(c).Width(132).Shrink(0).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
-			design.Icon(c, "tag", 12, design.ColorMutedForeground())
+			design.Icon(c, "hash", 12, design.ColorMutedForeground())
 			ui.Text(c, "Tags").
 				SingleLine().
 				Font(theme.UIFamily()).
@@ -2101,7 +2268,8 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 						FontWeight(500).
 						TextColor(tagFg)
 					rmBtn := ui.ButtonBase(c.Key(fmt.Sprintf("tpl-tag-rm-%s-%d", tplID, idx))).
-						Label("Remove tag " + tagVal).
+						Label("Remove tag "+tagVal).
+						Tooltip("Remove tag").
 						Size(15, 15).
 						Radius(8).
 						Center().
@@ -2175,7 +2343,7 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 					commitDraft()
 				}
 			} else {
-				addBtn := ui.ButtonBase(c.Key("tpl-tag-add-" + tplID)).
+				addBtn := ui.ButtonBase(c.Key("tpl-tag-add-"+tplID)).
 					Label("Add template tag").
 					Height(22).
 					Padding(0, 7).
@@ -2297,8 +2465,8 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 						rowFg = design.ColorAccentForeground()
 					}
 					rowBox.Children(func() {
-						useBtn := ui.ButtonBase(c.Key("note-tpl-sub-use-"+tpl.ID)).
-							Label("Note template: "+tplName).
+						useBtn := ui.ButtonBase(c.Key("note-tpl-sub-use-" + tpl.ID)).
+							Label("Note template: " + tplName).
 							Grow(1).Shrink(1).MinWidth(0).Height(g.MenuRowH).
 							Row().Gap(g.MenuGap).AlignItems(ui.Center).Justify(ui.Start).
 							FocusRing(false).Cursor(ui.CursorPointer).
@@ -2308,7 +2476,7 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 								a.InstantiateNoteTemplateAndOpen(tpl.ID, folderCopy)
 							})
 						useBtn.Children(func() {
-							design.Icon(c, "file-text", 15, rowFg)
+							design.Icon(c, "template", 15, rowFg)
 							ui.Text(c, tplName).
 								SingleLine().
 								Grow(1).
@@ -2507,7 +2675,7 @@ func (a *App) renderTemplatePropertiesList(
 	rowVals := templateDraftsToPropValues(rowKey, cs.tplEditProps)
 	prefix := "tpl"
 
-	ui.Column(c).Key("tpl-props-list-"+tplID).FillWidth().Gap(3).Children(func() {
+	ui.Column(c).Key("tpl-props-list-" + tplID).FillWidth().Gap(3).Children(func() {
 		for _, p := range props {
 			prop := p
 			if model.IsComputedTimestampPropType(prop.Type) {
@@ -2516,7 +2684,7 @@ func (a *App) renderTemplatePropertiesList(
 			pv := rowVals[prop.ID]
 			textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
 
-			itemRow := ui.Row(c).Key("tpl-prop-row-"+prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
+			itemRow := ui.Row(c).Key("tpl-prop-row-" + prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
 			itemRow.Children(func() {
 				// Property label column
 				ui.Row(c).Width(132).Shrink(0).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -2606,7 +2774,7 @@ func (a *App) renderTemplatePropertiesList(
 								ui.Text(c, "when created").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
 							} else {
 								design.Icon(c, "calendar", 11.5, design.ColorMutedForeground())
-								ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+								ui.Text(c, formatDisplayDate(textVal)).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
 							}
 						})
 					default:
@@ -2620,30 +2788,30 @@ func (a *App) renderTemplatePropertiesList(
 							design.ApplyFieldSurface(wrapRow, wrapRow.Hovered(), true, false)
 							var wrapInp ui.Element
 							wrapRow.Children(func() {
-									inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
-										Grow(1).FillHeight().MinWidth(0).
-										Font(theme.UIFamily()).FontSize(design.TextXS).
-										TextColor(design.ColorForeground()).
-										Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
-										CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-										FocusRing(false)
-									wrapInp = inp
-									justFocused := false
-									if cs.editingFocus {
-										inp.Focus()
-										cs.editingFocus = false
-										justFocused = true
-									}
-									if inp.Shortcut(0, ui.KeyEscape) {
-										cs.editingRowID = ""
-										cs.editingPropID = ""
-									} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
-										v := cs.editingText
-										cs.editingRowID = ""
-										cs.editingPropID = ""
-										a.saveCollectionCellValue(rowKey, prop, v, false)
-									}
-								})
+								inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
+									Grow(1).FillHeight().MinWidth(0).
+									Font(theme.UIFamily()).FontSize(design.TextXS).
+									TextColor(design.ColorForeground()).
+									Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
+									CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+									FocusRing(false)
+								wrapInp = inp
+								justFocused := false
+								if cs.editingFocus {
+									inp.Focus()
+									cs.editingFocus = false
+									justFocused = true
+								}
+								if inp.Shortcut(0, ui.KeyEscape) {
+									cs.editingRowID = ""
+									cs.editingPropID = ""
+								} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
+									v := cs.editingText
+									cs.editingRowID = ""
+									cs.editingPropID = ""
+									a.saveCollectionCellValue(rowKey, prop, v, false)
+								}
+							})
 							design.AttachFieldFocus(wrapRow, wrapInp)
 						} else {
 							vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+tplID+"-"+prop.ID)).

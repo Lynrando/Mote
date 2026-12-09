@@ -12,9 +12,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 func TestIssue51SidePeekOverlaySafetyRecordAndTemplate(t *testing.T) {
@@ -323,7 +323,7 @@ func TestIssue51MultiSelectAndSelectKeyboardFlow(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown) // 1 -> 2 ("Done")
 	tt.Frame()
-	tt.Key(0, ui.KeyUp)   // 2 -> 1
+	tt.Key(0, ui.KeyUp) // 2 -> 1
 	tt.Frame()
 	tt.Key(0, ui.KeyDown) // 1 -> 2 ("Done")
 	tt.Frame()
@@ -524,7 +524,7 @@ func TestIssue51VisualCalendarDatePickerCellTemplateAndFilter(t *testing.T) {
 		t.Fatalf("click Filter by Due Date: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Filter date for " + dueProp.Name + ": Pick date…"); err != nil {
+	if err := tt.Click("Filter date for " + dueProp.Name + ": Pick a date…"); err != nil {
 		t.Fatalf("click Date filter rule button: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
@@ -556,8 +556,8 @@ func TestIssue51VisualCalendarDatePickerCellTemplateAndFilter(t *testing.T) {
 	if !cs.datePickerOpen || cs.editingTemplateID != tpl.ID {
 		t.Fatalf("expected Date Picker open inside Template Side-Peek")
 	}
-	if err := tt.Click("Today"); err != nil {
-		t.Fatalf("click Today inside Template Date Picker: %v", err)
+	if err := tt.Click("Today (fixed date)"); err != nil {
+		t.Fatalf("click Today (fixed date) inside Template Date Picker: %v", err)
 	}
 	tt.Frame()
 	if cs.editingTemplateID != tpl.ID {
@@ -1396,4 +1396,186 @@ func TestIssue51RetinaVisualAudit(t *testing.T) {
 
 	renderPass(false, "light")
 	renderPass(true, "dark")
+}
+
+func TestTrackDCollectionsAndTemplatesUXPolish(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Track D Board"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	dbID := col.ID
+	statusProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Stage",
+		Type:       "status",
+		ConfigJSON: json.RawMessage(`{"options":[{"id":"s_cn","label":"已完成","color":"green","group":"in_progress"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty status: %v", err)
+	}
+	numProp, err := fx.ops.CreateProperty(ctx, noteops.CreatePropertyInput{
+		DatabaseID: &dbID,
+		Name:       "Points",
+		Type:       "number",
+	})
+	if err != nil {
+		t.Fatalf("CreateProperty number: %v", err)
+	}
+	_ = numProp
+	if propTypeIcon("number") != "sigma" {
+		t.Fatalf("expected Number property icon 'sigma', got %q", propTypeIcon("number"))
+	}
+	if got := formatDisplayDate("2026-12-08"); got != "Dec 8, 2026" {
+		t.Fatalf("expected formatDisplayDate('2026-12-08') == 'Dec 8, 2026', got %q", got)
+	}
+
+	r1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "First Item", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Second Item", DatabaseID: &dbID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r2
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Embedded single-view collection omits 2nd tab strip, hides dead-end batch checkboxes, and uses honest shared-view tooltips.
+	ttEmb := ui.NewTesterWith(func(c *ui.Context) {
+		fx.app.renderEmbeddedCollectionBlock(c, "blk-trackd", dbID, false, false)
+	}, 960, 620, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	ttEmb.Frame()
+	if _, ok := ttEmb.Access("Embedded view: Table"); ok {
+		t.Fatal("expected single-view embedded collection to omit redundant 2nd view-tabs strip")
+	}
+	for _, node := range ttEmb.AccessAll() {
+		if node.Role == ui.RoleCheckBox {
+			t.Fatalf("embedded Table must not render dead-end batch selection checkbox: %+v", node)
+		}
+		if node.Name == "Filter embedded view" && !strings.Contains(node.Description, "shared view") {
+			t.Fatalf("expected honest shared-view tooltip on Filter embedded view, got %q", node.Description)
+		}
+		if node.Name == "Add embedded view" && node.Description != "Add view to collection" {
+			t.Fatalf("expected tooltip 'Add view to collection', got %q", node.Description)
+		}
+	}
+
+	// 2. Full-page: blank incomplete filter rule is NOT counted in Filter (N) or rendered as a blue chip!
+	views := collectionViewsForDB(fx.st.Snapshot(), dbID)
+	blankRuleJSON := json.RawMessage(`{"match":"and","rules":[{"id":"r_blank","prop":"__title__","op":"contains","value":""}]}`)
+	if _, err := fx.ops.UpdateView(ctx, views[0].ID, noteops.UpdateViewInput{FilterJSON: &blankRuleJSON}); err != nil {
+		t.Fatal(err)
+	}
+	boardV, err := fx.ops.CreateView(ctx, noteops.CreateViewInput{DatabaseID: &dbID, Name: "Board", ViewType: "board"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = boardV
+	_ = fx.st.Refresh(ctx)
+
+	fx.app.OpenCollection(dbID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 820, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	if tt.HasText("Filter (1)") || tt.HasText("Name contains …") {
+		t.Fatalf("blank incomplete filter rule must not count as active or render fake chip; texts=%v", tt.Texts())
+	}
+
+	// 3. Board view: dynamic "No stage" label, hides unsupported "Created" toggle in Properties popover, and exposes hover Edit property!
+	if err := tt.Click("Board"); err != nil {
+		t.Fatalf("switch to Board: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("No stage") {
+		t.Fatalf("expected dynamic 'No stage' column header on Board grouped by Stage; texts=%v", tt.Texts())
+	}
+	if _, dup := tt.Access("New in No stage"); dup {
+		t.Fatal("expected redundant Board column header '+' button removed")
+	}
+	if err := tt.Click("Properties"); err != nil {
+		t.Fatalf("open Properties popover: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Access("Toggle in view: Created"); ok {
+		t.Fatal("expected no-op 'Created' toggle hidden in Board Properties popover")
+	}
+	if err := tt.Click("Edit property: Stage"); err != nil {
+		t.Fatalf("edit property directly from Properties popover: %v", err)
+	}
+	tt.Frame()
+	// Collapsed type selector on edit + Status group cycling for non-English option "已完成"!
+	if _, ok := tt.Access("Property type: Status"); !ok {
+		t.Fatalf("expected compact collapsed 'Property type: Status' toggle when editing property")
+	}
+	if err := tt.Click("Status group for 已完成: In progress"); err != nil {
+		t.Fatalf("cycle status group for 已完成: %v", err)
+	}
+	tt.Frame()
+	if got := fx.app.colState().propEditorOpts[0].Group; got != model.StatusGroupComplete {
+		t.Fatalf("expected 已完成 group cycled to complete, got %q", got)
+	}
+	// Changing from Status to Text shows inline amber data-loss warning!
+	if err := tt.Click("Property type: Status"); err != nil {
+		t.Fatalf("expand type selector: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Type: Text"); err != nil {
+		t.Fatalf("choose Type: Text: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Changing type removes existing options.") {
+		t.Fatalf("expected inline amber warning when changing away from option-based type; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("cancel property editor: %v", err)
+	}
+	_ = statusProp
+
+	// 4. Switching Record layout to "Right panel" keeps rightDetailsOpen = true!
+	fx.app.openCollectionSidePeek(r1.ID, false)
+	fx.app.colState().rightDetailsOpen = false
+	fx.app.setCollectionRecordLayout(*col, model.RecordLayoutRightDetails)
+	if !fx.app.colState().rightDetailsOpen {
+		t.Fatal("expected switching Record layout to 'Right panel' to open rightDetailsOpen so properties stay visible")
+	}
+	tt.Frame()
+	if _, ok := tt.Access("Next record"); !ok {
+		t.Fatal("expected 'Next record' stepping button in Side-Peek header when multiple records exist")
+	}
+
+	// 5. Template editor: load error banner + Retry on missing template; caret-aware variable chip insertion!
+	fx.app.openCollectionTemplateEditor(dbID, "missing-tpl-id", false)
+	tt.Frame()
+	if !tt.HasText("Unable to load template") || !tt.HasText("Retry") {
+		t.Fatalf("expected inline load error banner + Retry for missing template; texts=%v", tt.Texts())
+	}
+	fx.app.closeCollectionTemplateEditor()
+
+	tpl, err := fx.ops.CreateCollectionTemplate(ctx, dbID, noteops.CreateCollectionTemplateInput{
+		Name:         "Sprint Brief",
+		TitlePattern: "Alpha Beta",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fx.st.Refresh(ctx)
+	fx.app.openCollectionTemplateEditor(dbID, tpl.ID, false)
+	fx.app.colState().tplPatCaretRune = 5 // right after "Alpha"
+	tt.Frame()
+	if err := tt.Click("@Today"); err != nil {
+		t.Fatalf("click @Today variable chip: %v", err)
+	}
+	tt.Frame()
+	if got := fx.app.colState().tplEditTitlePattern; got != "Alpha @Today Beta" {
+		t.Fatalf("expected @Today inserted at caret 5 -> 'Alpha @Today Beta', got %q", got)
+	}
 }

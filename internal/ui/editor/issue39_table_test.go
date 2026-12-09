@@ -11,8 +11,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 func makePopulatedTestTable(rows [][]string) *BlockNode {
@@ -526,8 +526,8 @@ func TestIssue39HeaderRowAndHeaderColumnTogglesAndTipTapRoundTrip(t *testing.T) 
 	}
 	tt.ClickAt(ch.Bounds.X+ch.Bounds.W/2, ch.Bounds.Y+ch.Bounds.H/2)
 	tt.Frame()
-	if err := tt.Click("Header column"); err != nil {
-		t.Fatalf("click Header column failed: %v", err)
+	if err := tt.Click("Header column (first column)"); err != nil {
+		t.Fatalf("click Header column (first column) failed: %v", err)
 	}
 	tt.Frame()
 
@@ -566,8 +566,8 @@ func TestIssue39HeaderRowAndHeaderColumnTogglesAndTipTapRoundTrip(t *testing.T) 
 	rh, _ := tt.Access("Row options")
 	tt.ClickAt(rh.Bounds.X+rh.Bounds.W/2, rh.Bounds.Y+rh.Bounds.H/2)
 	tt.Frame()
-	if err := tt.Click("Header row"); err != nil {
-		t.Fatalf("click Header row toggle OFF failed: %v", err)
+	if err := tt.Click("Header row (first row)"); err != nil {
+		t.Fatalf("click Header row (first row) toggle OFF failed: %v", err)
 	}
 	tt.Frame()
 

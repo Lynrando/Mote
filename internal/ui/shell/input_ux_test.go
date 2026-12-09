@@ -126,10 +126,10 @@ func TestInputUXSyncPassphraseEnterAdvancesAndToggleResets(t *testing.T) {
 	fx := newShellFixture(t)
 	defer fx.cleanup()
 
-	fx.app.OpenSettingsSection(settingsSecAppear)
+	fx.app.OpenSettingsSection(settingsSecSyncData)
 	st := fx.app.settingsUI()
-	st.lastScrollSec = settingsSecAppear
-	st.scroll.Y = 380
+	st.lastScrollSec = settingsSecSyncData
+	st.scroll.Y = 0
 	settingsStateMu.Lock()
 	st.syncAuth.OpenSetup("/tmp/mote-sync-demo", "Sync enabled")
 	settingsStateMu.Unlock()

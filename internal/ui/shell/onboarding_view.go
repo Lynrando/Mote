@@ -377,14 +377,39 @@ func (a *App) advanceOnboardingToStep2() {
 }
 
 func (a *App) finishOnboarding(navigateHome bool) {
+	st := a.onboardingUI()
+	onboardingStateMu.Lock()
+	stagedSync := strings.TrimSpace(st.syncStagedCredential) != "" && st.syncDirTouched
+	curStep := st.step
+	onboardingStateMu.Unlock()
+
+	// If user clicks Skip on Step 1 after staging an encrypted sync passphrase, advance to
+	// Step 2 so the newly generated one-time recovery key can be shown and saved instead of lost.
+	if !navigateHome && curStep == 0 && stagedSync {
+		a.advanceOnboardingToStep2()
+		if strings.TrimSpace(a.SyncStatus().PendingRecoveryKey) != "" {
+			a.ToastInfo("Save your recovery key before continuing", "Store this one-time key safely in case you forget your passphrase.")
+			return
+		}
+	}
+
 	if !a.activateOnboardingWorkspace() {
+		return
+	}
+
+	// Never let bare Skip/Enter silently walk past an unacknowledged one-time recovery key.
+	if strings.TrimSpace(a.SyncStatus().PendingRecoveryKey) != "" {
+		onboardingStateMu.Lock()
+		st.step = 1
+		onboardingStateMu.Unlock()
+		a.ToastInfo("Save your recovery key first", "Click \"I've saved it\" after storing your one-time recovery key.")
+		a.st.Invalidate()
 		return
 	}
 
 	a.onboardingReplay = false
 	a.onboardingDismissed = true
 
-	st := a.onboardingUI()
 	onboardingStateMu.Lock()
 	wantSeedDemo := navigateHome && st.seedDemoAllowed && st.seedDemoEnabled
 	st.seedDemoAllowed = false
@@ -402,18 +427,24 @@ func (a *App) finishOnboarding(navigateHome bool) {
 
 	prefs := a.st.Prefs()
 	seededDemo := false
+	seedFailed := false
 	if wantSeedDemo && !prefs.DemoSeeded {
 		if ops := a.st.NoteOps(); ops != nil {
 			if _, err := ops.SeedDemoWorkspace(context.Background(), noteops.SeedDemoInput{}); err == nil {
 				seededDemo = true
 				_ = a.st.Refresh(context.Background())
+			} else {
+				seedFailed = true
+				a.ToastError("Could not load demo workspace", err.Error())
 			}
 		}
 	}
 
 	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.OnboardingCompleted = true
-		p.DemoSeeded = true
+		if !seedFailed {
+			p.DemoSeeded = true
+		}
 	})
 	if navigateHome || seededDemo {
 		a.selectedFolderID = ""
@@ -573,13 +604,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 												a.st.Invalidate()
 											}
 										} else {
-											ui.Text(c, "Step 1 of 2").
-												Key("onboarding-step-caption").
-												Font(theme.UIFamily()).
-												FontSize(design.TextXS).
-												FontWeight(500).
-												TextColor(design.ColorMutedForeground()).
-												SingleLine()
+											ui.Box(c).Key("onboarding-step-spacer").Width(1)
 										}
 
 										if step == 0 {
@@ -1131,6 +1156,7 @@ func (a *App) renderOnboardingSyncDirCard(
 						Children(func() {
 							renderSyncUnlockBody(c, syncUnlockCallbacks{
 								keyPrefix:  "onboarding-sync",
+								targetDir:  authSnap.pendingDir,
 								credDraft:  authSnap.passDraft,
 								errText:    authSnap.errText,
 								autoFocus:  authSnap.focusInput,
@@ -1174,7 +1200,7 @@ func (a *App) renderOnboardingSyncDirCard(
 					edCol.Children(func() {
 						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-								design.TextField(c, "onboarding-syncdir-input", &draft, "~/Library/CloudStorage/GoogleDrive/Mote",
+								design.TextField(c, "onboarding-syncdir-input", &draft, defaultSyncDirPlaceholder(),
 									design.WithFieldSize(design.FieldSm),
 									design.WithFieldInvalid(syncDirErr != ""),
 									design.WithAutoFocus(wantFocus),
@@ -1260,6 +1286,10 @@ func (a *App) renderOnboardingSyncDirCard(
 								SingleLine()
 						})
 				case obFooterSaved:
+					savedMsg := "Encrypted sync enabled."
+					if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
+						savedMsg = "Encrypted sync ready — will activate when you finish."
+					}
 					ui.Row(c).Key("onboarding-syncdir-saved").
 						FillWidth().
 						Padding(8, 0, 0, 0).
@@ -1269,7 +1299,7 @@ func (a *App) renderOnboardingSyncDirCard(
 						AlignItems(ui.Center).
 						Children(func() {
 							design.Icon(c, "lock", 12, design.ColorSuccess())
-							ui.Text(c, "Encrypted sync enabled.").
+							ui.Text(c, savedMsg).
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								TextColor(design.ColorMutedForeground()).
@@ -1401,12 +1431,16 @@ func (a *App) triggerOnboardingSyncDirPick(currentDir string) {
 
 func (a *App) applyOnboardingSyncDir(raw string) {
 	st := a.onboardingUI()
-	setErr := func(msg string) {
+	reportErr := func(title, msg string) {
 		onboardingStateMu.Lock()
-		if st.editingSyncDir {
+		inline := st.editingSyncDir
+		if inline {
 			st.syncDirErr = msg
 		}
 		onboardingStateMu.Unlock()
+		if !inline {
+			a.ToastError(title, msg)
+		}
 		if a.st != nil {
 			a.st.Invalidate()
 		}
@@ -1414,8 +1448,7 @@ func (a *App) applyOnboardingSyncDir(raw string) {
 
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
-		setErr("Enter a folder path or click Cancel.")
-		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
+		reportErr("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
 		return
 	}
 
@@ -1423,16 +1456,13 @@ func (a *App) applyOnboardingSyncDir(raw string) {
 
 	validatedDir, err := config.ValidateSyncDirCandidate(localDataDir, clean)
 	if err != nil {
-		setErr(err.Error())
-		a.ToastError("Failed to select sync folder", err.Error())
+		reportErr("Failed to select sync folder", friendlySyncError(err.Error()))
 		return
 	}
 	insp := syncfolder.InspectSyncFolder(localDataDir, validatedDir)
 	switch insp.State {
 	case syncfolder.VaultInvalid:
-		msg := "Choose an empty folder or an existing encrypted Mote sync folder."
-		setErr(msg)
-		a.ToastError("Unsupported sync folder", msg)
+		reportErr("Unsupported sync folder", "Choose an empty folder or an existing encrypted Mote sync folder.")
 		return
 	case syncfolder.VaultUnlocked:
 		if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
@@ -1452,8 +1482,7 @@ func (a *App) applyOnboardingSyncDir(raw string) {
 		}
 		savedDir, _, _, cErr := a.ConfigureSyncDirWithCredential(validatedDir, "")
 		if cErr != nil {
-			setErr(cErr.Error())
-			a.ToastError("Failed to connect sync folder", cErr.Error())
+			reportErr("Failed to connect sync folder", friendlySyncError(cErr.Error()))
 			return
 		}
 		onboardingStateMu.Lock()
@@ -1515,7 +1544,7 @@ func (a *App) submitOnboardingSyncSetup(st *onboardingUIState) {
 	savedDir, _, _, err := a.ConfigureSyncDirWithCredential(targetDir, pass)
 	if err != nil {
 		onboardingStateMu.Lock()
-		st.syncAuth.errText = err.Error()
+		st.syncAuth.errText = friendlySyncError(err.Error())
 		onboardingStateMu.Unlock()
 		a.st.Invalidate()
 		return
@@ -1571,7 +1600,7 @@ func (a *App) submitOnboardingSyncUnlock(st *onboardingUIState) {
 	savedDir, _, _, err := a.ConfigureSyncDirWithCredential(targetDir, cred)
 	if err != nil {
 		onboardingStateMu.Lock()
-		st.syncAuth.errText = err.Error()
+		st.syncAuth.errText = friendlySyncError(err.Error())
 		onboardingStateMu.Unlock()
 		a.st.Invalidate()
 		return
@@ -2019,7 +2048,7 @@ func (a *App) renderOnboardingStep2(
 						c,
 						"onboarding-card-demo",
 						"layers",
-						"Sample workspace",
+						"Demo workspace",
 						nil,
 						"Include starter notes, a Product Roadmap collection, and an Architecture canvas",
 						func() {
@@ -2049,9 +2078,9 @@ func renderOnboardingCapabilityStrip(c *ui.Context) {
 		title    string
 		subtitle string
 	}{
-		{"onboarding-cap-notes", "file-text", "Block notes", "Markdown & math"},
+		{"onboarding-cap-notes", "file-text", "Notes", "Markdown & equations"},
 		{"onboarding-cap-collections", "layers", "Collections", "Table, board & gallery"},
-		{"onboarding-cap-canvas", "shapes", "Vector canvas", "Spatial notes & ink"},
+		{"onboarding-cap-canvas", "shapes", "Canvases", "Spatial notes & ink"},
 	}
 
 	ui.Row(c).Key("onboarding-capability-strip").
@@ -2129,7 +2158,7 @@ func (a *App) triggerOnboardingImport(st *onboardingUIState) {
 			})
 		}()
 		if panicHit || err != nil {
-			a.ToastInfo("Could not open folder picker", "You can import .md or .zip files later from the workspace menu.")
+			a.ToastInfo("Could not open folder picker", "You can import .md or .zip files later from Settings → Sync & Data.")
 			return
 		}
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
@@ -2178,7 +2207,6 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 			}
 			if mdCount == 0 {
 				a.setOnboardingImportError(st, "No Markdown (.md) files found in the selected folder")
-				a.ToastInfo("No Markdown files found", filepath.Base(cleaned))
 				return
 			}
 			res, err = ops.ImportZipBytes(context.Background(), a.st.BlobService(), zipBytes, "")
@@ -2207,7 +2235,6 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 
 		if err != nil {
 			a.setOnboardingImportError(st, "Import failed: "+err.Error())
-			a.ToastError("Import failed", err.Error())
 			return
 		}
 
@@ -2227,10 +2254,6 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 		st.importResult = summary
 		st.importErr = ""
 		onboardingStateMu.Unlock()
-
-		desc := fmt.Sprintf("Imported %d notes, %d folders, %d images",
-			summary.NotesCreated, summary.FoldersCreated, summary.BlobsCreated)
-		a.ToastSuccess("Import complete", desc)
 	}()
 }
 

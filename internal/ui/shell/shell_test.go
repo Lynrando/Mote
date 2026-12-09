@@ -759,7 +759,7 @@ func TestQuickNoteViewSavesAndCloses(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("Home") || !tt.HasText("Save") || !tt.HasText("Save & New") {
+	if !tt.HasText("Workspace") || !tt.HasText("Save") || !tt.HasText("Save & New") {
 		t.Fatalf("expected redesigned QuickNoteView chrome, texts=%v", tt.Texts())
 	}
 

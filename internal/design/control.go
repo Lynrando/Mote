@@ -267,12 +267,14 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 
 // Segment represents one selectable option inside a Segmented track.
 type Segment struct {
-	id       string
-	label    string
-	icon     string
-	selected bool
-	disabled bool
-	onClick  func()
+	id        string
+	label     string
+	ariaLabel string
+	tooltip   string
+	icon      string
+	selected  bool
+	disabled  bool
+	onClick   func()
 }
 
 // NewSegment creates a segment with id and label (empty label with Icon makes an icon-only segment).
@@ -280,10 +282,12 @@ func NewSegment(id, label string) *Segment {
 	return &Segment{id: id, label: label}
 }
 
-func (s *Segment) Icon(name string) *Segment  { s.icon = name; return s }
-func (s *Segment) Selected(on bool) *Segment  { s.selected = on; return s }
-func (s *Segment) Disabled(on bool) *Segment  { s.disabled = on; return s }
-func (s *Segment) OnClick(fn func()) *Segment { s.onClick = fn; return s }
+func (s *Segment) Icon(name string) *Segment      { s.icon = name; return s }
+func (s *Segment) Tooltip(text string) *Segment   { s.tooltip = text; return s }
+func (s *Segment) AriaLabel(text string) *Segment { s.ariaLabel = text; return s }
+func (s *Segment) Selected(on bool) *Segment      { s.selected = on; return s }
+func (s *Segment) Disabled(on bool) *Segment      { s.disabled = on; return s }
+func (s *Segment) OnClick(fn func()) *Segment     { s.onClick = fn; return s }
 
 // Compact segmented control dimensions matching ButtonXs (24pt) inside 32pt block headers.
 const (
@@ -349,6 +353,13 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 
 	if s.label != "" {
 		el.Label(s.label)
+	} else if s.ariaLabel != "" {
+		el.Label(s.ariaLabel)
+	} else if s.tooltip != "" {
+		el.Label(s.tooltip)
+	}
+	if s.tooltip != "" {
+		el.Tooltip(s.tooltip)
 	}
 	if s.disabled {
 		el.Disabled(true).DimDisabled(false).Opacity(0.5)
@@ -716,6 +727,7 @@ func TooltipBelow(c *ui.Context, anchor ui.Element, text string) {
 	if c == nil || text == "" {
 		return
 	}
+	anchor.Description(text)
 	g := GeoOf()
 	lines := strings.Split(text, "\n")
 	ui.TooltipBase(c, anchor, func(tip ui.Element) {

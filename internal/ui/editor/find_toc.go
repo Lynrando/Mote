@@ -10,8 +10,8 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 // --- 1. In-Page Find & Replace (⌘F / ⌘⌥F) built strictly on design.Popover + design.TextField + design.GhostButton ---
@@ -248,7 +248,7 @@ func (e *BlockEditor) FindNavigate(delta int, props contracts.BlockEditorProps) 
 		return false
 	}
 	n := len(e.find.matches)
-	e.find.Current = ((e.find.Current + delta) % n + n) % n
+	e.find.Current = ((e.find.Current+delta)%n + n) % n
 	m := e.find.matches[e.find.Current]
 	expanded := e.doc.ExpandAncestorsOf(m.BlockID)
 	e.scrollTargetBlockID = m.BlockID
@@ -388,6 +388,11 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 		}
 		return didAny
 	})
+	if replacedCount == 1 {
+		e.notifyToast("info", "Replaced 1 match", "")
+	} else if replacedCount > 1 {
+		e.notifyToast("info", fmt.Sprintf("Replaced %d matches", replacedCount), "")
+	}
 	return replacedCount
 }
 
@@ -645,7 +650,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						if !props.ReadOnly {
 							expBtn := ui.ButtonBase(c.Key("find-expand")).
 								Label("Toggle replace").
-								Tooltip("Toggle replace").
+								Tooltip("Toggle replace (⌘⌥F)").
 								Size(24, 24).
 								Radius(design.SurfaceRadiusControl()).
 								Center().
@@ -744,21 +749,25 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 										})
 									}
 
-									countLabel := "0 / 0"
+									countLabel := ""
 									countCol := design.ColorMutedForeground()
 									if e.find.regexError != "" {
 										countLabel = "Invalid"
 										countCol = design.ColorDestructive()
 									} else if len(e.find.matches) > 0 {
 										countLabel = fmt.Sprintf("%d / %d", e.find.Current+1, len(e.find.matches))
+									} else if e.find.query != "" {
+										countLabel = "No matches"
 									}
-									ui.Box(c).MinWidth(48).AlignItems(ui.End).Shrink(0).Children(func() {
-										ui.Text(c, countLabel).
-											SingleLine().
-											Font(theme.MonoFamily()).
-											FontSize(11).
-											TextColor(countCol)
-									})
+									if countLabel != "" {
+										ui.Box(c).MinWidth(48).AlignItems(ui.End).Shrink(0).Children(func() {
+											ui.Text(c, countLabel).
+												SingleLine().
+												Font(theme.MonoFamily()).
+												FontSize(11).
+												TextColor(countCol)
+										})
+									}
 								})
 							design.AttachFieldFocus(findField, findIn)
 						})
@@ -790,7 +799,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-prev").
 							Size(design.ButtonXs).
 							Icon("chevron-up").
-							Tooltip("Previous match").
+							Tooltip("Previous match (⇧↵)").
 							Disabled(len(e.find.matches) == 0).
 							KeepFocus().
 							OnClick(func() {
@@ -801,7 +810,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-next").
 							Size(design.ButtonXs).
 							Icon("chevron-down").
-							Tooltip("Next match").
+							Tooltip("Next match (↵)").
 							Disabled(len(e.find.matches) == 0).
 							KeepFocus().
 							OnClick(func() {
@@ -812,7 +821,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 						design.GhostButton("find-close").
 							Size(design.ButtonXs).
 							Icon("x").
-							Tooltip("Close").
+							Tooltip("Close (Esc)").
 							KeepFocus().
 							OnClick(func() {
 								e.closeFindReplace()
@@ -828,7 +837,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 					errHost.Children(func() {
 						design.Disclosure(c, "find-regex-err", e.find.regexError != "", func() {
 							ui.Box(c).FillWidth().Padding(4, 0, 0, 28).Children(func() {
-								ui.Text(c, "Invalid regular expression: "+*lastErr).
+								ui.Text(c, humanizeRegexError(*lastErr)).
 									Font(theme.UIFamily()).
 									FontSize(11).
 									TextColor(design.ColorDestructive())
@@ -844,58 +853,67 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							Gap(6).
 							Padding(6, 0, 0, 28).
 							Children(func() {
-							ui.Box(c).Grow(1).MinWidth(100).Children(func() {
-								var repIn ui.Element
-								repField := design.NewField("find-replace-field").
-									Size(design.FieldSm).
-									PaddingRight(7).
-									Render(c, func(c *ui.Context) {
-										repInp := ui.TextInputBase(c.Key("find-replace-input"), &e.find.replaceWith).
-											Grow(1).FillHeight().MinWidth(0).
-											Font(theme.UIFamily()).
-											FontSize(design.GeoOf().Text).
-											TextColor(design.ColorForeground()).
-											Placeholder("Replace with…").
-											PlaceholderColor(design.ColorFieldPlaceholder()).
-											CaretColor(theme.Caret()).
-											SelectionColor(theme.Selection()).
-											FocusRing(false).
-											Label("Replace with…")
-										repIn = repInp
-										if repInp.Shortcut(0, ui.KeyEnter) || repInp.Submitted() {
-											e.ReplaceCurrentMatch(props)
-										}
-										if repInp.Shortcut(0, ui.KeyEscape) {
-											e.closeFindReplace()
-										}
-										if e.find.replaceWith != "" {
-											design.FieldClearButton(c, "find-replace-clear", "Clear replacement", func() {
-												e.find.replaceWith = ""
-												repInp.Focus()
-											})
-										}
-									})
-								design.AttachFieldFocus(repField, repIn)
+								ui.Box(c).Grow(1).MinWidth(100).Children(func() {
+									var repIn ui.Element
+									repField := design.NewField("find-replace-field").
+										Size(design.FieldSm).
+										PaddingRight(7).
+										Render(c, func(c *ui.Context) {
+											repInp := ui.TextInputBase(c.Key("find-replace-input"), &e.find.replaceWith).
+												Grow(1).FillHeight().MinWidth(0).
+												Font(theme.UIFamily()).
+												FontSize(design.GeoOf().Text).
+												TextColor(design.ColorForeground()).
+												Placeholder("Replace with…").
+												PlaceholderColor(design.ColorFieldPlaceholder()).
+												CaretColor(theme.Caret()).
+												SelectionColor(theme.Selection()).
+												FocusRing(false).
+												Label("Replace with…")
+											repIn = repInp
+											if repInp.Shortcut(0, ui.KeyEnter) || repInp.Submitted() {
+												e.ReplaceCurrentMatch(props)
+											}
+											if repInp.Shortcut(0, ui.KeyEscape) {
+												e.closeFindReplace()
+											}
+											if e.find.replaceWith != "" {
+												design.FieldClearButton(c, "find-replace-clear", "Clear replacement", func() {
+													e.find.replaceWith = ""
+													repInp.Focus()
+												})
+											}
+										})
+									design.AttachFieldFocus(repField, repIn)
+								})
+								canReplace := e.find.query != "" && len(e.find.matches) > 0
+								design.OutlineButton("find-replace-one").
+									Size(design.ButtonSm).
+									Label("Replace").
+									Disabled(!canReplace).
+									KeepFocus().
+									OnClick(func() {
+										e.ReplaceCurrentMatch(props)
+									}).
+									Render(c)
+								if canReplace {
+									design.PrimaryButton("find-replace-all").
+										Size(design.ButtonSm).
+										Label("Replace all").
+										KeepFocus().
+										OnClick(func() {
+											e.ReplaceAllMatches(props)
+										}).
+										Render(c)
+								} else {
+									design.OutlineButton("find-replace-all").
+										Size(design.ButtonSm).
+										Label("Replace all").
+										Disabled(true).
+										KeepFocus().
+										Render(c)
+								}
 							})
-							design.OutlineButton("find-replace-one").
-								Size(design.ButtonSm).
-								Label("Replace").
-								Disabled(len(e.find.matches) == 0).
-								KeepFocus().
-								OnClick(func() {
-									e.ReplaceCurrentMatch(props)
-								}).
-								Render(c)
-							design.PrimaryButton("find-replace-all").
-								Size(design.ButtonSm).
-								Label("Replace all").
-								Disabled(len(e.find.matches) == 0).
-								KeepFocus().
-								OnClick(func() {
-									e.ReplaceAllMatches(props)
-								}).
-								Render(c)
-						})
 					})
 				})
 			})
@@ -959,13 +977,16 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 
 	tocRoot.Children(func() {
 		trigIcon := "catalogue-list"
+		trigTip := "Table of contents"
 		if e.tocOpen {
 			trigIcon = "catalogue-collapse"
+			trigTip = "Collapse table of contents"
 		}
 		trig := design.GhostButton("editor-toc-trigger").
 			Size(design.ButtonTool).
 			Icon(trigIcon).
-			Selected(e.tocOpen || e.tocHoverSticky).
+			Tooltip(trigTip).
+			Selected(e.tocOpen).
 			KeepFocus().
 			OnClick(func() {
 				if e.tocOpen {
@@ -978,6 +999,9 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 				e.invalidate()
 			}).
 			Render(c)
+		if !e.tocOpen && e.tocHoverSticky {
+			trig.Background(design.ColorWashHover())
+		}
 		trig.Label("Outline")
 
 		trigHovered := trig.Hovered()
@@ -1033,81 +1057,83 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 			})
 		}
 		pop := popBuilder.Render(c, func(c *ui.Context) {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 8, 0, 12).Height(design.MenuLabelH).Children(func() {
-					ui.Text(c, "Outline").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FontWeight(500).
-						TextColor(design.ColorMutedForeground())
-					if e.tocOpen {
-						design.GhostButton("editor-toc-close").
-							Size(design.ButtonXs).
-							Icon("x").
-							KeepFocus().
-							OnClick(func() {
-								e.tocOpen = false
-								e.tocHoverSticky = false
-								e.tocSuppressHover = true
-								e.invalidate()
-							}).
-							Render(c).Label("Close outline")
-					}
-				})
-
-				design.MenuSeparator(c)
-
-				ui.Column(c).Gap(1).Children(func() {
-					for idx, ref := range refs {
-						target := ref
-						indent := float32(max(0, ref.Item.Level-1) * 12)
-						active := e.activeHeadingBlockID == ref.BlockID
-						btn := ui.ButtonBase(c.Key("toc-item-" + itoa(idx) + "-" + ref.BlockID)).
-							Margin(0, design.GeoOf().MenuPad).
-							Height(design.MenuRowH).
-							Padding(0, 8, 0, 8+indent).
-							Radius(design.GeoOf().MenuRowR).
-							Gap(5).
-							Justify(ui.Start).
-							AlignItems(ui.Center).
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							KeepFocus().
-							Transition(design.WithMotion(c, design.TransitionColors()))
-						if active || btn.Hovered() {
-							btn.Background(design.ColorAccent())
-						}
-						btn.Children(func() {
-							fg := design.ColorMutedForeground()
-							if active {
-								fg = design.ColorForeground()
-							} else if btn.Hovered() {
-								fg = design.ColorAccentForeground()
-							}
-							if ref.Item.Kind == "toggleHeading" {
-								design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
-							}
-							ui.Text(c, ref.Item.Text).
-								SingleLine().
-								Grow(1).
-								MinWidth(0).
-								Font(theme.UIFamily()).
-								FontSize(12.5).
-								FontWeight(500).
-								TextColor(fg)
-						})
-						if btn.Clicked() {
-							e.tocOpen = false
-							e.tocHoverSticky = false
-							e.tocSuppressHover = true
-							e.scrollToHeadingRef(target, props)
-						}
-					}
-				})
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 12).Height(design.MenuLabelH).Children(func() {
+				ui.Text(c, "Outline").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(500).
+					TextColor(design.ColorMutedForeground())
 			})
+
+			design.MenuSeparator(c)
+
+			ui.Column(c).Gap(1).Children(func() {
+				for idx, ref := range refs {
+					target := ref
+					indent := float32(max(0, ref.Item.Level-1) * 12)
+					active := e.activeHeadingBlockID == ref.BlockID
+					btn := ui.ButtonBase(c.Key("toc-item-"+itoa(idx)+"-"+ref.BlockID)).
+						Label(ref.Item.Text).
+						Tooltip(ref.Item.Text).
+						Margin(0, design.GeoOf().MenuPad).
+						Height(design.MenuRowH).
+						Padding(0, 8, 0, 8+indent).
+						Radius(design.GeoOf().MenuRowR).
+						Gap(5).
+						Justify(ui.Start).
+						AlignItems(ui.Center).
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						KeepFocus().
+						Transition(design.WithMotion(c, design.TransitionColors()))
+					if active || btn.Hovered() {
+						btn.Background(design.ColorAccent())
+					}
+					btn.Children(func() {
+						fg := design.ColorMutedForeground()
+						if active {
+							fg = design.ColorForeground()
+						} else if btn.Hovered() {
+							fg = design.ColorAccentForeground()
+						}
+						if ref.Item.Kind == "toggleHeading" {
+							design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+						}
+						ui.Text(c, ref.Item.Text).
+							SingleLine().
+							Grow(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(12.5).
+							FontWeight(500).
+							TextColor(fg)
+					})
+					if btn.Clicked() {
+						e.tocOpen = false
+						e.tocHoverSticky = false
+						e.tocSuppressHover = true
+						e.scrollToHeadingRef(target, props)
+					}
+				}
+			})
+		})
 		pop.KeepFocus()
 		e.trackOverlay(pop)
 	})
+}
+
+func humanizeRegexError(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "error parsing regexp: ")
+	if idx := strings.Index(s, ": `"); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	s = strings.ReplaceAll(s, "(?i)", "")
+	if s == "" {
+		return "Invalid regex pattern"
+	}
+	return "Invalid regex pattern: " + s
 }
 
 func (e *BlockEditor) scrollToHeadingRef(ref HeadingRef, props contracts.BlockEditorProps) {

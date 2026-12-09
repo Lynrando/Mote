@@ -531,7 +531,7 @@ func TestQuickNoteDestPopoverBlocksSaveAndEscClearsQuery(t *testing.T) {
 	tt.Frame()
 
 	// Open destination popover and enter a filter query.
-	if err := tt.Click("Destination: Home"); err != nil {
+	if err := tt.Click("Destination: Workspace"); err != nil {
 		t.Fatalf("click destination pill: %v", err)
 	}
 	tt.Frame()

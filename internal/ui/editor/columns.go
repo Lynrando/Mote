@@ -1,8 +1,10 @@
 package editor
 
 import (
+	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -11,14 +13,14 @@ import (
 )
 
 const (
-	minColumns                    = 2
-	maxColumns                    = 4
-	minColumnWidthPct             = 15.0
-	columnDividerWidth    float32 = 12
-	columnInnerGutterW    float32 = 42 // 38pt handle slot (20 '+' + 18 '⋮⋮') + 4pt gap
-	columnInnerSlotW      float32 = 38
-	topLevelColDropEdgeW  float32 = 28
-	nestedColDropEdgeW    float32 = 24
+	minColumns                   = 2
+	maxColumns                   = 4
+	minColumnWidthPct            = 15.0
+	columnDividerWidth   float32 = 12
+	columnInnerGutterW   float32 = 42 // 38pt handle slot (20 '+' + 18 '⋮⋮') + 4pt gap
+	columnInnerSlotW     float32 = 38
+	topLevelColDropEdgeW float32 = 28
+	nestedColDropEdgeW   float32 = 24
 )
 
 type blockDropSide uint8
@@ -770,9 +772,11 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 
 	colsRow := ui.Row(c).
 		Key("col-list-" + cl.ID).
-		Label("col-list-" + cl.ID).
+		Label("Columns").
 		FillWidth().
 		AlignItems(ui.Stretch)
+	colsRowHovered := !props.ReadOnly && colsRow.Hovered()
+	emptyGuideCol := design.Alpha(design.ColorBorder(), 0.7)
 
 	totalDivW := float32(max(0, len(cols)-1)) * columnDividerWidth
 	flexPoolW := colsRow.Bounds().W - totalDivW
@@ -796,11 +800,30 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 			wPct := float32(widths[colIdx])
 			colBox := ui.Column(c).
 				Key("col-" + col.ID).
-				Label("col-" + col.ID).
+				Label(fmt.Sprintf("Column %d", colIdx+1)).
 				Grow(wPct).
 				Shrink(1).
 				Basis(0).
 				MinWidth(0)
+			isEmptyCol := isColumnVisuallyEmpty(col)
+			if colsRowHovered && isEmptyCol {
+				guideCol := emptyGuideCol
+				guidePadL := float32(0)
+				if !props.Compact {
+					if colIdx == 0 {
+						guidePadL = EditorTopHandleGutterWidth
+					} else {
+						guidePadL = columnInnerGutterW
+					}
+				}
+				colBox.Draw(func(pt *ui.Painter, r ui.Rect) {
+					w := r.W - guidePadL
+					if w <= 12 || r.H <= 8 {
+						return
+					}
+					pt.StrokeDashed(ui.Rect{X: r.X + guidePadL, Y: r.Y + 1, W: w, H: r.H - 2}, guideCol, 6, 1)
+				})
+			}
 			colBox.Children(func() {
 				prevCL := e.renderingColList
 				prevIdx := e.renderingColIdx
@@ -833,14 +856,19 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 				divIdx := colIdx
 				divRelX := float32(cumPct/100.0)*flexPoolW + float32(divIdx)*columnDividerWidth
 				isActiveDrag := draggingThis && e.colDrag.dividerIdx == divIdx
+				divLabel := "Resize columns"
+				if len(cols) > 2 {
+					divLabel = fmt.Sprintf("Resize columns %d and %d", divIdx+1, divIdx+2)
+				}
 				div := ui.Box(c).
 					Key(cl.ID + "_div_" + itoa(divIdx)).
-					Label("col-div-" + cl.ID + "-" + itoa(divIdx)).
+					Label(divLabel).
 					Width(columnDividerWidth).
 					Shrink(0).
 					AlignSelf(ui.Stretch)
 				if !props.ReadOnly {
-					div.Cursor(ui.CursorResizeEW)
+					div.Cursor(ui.CursorResizeEW).
+						Tooltip("Drag to resize · Double-click to equalize")
 				}
 				divHovered := !props.ReadOnly && div.Hovered()
 				borderCol := design.ColorBorder()
@@ -928,4 +956,27 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 			}
 		}
 	})
+}
+
+func isColumnVisuallyEmpty(col *BlockNode) bool {
+	if col == nil || len(col.Children) == 0 {
+		return true
+	}
+	if len(col.Children) > 1 {
+		return false
+	}
+	only := col.Children[0]
+	if only == nil {
+		return true
+	}
+	return only.Type == "paragraph" && len(only.Children) == 0 && strings.TrimSpace(only.PlainText()) == "" && !hasInlineObjectNode(only.Inlines)
+}
+
+func hasInlineObjectNode(inlines []InlineNode) bool {
+	for _, in := range inlines {
+		if in.Type != "text" && in.Type != "hardBreak" {
+			return true
+		}
+	}
+	return false
 }

@@ -10,10 +10,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
 )
 
 func TestIssue50OverlayCoordinationAPI(t *testing.T) {
@@ -531,7 +531,8 @@ func TestIssue50LinkMathFindCodeLangTurnIntoCopyLinkAndCollectionPicker(t *testi
 		t.Fatalf("expected clicking Apply with highlighted note to link n_arch; inlines=%+v", pLink.Inlines)
 	}
 
-	// 3. Link Popover: empty input + Enter on an existing URL link removes the link!
+	// 3. Link Popover: empty input + Enter on an existing URL link must NOT silently delete it;
+	// removal requires clicking the explicit "Remove link" button!
 	plainNow := stLink.doc.Text().String()
 	betaIdx := strings.Index(plainNow, "beta")
 	stLink.doc.SetSelection(betaIdx, betaIdx+4)
@@ -547,8 +548,15 @@ func TestIssue50LinkMathFindCodeLangTurnIntoCopyLinkAndCollectionPicker(t *testi
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
+	if !strings.Contains(string(ed.GetDocumentJSON()), "https://example.com") {
+		t.Fatalf("expected empty Enter on existing link NOT to silently delete it, json=%s", string(ed.GetDocumentJSON()))
+	}
+	if err := tt.Click("Remove link"); err != nil {
+		t.Fatalf("click explicit Remove link failed: %v", err)
+	}
+	tt.Frame()
 	if strings.Contains(string(ed.GetDocumentJSON()), "https://example.com") {
-		t.Fatalf("expected empty Enter on existing link to remove link, json=%s", string(ed.GetDocumentJSON()))
+		t.Fatalf("expected explicit Remove link to remove link, json=%s", string(ed.GetDocumentJSON()))
 	}
 
 	// 4. Block Math Popover: typing + Esc reverts to original LaTeX ("E = mc^2")!

@@ -9,9 +9,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 type noteTagsUIState struct {
@@ -456,7 +456,7 @@ func (a *App) renderNoteTagsInlineItems(
 	noteTagsStateMu.Unlock()
 
 	if len(tags) == 0 && !editing {
-		tagBtn := ui.ButtonBase(c.Key("page-add-tag-" + noteID)).
+		tagBtn := ui.ButtonBase(c.Key("page-add-tag-"+noteID)).
 			Label("Add tag").
 			Tooltip("Add tag").
 			Height(24).
@@ -473,7 +473,9 @@ func (a *App) renderNoteTagsInlineItems(
 			})
 		tagHovered := tagBtn.Hovered()
 		tagFg := design.ColorMutedForeground()
-		targetOp := float32(0)
+		// Keep a calm whisper-quiet resting affordance (instead of an invisible opacity==0 click trap)
+		// matching the "+ Tag" pill on tagged notes; full opacity on hover.
+		targetOp := float32(0.45)
 		if tagHovered {
 			tagBtn.Background(design.ColorWashHover())
 			tagFg = design.ColorForeground()
@@ -518,8 +520,8 @@ func (a *App) renderNoteTagsInlineItems(
 		}
 		pill.Children(func() {
 			linkBtn := ui.ButtonBase(c.Key(fmt.Sprintf("note-tag-%s-%d:open", noteID, idx))).
-				Label("#"+tagName).
-				Tooltip("Filter by #"+tagName).
+				Label("#" + tagName).
+				Tooltip("Filter by #" + tagName).
 				Height(20).
 				Row().
 				AlignItems(ui.Center).
@@ -590,12 +592,12 @@ func (a *App) renderNoteTagsInlineItems(
 			curDraft := draft
 			tagInp := ui.TextInputBase(c.Key("note-tag-input-"+noteID), &curDraft).
 				Label("Tag name").
-				Width(104).
+				Width(148).
 				FillHeight().
 				Font(theme.UIFamily()).
 				FontSize(11.5).
 				TextColor(design.ColorForeground()).
-				Placeholder("tag…").
+				Placeholder("Add tag (space or ↵)…").
 				PlaceholderColor(design.ColorFieldPlaceholder()).
 				CaretColor(theme.Caret()).
 				SelectionColor(theme.Selection()).
@@ -919,7 +921,7 @@ func (a *App) renderCompactTagPills(
 		snap = a.st.Snapshot()
 	}
 
-	ui.Row(c).Key(keyPrefix+"-tags").
+	ui.Row(c).Key(keyPrefix + "-tags").
 		Gap(4).
 		AlignItems(ui.Center).
 		Shrink(1).
@@ -961,9 +963,14 @@ func (a *App) renderCompactTagPills(
 				})
 			}
 			if extra > 0 {
+				hiddenTags := make([]string, 0, extra)
+				for _, ht := range tags[maxVisible:] {
+					hiddenTags = append(hiddenTags, "#"+ht)
+				}
 				ui.Text(c, fmt.Sprintf("+%d", extra)).
 					SingleLine().
 					Shrink(0).
+					Tooltip(strings.Join(hiddenTags, ", ")).
 					Font(theme.UIFamily()).
 					FontSize(10).
 					FontWeight(500).

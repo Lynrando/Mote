@@ -10,11 +10,11 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -515,10 +515,11 @@ func (a *App) renderBacklinksCard(
 					Background(ui.Transparent).
 					AlignItems(ui.Center)
 				hdr.Children(func() {
-					renderTab := func(key, label string, tabIdx int) {
+					renderTab := func(key, label, tooltip string, count, tabIdx int) {
 						active := activeTab == tabIdx && expanded
 						btn := ui.ButtonBase(c.Key(key)).
 							Label(label).
+							Tooltip(tooltip).
 							FillHeight().
 							Background(ui.Transparent).
 							Padding(0, 0).
@@ -545,6 +546,8 @@ func (a *App) renderBacklinksCard(
 							weight = 600
 						} else if btn.Hovered() {
 							fg = design.ColorForeground()
+						} else if count == 0 {
+							fg = design.Alpha(design.ColorMutedForeground(), 0.55)
 						}
 						btn.Children(func() {
 							ui.Box(c).Height(1.5)
@@ -556,7 +559,7 @@ func (a *App) renderBacklinksCard(
 								TextColor(fg)
 							ui.Box(c).FillWidth().Height(1.5).Children(func() {
 								if active {
-									ui.Box(c).Key("links-active-bar-"+noteID).
+									ui.Box(c).Key("links-active-bar-" + noteID).
 										Fill().
 										Radius(1).
 										PassThrough().
@@ -567,8 +570,8 @@ func (a *App) renderBacklinksCard(
 						})
 					}
 
-					renderTab("links-tab-in", fmt.Sprintf("Backlinks (%d)", inCount), linksTabBacklinks)
-					renderTab("links-tab-out", fmt.Sprintf("References (%d)", outCount), linksTabOutgoing)
+					renderTab("links-tab-in", fmt.Sprintf("Backlinks (%d)", inCount), "Notes & canvases linking to this page", inCount, linksTabBacklinks)
+					renderTab("links-tab-out", fmt.Sprintf("References (%d)", outCount), "Pages linked from this page", outCount, linksTabOutgoing)
 
 					ui.Spacer(c)
 
@@ -677,12 +680,12 @@ func (a *App) renderBacklinksCard(
 									FontSize(design.TextSM).
 									TextColor(linkCol)
 								if item.Heading != "" {
-									ui.Text(c, "#"+item.Heading).
+									ui.Text(c, "› "+item.Heading).
 										SingleLine().
 										Shrink(1).
 										Font(theme.UIFamily()).
 										FontSize(design.TextXS).
-										TextColor(design.Alpha(linkCol, 0.78))
+										TextColor(design.ColorMutedForeground())
 								}
 								if item.Kind == refKindWhiteboard {
 									ui.Spacer(c)

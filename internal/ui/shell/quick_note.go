@@ -16,12 +16,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 type qnDestKind uint8
@@ -894,9 +894,9 @@ func (a *App) resolveQuickNoteDestination(snap state.WorkspaceSnapshot) qnDestIn
 	return qnDestInfo{
 		kind:    qnDestHome,
 		id:      "",
-		label:   "Home",
+		label:   "Workspace",
 		icon:    "home",
-		tooltip: "Save to Home (workspace root)",
+		tooltip: "Save to Workspace root",
 	}
 }
 
@@ -1154,13 +1154,20 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 				favBtn.Background(design.ColorWashHover())
 			}
 			favBtn.Children(func() {
-				design.Icon(c, "star", 14, favIconCol)
+				starIcon := "star"
+				if a.qnPinned {
+					starIcon = "star-filled"
+				}
+				design.Icon(c, starIcon, 14, favIconCol)
 			})
 
 			if hasDesktopPin {
-				pinTooltip := "Save & pin to desktop"
-				if a.qnPinToDesktopOnSave {
-					pinTooltip = "Will pin to desktop on save"
+				hasContent := strings.TrimSpace(a.qnTitle) != "" || strings.TrimSpace(a.qnPlainText) != ""
+				pinTooltip := "Pin to desktop when saved"
+				if hasContent {
+					pinTooltip = "Save & pin to desktop now"
+				} else if a.qnPinToDesktopOnSave {
+					pinTooltip = "Will pin to desktop on save (click to cancel)"
 				}
 				pinBtn := ui.ButtonBase(c.Key("qn-pin-btn")).
 					Label("Pin to desktop").
@@ -1286,10 +1293,10 @@ func (a *App) renderQuickNoteEditorCanvas(
 				DisableComments: true,
 				ShowTOC:         false,
 				Placeholder:     "Press '/' for commands, or start writing…",
-				Typography:  prefs.Typography,
-				Templates:   tplSummaries,
-				Renderer:    a.renderer,
-				Header:      renderTitleHeader,
+				Typography:      prefs.Typography,
+				Templates:       tplSummaries,
+				Renderer:        a.renderer,
+				Header:          renderTitleHeader,
 				OnUpAtDocStart: func() {
 					a.qnFocusTitle = true
 					a.st.Invalidate()
@@ -1553,7 +1560,11 @@ func (a *App) renderQuickNoteFooter(
 	if chars == 1 {
 		cUnit = "char"
 	}
+	hasDraftContent := combined != "" || len(a.qnTags) > 0
 	metaText := fmt.Sprintf("%d %s · %d %s", words, wUnit, chars, cUnit)
+	if hasDraftContent {
+		metaText += " · Draft saved"
+	}
 
 	ui.Row(c).Key("qn-footer").
 		FillWidth().
@@ -1567,14 +1578,37 @@ func (a *App) renderQuickNoteFooter(
 		BorderColor(design.ColorSurfaceRim()).
 		Shrink(0).
 		Children(func() {
-			ui.Text(c, metaText).
-				Key("qn-footer-meta").
-				SingleLine().
-				Shrink(1).
-				MinWidth(0).
-				Font(theme.UIFamily()).
-				FontSize(11.5).
-				TextColor(design.ColorMutedForeground())
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				ui.Text(c, metaText).
+					Key("qn-footer-meta").
+					SingleLine().
+					Shrink(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(11.5).
+					TextColor(design.ColorMutedForeground())
+				if hasDraftContent {
+					design.GhostButton("qn-discard-draft-btn").
+						Size(design.ButtonXs).
+						Height(22).
+						Label("Discard").
+						Tooltip("Clear quick note draft").
+						OnClick(func() {
+							a.qnTitle = ""
+							a.qnPlainText = ""
+							a.qnTags = nil
+							a.qnTagDraft = ""
+							a.qnPinned = false
+							a.qnPinToDesktopOnSave = false
+							if a.qnEditor != nil {
+								a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+							}
+							a.clearQuickNoteDraft()
+							a.st.Invalidate()
+						}).
+						Render(c)
+				}
+			})
 
 			ui.Row(c).Key("qn-footer-actions").Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 				btnRadius := design.SurfaceRadiusControl()
@@ -1629,7 +1663,9 @@ func (a *App) renderQuickNoteFooter(
 					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() { triggerSave(true) })
 
-				if saveBtn.Hovered() {
+				if !hasDraftContent {
+					saveBtn.Background(design.ColorBrandAccent()).Opacity(0.5)
+				} else if saveBtn.Hovered() {
 					saveBtn.Background(design.ColorBrandAccentHover())
 				} else {
 					saveBtn.Background(design.ColorBrandAccent())
@@ -1739,12 +1775,12 @@ func (a *App) renderQuickNoteDestPopover(c *ui.Context, snap state.WorkspaceSnap
 		targetID string
 	}
 	var rows []destRow
-	if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
+	if qLow == "" || strings.Contains("workspace", qLow) || strings.Contains("root", qLow) || strings.Contains("home", qLow) {
 		rows = append(rows, destRow{
 			key:     "qn-dest-home",
 			section: "",
 			icon:    "home",
-			label:   "Workspace (Root)",
+			label:   "Workspace",
 			checked: active.kind == qnDestHome,
 			kind:    qnDestHome,
 		})

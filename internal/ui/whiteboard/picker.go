@@ -28,6 +28,7 @@ type pickerState struct {
 // openNotePickerAt opens NoteCardPickerModal, auto-focusing search and optionally anchoring new cards near worldPt.
 func (cv *Canvas) openNotePickerAt(worldPt *Point) {
 	cv.closeContextMenu()
+	cv.miniBarPopover = ""
 	cv.noteCardMenuID = ""
 	cv.clearNoteCardTitleEdit()
 	cv.commitInlineEdit()
@@ -107,12 +108,11 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 		}
 	}
 
-	okLabel := "Attach selected"
-	if selectedCount == 1 {
-		okLabel = "Attach 1 note"
-	} else if selectedCount > 1 {
-		okLabel = fmt.Sprintf("Attach %d notes", selectedCount)
+	okLabel := "Attach"
+	if selectedCount > 0 {
+		okLabel = fmt.Sprintf("Attach %d", selectedCount)
 	}
+	canConfirm := selectedCount > 0 || (len(filtered) > 0 && cv.picker.activeIndex >= 0 && cv.picker.activeIndex < len(filtered))
 
 	closePicker := func() {
 		cv.picker.open = false
@@ -183,7 +183,6 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 
 				design.NewDialog("wb-note-picker").
 					Title("Attach note").
-					Description("Click a note or press Enter to attach immediately, or use checkboxes for multiple.").
 					Width(560).
 					Closable(closePicker).
 					OnEscape(closePicker).
@@ -226,10 +225,16 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 									Render(c)
 								design.PrimaryButton("wb-picker-confirm").
 									Size(design.ButtonSm).
-									MinWidth(96).
+									MinWidth(84).
 									Label(okLabel).
-									Disabled(selectedCount == 0).
-									OnClick(confirmBatch).
+									Disabled(!canConfirm).
+									OnClick(func() {
+										if selectedCount > 0 {
+											confirmBatch()
+										} else if len(filtered) > 0 && cv.picker.activeIndex >= 0 && cv.picker.activeIndex < len(filtered) {
+											attachSingle(filtered[cv.picker.activeIndex])
+										}
+									}).
 									Render(c)
 							})
 						})

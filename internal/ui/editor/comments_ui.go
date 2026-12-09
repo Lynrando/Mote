@@ -15,9 +15,9 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 type commentPopoverMode uint8
@@ -29,18 +29,18 @@ const (
 )
 
 type commentPopoverState struct {
-	mode               commentPopoverMode
-	blockID            string
-	startRune          int
-	endRune            int
-	quoteText          string
-	scope              string // "inline" | "block"
-	threadID           string
-	fromGutterPill     bool
-	anchorRect         ui.Rect
-	anchorBlockOffsetY float32
-	draftText          string
-	focusDraft         bool
+	mode                  commentPopoverMode
+	blockID               string
+	startRune             int
+	endRune               int
+	quoteText             string
+	scope                 string // "inline" | "block"
+	threadID              string
+	fromGutterPill        bool
+	anchorRect            ui.Rect
+	anchorBlockOffsetY    float32
+	draftText             string
+	focusDraft            bool
 	editingMsgID          string
 	editingMsgText        string
 	focusEditMsg          bool
@@ -1349,7 +1349,7 @@ func (e *BlockEditor) renderPaperRightGutterCommentPills(c *ui.Context, paperEl 
 		}
 
 		var pillEl ui.Element
-		pillEl = ui.ButtonBase(c.Key("blk-comment-pill-" + grp.blkID)).
+		pillEl = ui.ButtonBase(c.Key("blk-comment-pill-"+grp.blkID)).
 			Absolute().
 			Right(rightOff).
 			Top(placedY).
@@ -2667,21 +2667,25 @@ func (e *BlockEditor) renderCommentCardBody(
 					if compRes.OverlayOpen {
 						anyOverlayOpen = true
 					}
-					if compRes.Focused || compRes.HasDraft || *fmtOpen || !isView {
-						design.GhostButton(subKey + "-fmt").
-							Size(design.ButtonXs).
-							Width(22).
-							Height(26).
-							Icon("type").
-							Selected(*fmtOpen).
-							KeepFocus().
-							Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
-							OnClick(func() {
-								*fmtOpen = !*fmtOpen
-								e.invalidate()
-							}).
-							Render(c).
-							Label("Formatting")
+					showFmtToggle := compRes.Focused || compRes.HasDraft || *fmtOpen || !isView
+					fmtSlot := ui.Box(c).Size(22, 26).Center().Shrink(0)
+					if showFmtToggle {
+						fmtSlot.Children(func() {
+							design.GhostButton(subKey + "-fmt").
+								Size(design.ButtonXs).
+								Width(22).
+								Height(26).
+								Icon("type").
+								Selected(*fmtOpen).
+								KeepFocus().
+								Tooltip("Text formatting (⌘B, ⌘I, ⌘E, ⌘K)").
+								OnClick(func() {
+									*fmtOpen = !*fmtOpen
+									e.invalidate()
+								}).
+								Render(c).
+								Label("Formatting")
+						})
 					}
 					canSubmit := strings.TrimSpace(*draftPtr) != ""
 					renderCommentSubmitBtn(c, subKey, canSubmit, func() {
@@ -2736,7 +2740,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 				if showActions {
 					actionOp = 1
 				}
-				actionRow := ui.Row(c).Key("cmsg-actions-"+m.ID).
+				actionRow := ui.Row(c).Key("cmsg-actions-" + m.ID).
 					Height(24).
 					MinWidth(52).
 					Justify(ui.End).
@@ -2762,18 +2766,20 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 						Label("Edit comment")
 
 					delTarget := m.ID
+					delLabel := "Delete reply"
 					if closesThreadOnDelete && threadID != "" {
 						delTarget = threadID
+						delLabel = "Delete comment"
 					}
 					design.GhostButton("cmsg-del-" + m.ID).
 						Size(design.ButtonXs).
 						Icon("bin").
-						Tooltip("Delete comment").
+						Tooltip(delLabel).
 						OnClick(func() {
 							e.deleteCommentFromPopover(delTarget, closesThreadOnDelete)
 						}).
 						Render(c).
-						Label("Delete comment")
+						Label(delLabel)
 				})
 			}
 		})
@@ -2783,7 +2789,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 			var editRes CommentComposerResult
 			editWrapW := max(float32(60), cardW-64)
 			editCol.Children(func() {
-				fieldBox := ui.Box(c).Key("cmsg-edit-field-"+m.ID).
+				fieldBox := ui.Box(c).Key("cmsg-edit-field-" + m.ID).
 					FillWidth().
 					Radius(6).
 					Transition(design.WithMotion(c, design.TransitionColors()))

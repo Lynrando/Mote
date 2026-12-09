@@ -1094,6 +1094,7 @@ type preparedExternalImport struct {
 	mergedTags    []string
 	pinned        bool
 	uploadedCount int
+	skippedImages int
 }
 
 func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedExternalImport {
@@ -1119,6 +1120,7 @@ func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedEx
 	blobSvc := s.st.BlobService()
 	uploadedSHAs := make(map[string]struct{})
 	shaRemap := make(map[string]string)
+	skippedImages := 0
 
 	// 1. Upload all local relative images already materialized as moteImage blocks in the AST.
 	if blobSvc != nil {
@@ -1142,6 +1144,7 @@ func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedEx
 			}
 			res, err := blobSvc.Upload(ctx, img.MimeType, bytes.NewReader(data), img.Width, img.Height)
 			if err != nil {
+				skippedImages++
 				continue
 			}
 			uploadedSHAs[res.SHA256] = struct{}{}
@@ -1185,6 +1188,7 @@ func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedEx
 			}
 			res, err := blobSvc.Upload(ctx, localImg.MimeType, bytes.NewReader(localImg.Data), localImg.Width, localImg.Height)
 			if err != nil {
+				skippedImages++
 				return nil
 			}
 			uploadedSHAs[res.SHA256] = struct{}{}
@@ -1227,6 +1231,7 @@ func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedEx
 		mergedTags:    mergedTags,
 		pinned:        fm.Pinned,
 		uploadedCount: len(uploadedSHAs),
+		skippedImages: skippedImages,
 	}
 }
 
@@ -1240,11 +1245,11 @@ func copyStringPtr(in *string) *string {
 
 func (s *ExternalMDSession) resolveTargetFolder(folderID *string) (*string, string) {
 	if folderID == nil {
-		return nil, "Home"
+		return nil, "Workspace"
 	}
 	fid := strings.TrimSpace(*folderID)
 	if fid == "" {
-		return nil, "Home"
+		return nil, "Workspace"
 	}
 	if s.st != nil {
 		if info, ok := s.st.FindFolder(fid); ok && info.DeletedAt == nil {
@@ -1320,13 +1325,22 @@ func (s *ExternalMDSession) SaveToMote(folderID *string) (string, error) {
 	s.folderMenuOpen = false
 	s.mu.Unlock()
 
-	desc := "Archived into " + destLabel
+	desc := "Copied into " + destLabel
 	if n := payload.uploadedCount; n == 1 {
 		desc += " · 1 local image imported"
 	} else if n > 1 {
 		desc += fmt.Sprintf(" · %d local images imported", n)
 	}
-	t := design.NewToast(design.ToastSuccess, "Saved to Mote").
+	toastKind := design.ToastSuccess
+	toastTitle := "Imported copy to Mote"
+	if sk := payload.skippedImages; sk == 1 {
+		toastKind = design.ToastInfo
+		desc += " · 1 image couldn't be uploaded"
+	} else if sk > 1 {
+		toastKind = design.ToastInfo
+		desc += fmt.Sprintf(" · %d images couldn't be uploaded", sk)
+	}
+	t := design.NewToast(toastKind, toastTitle).
 		Description(desc).
 		Action("Open", func() { s.OpenImportedInMain() })
 	s.toaster.Show(t)
@@ -1362,7 +1376,7 @@ func (s *ExternalMDSession) UpdateInMote() (string, error) {
 		return "", err
 	}
 	if destLabel == "" {
-		destLabel = "Home"
+		destLabel = "Workspace"
 	}
 
 	ctx := context.Background()
@@ -1396,13 +1410,21 @@ func (s *ExternalMDSession) UpdateInMote() (string, error) {
 			s.importedOutOfSync = false
 			s.mu.Unlock()
 
-			desc := "Synced with " + destLabel
+			desc := "Copied update to " + destLabel + " (disk file unchanged)"
 			if n := payload.uploadedCount; n == 1 {
-				desc += " · 1 local image synced"
+				desc += " · 1 local image copied"
 			} else if n > 1 {
-				desc += fmt.Sprintf(" · %d local images synced", n)
+				desc += fmt.Sprintf(" · %d local images copied", n)
 			}
-			t := design.NewToast(design.ToastSuccess, "Updated in Mote").
+			toastKind := design.ToastSuccess
+			if sk := payload.skippedImages; sk == 1 {
+				toastKind = design.ToastInfo
+				desc += " · 1 image couldn't be uploaded"
+			} else if sk > 1 {
+				toastKind = design.ToastInfo
+				desc += fmt.Sprintf(" · %d images couldn't be uploaded", sk)
+			}
+			t := design.NewToast(toastKind, "Updated copy in Mote").
 				Description(desc).
 				Action("Open", func() { s.OpenImportedInMain() })
 			s.toaster.Show(t)
@@ -1802,6 +1824,24 @@ func (s *ExternalMDSession) renderHeader(
 						s.pathPopoverRect = parentBtn.Bounds()
 					}
 
+					if strings.TrimSpace(s.frontmatter.Raw) != "" {
+						ui.Row(c).Key("extmd-frontmatter-pill").
+							Height(22).
+							Padding(0, 7).
+							Radius(design.RadiusPill).
+							Background(design.ColorSurfaceSubtle()).
+							Border(0.5, design.ColorCardBorder()).
+							AlignItems(ui.Center).
+							Tooltip("Hidden YAML frontmatter will be preserved when saving to disk").
+							Children(func() {
+								ui.Text(c, "YAML").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(10.5).
+									FontWeight(500).
+									TextColor(design.ColorMutedForeground())
+							})
+					}
 					if dirty {
 						renderUnsavedStatusPill(c, "extmd", "Unsaved changes")
 					}
@@ -1837,12 +1877,12 @@ func (s *ExternalMDSession) renderHeader(
 
 						saveFg := design.ColorMutedForeground()
 						if dirty {
-							saveFg = design.ColorForeground()
+							saveFg = design.ColorBrandAccentForeground()
 							saveBtn.Cursor(ui.CursorPointer).OnClick(triggerDiskSave)
 							if saveBtn.Hovered() {
-								saveBtn.Background(design.ColorAccent()).Border(0.5, design.ColorBorder())
+								saveBtn.Background(design.ColorBrandAccentHover()).Border(0.5, design.ColorBrandAccentHover())
 							} else {
-								saveBtn.Background(design.ColorSurfaceSubtle()).Border(0.5, design.ColorCardBorder())
+								saveBtn.Background(design.ColorBrandAccent()).Border(0.5, design.ColorBrandAccent())
 							}
 							if saveBtn.Pressed() {
 								saveBtn.Translate(0, 1)
@@ -1868,24 +1908,26 @@ func (s *ExternalMDSession) renderHeader(
 					}
 
 					if importedID != "" && importedOutOfSync && !hasLoadErr {
-						// Post-import edited state: honest 1-click "Update in Mote" split control + open button.
-						accentFg := design.ColorBrandAccentForeground()
-						openTip := "Open current copy in Mote"
+						// Post-import edited state: secondary "Update copy" split control (distinct from disk Save ⌘S).
+						secFg := design.ColorForeground()
+						secBg := design.ColorSurfaceSubtle()
+						secHover := design.ColorAccent()
+						secBorder := design.ColorCardBorder()
+						openTip := "Open copied note in Mote"
 						if importedFolder != "" {
-							openTip = "Open current copy in Mote (" + importedFolder + ")"
+							openTip = "Open copied note in Mote (" + importedFolder + ")"
 						}
 						syncGroup := ui.Row(c).Key("extmd-update-in-mote-split").
 							Height(28).
 							AlignItems(ui.Center).
 							Radius(btnRadius).
+							Border(0.5, secBorder).
+							Clip().
 							Shrink(0)
-						if isGlass {
-							design.ApplyShadows(syncGroup, design.ShadowXs())
-						}
 						syncGroup.Children(func() {
 							updateBtn := ui.ButtonBase(c.Key("extmd-update-in-mote-btn")).
-								Label("Update in Mote").
-								Tooltip("Sync newer edits into the archived Mote note").
+								Label("Update copy").
+								Tooltip("Copy current edits into the Mote note (does not save the disk file)").
 								Height(28).
 								Padding(0, 10, 0, 10).
 								Radius(btnRadius, 0, 0, btnRadius).
@@ -1902,31 +1944,31 @@ func (s *ExternalMDSession) renderHeader(
 								})
 
 							if updateBtn.Hovered() {
-								updateBtn.Background(design.ColorBrandAccentHover())
+								updateBtn.Background(secHover)
 							} else {
-								updateBtn.Background(design.ColorBrandAccent())
+								updateBtn.Background(secBg)
 							}
 							if updateBtn.Pressed() {
 								updateBtn.Translate(0, 1)
 							}
 							updateBtn.Children(func() {
-								design.Icon(c, "rotate-cw", 12.5, accentFg)
-								ui.Text(c, "Update in Mote").
+								design.Icon(c, "rotate-cw", 12.5, secFg)
+								ui.Text(c, "Update copy").
 									SingleLine().
 									Font(theme.UIFamily()).
-									FontSize(12.5).
+									FontSize(12).
 									FontWeight(500).
-									TextColor(accentFg)
+									TextColor(secFg)
 							})
 
 							ui.Box(c).Key("extmd-update-split-sep").
 								Width(1).
 								Height(28).
-								Background(design.ColorBrandAccent()).
+								Background(secBg).
 								Center().
 								Shrink(0).
 								Children(func() {
-									ui.Box(c).Width(1).Height(14).Background(design.Alpha(accentFg, 0.28))
+									ui.Box(c).Width(1).Height(14).Background(secBorder)
 								})
 
 							openSeg := ui.ButtonBase(c.Key("extmd-open-in-mote-btn")).
@@ -1943,25 +1985,25 @@ func (s *ExternalMDSession) renderHeader(
 								OnClick(func() { s.OpenImportedInMain() })
 
 							if openSeg.Hovered() {
-								openSeg.Background(design.ColorBrandAccentHover())
+								openSeg.Background(secHover)
 							} else {
-								openSeg.Background(design.ColorBrandAccent())
+								openSeg.Background(secBg)
 							}
 							if openSeg.Pressed() {
 								openSeg.Translate(0, 1)
 							}
 							openSeg.Children(func() {
-								design.Icon(c, "external-link", 12, accentFg)
+								design.Icon(c, "external-link", 12, secFg)
 							})
 						})
 					} else if importedID != "" {
-						// Post-import synced state: calm confirmation pill to jump straight to the archived note in Mote.
-						tip := "Open imported note in Mote"
+						// Post-import state: calm confirmation pill to jump straight to the copied note in Mote.
+						tip := "Open imported copy in Mote"
 						if importedFolder != "" {
-							tip = "Open imported note in Mote (" + importedFolder + ")"
+							tip = "Open imported copy in Mote (" + importedFolder + ")"
 						}
 						openBtn := ui.ButtonBase(c.Key("extmd-open-in-mote-btn")).
-							Label("Saved in Mote · Open").
+							Label("In Mote · Open").
 							Tooltip(tip).
 							Height(28).
 							Padding(0, 10, 0, 10).
@@ -1987,7 +2029,7 @@ func (s *ExternalMDSession) renderHeader(
 						}
 						openBtn.Children(func() {
 							design.Icon(c, "check", 13, checkCol)
-							ui.Text(c, "Saved in Mote · Open").
+							ui.Text(c, "In Mote · Open").
 								SingleLine().
 								Font(theme.UIFamily()).
 								FontSize(12).
@@ -1996,20 +2038,22 @@ func (s *ExternalMDSession) renderHeader(
 							design.Icon(c, "external-link", 11.5, design.ColorMutedForeground())
 						})
 					} else if !hasLoadErr {
-						// Pre-import state: prominent calm primary/accent "Save to Mote" split button + folder picker chevron ▾
-						accentFg := design.ColorBrandAccentForeground()
+						// Pre-import state: secondary "Import copy" split button so disk Save (⌘S) stays unambiguous.
+						secFg := design.ColorForeground()
+						secBg := design.ColorSurfaceSubtle()
+						secHover := design.ColorAccent()
+						secBorder := design.ColorCardBorder()
 						splitGroup := ui.Row(c).Key("extmd-save-to-mote-split").
 							Height(28).
 							AlignItems(ui.Center).
 							Radius(btnRadius).
+							Border(0.5, secBorder).
+							Clip().
 							Shrink(0)
-						if isGlass {
-							design.ApplyShadows(splitGroup, design.ShadowXs())
-						}
 						splitGroup.Children(func() {
 							mainBtn := ui.ButtonBase(c.Key("extmd-save-to-mote-btn")).
-								Label("Save to Mote").
-								Tooltip("Import this Markdown file into Mote (Home)").
+								Label("Import copy").
+								Tooltip("Import a detached copy into your Mote Workspace (does not save the disk file)").
 								Height(28).
 								Padding(0, 10, 0, 11).
 								Radius(btnRadius, 0, 0, btnRadius).
@@ -2029,37 +2073,37 @@ func (s *ExternalMDSession) renderHeader(
 								})
 
 							if mainBtn.Hovered() {
-								mainBtn.Background(design.ColorBrandAccentHover())
+								mainBtn.Background(secHover)
 							} else {
-								mainBtn.Background(design.ColorBrandAccent())
+								mainBtn.Background(secBg)
 							}
 							if mainBtn.Pressed() {
 								mainBtn.Translate(0, 1)
 							}
 							mainBtn.Children(func() {
-								design.Icon(c, "import", 13, accentFg)
-								ui.Text(c, "Save to Mote").
+								design.Icon(c, "import", 13, secFg)
+								ui.Text(c, "Import copy").
 									SingleLine().
 									Font(theme.UIFamily()).
-									FontSize(12.5).
+									FontSize(12).
 									FontWeight(500).
-									TextColor(accentFg)
+									TextColor(secFg)
 							})
 
-							// Crisp subtle divider between direct save and folder picker chevron
+							// Crisp subtle divider between direct import and folder picker chevron
 							ui.Box(c).Key("extmd-split-sep").
 								Width(1).
 								Height(28).
-								Background(design.ColorBrandAccent()).
+								Background(secBg).
 								Center().
 								Shrink(0).
 								Children(func() {
-									ui.Box(c).Width(1).Height(14).Background(design.Alpha(accentFg, 0.28))
+									ui.Box(c).Width(1).Height(14).Background(secBorder)
 								})
 
 							chevBtn := ui.ButtonBase(c.Key("extmd-save-to-mote-menu-btn")).
 								Label("Choose destination folder").
-								Tooltip("Save to a specific Mote folder…").
+								Tooltip("Import copy to a specific folder…").
 								Height(28).
 								Width(26).
 								Radius(0, btnRadius, btnRadius, 0).
@@ -2079,12 +2123,12 @@ func (s *ExternalMDSession) renderHeader(
 								})
 
 							if folderMenuOpen || chevBtn.Hovered() {
-								chevBtn.Background(design.ColorBrandAccentHover())
+								chevBtn.Background(secHover)
 							} else {
-								chevBtn.Background(design.ColorBrandAccent())
+								chevBtn.Background(secBg)
 							}
 							chevBtn.Children(func() {
-								design.Icon(c, "chevron-down", 12, accentFg)
+								design.Icon(c, "chevron-down", 12, secFg)
 							})
 						})
 						s.folderMenuRect = splitGroup.Bounds()
@@ -2108,21 +2152,27 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 	if minTop := extMDHeaderH + design.MenuSideOffset; top < minTop {
 		top = minTop
 	}
+	closeFolderMenu := func() {
+		s.mu.Lock()
+		s.folderMenuOpen = false
+		s.mu.Unlock()
+		s.invalidate()
+	}
 	ui.Overlay(c, func() {
-		design.NewPopover("extmd-folder-popover").
+		pop := design.NewPopover("extmd-folder-popover").
 			Menu().
 			Width(design.MenuWMD).
 			Fit(fitH).
-			OnClickOutside(func() {
-				s.mu.Lock()
-				s.folderMenuOpen = false
-				s.mu.Unlock()
-			}).
+			OnClickOutside(closeFolderMenu).
 			Render(c, func(c *ui.Context) {
-				design.MenuLabel(c, "Save to Mote")
+				if c.Shortcut(0, ui.KeyEscape) {
+					closeFolderMenu()
+					return
+				}
+				design.MenuLabel(c, "Import copy to")
 				design.NewMenuItem("extmd-dest-home").
 					Icon("home").
-					Label("Workspace (Root)").
+					Label("Workspace").
 					OnClick(func() {
 						s.mu.Lock()
 						s.folderMenuOpen = false
@@ -2149,7 +2199,8 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 							Render(c)
 					}
 				}
-			}).
+			})
+		pop.Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().
 			Left(left).
 			Top(top)
@@ -2172,12 +2223,16 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 		top = minTop
 	}
 	ui.Overlay(c, func() {
-		design.NewPopover("extmd-path-popover").
+		pop := design.NewPopover("extmd-path-popover").
 			Menu().
 			Width(popW).
 			Fit(fitH).
 			OnClickOutside(closePopover).
 			Render(c, func(c *ui.Context) {
+				if c.Shortcut(0, ui.KeyEscape) {
+					closePopover()
+					return
+				}
 				ui.Column(c).Key("extmd-path-popover-info").
 					FillWidth().
 					Padding(6, 12, 6, 12).
@@ -2212,10 +2267,7 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 					Label(revealInFinderLabel()).
 					OnClick(func() {
 						closePopover()
-						if err := s.RevealInFinder(); err != nil {
-							s.toaster.Show(design.NewToast(design.ToastError, "Couldn't reveal file").Description(err.Error()))
-							s.invalidate()
-						}
+						_ = s.RevealInFinder()
 					}).
 					Render(c)
 
@@ -2229,7 +2281,8 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 						s.invalidate()
 					}).
 					Render(c)
-			}).
+			})
+		pop.Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().
 			Left(left).
 			Top(top)
@@ -2283,7 +2336,7 @@ func (s *ExternalMDSession) renderUnsavedCloseDialog(c *ui.Context) {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 						discardBtn := design.DestructiveButton("extmd-close-discard-btn").
 							Size(design.ButtonSm).
-							Label("Discard").
+							Label("Discard changes").
 							OnClick(discardAndClose).
 							Render(c)
 						discardBtn.TabStop(false)
@@ -2350,11 +2403,11 @@ func (s *ExternalMDSession) renderEditorCanvas(
 				EmitJSONOnly:           true,
 				ShowTOC:                true,
 				Placeholder:            "Press '/' for commands, or start writing…",
-				Typography:   prefs.Typography,
-				PageWidth:    pageWidth,
-				PaperWidth:   int(colMaxW),
-				Templates:    tplSummaries,
-				Renderer:     s.app.renderer,
+				Typography:             prefs.Typography,
+				PageWidth:              pageWidth,
+				PaperWidth:             int(colMaxW),
+				Templates:              tplSummaries,
+				Renderer:               s.app.renderer,
 				OnChange: func(ch contracts.EditorChange) {
 					s.onEditorChange(ch)
 				},

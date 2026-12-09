@@ -379,8 +379,8 @@ func TestHiddenSpaceBrowseScopedSearchFilterAndAutoExit(t *testing.T) {
 	// Browse into hidden folder "Tax Vault" and open child note "2026 Return" inside RouteHidden.
 	fx.app.openHiddenFolder(vaultFolder.ID)
 	tt.Frame()
-	if !tt.HasText("2026 Return") || !tt.HasText("Inherited") {
-		t.Fatalf("expected 2026 Return (Inherited) inside Tax Vault; texts=%v", tt.Texts())
+	if !tt.HasText("2026 Return") || !tt.HasText("From folder") {
+		t.Fatalf("expected 2026 Return (From folder) inside Tax Vault; texts=%v", tt.Texts())
 	}
 	fx.app.openHiddenItem("note", taxNote.ID)
 	tt.Frame()
@@ -408,8 +408,8 @@ func TestHiddenSpaceBrowseScopedSearchFilterAndAutoExit(t *testing.T) {
 		t.Fatalf("expected OnMainWindowHidden to exit RouteHidden, still at %v", fx.app.route)
 	}
 
-	// Settings → Appearance renders lightweight single-row Hidden Space controls with zero passcode UI.
-	fx.app.OpenSettingsSection(settingsSecAppear)
+	// Settings → Sync & Data renders lightweight single-row Hidden Space controls with zero passcode UI.
+	fx.app.OpenSettingsSection(settingsSecSyncData)
 	tt.Frame()
 	for _, want := range []string{"Hidden Space", "Show in sidebar", "Open Hidden"} {
 		if !tt.HasText(want) {

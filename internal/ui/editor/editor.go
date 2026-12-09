@@ -18,10 +18,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
 )
 
 // AttachmentAction selects how a host should open or reveal a document attachment block.
@@ -48,6 +48,7 @@ type pendingAttachmentPick struct {
 type collectionPickerState struct {
 	open             bool
 	blockID          string
+	replaceBlockID   string // non-empty when linking an existing unlinked moteCollection block in place
 	startRune        int
 	endRune          int
 	fromHandle       bool
@@ -78,9 +79,9 @@ type BlockEditor struct {
 	deps            contracts.BlockEditorDeps
 	defaultRenderer *renderers.Renderer
 
-	noteID          string
-	doc             *DocumentAST
-	history         HistoryStack
+	noteID           string
+	doc              *DocumentAST
+	history          HistoryStack
 	lastExternalVer  uint64
 	lastRawJSON      json.RawMessage
 	dirtySinceEncode bool
@@ -126,37 +127,37 @@ type BlockEditor struct {
 	handlePressedThisFrame bool
 	lastDropTargetID       string
 	lastDropSide           blockDropSide
-	renderingColList   *BlockNode
-	renderingColIdx    int
-	renderingParent    *BlockNode
-	renderingListDepth int
-	renderingTableID   string
-	renderingTableRow  int
-	renderingTableCol  int
+	renderingColList       *BlockNode
+	renderingColIdx        int
+	renderingParent        *BlockNode
+	renderingListDepth     int
+	renderingTableID       string
+	renderingTableRow      int
+	renderingTableCol      int
 	typingHideHandles      bool
-	hidePtrRecorded       bool
-	hidePtrWasOver        bool
-	hidePtrX              float32
-	hidePtrY              float32
-	innerHoveredThisFrame bool
-	blockMenuID           string
-	blockMenuSubTurn      bool
-	blockMenuAnchorRect   ui.Rect
-	calloutMenuID         string
-	calloutMenuAnchorRect ui.Rect
-	codeLangMenuID        string
-	codeLangQuery         string
-	codeLangFocusSearch   bool
-	codeLangSelectedIdx   int
-	codeLangLastHovered   int
-	codeLangScrollToSel   bool
-	codeLangAnchorRect    ui.Rect
-	lastCodeLanguage      string
-	tableMenuID           string
-	tableMenuKind       tableMenuKind
-	tableMenuRow        int
-	tableMenuCol        int
-	tableMenuAnchorRect ui.Rect
+	hidePtrRecorded        bool
+	hidePtrWasOver         bool
+	hidePtrX               float32
+	hidePtrY               float32
+	innerHoveredThisFrame  bool
+	blockMenuID            string
+	blockMenuSubTurn       bool
+	blockMenuAnchorRect    ui.Rect
+	calloutMenuID          string
+	calloutMenuAnchorRect  ui.Rect
+	codeLangMenuID         string
+	codeLangQuery          string
+	codeLangFocusSearch    bool
+	codeLangSelectedIdx    int
+	codeLangLastHovered    int
+	codeLangScrollToSel    bool
+	codeLangAnchorRect     ui.Rect
+	lastCodeLanguage       string
+	tableMenuID            string
+	tableMenuKind          tableMenuKind
+	tableMenuRow           int
+	tableMenuCol           int
+	tableMenuAnchorRect    ui.Rect
 
 	// Per-table hover, horizontal scroll, and interactive column width resize state
 	tableHoverID  string
@@ -170,16 +171,16 @@ type BlockEditor struct {
 	colDrag columnDragState
 
 	// Inline menus & selection toolbar popovers
-	slashMenu         slashMenuState
-	linkMenu          noteLinkMenuState
-	collectionPicker  collectionPickerState
-	toolbarDropdown   toolbarDropdownKind
-	linkInputBlock       string
-	linkInputText        string
-	linkInputFocus       bool
-	linkSelectedIdx      int
-	linkNoteNavigated    bool
-	linkScrollToSelected bool
+	slashMenu                   slashMenuState
+	linkMenu                    noteLinkMenuState
+	collectionPicker            collectionPickerState
+	toolbarDropdown             toolbarDropdownKind
+	linkInputBlock              string
+	linkInputText               string
+	linkInputFocus              bool
+	linkSelectedIdx             int
+	linkNoteNavigated           bool
+	linkScrollToSelected        bool
 	commentPop                  commentPopoverState
 	commentSpanRects            map[string]ui.Rect
 	commentBlockRects           map[string]ui.Rect

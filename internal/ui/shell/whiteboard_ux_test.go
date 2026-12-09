@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 func TestWhiteboardDocMenuDeduplicated(t *testing.T) {
@@ -370,5 +370,58 @@ func TestSidebarCrossTypeNoteToWhiteboardSwitchHasNoStaleCanvasError(t *testing.
 	if fx.app.CurrentRoute() != RouteNote || fx.app.CurrentTarget().ID != noteops.DemoNoteWelcomeID {
 		t.Fatalf("expected RouteNote(%s), got route=%v target=%+v",
 			noteops.DemoNoteWelcomeID, fx.app.CurrentRoute(), fx.app.CurrentTarget())
+	}
+}
+
+func TestWhiteboardHiddenSpaceNoteIsolation(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	pubNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Public Roadmap"})
+	if err != nil {
+		t.Fatalf("CreateNote pub: %v", err)
+	}
+	hidNote, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Private Vault Note", Hidden: true})
+	if err != nil {
+		t.Fatalf("CreateNote hid: %v", err)
+	}
+	hidWB, err := fx.ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{Title: "Secret Canvas", Hidden: true})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard hid: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("st.Refresh: %v", err)
+	}
+
+	fx.app.route = RouteHidden
+	fx.app.wbID = hidWB.ID
+	deps := fx.app.buildWhiteboardDeps()
+
+	listed := deps.ListNotes()
+	foundHid, foundPub := false, false
+	for _, n := range listed {
+		if n.ID == hidNote.ID {
+			foundHid = true
+		}
+		if n.ID == pubNote.ID {
+			foundPub = true
+		}
+	}
+	if !foundHid || foundPub {
+		t.Fatalf("expected hidden canvas ListNotes to contain only hidden notes (foundHid=%v foundPub=%v)", foundHid, foundPub)
+	}
+
+	created, err := deps.CreateNoteForAttach("Hidden Attached Card", nil)
+	if err != nil {
+		t.Fatalf("CreateNoteForAttach in hidden canvas: %v", err)
+	}
+	if !created.EffectiveHidden && !created.Hidden {
+		t.Fatalf("expected note created inside hidden canvas to be hidden, got %+v", created)
+	}
+	for _, pub := range fx.st.Snapshot().Notes {
+		if pub.ID == created.ID {
+			t.Fatalf("newly attached hidden canvas note leaked into foreground snapshot.Notes")
+		}
 	}
 }

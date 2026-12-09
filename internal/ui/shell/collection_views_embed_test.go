@@ -9,8 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/editor"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/ui/editor"
 )
 
 func TestCollectionDynamicViewsBoardGroupingGalleryAndFilter(t *testing.T) {
@@ -275,8 +275,8 @@ func TestCollectionBoardZeroSelectGuidanceAndDocumentEmbeddedCollection(t *testi
 	if tt.HasText("Board view requires a Select property to group records") {
 		t.Fatalf("Board must NOT render legacy warning box; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("No status") || !tt.HasText("Add group") || !tt.HasText("条目 1") {
-		t.Fatalf("expected zero-Select Board to render 'No status', 'Add group', and '条目 1'; texts=%v", tt.Texts())
+	if !tt.HasText("Ungrouped") || !tt.HasText("Add group") || !tt.HasText("条目 1") {
+		t.Fatalf("expected zero-Select Board to render 'Ungrouped', 'Add group', and '条目 1'; texts=%v", tt.Texts())
 	}
 	_ = boardV
 
@@ -903,8 +903,8 @@ func TestCollectionUniversalZeroPropAndMultiPropertyFilterSortAndPerViewPersiste
 		t.Fatalf("open Sort for DESC toggle failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Ascending ↑"); err != nil {
-		t.Fatalf("click Ascending ↑ to toggle DESC failed: %v (texts=%v)", err, tt.Texts())
+	if err := tt.Click("Ascending"); err != nil {
+		t.Fatalf("click Ascending to toggle DESC failed: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	fx.app.closeCollectionPopovers()

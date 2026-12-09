@@ -20,12 +20,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func floatPtr(v float64) *float64 { return &v }
@@ -996,19 +996,31 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !cv.CanUndo() {
 		t.Fatalf("expected CanUndo() after creating rect")
 	}
-	// Newly drawn rect is selected -> verify Contextual Floating Selection Mini-Bar with visual stroke bars & fill swatches appears above it!
-	if _, ok := tt.Access("Fill: No fill"); !ok {
-		t.Fatalf("expected fill swatch 'Fill: No fill' in selection mini-bar; access=%+v", tt.AccessAll())
+	// Newly drawn rect is selected -> verify compact Contextual Floating Selection Mini-Bar opens Stroke & Fill popovers!
+	if _, ok := tt.Access("Stroke color & width"); !ok {
+		t.Fatalf("expected 'Stroke color & width' trigger in compact selection mini-bar; access=%+v", tt.AccessAll())
 	}
-	if _, ok := tt.Access("Bold stroke"); !ok {
-		t.Fatalf("expected visual stroke width bar 'Bold stroke' in selection mini-bar; access=%+v", tt.AccessAll())
+	if _, ok := tt.Access("Fill color"); !ok {
+		t.Fatalf("expected 'Fill color' trigger in compact selection mini-bar; access=%+v", tt.AccessAll())
 	}
-	if err := tt.Click("Stroke: Emerald"); err != nil {
+	if err := tt.Click("Stroke color & width"); err != nil {
+		t.Fatalf("open stroke popover in selection mini-bar failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Stroke: Green"); err != nil {
 		t.Fatalf("click stroke color dot in selection mini-bar failed: %v", err)
 	}
+	if err := tt.Click("Fill color"); err != nil {
+		t.Fatalf("open fill popover in selection mini-bar failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Fill: Green"); err != nil {
 		t.Fatalf("click Fill: Green swatch in selection mini-bar failed: %v", err)
 	}
+	if err := tt.Click("Stroke color & width"); err != nil {
+		t.Fatalf("re-open stroke popover in selection mini-bar failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Bold stroke"); err != nil {
 		t.Fatalf("click Bold stroke bar in selection mini-bar failed: %v", err)
 	}
@@ -1284,7 +1296,7 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if !tt.HasText("Canvas shortcuts") || !tt.HasText("Tools") || !tt.HasText("Canvas & view") {
 		t.Fatalf("expected Help shortcut Dialog sections; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Got it"); err != nil {
+	if err := tt.Click("Close"); err != nil {
 		t.Fatalf("close Help Dialog failed: %v", err)
 	}
 	if cv.HelpOpen() {
@@ -1424,11 +1436,11 @@ func TestCalmChromeLightAndDarkOverlays(t *testing.T) {
 			})
 			tt.SetDark(dark)
 			tt.Frame()
-			if _, ok := tt.Access("Fill: No fill"); !ok {
-				t.Fatalf("missing fill swatch control in %s mode: %+v", mode, tt.AccessAll())
+			if _, ok := tt.Access("Fill color"); !ok {
+				t.Fatalf("missing fill popover trigger in %s mode: %+v", mode, tt.AccessAll())
 			}
-			if _, ok := tt.Access("Thin stroke"); !ok {
-				t.Fatalf("missing visual stroke width control in %s mode: %+v", mode, tt.AccessAll())
+			if _, ok := tt.Access("Stroke color & width"); !ok {
+				t.Fatalf("missing stroke popover trigger in %s mode: %+v", mode, tt.AccessAll())
 			}
 			if tt.HasText("Opacity") || tt.HasText("Corners") || tt.HasText("Actions") || tt.HasText("Space to pan") {
 				t.Fatalf("legacy left panel or hint banner appeared in %s mode: %v", mode, tt.Texts())
@@ -1956,8 +1968,12 @@ func TestStage5SelectionMiniBarStickyLockStrokeStyleAndConnectorControls(t *test
 		t.Fatalf("expected sticky_1 to be unlocked after clicking Unlock")
 	}
 
-	// 2. Shape selection exposes Solid / Dashed stroke style buttons.
+	// 2. Shape selection exposes Solid / Dashed stroke style buttons inside Stroke popover.
 	cv.selected = map[string]bool{"rect_1": true}
+	tt.Frame()
+	if err := tt.Click("Stroke color & width"); err != nil {
+		t.Fatalf("open shape Stroke popover failed: %v", err)
+	}
 	tt.Frame()
 	if err := tt.Click("Dashed"); err != nil {
 		t.Fatalf("clicking shape Dashed toggle failed: %v", err)
@@ -1974,8 +1990,12 @@ func TestStage5SelectionMiniBarStickyLockStrokeStyleAndConnectorControls(t *test
 		t.Fatalf("expected rect_1 StrokeStyle=solid, got %q", cv.scene.Elements[1].StrokeStyle)
 	}
 
-	// 3. Connector selection exposes Dashed, Straight/Curved routing, and None/End/Both arrowheads.
+	// 3. Connector selection exposes Dashed (in Stroke popover), Straight/Curved routing, and None/End/Both arrowheads (in Connector popover).
 	cv.selected = map[string]bool{"arrow_1": true}
+	tt.Frame()
+	if err := tt.Click("Connector style"); err != nil {
+		t.Fatalf("open connector style popover failed: %v", err)
+	}
 	tt.Frame()
 	if err := tt.Click("Curved"); err != nil {
 		t.Fatalf("clicking connector Curved routing failed: %v", err)
@@ -2012,6 +2032,10 @@ func TestStage5SelectionMiniBarStickyLockStrokeStyleAndConnectorControls(t *test
 	if cv.scene.Elements[2].Routing != RoutingStraight {
 		t.Fatalf("expected arrow_1 Routing=straight, got %q", cv.scene.Elements[2].Routing)
 	}
+	if err := tt.Click("Stroke color & width"); err != nil {
+		t.Fatalf("open connector stroke popover failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Dashed"); err != nil {
 		t.Fatalf("clicking connector Dashed stroke failed: %v", err)
 	}

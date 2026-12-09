@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // renderDocMenu renders Mote's floating "…" document menu (1:1 port of mote/src/docmenu.rs)
@@ -45,7 +45,7 @@ func (a *App) renderDocMenu(
 		}
 	}
 
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 340, 480)
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, 372, 480)
 
 	ui.Overlay(c, func() {
 		// Transparent backdrop to close menu when clicking outside both main menu and width submenu.
@@ -67,6 +67,8 @@ func (a *App) renderDocMenu(
 			Render(c, func(c *ui.Context) {
 				// 1. Page width visual 3-card submenu (Standard / Wide / Full) —
 				// Favorites star lives directly in the adjacent Topbar pill (no duplicate here).
+				// Supports both hover-open and click-open/close cleanly without fighting each other.
+				var widthClicked bool
 				widthEl := design.NewMenuItem("dm-width").
 					Icon("page-width").
 					Label("Page width").
@@ -74,10 +76,42 @@ func (a *App) renderDocMenu(
 					Open(a.docMenuSubWidth).
 					KeepFocus().
 					OnClick(func() {
-						a.docMenuSubWidth = !a.docMenuSubWidth
+						widthClicked = true
 					}).
 					Render(c)
 				a.docMenuWidthRow = widthEl.Bounds()
+				wasHover := ui.Local(widthEl, "dm-width-hov", func() bool { return false })
+				openedByHover := ui.Local(widthEl, "dm-width-hov-open", func() bool { return false })
+				isHover := widthEl.Hovered()
+				if widthClicked {
+					if !a.docMenuSubWidth {
+						a.docMenuSubWidth = true
+						*openedByHover = false
+					} else if *openedByHover {
+						// User hovered to preview then clicked; keep submenu open.
+						*openedByHover = false
+					} else {
+						a.docMenuSubWidth = false
+					}
+				} else if isHover && !*wasHover && !a.docMenuSubWidth {
+					a.docMenuSubWidth = true
+					*openedByHover = true
+					a.st.Invalidate()
+				}
+				if !isHover {
+					*openedByHover = false
+				}
+				*wasHover = isHover
+
+				// 2. Focus mode toggle switch (parity with Whiteboard's "⋯" menu).
+				design.NewMenuItem("dm-focus").
+					Icon("maximize").
+					Label("Focus mode").
+					Switch(a.focusMode).
+					OnClick(func() {
+						a.ToggleFocusMode()
+					}).
+					Render(c)
 
 				// 3. Find in page (⌘F) — topbar magnifying glass is now consistently Global Search (⌘K)
 				design.NewMenuItem("dm-find").

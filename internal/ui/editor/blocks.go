@@ -18,10 +18,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // codeBlockState caches the mygo/ui/editor.State and Mermaid view mode for a codeBlock node.
@@ -79,6 +79,8 @@ var supportedCodeLanguages = []codeLanguageOption{
 }
 
 var calloutQuickEmojis = []string{"ℹ️", "💡", "⚠️", "📝", "✨", "📌", "🔥", "✅"}
+
+var calloutQuickEmojiNames = []string{"Info", "Idea", "Warning", "Note", "Highlight", "Pin", "Important", "Done"}
 
 var calloutVariantMeta = []struct {
 	Key   string
@@ -1271,16 +1273,14 @@ func (e *BlockEditor) renderBlockHandleSlot(
 	return true
 }
 
-func blockTurnIntoItems() []struct {
+type blockTurnItem struct {
 	Kind  string
 	Icon  string
 	Label string
-} {
-	return []struct {
-		Kind  string
-		Icon  string
-		Label string
-	}{
+}
+
+func blockTurnIntoItems() []blockTurnItem {
+	return []blockTurnItem{
 		{Kind: "paragraph", Icon: "type", Label: "Text"},
 		{Kind: "h1", Icon: "heading-1", Label: "Heading 1"},
 		{Kind: "h2", Icon: "heading-2", Label: "Heading 2"},
@@ -1296,6 +1296,7 @@ func blockTurnIntoItems() []struct {
 		{Kind: "callout", Icon: "callout", Label: "Callout"},
 		{Kind: "codeBlock", Icon: "braces", Label: "Code block"},
 		{Kind: "columns2", Icon: "columns-2", Label: "Two columns"},
+		{Kind: "columns3", Icon: "columns-3", Label: "Three columns"},
 	}
 }
 
@@ -1313,7 +1314,9 @@ func blockMatchesTurnKind(blk *BlockNode, kind string) bool {
 	case "toggleH1", "toggleH2", "toggleH3", "toggleH4":
 		return blk.Type == "toggleHeading" && blk.HeadingLevel() == int(kind[7]-'0')
 	case "columns2":
-		return blk.Type == "columnList"
+		return blk.Type == "columnList" && len(blk.Children) == 2
+	case "columns3":
+		return blk.Type == "columnList" && len(blk.Children) == 3
 	default:
 		return blk.Type == kind
 	}
@@ -1395,7 +1398,7 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 						if !canNestTargetKindInLocation(loc, kind) {
 							continue
 						}
-						design.NewMenuItem("bm-turn-"+kind).
+						design.NewMenuItem("bm-turn-" + kind).
 							Icon(cv.Icon).
 							Label(cv.Label).
 							Checked(blockMatchesTurnKind(turnCheckBlk, kind)).
@@ -1457,274 +1460,265 @@ func (e *BlockEditor) renderBlockActionPopoverOverlay(c *ui.Context, props contr
 			Width(design.MenuWSM).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-					if allowTurnInto {
-						turnEl := design.NewMenuItem("bm-turn").
-							Icon("chevrons-left-right").
-							Label("Turn into").
-							Submenu(true).
-							Open(e.blockMenuSubTurn).
-							KeepFocus().
-							OnClick(func() {
-								e.blockMenuSubTurn = !e.blockMenuSubTurn
-								e.invalidate()
-							}).
-							Render(c)
-						if turnEl.Hovered() && !e.blockMenuSubTurn {
-							e.blockMenuSubTurn = true
+				if allowTurnInto {
+					turnEl := design.NewMenuItem("bm-turn").
+						Icon("chevrons-left-right").
+						Label("Turn into").
+						Submenu(true).
+						Open(e.blockMenuSubTurn).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuSubTurn = !e.blockMenuSubTurn
 							e.invalidate()
-						}
-
-						design.MenuSeparator(c)
-					} else if blk.Type == "htmlBlock" {
-						design.NewMenuItem("bm-expand-html").
-							Icon("maximize").
-							Label("Expand preview").
-							KeepFocus().
-							OnClick(func() {
-								rawHTML := blk.AttrString("html")
-								sum := cachedSummarizeHTMLBlock(rawHTML)
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								e.lightboxHTMLKey = e.instanceID + ":" + e.noteID + ":" + blk.ID + ":lightbox"
-								e.lightboxHTMLTitle = sum.Title
-								e.lightboxHTMLRaw = rawHTML
-								e.invalidate()
-							}).
-							Render(c)
-
-						design.MenuSeparator(c)
-					}
-
-					upEl := design.NewMenuItem("bm-up").
-						Icon("arrow-up").
-						Label("Move up").
-						Disabled(moveLoc.Index <= 0).
-						KeepFocus().
-						OnClick(func() {
-							e.blockMenuID = ""
-							e.blockMenuSubTurn = false
-							e.mutateStructural(props, func() bool {
-								return e.doc.MoveBlockByID(moveTargetID, -1)
-							})
 						}).
 						Render(c)
-
-					downEl := design.NewMenuItem("bm-down").
-						Icon("arrow-down").
-						Label("Move down").
-						Disabled(moveLoc.List == nil || moveLoc.Index >= len(*moveLoc.List)-1).
-						KeepFocus().
-						OnClick(func() {
-							e.blockMenuID = ""
-							e.blockMenuSubTurn = false
-							e.mutateStructural(props, func() bool {
-								return e.doc.MoveBlockByID(moveTargetID, +1)
-							})
-						}).
-						Render(c)
-
-					dupEl := design.NewMenuItem("bm-dup").
-						Icon("copy").
-						Label("Duplicate").
-						KeepFocus().
-						OnClick(func() {
-							e.blockMenuID = ""
-							e.blockMenuSubTurn = false
-							var dupFocus *BlockNode
-							e.mutateStructural(props, func() bool {
-								dupID, ok := e.doc.DuplicateBlock(blk.ID)
-								if ok {
-									if dupLoc, found := e.doc.FindBlock(dupID); found {
-										dupFocus = dupLoc.Block
-									}
-								}
-								return ok
-							})
-							if dupFocus != nil {
-								e.focusBlockWithCaret(dupFocus, true)
-							}
-						}).
-						Render(c)
-
-					linkEl := design.NewMenuItem("bm-copy-link").
-						Icon("link").
-						Label("Copy link").
-						KeepFocus().
-						OnClick(func() {
-							linkRef := "mote://note/" + e.noteID + "#" + blk.ID
-							if blk.Type == "heading" || blk.Type == "toggleHeading" {
-								if headingTxt := strings.TrimSpace(blk.PlainText()); headingTxt != "" {
-									linkRef = "#" + headingTxt
-								}
-							}
-							c.WriteClipboard(linkRef)
-							e.blockMenuID = ""
-							e.blockMenuSubTurn = false
-							e.notifyToast("info", "Link copied", "")
-						}).
-						Render(c)
-
-					var commentHovered bool
-					if !props.DisableComments {
-						commentEl := design.NewMenuItem("bm-comment").
-							Icon("message-square").
-							Label("Comment").
-							Shortcut("⌘⇧M").
-							KeepFocus().
-							OnClick(func() {
-								rect := e.blockMenuAnchorRect
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								e.openBlockCommentComposer(blk.ID, rect)
-							}).
-							Render(c)
-						commentHovered = commentEl.Hovered()
-					}
-
-					var colMenuHovered bool
-					if inColumn && encColList != nil {
-						cl := encColList
-						colAt := encColIdx
-						atMaxCols := len(cl.Children) >= maxColumns
-						design.MenuSeparator(c)
-						design.MenuLabel(c, "Columns")
-
-						insLeftEl := design.NewMenuItem("bm-col-insert-left").
-							Icon("plus").
-							Label("Insert column left").
-							Disabled(atMaxCols).
-							KeepFocus().
-							OnClick(func() {
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								var focusID string
-								e.mutateStructural(props, func() bool {
-									newCol, ok := InsertColumnAt(cl, colAt)
-									if !ok || len(newCol.Children) == 0 {
-										return false
-									}
-									p := newCol.Children[0]
-									e.rebuildRichStateFromAST(p, 0)
-									focusID = p.ID
-									return true
-								})
-								if focusID != "" {
-									e.focusedBlockID = focusID
-									e.requestFocusBlockID = focusID
-									e.invalidate()
-								}
-							}).
-							Render(c)
-
-						insRightEl := design.NewMenuItem("bm-col-insert-right").
-							Icon("plus").
-							Label("Insert column right").
-							Disabled(atMaxCols).
-							KeepFocus().
-							OnClick(func() {
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								var focusID string
-								e.mutateStructural(props, func() bool {
-									newCol, ok := InsertColumnAt(cl, colAt+1)
-									if !ok || len(newCol.Children) == 0 {
-										return false
-									}
-									p := newCol.Children[0]
-									e.rebuildRichStateFromAST(p, 0)
-									focusID = p.ID
-									return true
-								})
-								if focusID != "" {
-									e.focusedBlockID = focusID
-									e.requestFocusBlockID = focusID
-									e.invalidate()
-								}
-							}).
-							Render(c)
-
-						eqColsEl := design.NewMenuItem("bm-col-equalize").
-							Icon("distribute-cols").
-							Label("Equalize widths").
-							KeepFocus().
-							OnClick(func() {
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								e.mutateStructural(props, func() bool {
-									return EqualizeColumnWidths(cl)
-								})
-							}).
-							Render(c)
-
-						unwrapColsEl := design.NewMenuItem("bm-col-unwrap").
-							Icon("table-cells-split").
-							Label("Unwrap columns").
-							KeepFocus().
-							OnClick(func() {
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								e.mutateStructural(props, func() bool {
-									return SplitColumnsToSingleColumn(e.doc, cl.ID)
-								})
-							}).
-							Render(c)
-
-						delColEl := design.NewMenuItem("bm-col-delete").
-							Icon("trash-2").
-							Label("Delete column").
-							Destructive(true).
-							KeepFocus().
-							OnClick(func() {
-								e.blockMenuID = ""
-								e.blockMenuSubTurn = false
-								e.mutateStructural(props, func() bool {
-									return RemoveColumn(e.doc, cl.ID, colAt)
-								})
-							}).
-							Render(c)
-
-						colMenuHovered = insLeftEl.Hovered() || insRightEl.Hovered() || eqColsEl.Hovered() || unwrapColsEl.Hovered() || delColEl.Hovered()
+					if turnEl.Hovered() && !e.blockMenuSubTurn {
+						e.blockMenuSubTurn = true
+						e.invalidate()
 					}
 
 					design.MenuSeparator(c)
+				}
 
-					delEl := design.NewMenuItem("bm-del").
+				upEl := design.NewMenuItem("bm-up").
+					Icon("arrow-up").
+					Label("Move up").
+					Shortcut("⌘⇧↑").
+					Disabled(moveLoc.Index <= 0).
+					KeepFocus().
+					OnClick(func() {
+						e.blockMenuID = ""
+						e.blockMenuSubTurn = false
+						e.mutateStructural(props, func() bool {
+							return e.doc.MoveBlockByID(moveTargetID, -1)
+						})
+					}).
+					Render(c)
+
+				downEl := design.NewMenuItem("bm-down").
+					Icon("arrow-down").
+					Label("Move down").
+					Shortcut("⌘⇧↓").
+					Disabled(moveLoc.List == nil || moveLoc.Index >= len(*moveLoc.List)-1).
+					KeepFocus().
+					OnClick(func() {
+						e.blockMenuID = ""
+						e.blockMenuSubTurn = false
+						e.mutateStructural(props, func() bool {
+							return e.doc.MoveBlockByID(moveTargetID, +1)
+						})
+					}).
+					Render(c)
+
+				dupEl := design.NewMenuItem("bm-dup").
+					Icon("copy").
+					Label("Duplicate").
+					Shortcut("⌘D").
+					KeepFocus().
+					OnClick(func() {
+						e.blockMenuID = ""
+						e.blockMenuSubTurn = false
+						var dupFocus *BlockNode
+						e.mutateStructural(props, func() bool {
+							dupID, ok := e.doc.DuplicateBlock(blk.ID)
+							if ok {
+								if dupLoc, found := e.doc.FindBlock(dupID); found {
+									dupFocus = dupLoc.Block
+								}
+							}
+							return ok
+						})
+						if dupFocus != nil {
+							e.focusBlockWithCaret(dupFocus, true)
+						}
+					}).
+					Render(c)
+
+				linkEl := design.NewMenuItem("bm-copy-link").
+					Icon("link").
+					Label("Copy link").
+					KeepFocus().
+					OnClick(func() {
+						linkRef := "mote://note/" + e.noteID + "#" + blk.ID
+						if blk.Type == "heading" || blk.Type == "toggleHeading" {
+							if headingTxt := strings.TrimSpace(blk.PlainText()); headingTxt != "" {
+								linkRef = "#" + headingTxt
+							}
+						}
+						c.WriteClipboard(linkRef)
+						e.blockMenuID = ""
+						e.blockMenuSubTurn = false
+						e.notifyToast("info", "Link copied", "")
+					}).
+					Render(c)
+
+				var commentHovered bool
+				if !props.DisableComments {
+					commentEl := design.NewMenuItem("bm-comment").
+						Icon("message-square").
+						Label("Comment").
+						Shortcut("⌘⇧M").
+						KeepFocus().
+						OnClick(func() {
+							rect := e.blockMenuAnchorRect
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.openBlockCommentComposer(blk.ID, rect)
+						}).
+						Render(c)
+					commentHovered = commentEl.Hovered()
+				}
+
+				var colMenuHovered bool
+				if inColumn && encColList != nil {
+					cl := encColList
+					colAt := encColIdx
+					atMaxCols := len(cl.Children) >= maxColumns
+					design.MenuSeparator(c)
+					design.MenuLabel(c, "Columns")
+
+					insLeftEl := design.NewMenuItem("bm-col-insert-left").
+						Icon("plus").
+						Label("Insert column left").
+						Disabled(atMaxCols).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							var focusID string
+							e.mutateStructural(props, func() bool {
+								newCol, ok := InsertColumnAt(cl, colAt)
+								if !ok || len(newCol.Children) == 0 {
+									return false
+								}
+								p := newCol.Children[0]
+								e.rebuildRichStateFromAST(p, 0)
+								focusID = p.ID
+								return true
+							})
+							if focusID != "" {
+								e.focusedBlockID = focusID
+								e.requestFocusBlockID = focusID
+								e.invalidate()
+							}
+						}).
+						Render(c)
+					if atMaxCols {
+						insLeftEl.Tooltip("Maximum 4 columns")
+					}
+
+					insRightEl := design.NewMenuItem("bm-col-insert-right").
+						Icon("plus").
+						Label("Insert column right").
+						Disabled(atMaxCols).
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							var focusID string
+							e.mutateStructural(props, func() bool {
+								newCol, ok := InsertColumnAt(cl, colAt+1)
+								if !ok || len(newCol.Children) == 0 {
+									return false
+								}
+								p := newCol.Children[0]
+								e.rebuildRichStateFromAST(p, 0)
+								focusID = p.ID
+								return true
+							})
+							if focusID != "" {
+								e.focusedBlockID = focusID
+								e.requestFocusBlockID = focusID
+								e.invalidate()
+							}
+						}).
+						Render(c)
+					if atMaxCols {
+						insRightEl.Tooltip("Maximum 4 columns")
+					}
+
+					eqColsEl := design.NewMenuItem("bm-col-equalize").
+						Icon("distribute-cols").
+						Label("Equalize widths").
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.mutateStructural(props, func() bool {
+								return EqualizeColumnWidths(cl)
+							})
+						}).
+						Render(c)
+
+					unwrapColsEl := design.NewMenuItem("bm-col-unwrap").
+						Icon("table-cells-split").
+						Label("Stack vertically").
+						KeepFocus().
+						OnClick(func() {
+							e.blockMenuID = ""
+							e.blockMenuSubTurn = false
+							e.mutateStructural(props, func() bool {
+								return SplitColumnsToSingleColumn(e.doc, cl.ID)
+							})
+						}).
+						Render(c)
+
+					delColEl := design.NewMenuItem("bm-col-delete").
 						Icon("trash-2").
-						Label("Delete").
+						Label("Delete column").
 						Destructive(true).
 						KeepFocus().
 						OnClick(func() {
 							e.blockMenuID = ""
 							e.blockMenuSubTurn = false
-							deletedType := blk.Type
-							var nextID string
-							deleted := e.mutateStructural(props, func() bool {
-								var ok bool
-								e.deleteSubtreeStates(blk)
-								nextID, ok = e.doc.DeleteBlock(blk.ID)
-								return ok
+							e.mutateStructural(props, func() bool {
+								return RemoveColumn(e.doc, cl.ID, colAt)
 							})
-							if nextID != "" {
-								if nextLoc, found := e.doc.FindBlock(nextID); found {
-									e.focusBlockWithCaret(nextLoc.Block, true)
-								} else {
-									e.focusedBlockID = nextID
-									e.requestFocusBlockID = nextID
-								}
-							}
-							if deleted && e.deps.OnBlockDeleted != nil {
-								e.deps.OnBlockDeleted(blockDisplayName(deletedType), func() {
-									e.Undo()
-								})
-							}
 						}).
 						Render(c)
 
-					if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || commentHovered || colMenuHovered || delEl.Hovered()) {
+					colMenuHovered = insLeftEl.Hovered() || insRightEl.Hovered() || eqColsEl.Hovered() || unwrapColsEl.Hovered() || delColEl.Hovered()
+				}
+
+				design.MenuSeparator(c)
+
+				delEl := design.NewMenuItem("bm-del").
+					Icon("trash-2").
+					Label("Delete block").
+					Destructive(true).
+					KeepFocus().
+					OnClick(func() {
+						e.blockMenuID = ""
 						e.blockMenuSubTurn = false
-						e.invalidate()
-					}
-				})
+						deletedType := blk.Type
+						var nextID string
+						deleted := e.mutateStructural(props, func() bool {
+							var ok bool
+							e.deleteSubtreeStates(blk)
+							nextID, ok = e.doc.DeleteBlock(blk.ID)
+							return ok
+						})
+						if nextID != "" {
+							if nextLoc, found := e.doc.FindBlock(nextID); found {
+								e.focusBlockWithCaret(nextLoc.Block, true)
+							} else {
+								e.focusedBlockID = nextID
+								e.requestFocusBlockID = nextID
+							}
+						}
+						if deleted && e.deps.OnBlockDeleted != nil {
+							e.deps.OnBlockDeleted(blockDisplayName(deletedType), func() {
+								e.Undo()
+							})
+						}
+					}).
+					Render(c)
+
+				if e.blockMenuSubTurn && (upEl.Hovered() || downEl.Hovered() || dupEl.Hovered() || linkEl.Hovered() || commentHovered || colMenuHovered || delEl.Hovered()) {
+					e.blockMenuSubTurn = false
+					e.invalidate()
+				}
+			})
 		pop.Absolute().Left(left).Top(top).KeepFocus()
 		e.trackOverlay(pop)
 
@@ -2133,12 +2127,7 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			if !props.ReadOnly {
 				e.toolbarDropdown = tbDropLink
 				e.linkInputBlock = blk.ID
-				curLink := st.doc.Formatting().Link
-				if curLink != "" && !strings.HasPrefix(curLink, noteLinkScheme) && !strings.HasPrefix(curLink, inlineMathScheme) {
-					e.linkInputText = curLink
-				} else {
-					e.linkInputText = ""
-				}
+				e.linkInputText = initialLinkInputText(st, st.doc.Formatting().Link)
 				e.linkInputFocus = true
 				e.linkSelectedIdx = 0
 				e.linkNoteNavigated = false
@@ -6536,7 +6525,7 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 			if open {
 				toggleLabel = "Collapse toggle"
 			}
-			trig := ui.ButtonBase(c.Key("toggle-trig-" + blk.ID)).
+			trig := ui.ButtonBase(c.Key("toggle-trig-"+blk.ID)).
 				Label(toggleLabel).
 				Size(22, 22).
 				Margin(chevronTopM, 0, 0, 0).
@@ -6603,7 +6592,7 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 			ui.Column(c).FillWidth().Padding(4, 0, 2, 28).Children(func() {
 				if len(content.Children) == 0 {
 					if !props.ReadOnly {
-						emptyRow := ui.ButtonBase(c.Key("toggle-empty-" + blk.ID)).
+						emptyRow := ui.ButtonBase(c.Key("toggle-empty-"+blk.ID)).
 							FillWidth().
 							MinHeight(26).
 							Padding(3, 6).
@@ -7324,13 +7313,14 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 
 	card.Children(func() {
 		var emojiRect ui.Rect
-		emojiBtn := design.GhostButton("callout-emoji-"+blk.ID).
+		emojiBtn := design.GhostButton("callout-emoji-" + blk.ID).
 			Size(design.ButtonXs).
 			Width(26).
 			Height(26).
 			PaddingX(0).
 			Selected(e.calloutMenuID == blk.ID).
 			Disabled(props.ReadOnly).
+			Tooltip("Change icon & style").
 			KeepFocus().
 			Child(func(c *ui.Context) {
 				ui.Text(c, emoji).FontSize(16).SingleLine()
@@ -7348,6 +7338,7 @@ func (e *BlockEditor) renderCallout(c *ui.Context, blk *BlockNode, props contrac
 				e.invalidate()
 			}).
 			Render(c)
+		emojiBtn.Label("Callout style")
 
 		emojiRect = emojiBtn.Bounds()
 		if e.calloutMenuID == blk.ID && (emojiRect.W > 0 || emojiRect.H > 0) {
@@ -7397,7 +7388,7 @@ func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts
 					ui.Row(c).Gap(4).Children(func() {
 						for _, vm := range calloutVariantMeta {
 							v := vm
-							design.GhostButton("co-var-"+v.Key).
+							design.GhostButton("co-var-" + v.Key).
 								Size(design.ButtonXs).
 								Label(v.Label).
 								Selected(v.Key == variant && (blk.AttrString("hue") == "" || blk.AttrString("hue") == v.Hue)).
@@ -7419,6 +7410,7 @@ func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						for _, h := range theme.Hues {
 							hueName := h
+							hueLabel := friendlyColorName(hueName, "Default")
 							fill, _ := theme.CalloutBg("light-" + hueName)
 							design.Swatch(c, "co-hue-"+hueName, fill, 22, curHue == hueName, func() {
 								e.mutateStructural(props, func() bool {
@@ -7426,7 +7418,7 @@ func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts
 									return true
 								})
 								e.calloutMenuID = ""
-							}, nil).KeepFocus()
+							}, nil).Tooltip(hueLabel).Label("Callout color: " + hueLabel).KeepFocus()
 						}
 					})
 
@@ -7436,11 +7428,16 @@ func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts
 					ui.Row(c).Gap(2).Wrap().Children(func() {
 						for i, em := range calloutQuickEmojis {
 							nextEm := em
-							design.GhostButton("co-em-"+itoa(i)).
+							emLabel := nextEm
+							if i < len(calloutQuickEmojiNames) {
+								emLabel = calloutQuickEmojiNames[i]
+							}
+							design.GhostButton("co-em-" + itoa(i)).
 								Size(design.ButtonXs).
 								Width(26).
 								Height(26).
 								PaddingX(0).
+								Tooltip(emLabel).
 								KeepFocus().
 								Child(func(c *ui.Context) {
 									ui.Text(c, nextEm).FontSize(14).SingleLine()
@@ -7452,7 +7449,8 @@ func (e *BlockEditor) renderCalloutPopoverOverlay(c *ui.Context, props contracts
 									})
 									e.calloutMenuID = ""
 								}).
-								Render(c)
+								Render(c).
+								Label(emLabel)
 						}
 					})
 				})
@@ -7900,20 +7898,21 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 	}
 
 	isSelected := e.selectedBlockID == blk.ID
-	codeFocused := e.focusedBlockID == blk.ID
 	copied := c.Now().Before(st.copiedUntil)
 	if copied {
 		c.After(st.copiedUntil.Sub(c.Now()))
 	}
 
 	card := ui.Column(c).
-		Key("code-card-"+blk.ID).
+		Key("code-card-" + blk.ID).
 		Radius(design.SurfaceRadiusBlock()).
 		Clip().
 		Transition(design.WithMotion(c, design.TransitionColors()))
 
-	cardHovered := card.Hovered() || card.FocusWithin()
-	showChrome := cardHovered || codeFocused || isSelected || e.codeLangMenuID == blk.ID || copied
+	// Reveal floating corner pill on hover, block selection, active language menu, or brief Copy confirmation —
+	// NOT while typing inside the code editor, so lines 1-2 stay unobstructed on long lines.
+	cardHovered := card.Hovered()
+	showChrome := cardHovered || isSelected || e.codeLangMenuID == blk.ID || copied
 
 	cardBg := theme.CodeBg()
 	cardBorder := theme.CodeBorder()
@@ -7997,6 +7996,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			st.lastSelAnchor, st.lastSelCaret = sel.Anchor, sel.Head
 		}
 
+		var mermaidZoomFn func()
 		if isMermaid {
 			renderer := e.activeRenderer(props)
 			src := blk.CodeText()
@@ -8020,21 +8020,31 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 								})
 						})
 					case 1:
-						prevBox := ui.Box(c).Key("mmd-prev-" + blk.ID).FillWidth().Padding(12, 12).Center()
+						prevBox := ui.Box(c).Key("mmd-prev-"+blk.ID).FillWidth().Padding(12, 12).Center()
 						prevBox.Children(func() {
-							renderer.RenderMermaid(c, src, max(240, cardW-24), dark)
+							// Consolidate Zoom into the single floating corner pill so hovering anywhere
+							// on the preview diagram reveals every control cleanly with zero clipping.
+							if emb, ok := renderer.(interface {
+								RenderMermaidEmbedded(c *ui.Context, source string, maxWidth float32, dark, suppressZoomPill bool) func()
+							}); ok && !props.ReadOnly {
+								mermaidZoomFn = emb.RenderMermaidEmbedded(c, src, max(240, cardW-24), dark, true)
+							} else {
+								renderer.RenderMermaid(c, src, max(240, cardW-24), dark)
+							}
 							if !props.ReadOnly {
 								// Intercept clicks on the diagram surface so 1× selects the block and
-								// 2× switches straight into Split editing, while keeping the top-right
-								// zoom pill corner clickable.
+								// 2× switches straight into Split editing; corner pill sits above at ZIndex(10).
 								shield := ui.Box(c).
 									Key("mmd-click-" + blk.ID).
 									Absolute().
 									Top(0).Left(0).Right(0).Bottom(0).
 									Cursor(ui.CursorPointer).
-									HitTest(func(x, y float32, r ui.Rect) bool {
-										return !(x >= r.X+r.W-48 && y <= r.Y+48)
+									Tooltip("Double-click to edit diagram")
+								if mermaidZoomFn == nil {
+									shield.HitTest(func(x, y float32, r ui.Rect) bool {
+										return !(x >= r.X+r.W-52 && y <= r.Y+44)
 									})
+								}
 								shield.HandleInput(func(ev ui.InputEvent) bool {
 									if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 										if ev.Clicks >= 2 {
@@ -8064,21 +8074,23 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			})
 		}
 
-		// Unified floating corner pill revealed progressively on hover / focus / selection
-		// (0pt layout jitter and balanced vertical padding at rest). In Mermaid preview mode,
-		// anchor top-left so the diagram's top-right zoom pill stays unobstructed.
-		renderBlockCornerPillAt(c, "code-hdr-"+blk.ID, showChrome, isMermaidPreview, func(btnR float32) {
+		// Unified floating corner pill revealed progressively on hover / selection
+		// (0pt layout jitter and balanced vertical padding at rest). When Zoom is consolidated
+		// into the pill in Mermaid preview mode, keep it top-right like every other block pill.
+		alignPillLeft := isMermaidPreview && mermaidZoomFn == nil
+		renderBlockCornerPillAt(c, "code-hdr-"+blk.ID, showChrome, alignPillLeft, func(btnR float32) {
 			if props.ReadOnly {
 				ui.Box(c).Padding(0, 6).Center().Children(func() {
 					ui.Text(c, codeLanguageName(lang)).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.TextCaption())
 				})
 			} else {
 				var langRect ui.Rect
-				btn := design.GhostButton("code-lang-"+blk.ID).
+				btn := design.GhostButton("code-lang-" + blk.ID).
 					Size(design.ButtonXs).
 					Radius(btnR).
 					Label(codeLanguageName(lang)).
 					IconEnd("chevron-down").
+					Tooltip("Change language").
 					Selected(e.codeLangMenuID == blk.ID).
 					KeepFocus().
 					OnClick(func() {
@@ -8115,6 +8127,23 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					st.mermaidMode = idx
 					e.invalidate()
 				})
+				if mermaidZoomFn != nil {
+					zoomAction := mermaidZoomFn
+					design.GhostButton("mmd-zoom-" + blk.ID).
+						Size(design.ButtonXs).
+						Radius(btnR).
+						Icon("zoom-in").
+						Tooltip("Zoom diagram").
+						KeepFocus().
+						OnClick(func() {
+							if !showChrome {
+								return
+							}
+							zoomAction()
+						}).
+						Render(c).
+						Label("Expand diagram")
+				}
 			}
 			if strings.TrimSpace(blk.CodeText()) != "" || copied {
 				copyLabel := "Copy"
@@ -8123,12 +8152,13 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					copyLabel = "Copied"
 					copyIcon = "check"
 				}
-				design.GhostButton("code-copy-"+blk.ID).
+				design.GhostButton("code-copy-" + blk.ID).
 					Size(design.ButtonXs).
 					Radius(btnR).
 					Width(68).
 					Icon(copyIcon).
 					Label(copyLabel).
+					Tooltip("Copy code").
 					KeepFocus().
 					OnClick(func() {
 						if !showChrome {
@@ -8429,7 +8459,7 @@ func (e *BlockEditor) renderCodeLangPopoverOverlay(c *ui.Context, props contract
 						hoveredRow := 0
 						for idx, opt := range filtered {
 							chosen := opt
-							el := design.NewMenuItem("lang-"+chosen.Value).
+							el := design.NewMenuItem("lang-" + chosen.Value).
 								Label(chosen.Label).
 								Checked(chosen.Value == curLang).
 								Selected(idx == activeIdx).
@@ -8638,7 +8668,7 @@ func (e *BlockEditor) renderBlockLightbox(c *ui.Context, o blockLightboxOpts) {
 			}
 			card := popB.Render(c, func(c *ui.Context) {
 				ui.Row(c).
-					Key(o.prefix + "-lightbox-header").
+					Key(o.prefix+"-lightbox-header").
 					FillWidth().
 					Height(44).
 					Padding(0, 14).
@@ -8665,7 +8695,7 @@ func (e *BlockEditor) renderBlockLightbox(c *ui.Context, o blockLightboxOpts) {
 							if o.extraActions != nil {
 								o.extraActions(c)
 							}
-							design.GhostButton(o.prefix+"-lightbox-close").
+							design.GhostButton(o.prefix + "-lightbox-close").
 								Size(design.ButtonXs).
 								Icon("x").
 								Tooltip("Close (Esc)").
@@ -8697,7 +8727,7 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 	isSelected := e.selectedBlockID == blk.ID
 	rad := design.SurfaceRadiusBlock()
 
-	box := ui.ButtonBase(c.Key("bmath-"+blk.ID)).
+	box := ui.ButtonBase(c.Key("bmath-" + blk.ID)).
 		WidthPercent(100).
 		Radius(rad).
 		FocusRing(false).
@@ -8714,7 +8744,7 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 			Gap(10).
 			Border(1, design.ColorBorder()).
 			BorderStyle(ui.BorderDashed).
-			Label("Add a TeX equation")
+			Label("Add an equation")
 		if hovered || active {
 			box.Background(design.ColorWashHover())
 		} else {
@@ -8725,7 +8755,11 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 		// reserve constant 1pt border for 0pt jitter and reveal subtle rim + hover wash on hover/active/select.
 		box.Justify(ui.Center).
 			AlignItems(ui.Center).
-			Padding(8, 12)
+			Padding(8, 12).
+			Label("Equation")
+		if !props.ReadOnly {
+			box.Tooltip("Click to edit equation")
+		}
 		if hovered || active {
 			box.Background(design.ColorWashHover()).Border(1, design.ColorSurfaceRim())
 		} else if isSelected {
@@ -8751,7 +8785,7 @@ func (e *BlockEditor) renderBlockMath(c *ui.Context, blk *BlockNode, props contr
 				Font("Times New Roman, Georgia, STIXGeneral, serif").
 				FontSize(design.TextCompact).
 				TextColor(muted)
-			ui.Text(c, "Add a TeX equation").
+			ui.Text(c, "Add an equation").
 				SingleLine().
 				Font(theme.UIFamily()).
 				FontSize(design.TextCompact).
@@ -8828,7 +8862,7 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 	}
 	visLines := min(max(lineCount, 1), 8)
 	taH := float32(visLines)*19 + 4
-	estH := max(48, taH+20)
+	estH := max(66, taH+36)
 
 	commitAndClose := func(nextLatex string, restoreFocus bool) {
 		if nextLatex != blk.AttrString("latex") {
@@ -8863,55 +8897,62 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 				if lineCount > 1 {
 					rowAlign = ui.Start
 				}
-				ui.Row(c).Padding(10, 12).Gap(10).AlignItems(rowAlign).Children(func() {
-					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-						ta := ui.TextAreaBase(c.Key("bmath-input-"+blk.ID+":textarea"), &e.mathEditLatex).
-							FillWidth().
-							Height(taH).
-							Font(theme.MonoFamily()).
-							FontSize(13).
-							FixedLineHeight(19).
-							TextColor(design.ColorForeground()).
-							Placeholder(`E = mc^2`).
-							PlaceholderColor(design.ColorPlaceholder()).
-							CaretColor(theme.Caret()).
-							SelectionColor(theme.Selection()).
-							FocusRing(false).
-							Label("LaTeX equation").
-							OnChange(func() {
-								nextLatex := e.mathEditLatex
-								if e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
-									blk.SetAttr("latex", nextLatex)
-									return true
-								}) {
-									e.mathEditHadLiveMut = true
-								}
-							}).
-							OnTextKey(func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEscape {
-									k.SetText("")
-									e.cancelBlockMathEdit(props)
-									return true
-								}
-								if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-									commitAndClose(k.Text(), true)
-									return true
-								}
-								return false
-							})
-						design.ApplyScrollbar(ta, 0)
-						if ta.Shortcut(0, ui.KeyEscape) {
-							e.cancelBlockMathEdit(props)
-						}
-						if e.mathEditFocusInput {
-							ta.Focus()
-							e.mathEditFocusInput = false
-						}
-					})
+				ui.Column(c).Padding(10, 12, 7, 12).Gap(5).Children(func() {
+					ui.Row(c).FillWidth().Gap(10).AlignItems(rowAlign).Children(func() {
+						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+							ta := ui.TextAreaBase(c.Key("bmath-input-"+blk.ID+":textarea"), &e.mathEditLatex).
+								FillWidth().
+								Height(taH).
+								Font(theme.MonoFamily()).
+								FontSize(13).
+								FixedLineHeight(19).
+								TextColor(design.ColorForeground()).
+								Placeholder(`E = mc^2`).
+								PlaceholderColor(design.ColorPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								Label("LaTeX equation").
+								OnChange(func() {
+									nextLatex := e.mathEditLatex
+									if e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
+										blk.SetAttr("latex", nextLatex)
+										return true
+									}) {
+										e.mathEditHadLiveMut = true
+									}
+								}).
+								OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyEscape {
+										k.SetText("")
+										e.cancelBlockMathEdit(props)
+										return true
+									}
+									if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
+										commitAndClose(k.Text(), true)
+										return true
+									}
+									return false
+								})
+							design.ApplyScrollbar(ta, 0)
+							if ta.Shortcut(0, ui.KeyEscape) {
+								e.cancelBlockMathEdit(props)
+							}
+							if e.mathEditFocusInput {
+								ta.Focus()
+								e.mathEditFocusInput = false
+							}
+						})
 
-					renderEquationDoneButton(c, "bmath-done", func() {
-						commitAndClose(e.mathEditLatex, true)
+						renderEquationDoneButton(c, "bmath-done", func() {
+							commitAndClose(e.mathEditLatex, true)
+						})
 					})
+					ui.Text(c, "⇧↵ newline · Esc cancel").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(10.5).
+						TextColor(design.ColorMutedForeground())
 				})
 			})
 		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
@@ -9009,6 +9050,25 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 					if dispH > 0 {
 						imgEl.Height(dispH)
 					}
+					showImgPill := imgHovered
+					renderBlockCornerPill(c, "img-hdr-"+blk.ID, showImgPill, func(btnR float32) {
+						design.GhostButton("img-expand-" + blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("maximize").
+							Tooltip("Expand image").
+							KeepFocus().
+							OnClick(func() {
+								if !showImgPill {
+									return
+								}
+								e.lightboxImageSHA = sha
+								e.lightboxImageCaption = caption
+								e.invalidate()
+							}).
+							Render(c).
+							Label("Expand image")
+					})
 				})
 				if imgWrap.Clicked() {
 					e.lightboxImageSHA = sha
@@ -9042,6 +9102,54 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 					if dispH > 0 {
 						imgEl.Height(dispH)
 					}
+					showImgPill := imgHovered || isSelected
+					renderBlockCornerPill(c, "img-hdr-"+blk.ID, showImgPill, func(btnR float32) {
+						design.GhostButton("img-expand-" + blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("maximize").
+							Tooltip("Expand image (double-click)").
+							KeepFocus().
+							OnClick(func() {
+								if !showImgPill {
+									return
+								}
+								e.lightboxImageSHA = sha
+								e.lightboxImageCaption = caption
+								e.invalidate()
+							}).
+							Render(c).
+							Label("Expand image")
+						design.GhostButton("img-replace-pop-" + blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("image").
+							Tooltip("Replace image").
+							KeepFocus().
+							OnClick(func() {
+								if !showImgPill {
+									return
+								}
+								e.pickImageForBlock(blk.ID, props)
+							}).
+							Render(c).
+							Label("Replace image")
+						design.GhostButton("img-del-pop-" + blk.ID).
+							Size(design.ButtonXs).
+							Radius(btnR).
+							Icon("trash-2").
+							Tooltip("Delete image").
+							KeepFocus().
+							OnClick(func() {
+								if !showImgPill {
+									return
+								}
+								e.selectedBlockID = blk.ID
+								e.deleteSelectedBlock(props)
+							}).
+							Render(c).
+							Label("Delete image")
+					})
 				})
 			}
 
@@ -9058,7 +9166,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				}
 			} else {
 				showCaption := strings.TrimSpace(caption) != "" || imgHovered || isSelected || e.focusedCaptionBlockID == blk.ID
-				capSlot := ui.Box(c).Key("img-cap-slot-"+blk.ID).Height(20).Center()
+				capSlot := ui.Box(c).Key("img-cap-slot-" + blk.ID).Height(20).Center()
 				if maxW > 0 {
 					capSlot.Width(maxW)
 				} else {
@@ -9082,6 +9190,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 					}
 					capVal := caption
 					capIn := ui.TextInputBase(c.Key("img-cap-"+blk.ID), &capVal).
+						Label("Image caption").
 						FillWidth().
 						TextAlign(ui.Center).
 						Font(theme.UIFamily()).
@@ -9172,7 +9281,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 					ui.Text(c, "Empty image").Font(theme.UIFamily()).FontSize(design.TextCompact).TextColor(design.ColorMutedForeground())
 					return
 				}
-				design.OutlineButton("img-pick-"+blk.ID).
+				design.OutlineButton("img-pick-" + blk.ID).
 					Size(design.ButtonSm).
 					Icon("upload").
 					Label("Choose image…").
@@ -9245,7 +9354,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				if !props.ReadOnly {
 					design.InRaised(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-							design.OutlineButton("img-replace-"+blk.ID).
+							design.OutlineButton("img-replace-" + blk.ID).
 								Size(design.ButtonXs).
 								Label("Replace").
 								KeepFocus().
@@ -9253,7 +9362,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 									e.pickImageForBlock(blk.ID, props)
 								}).
 								Render(c)
-							design.GhostButton("img-remove-"+blk.ID).
+							design.GhostButton("img-remove-" + blk.ID).
 								Size(design.ButtonXs).
 								Icon("trash-2").
 								Label("Delete").
@@ -9400,7 +9509,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 				ui.Text(c, "Empty attachment").Font(theme.UIFamily()).FontSize(design.TextCompact).TextColor(design.ColorMutedForeground())
 				return
 			}
-			design.OutlineButton("att-pick-"+blk.ID).
+			design.OutlineButton("att-pick-" + blk.ID).
 				Size(design.ButtonSm).
 				Icon("paperclip").
 				Label("Attach a file…").
@@ -9445,7 +9554,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 
 	iconBadgeRad := design.InnerRadius(attRad, 10)
 	card.Children(func() {
-		mainArea := ui.Row(c).Key("att-open-area-"+blk.ID).
+		mainArea := ui.Row(c).Key("att-open-area-" + blk.ID).
 			Grow(1).MinWidth(0).
 			AlignItems(ui.Center).
 			Gap(10)
@@ -9485,8 +9594,8 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 				if sizeBytes > 0 {
 					subParts = append(subParts, formatBytes(sizeBytes))
 				}
-				if mimeType != "" {
-					subParts = append(subParts, mimeType)
+				if typeLabel := friendlyFileType(mimeType, filename); typeLabel != "" {
+					subParts = append(subParts, typeLabel)
 				}
 				if len(subParts) > 0 {
 					ui.Text(c, strings.Join(subParts, " · ")).Font(theme.UIFamily()).FontSize(design.TextXXS).TextColor(design.ColorMutedForeground()).SingleLine()
@@ -9500,7 +9609,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 			actionOp = 1
 		}
 		actionsRow := ui.Row(c).
-			Key("att-actions-"+blk.ID).
+			Key("att-actions-" + blk.ID).
 			Gap(2).
 			AlignItems(ui.Center).
 			Shrink(0).
@@ -9508,7 +9617,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 		design.AnimateOpacity(c, actionsRow, actionOp).Children(func() {
 			design.InRaised(func() {
 				if canOpen {
-					design.GhostButton("att-open-"+blk.ID).
+					design.GhostButton("att-open-" + blk.ID).
 						Size(design.ButtonXs).
 						Icon("external-link").
 						Label("Open").
@@ -9521,7 +9630,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 							e.openAttachment(sha, filename, mimeType, AttachmentActionOpen)
 						}).
 						Render(c)
-					design.GhostButton("att-reveal-"+blk.ID).
+					design.GhostButton("att-reveal-" + blk.ID).
 						Size(design.ButtonXs).
 						Icon("folder-open").
 						Label("Reveal").
@@ -9536,7 +9645,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 						Render(c)
 				}
 				if !props.ReadOnly && props.Compact {
-					design.GhostButton("att-del-"+blk.ID).
+					design.GhostButton("att-del-" + blk.ID).
 						Size(design.ButtonXs).
 						Icon("trash-2").
 						Tooltip("Delete attachment").
@@ -9668,7 +9777,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 	}
 
 	isSelected := e.selectedBlockID == blk.ID
-	frame := ui.Box(c).Key("wb-blk-"+blk.ID).
+	frame := ui.Box(c).Key("wb-blk-" + blk.ID).
 		FillWidth().
 		Height(height).
 		Radius(cardRad).
@@ -9685,7 +9794,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 	canEditCanvas := !props.ReadOnly && wbID != "" && e.deps.OnOpenWhiteboardModal != nil
 
 	frame.Children(func() {
-		body := ui.Box(c).Key("wb-blk-body-"+blk.ID).Fill().Justify(ui.Center).AlignItems(ui.Center)
+		body := ui.Box(c).Key("wb-blk-body-" + blk.ID).Fill().Justify(ui.Center).AlignItems(ui.Center)
 		if (canEditCanvas && isEmptyCanvas) || (props.ReadOnly && wbID != "" && !isEmptyCanvas && !previewUnavailable) {
 			body.Cursor(ui.CursorPointer)
 		}
@@ -9780,7 +9889,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 			showPill := e.previewWhiteboardID == "" && (hovered || isSelected)
 			renderBlockCornerPill(c, "wb-hover-bar-"+blk.ID, showPill, func(btnR float32) {
 				if showPreviewBtn {
-					design.GhostButton("wb-preview-"+blk.ID).
+					design.GhostButton("wb-preview-" + blk.ID).
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("eye").
@@ -9798,7 +9907,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 						Label("Preview canvas")
 				}
 				if canEditCanvas {
-					design.GhostButton("wb-edit-"+blk.ID).
+					design.GhostButton("wb-edit-" + blk.ID).
 						Size(design.ButtonXs).
 						Radius(btnR).
 						Icon("pencil").
@@ -9925,9 +10034,76 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 				ui.Text(c, hint).SingleLine().Font(theme.UIFamily()).FontSize(design.TextXXS).TextColor(design.ColorMutedForeground())
 			})
 		})
-		if e.deps.OnOpenCollection != nil && dbID != "" {
+		if dbID == "" && !props.ReadOnly {
+			var linkBtnRect ui.Rect
 			design.InRaised(func() {
-				design.GhostButton("col-embed-open-"+blk.ID).
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+					if e.deps.ListCollections != nil || e.deps.OnCreateCollection != nil {
+						linkBtn := design.OutlineButton("col-embed-link-" + blk.ID).
+							Size(design.ButtonXs).
+							Icon("layers").
+							Label("Link collection…").
+							Tooltip("Link an existing or new collection").
+							KeepFocus().
+							OnClick(func() {
+								if e.deps.ListCollections != nil {
+									cols := e.deps.ListCollections()
+									if len(cols) > 0 || e.deps.OnCreateCollection == nil {
+										e.blockMenuID = ""
+										e.calloutMenuID = ""
+										e.codeLangMenuID = ""
+										e.closeTableMenu()
+										anchor := linkBtnRect
+										if anchor.W == 0 && anchor.H == 0 {
+											anchor = card.Bounds()
+										}
+										e.collectionPicker = collectionPickerState{
+											open:           true,
+											blockID:        blk.ID,
+											replaceBlockID: blk.ID,
+											anchorRect:     anchor,
+											focusSearch:    true,
+										}
+										e.invalidate()
+										return
+									}
+								}
+								if e.deps.OnCreateCollection != nil {
+									id, newTitle, err := e.deps.OnCreateCollection()
+									if err != nil {
+										e.notifyToast("error", "Failed to create collection", err.Error())
+										return
+									}
+									if id != "" {
+										e.mutateStructural(props, func() bool {
+											blk.SetAttr("databaseId", id)
+											if strings.TrimSpace(newTitle) != "" {
+												blk.SetAttr("title", strings.TrimSpace(newTitle))
+											}
+											return true
+										})
+									}
+								}
+							}).
+							Render(c)
+						linkBtnRect = linkBtn.Bounds()
+					}
+					design.GhostButton("col-embed-rm-" + blk.ID).
+						Size(design.ButtonXs).
+						Icon("trash-2").
+						Label("Remove").
+						Tooltip("Remove unlinked collection block").
+						KeepFocus().
+						OnClick(func() {
+							e.selectedBlockID = blk.ID
+							e.deleteSelectedBlock(props)
+						}).
+						Render(c)
+				})
+			})
+		} else if e.deps.OnOpenCollection != nil && dbID != "" {
+			design.InRaised(func() {
+				design.GhostButton("col-embed-open-" + blk.ID).
 					Size(design.ButtonXs).
 					Icon("external-link").
 					Tooltip("Open collection").
@@ -9984,7 +10160,7 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		// Unified floating corner pill (0pt layout jitter, invisible at rest, zero code/edit chrome).
 		showExpand := e.lightboxHTMLKey == "" && (hovered || isSelected)
 		renderBlockCornerPill(c, "html-blk-expand-wrap-"+blk.ID, showExpand, func(btnR float32) {
-			design.GhostButton("html-blk-expand-"+blk.ID).
+			design.GhostButton("html-blk-expand-" + blk.ID).
 				Size(design.ButtonXs).
 				Radius(btnR).
 				Icon("maximize").
@@ -10157,7 +10333,7 @@ func (e *BlockEditor) renderNativeHTMLPreviewFallback(c *ui.Context, blk *BlockN
 		if sum.Title == "" && len(sum.Lines) == 0 && len(sum.TableRows) == 0 {
 			ui.Row(c).FillWidth().Height(56).Center().Gap(8).Children(func() {
 				design.Icon(c, "code", 15, design.ColorMutedForeground())
-				ui.Text(c, "HTML preview").
+				ui.Text(c, "Empty HTML block").
 					SingleLine().
 					Font(theme.UIFamily()).
 					FontSize(design.TextXS).
@@ -10165,6 +10341,101 @@ func (e *BlockEditor) renderNativeHTMLPreviewFallback(c *ui.Context, blk *BlockN
 			})
 		}
 	})
+}
+
+// friendlyFileType converts raw MIME types (and optional filename extensions) into concise
+// user-facing labels so attachment cards never dump raw "application/..." strings.
+func friendlyFileType(mimeType, filename string) string {
+	m := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.IndexByte(m, ';'); semi >= 0 {
+		m = strings.TrimSpace(m[:semi])
+	}
+	switch m {
+	case "application/pdf":
+		return "PDF"
+	case "application/zip", "application/x-zip-compressed", "application/gzip", "application/x-gzip", "application/x-tar", "application/x-7z-compressed", "application/vnd.rar":
+		return "ZIP"
+	case "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+		return "Word"
+	case "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+		return "Excel"
+	case "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+		return "PowerPoint"
+	case "text/markdown", "text/x-markdown":
+		return "Markdown"
+	case "text/plain":
+		return "Text"
+	case "text/csv":
+		return "CSV"
+	case "text/html":
+		return "HTML"
+	case "application/json", "text/json":
+		return "JSON"
+	case "application/xml", "text/xml":
+		return "XML"
+	case "application/octet-stream":
+		if ext := friendlyExtLabel(filename); ext != "" {
+			return ext
+		}
+		return "File"
+	}
+	switch {
+	case strings.HasPrefix(m, "image/"):
+		return "Image"
+	case strings.HasPrefix(m, "audio/"):
+		return "Audio"
+	case strings.HasPrefix(m, "video/"):
+		return "Video"
+	case strings.HasPrefix(m, "text/"):
+		return "Text"
+	}
+	if ext := friendlyExtLabel(filename); ext != "" {
+		return ext
+	}
+	if m != "" {
+		return "File"
+	}
+	return ""
+}
+
+func friendlyExtLabel(filename string) string {
+	base := strings.TrimSpace(filename)
+	dot := strings.LastIndexByte(base, '.')
+	if dot < 0 || dot >= len(base)-1 {
+		return ""
+	}
+	ext := strings.ToLower(base[dot+1:])
+	switch ext {
+	case "pdf":
+		return "PDF"
+	case "zip", "gz", "tar", "tgz", "7z", "rar":
+		return "ZIP"
+	case "doc", "docx":
+		return "Word"
+	case "xls", "xlsx":
+		return "Excel"
+	case "ppt", "pptx":
+		return "PowerPoint"
+	case "md", "markdown":
+		return "Markdown"
+	case "txt", "log":
+		return "Text"
+	case "csv":
+		return "CSV"
+	case "json":
+		return "JSON"
+	case "png", "jpg", "jpeg", "gif", "webp", "svg", "heic":
+		return "Image"
+	case "mp3", "wav", "m4a", "flac", "ogg":
+		return "Audio"
+	case "mp4", "mov", "webm", "mkv", "avi":
+		return "Video"
+	default:
+		if len(ext) <= 5 {
+			return strings.ToUpper(ext)
+		}
+		return ""
+	}
 }
 
 // --- Inline Math & Clean Inline [[Wikilink]] Micro-Icon / Hover Preview ---

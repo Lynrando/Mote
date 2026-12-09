@@ -17,32 +17,36 @@ import (
 )
 
 const (
-	historyVirtThreshold          = 40
-	historyVirtOverscan           = 8
-	historyRowGap         float32 = 2
-	historyDayHdrEstH     float32 = 28
-	historyRevNoExEstH    float32 = 58
-	historyRevWithExEstH  float32 = 76
+	historyVirtThreshold         = 40
+	historyVirtOverscan          = 8
+	historyRowGap        float32 = 2
+	historyDayHdrEstH    float32 = 28
+	historyRevNoExEstH   float32 = 58
+	historyRevWithExEstH float32 = 76
 )
 
 type historyRevMeta struct {
 	dayKey       string
 	dateTime     string
 	hhmm         string
+	wordCount    int
 	wordSuffix   string
 	reasonLabel  string
 	isConflict   bool
+	showBadge    bool
 	title        string
 	excerptShort string
 	hasExcerpt   bool
 }
 
 type historyFlatEntry struct {
-	isHeader bool
-	dayLabel string
-	revIdx   int
-	yOffset  float32
-	height   float32
+	isHeader   bool
+	dayLabel   string
+	revIdx     int
+	deltaLabel string
+	deltaSign  int // +1 added, -1 removed, 0 unchanged / oldest
+	yOffset    float32
+	height     float32
 }
 
 type historyDrawerState struct {
@@ -92,13 +96,16 @@ func (hst *historyDrawerState) revMeta(r noteops.NoteRevisionSummary) historyRev
 	if ex != "" {
 		exShort = truncateRunes(ex, 40)
 	}
+	reasonLbl := revisionReasonLabel(r.Reason)
 	m := historyRevMeta{
 		dayKey:       formatDayKey(r.CreatedAt),
 		dateTime:     formatDateTime(r.CreatedAt),
 		hhmm:         formatHHMM(r.CreatedAt),
+		wordCount:    revisionWordCount(r.PlainText, r.Excerpt),
 		wordSuffix:   "· " + revisionWordCountLabel(r.PlainText, r.Excerpt),
-		reasonLabel:  revisionReasonLabel(r.Reason),
+		reasonLabel:  reasonLbl,
 		isConflict:   isSyncConflictReason(r.Reason),
+		showBadge:    isNotableRevisionReason(r.Reason),
 		title:        noteDisplayTitle(r.Title, r.Excerpt),
 		excerptShort: exShort,
 		hasExcerpt:   ex != "",
@@ -125,7 +132,6 @@ func (hst *historyDrawerState) getFlatEntries(noteID string, revs []noteops.Note
 		return hst.flatEntries, hst.flatTotalH
 	}
 
-	yesterdayKey := now.AddDate(0, 0, -1).Format("2006-01-02")
 	entries := hst.flatEntries[:0]
 	var y float32
 	push := func(e historyFlatEntry) {
@@ -142,18 +148,9 @@ func (hst *historyDrawerState) getFlatEntries(noteID string, revs []noteops.Note
 		m := hst.revMeta(r)
 		if m.dayKey != lastDay {
 			lastDay = m.dayKey
-			dayLbl := m.dayKey
-			switch {
-			case r.CreatedAt <= 0:
-				dayLbl = "Unknown date"
-			case m.dayKey == todayKey:
-				dayLbl = "Today"
-			case m.dayKey == yesterdayKey:
-				dayLbl = "Yesterday"
-			}
 			push(historyFlatEntry{
 				isHeader: true,
-				dayLabel: dayLbl,
+				dayLabel: formatHistoryDayLabel(r.CreatedAt, now),
 				revIdx:   -1,
 				height:   historyDayHdrEstH,
 			})
@@ -162,10 +159,18 @@ func (hst *historyDrawerState) getFlatEntries(noteID string, revs []noteops.Note
 		if m.hasExcerpt {
 			h = historyRevWithExEstH
 		}
+		deltaLbl := ""
+		deltaSign := 0
+		if i+1 < len(revs) {
+			prevMeta := hst.revMeta(revs[i+1])
+			deltaLbl, deltaSign = formatHistoryWordDelta(m.wordCount, prevMeta.wordCount)
+		}
 		push(historyFlatEntry{
-			isHeader: false,
-			revIdx:   i,
-			height:   h,
+			isHeader:   false,
+			revIdx:     i,
+			deltaLabel: deltaLbl,
+			deltaSign:  deltaSign,
+			height:     h,
 		})
 	}
 
@@ -316,15 +321,73 @@ func isSyncConflictReason(reason string) bool {
 	return strings.EqualFold(strings.TrimSpace(reason), "sync_conflict")
 }
 
-func revisionWordCountLabel(plainText, excerpt string) string {
+func isNotableRevisionReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "sync_conflict", "before_restore", "pre_restore", "pre_delete", "manual", "current":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatHistoryDayLabel(ms int64, now time.Time) string {
+	if ms <= 0 {
+		return "Unknown date"
+	}
+	t := time.UnixMilli(ms).In(now.Location())
+	dayKey := t.Format("2006-01-02")
+	if dayKey == now.Format("2006-01-02") {
+		return "Today"
+	}
+	if dayKey == now.AddDate(0, 0, -1).Format("2006-01-02") {
+		return "Yesterday"
+	}
+	if t.Year() == now.Year() {
+		return t.Format("Jan 2")
+	}
+	return t.Format("Jan 2, 2006")
+}
+
+func formatHistoryBannerTime(ms int64, now time.Time) string {
+	day := formatHistoryDayLabel(ms, now)
+	if ms <= 0 {
+		return day
+	}
+	return day + ", " + time.UnixMilli(ms).In(now.Location()).Format("15:04")
+}
+
+func revisionWordCount(plainText, excerpt string) int {
 	src := strings.TrimSpace(plainText)
 	if src == "" {
 		src = strings.TrimSpace(excerpt)
 	}
 	if src == "" {
+		return 0
+	}
+	return countWords(src)
+}
+
+func formatHistoryWordDelta(cur, prev int) (string, int) {
+	delta := cur - prev
+	switch {
+	case delta == 0:
+		return "No text change", 0
+	case delta == 1:
+		return "+1 word", 1
+	case delta > 1:
+		return fmt.Sprintf("+%d words", delta), 1
+	case delta == -1:
+		return "−1 word", -1
+	default:
+		return fmt.Sprintf("−%d words", -delta), -1
+	}
+}
+
+func revisionWordCountLabel(plainText, excerpt string) string {
+	n := revisionWordCount(plainText, excerpt)
+	if n == 0 {
 		return "Empty"
 	}
-	n := countWords(src)
 	if n == 1 {
 		return "1 word"
 	}
@@ -338,7 +401,7 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 	slot := ui.Box(c).Key("history-preview-banner-slot").FillWidth().Shrink(0)
 	lastLabel := ui.Local(slot, "label", func() string { return "" })
 	if a.historyOpen && a.historyDetail != nil {
-		when := formatDateTime(a.historyDetail.CreatedAt)
+		when := formatHistoryBannerTime(a.historyDetail.CreatedAt, time.Now())
 		*lastLabel = fmt.Sprintf("Viewing %s · Read-only", when)
 	}
 	label := *lastLabel
@@ -346,11 +409,12 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 		return
 	}
 
+	_, drawerEdge := floatingDrawerInsets()
 	slot.Children(func() {
 		banner := ui.Row(c).Key("history-preview-banner").
 			FillWidth().
 			Height(HistoryBannerH).
-			Padding(0, HistoryDrawerW+20, 0, 16).
+			Padding(0, HistoryDrawerW+drawerEdge+16, 0, 16).
 			Gap(10).
 			AlignItems(ui.Center).
 			Background(design.ColorMuted()).
@@ -358,7 +422,7 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 			BorderColor(design.ColorBorder()).
 			Shrink(0)
 		banner.Children(func() {
-			design.Icon(c, "restore", 15, design.ColorMutedForeground())
+			design.Icon(c, "history", 15, design.ColorMutedForeground())
 			ui.Text(c, label).
 				SingleLine().
 				Grow(1).
@@ -377,8 +441,8 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 			restEl := design.PrimaryButton("history-banner-restore").
 				Size(design.ButtonSm).
 				Label("Restore this version").
-			OnClick(func() { a.restoreSelectedHistoryRevision() }).
-			Render(c)
+				OnClick(func() { a.restoreSelectedHistoryRevision() }).
+				Render(c)
 
 			if backEl.Pressed() || restEl.Pressed() {
 				a.historyBannerPressed = true
@@ -442,7 +506,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 						Padding(24).
 						Gap(8).
 						Children(func() {
-							design.Icon(c, "restore", 26, design.ColorMutedForeground())
+							design.Icon(c, "history", 26, design.ColorMutedForeground())
 							ui.Text(c, "No saved versions yet").
 								Font(theme.UIFamily()).
 								FontSize(design.TextSM).
@@ -520,12 +584,22 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 										FontSize(design.TextSM).
 										FontWeight(weight).
 										TextColor(design.ColorForeground())
-									ui.Text(c, m.wordSuffix).
+									metaText := m.wordSuffix
+									metaCol := design.ColorMutedForeground()
+									if entry.deltaLabel != "" {
+										metaText = "· " + entry.deltaLabel
+										if entry.deltaSign > 0 {
+											metaCol = design.ColorSuccess()
+										} else if entry.deltaSign < 0 {
+											metaCol = design.ColorWarning()
+										}
+									}
+									ui.Text(c, metaText).
 										SingleLine().
 										Shrink(1).
 										Font(theme.UIFamily()).
 										FontSize(11).
-										TextColor(design.ColorMutedForeground())
+										TextColor(metaCol)
 								})
 								if m.isConflict {
 									badgeBg := design.ColorWarningSoft()
@@ -548,7 +622,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 												FontWeight(600).
 												TextColor(badgeFg)
 										})
-								} else {
+								} else if m.showBadge {
 									design.NewBadge(m.reasonLabel).Render(c)
 								}
 							})
@@ -641,24 +715,6 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 					})
 				}
 
-				// Subtle status footer only when no snapshot is selected (avoids duplicating the preview
-				// banner's "Back to current" / "Restore this version" buttons).
-				design.Disclosure(c, "history-footer-disclosure", len(a.historyList) > 0 && a.historyDetail == nil, func() {
-					ui.Row(c).Key("history-footer").
-						FillWidth().
-						Padding(10, 14).
-						AlignItems(ui.Center).
-						BorderWidth(1, 0, 0, 0).
-						BorderColor(design.ColorBorder()).
-						Shrink(0).
-						Children(func() {
-							ui.Text(c, "Select a snapshot above to preview or restore.").
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								TextColor(design.ColorMutedForeground())
-						})
-				})
 			})
 
 		drawerTop, drawerEdge := floatingDrawerInsets()

@@ -476,6 +476,7 @@ func (a *App) renderSidebarFavoritesSection(
 			ui.Column(c).FillWidth().Padding(10, 0, 0, 0).Gap(SBRowGap).Children(func() {
 				hdr := ui.ButtonBase(c.Key("sb-favorites-header")).
 					Label("Favorites").
+					Tooltip("View Favorites").
 					FillWidth().
 					Height(26).
 					Padding(0, 8, 0, 8).
@@ -504,33 +505,41 @@ func (a *App) renderSidebarFavoritesSection(
 
 				for _, doc := range favDocs {
 					d := doc
-					active := (d.Kind == state.DocKindNote && a.route == RouteNote && target.ID == d.ID) ||
+					isCurrentDoc := (d.Kind == state.DocKindNote && a.route == RouteNote && target.ID == d.ID) ||
 						(d.Kind == state.DocKindWhiteboard && a.route == RouteWhiteboard && target.ID == d.ID)
 					title := d.DisplayTitle()
+					targetKind := rowMenuNote
+					if d.Kind == state.DocKindWhiteboard {
+						targetKind = rowMenuWhiteboard
+					}
+					hasFolder := d.FolderID != nil && strings.TrimSpace(*d.FolderID) != ""
+					favKey := "sb-fav-" + string(d.Kind) + "-" + d.ID
 
-					row := ui.Row(c).Key("sb-fav-"+string(d.Kind)+"-"+d.ID).
+					row := ui.Row(c).Key(favKey).
 						Role(ui.RoleListItem).
 						Label(title).
 						FillWidth().
 						Height(SBRowH).
-						Padding(0, 6, 0, 8).
-						Gap(7).
+						Padding(0, 4, 0, 8).
+						Gap(6).
 						Radius(SBRowR).
 						AlignItems(ui.Center).
 						Cursor(ui.CursorPointer)
-					if active {
-						row.Current(ui.CurrentPage)
-					}
-					applySidebarRowStyle(c, row, active, row.Hovered())
+					// Primary active pill & CurrentPage live in the Workspace tree so opening a
+					// favorited document never renders dual simultaneous active pills.
+					hovered := row.Hovered()
+					menuOpen := a.rowMenuKind == targetKind && a.rowMenuID == d.ID
+					applySidebarRowStyle(c, row, false, hovered || menuOpen)
 
 					fg := theme.SidebarText()
 					iconCol := theme.IconMuted()
 					weight := 400
-					if active {
+					if isCurrentDoc {
 						fg = theme.SidebarTextOn()
 						iconCol = theme.IconColor()
 						weight = 500
 					}
+					var childAction bool
 					row.Children(func() {
 						ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
 							design.Icon(c, docKindIconName(d.Kind), 13.5, iconCol)
@@ -544,11 +553,52 @@ func (a *App) renderSidebarFavoritesSection(
 							FontWeight(weight).
 							FixedLineHeight(19).
 							TextColor(fg)
-						ui.Row(c).Size(16, 16).Center().Shrink(0).Children(func() {
-							design.Icon(c, "star", 11, favoriteStarColor())
+						// Reserved 20pt hover "…" slot + 20pt clickable star for 0pt jitter.
+						ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+							ui.Row(c).Size(20, 20).Center().Shrink(0).Children(func() {
+								if hovered || menuOpen {
+									var moreBtn ui.Element
+									moreBtn = design.GhostButton(favKey + ":more").
+										Size(design.ButtonXs).
+										Width(20).
+										Height(20).
+										OnWash().
+										Icon("ellipsis").
+										Tooltip("More options").
+										Selected(menuOpen).
+										OnClick(func() {
+											childAction = true
+											a.openSidebarRowMenu(targetKind, d.ID, title, true, hasFolder, moreBtn.Bounds())
+										}).
+										Render(c).
+										Label("Document actions")
+								}
+							})
+							unstarBtn := ui.ButtonBase(c.Key(favKey+":unstar")).
+								Label("Remove "+title+" from Favorites").
+								Tooltip("Remove from Favorites").
+								Size(20, 20).
+								Radius(4).
+								Center().
+								Shrink(0).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors())).
+								OnClick(func() {
+									childAction = true
+									a.toggleDocFavoriteWithFeedback(d.Kind, d.ID, true)
+								})
+							if unstarBtn.Hovered() {
+								unstarBtn.Background(design.ColorWashHover())
+							}
+							unstarBtn.Children(func() {
+								design.Icon(c, "star-filled", 11, favoriteStarColor())
+							})
 						})
 					})
-					if row.Clicked() {
+					if row.RightClicked() {
+						a.openSidebarRowMenu(targetKind, d.ID, title, true, hasFolder, row.Bounds())
+					} else if !childAction && row.Clicked() {
 						if d.Kind == state.DocKindWhiteboard {
 							a.OpenWhiteboard(d.ID)
 						} else {
@@ -567,6 +617,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 	syncSt := a.SyncStatus()
 	hasSyncErr := syncSt.Enabled && syncSt.State == syncfolder.StateError
 	hasSyncLocked := syncSt.Enabled && (syncSt.State == syncfolder.StateLocked || syncSt.Locked)
+	hasPendingRecKey := strings.TrimSpace(syncSt.PendingRecoveryKey) != ""
 
 	deletedCount := len(snap.DeletedNotes) + len(snap.DeletedWhiteboards) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
 	trashTip := "Trash"
@@ -593,7 +644,13 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 				AlignItems(ui.Center).
 				FocusRing(false).
 				Cursor(ui.CursorPointer).
-				OnClick(func() { a.OpenSettings() })
+				OnClick(func() {
+					if hasSyncErr || hasSyncLocked || hasPendingRecKey {
+						a.OpenSettingsSection("sync_data")
+						return
+					}
+					a.OpenSettings()
+				})
 
 			applySidebarRowStyle(c, btn, settingsActive, btn.Hovered())
 
@@ -653,15 +710,42 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 								FontWeight(600).
 								TextColor(lockFg)
 						})
+				} else if hasPendingRecKey {
+					keyBg, keyFg, _ := syncLockedColors()
+					ui.Row(c).Key("sb-sync-recovery-badge").
+						Shrink(0).
+						Padding(1, 5).
+						Radius(design.RadiusPill).
+						Background(keyBg).
+						Gap(3).
+						AlignItems(ui.Center).
+						Tooltip("Save your sync recovery key").
+						Children(func() {
+							design.Icon(c, "triangle-alert", 10.5, keyFg)
+							ui.Text(c, "Key").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(10.5).
+								FontWeight(600).
+								TextColor(keyFg)
+						})
 				} else if badge := a.sidebarUpdateBadge(); badge != "" {
+					updTip := "Update available: " + badge
+					updDisp := badge
+					if badge == "Restart" {
+						updTip = "Restart Mote to finish updating"
+					} else if a.sidebarWidth >= 252 {
+						updDisp = "Update " + badge
+					}
 					ui.Row(c).Key("sb-settings-update-badge").
 						Shrink(0).
 						Padding(1, 6).
 						Radius(design.RadiusPill).
 						Background(design.ColorBrandAccentSoft()).
+						Tooltip(updTip).
 						Center().
 						Children(func() {
-							ui.Text(c, badge).
+							ui.Text(c, updDisp).
 								SingleLine().
 								Font(theme.UIFamily()).
 								FontSize(10.5).
@@ -674,21 +758,43 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 			trashBtn := ui.ButtonBase(c.Key("sb-trash-btn")).
 				Label("Trash").
 				Tooltip(trashTip).
-				Size(28, SBRowH).
+				Height(SBRowH).
+				MinWidth(28).
 				Radius(SBRowR).
+				Row().
+				Gap(3).
 				Center().
 				Shrink(0).
 				FocusRing(false).
 				Cursor(ui.CursorPointer).
 				OnClick(func() { a.OpenSettingsSection(settingsSecTrash) })
+			if deletedCount > 0 {
+				trashBtn.Padding(0, 6)
+			} else {
+				trashBtn.Width(28)
+			}
 
 			applySidebarRowStyle(c, trashBtn, trashActive, trashBtn.Hovered())
 			trashIconCol := theme.IconColor()
+			trashCntCol := theme.SidebarSection()
 			if trashActive {
 				trashIconCol = theme.SidebarTextOn()
+				trashCntCol = theme.SidebarTextOn()
 			}
 			trashBtn.Children(func() {
 				design.Icon(c, "bin", sbCrispIcon, trashIconCol)
+				if deletedCount > 0 {
+					cntStr := fmt.Sprintf("%d", deletedCount)
+					if deletedCount > 99 {
+						cntStr = "99+"
+					}
+					ui.Text(c, cntStr).
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(10.5).
+						FontWeight(500).
+						TextColor(trashCntCol)
+				}
 			})
 		})
 }
@@ -879,12 +985,12 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 			hovered := hdr.Hovered()
 			applySidebarRowStyle(c, hdr, active, hovered)
 
-			// Collapse-all & Filter stay calm on hover; "+" stays gently visible at rest.
-			collapseOpacity := float32(0)
+			// Collapse-all & Filter stay softly discoverable at rest and crisp on hover; "+" stays gently visible at rest.
+			collapseOpacity := float32(0.32)
 			if hovered {
 				collapseOpacity = 1
 			}
-			filterOpacity := float32(0)
+			filterOpacity := float32(0.32)
 			if hovered || a.sbFilterMenuOpen || filterActive {
 				filterOpacity = 1
 			}
@@ -904,6 +1010,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 			hdr.Children(func() {
 				wsBtn := ui.ButtonBase(c.Key("sb-nav-workspace")).
 					Label("Workspace").
+					Tooltip("View Workspace root").
 					Grow(1).
 					MinWidth(0).
 					FillHeight().
@@ -965,7 +1072,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 									OnWash().
 									Icon("list-filter").
 									Selected(a.sbFilterMenuOpen || filterActive).
-									Tooltip("Filter workspace").
+									Tooltip("Filter sidebar").
 									OnClick(func() {
 										actionClicked = true
 										wasOpen := a.sbFilterMenuOpen
@@ -976,7 +1083,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 										}
 									}).
 									Render(c).
-									Label("Filter workspace")
+									Label("Filter sidebar")
 							})
 
 						ui.Box(c).Key("sb-add-wrap").
@@ -992,7 +1099,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 									OnWash().
 									Icon("plus").
 									Selected(a.sbAddMenuOpen).
-									Tooltip("New Note, Canvas, Collection, or Folder").
+									Tooltip("New or import").
 									OnClick(func() {
 										actionClicked = true
 										wasOpen := a.sbAddMenuOpen
@@ -1038,6 +1145,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 								TextColor(design.ColorBrandAccent())
 							clearBtn := ui.ButtonBase(c.Key("sb-filter-clear")).
 								Label("Clear filter").
+								Tooltip("Clear filter").
 								Size(18, 18).
 								Radius(design.RadiusPill).
 								Center().
@@ -1356,8 +1464,13 @@ func (a *App) renderSidebarFolderRow(
 					var childAction bool
 					row.Children(func() {
 						// Expand/collapse chevron with smooth 0° -> 90° rotation
+						chevTip := "Expand folder"
+						if openVal {
+							chevTip = "Collapse folder"
+						}
 						chev := ui.ButtonBase(c.Key("sb-ftog-"+f.ID)).
 							Label("Toggle folder").
+							Tooltip(chevTip).
 							Size(18, 18).
 							Radius(4).
 							Center().
@@ -1430,6 +1543,7 @@ func (a *App) renderSidebarFolderRow(
 												Height(sbRightRailW).
 												OnWash().
 												Icon("ellipsis").
+												Tooltip("Folder options").
 												Selected(menuOpen).
 												OnClick(func() {
 													childAction = true
@@ -1793,6 +1907,7 @@ func (a *App) renderSidebarCollectionRow(
 								Height(sbRightRailW).
 								OnWash().
 								Icon("ellipsis").
+								Tooltip("Collection options").
 								Selected(menuOpen).
 								OnClick(func() {
 									childAction = true
@@ -1916,6 +2031,7 @@ func (a *App) renderSidebarDocRow(
 						Height(sbRightRailW).
 						OnWash().
 						Icon("ellipsis").
+						Tooltip("More options").
 						Selected(menuOpen).
 						OnClick(func() {
 							childAction = true
@@ -1925,7 +2041,7 @@ func (a *App) renderSidebarDocRow(
 						Label("Document actions")
 				} else if doc.Pinned {
 					ui.Row(c).Key(key + ":fav").Label("Favorited").Center().Children(func() {
-						design.Icon(c, "star", 12, favoriteStarColor())
+						design.Icon(c, "star-filled", 12, favoriteStarColor())
 					})
 				}
 			})
@@ -2226,7 +2342,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 		id := a.rowMenuID
 		title := a.rowMenuTitle
 		pinned := a.rowMenuPinned
-		hasParent := a.rowMenuHasParent
 		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 288, 410)
 		ui.Overlay(c, func() {
 			ui.Box(c).Key("sb-row-backdrop").
@@ -2292,12 +2407,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 						design.NewMenuItem("rm-f-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 							a.OpenMoveDialog(state.DocKindFolder, id)
 						}).Render(c)
-						if hasParent {
-							design.NewMenuItem("rm-f-root").Icon("home").Label("Move to root").OnClick(func() {
-								a.closeAllMenus()
-								a.MoveFolderToParent(id, nil)
-							}).Render(c)
-						}
 						design.MenuSeparator(c)
 						design.NewMenuItem("rm-f-hide").Icon("eye-off").Label("Hide").OnClick(func() {
 							a.closeAllMenus()
@@ -2317,12 +2426,6 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 						design.NewMenuItem("rm-col-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 							a.OpenMoveDialog(state.DocKindCollection, id)
 						}).Render(c)
-						if hasParent {
-							design.NewMenuItem("rm-col-root").Icon("home").Label("Move to root").OnClick(func() {
-								a.closeAllMenus()
-								a.MoveCollectionToFolder(id, nil)
-							}).Render(c)
-						}
 						design.MenuSeparator(c)
 						design.NewMenuItem("rm-col-hide").Icon("eye-off").Label("Hide").OnClick(func() {
 							a.closeAllMenus()
@@ -2368,7 +2471,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 					})
 					if pinned {
 						favItem.Leading(func(c *ui.Context) {
-							design.Icon(c, "star", 16, favoriteStarColor())
+							design.Icon(c, "star-filled", 16, favoriteStarColor())
 						})
 					} else {
 						favItem.Icon("star")

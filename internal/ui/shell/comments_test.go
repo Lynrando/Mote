@@ -8,12 +8,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestShellPageCommentsTopBarBadgeAndCommentsDrawer(t *testing.T) {
@@ -131,6 +131,17 @@ func TestShellPageCommentsTopBarBadgeAndCommentsDrawer(t *testing.T) {
 	}
 	if !tt.HasText("Highlight this milestone.") || !tt.HasText("Kickoff review scheduled for Friday.") {
 		t.Fatalf("expected both page and inline comments visible in Comments Drawer; texts=%v", tt.Texts())
+	}
+	// Drawer cards expose scope badges ("Page" / "Inline") and quoted text snippet for inline threads,
+	// while deduplicating the inline page-comment list below the title (shown once, not twice).
+	if !tt.HasText("Page") || !tt.HasText("Inline") || !tt.HasText("structured inline comments") {
+		t.Fatalf("expected scope badges and inline quote snippet in Comments Drawer; texts=%v", tt.Texts())
+	}
+	if _, hasInlineAdd := tt.Access("Add comment"); hasInlineAdd {
+		t.Fatalf("expected inline 'Add comment' control hidden while Comments Drawer is open")
+	}
+	if _, hasInlineReply := tt.Access("Reply"); hasInlineReply {
+		t.Fatalf("expected inline page-comment discussion row hidden while Comments Drawer is open")
 	}
 
 	// 5. Deleting a thread updates TopBar count to Comments (1) and offers 1-click Undo restoring Comments (2)!

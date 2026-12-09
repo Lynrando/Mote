@@ -162,7 +162,7 @@ func TestHTMLBlockPurePreviewUXMenuCommentsAndKeyboard(t *testing.T) {
 			sawTurnInto = true
 		case "Comment":
 			sawComment = true
-		case "Delete":
+		case "Delete block":
 			sawDelete = true
 		}
 	}
@@ -292,7 +292,7 @@ func TestHTMLBlockPreservesSmallerInnerCornerBorders(t *testing.T) {
 	var innerBounds ui.Rect
 	ed := New(contracts.BlockEditorDeps{
 		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
-			card := ui.Box(c).Key("mock-wv-card-" + slotKey).
+			card := ui.Box(c).Key("mock-wv-card-"+slotKey).
 				FillWidth().
 				Height(120).
 				Background(ui.Hex("#ffffff")).
@@ -340,9 +340,9 @@ func TestHTMLBlockPreservesSmallerInnerCornerBorders(t *testing.T) {
 	}
 
 	left := int(math.Round(float64(innerBounds.X * scale)))
-	right := int(math.Round(float64((innerBounds.X + innerBounds.W) * scale))) - 1
+	right := int(math.Round(float64((innerBounds.X+innerBounds.W)*scale))) - 1
 	top := int(math.Round(float64(innerBounds.Y * scale)))
-	bottom := int(math.Round(float64((innerBounds.Y + innerBounds.H) * scale))) - 1
+	bottom := int(math.Round(float64((innerBounds.Y+innerBounds.H)*scale))) - 1
 	const diagOff = 5 // ~4.7px diagonal intersection for 8pt radius at 2x scale
 
 	corners := []struct {
@@ -486,7 +486,7 @@ func benchmarkEditorRenderHTML(b *testing.B, htmlCount int) {
 	}
 }
 
-func BenchmarkEditorRenderPlainNote(b *testing.B)   { benchmarkEditorRenderHTML(b, 0) }
-func BenchmarkEditorRender1HTMLBlock(b *testing.B)  { benchmarkEditorRenderHTML(b, 1) }
-func BenchmarkEditorRender4HTMLBlocks(b *testing.B) { benchmarkEditorRenderHTML(b, 4) }
+func BenchmarkEditorRenderPlainNote(b *testing.B)    { benchmarkEditorRenderHTML(b, 0) }
+func BenchmarkEditorRender1HTMLBlock(b *testing.B)   { benchmarkEditorRenderHTML(b, 1) }
+func BenchmarkEditorRender4HTMLBlocks(b *testing.B)  { benchmarkEditorRenderHTML(b, 4) }
 func BenchmarkEditorRender10HTMLBlocks(b *testing.B) { benchmarkEditorRenderHTML(b, 10) }

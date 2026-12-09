@@ -151,8 +151,8 @@ func TestHomeBatchMultiSelectIncludesCollectionsAndTrashUndo(t *testing.T) {
 	}
 
 	// Click Delete in floating batch toolbar -> Collection moves to Trash!
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("Click Delete failed: %v", err)
+	if err := tt.Click("Move to Trash"); err != nil {
+		t.Fatalf("Click Move to Trash failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -194,8 +194,8 @@ func TestPageCommentComposerAndDrawersAutoDismissOnUnfocus(t *testing.T) {
 		t.Fatalf("empty page comment composer should not require a Cancel button; texts=%v", tt.Texts())
 	}
 
-	// Click outside onto the document prose -> empty composer auto-disappears immediately!
-	tt.ClickAt(480, 220)
+	// Click outside onto the document prose (below inline #tag strip + composer) -> empty composer auto-disappears immediately!
+	tt.ClickAt(480, 360)
 	tt.Frame()
 	tt.Frame()
 	if fx.app.pageCommentComposerOpen {

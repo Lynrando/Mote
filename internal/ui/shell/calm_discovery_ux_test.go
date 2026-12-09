@@ -182,12 +182,13 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		t.Fatalf("expected CollapseAllFolders to close all folders; folderOpen=%v", app.folderOpen)
 	}
 
-	// 5. Read-only Settings -> CLI & MCP tab (with 1-click Copy and zero Agent control toggles).
+	// 5. Read-only Settings -> Sync & Data tab (legacy cli_mcp alias auto-expands Developer tools with 1-click Copy).
 	app.OpenSettingsSection(settingsSecCLIMCP)
 	tt.Frame()
 	tt.Frame()
 	for _, want := range []string{
-		"CLI & MCP",
+		"Sync & Data",
+		"Developer tools",
 		"CLI & Agent Skill",
 		"MCP Server",
 		"install_cli.sh",
@@ -196,9 +197,11 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		"http://127.0.0.1:5299/mcp",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("expected %q in Settings -> CLI & MCP tab; texts=%v", want, tt.Texts())
+			t.Fatalf("expected %q in Settings -> Sync & Data (Developer tools); texts=%v", want, tt.Texts())
 		}
 	}
+	app.settingsUI().scroll.Y = 520
+	tt.Frame()
 	if err := tt.Click("Copy MCP endpoint"); err != nil {
 		t.Fatalf("Click Copy MCP endpoint failed: %v", err)
 	}

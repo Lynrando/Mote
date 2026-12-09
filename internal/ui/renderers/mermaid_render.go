@@ -23,10 +23,18 @@ func PaintMermaidLayout(p *ui.Painter, rect ui.Rect, dark bool, layout *MermaidL
 // purely in Go directly onto the live GPU Painter using cached 2D graph layouts,
 // proportional fitting within maxWidth, and a click-to-open Mote design.Dialog lightbox.
 func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32, dark bool) {
+	r.RenderMermaidEmbedded(c, source, maxWidth, dark, false)
+}
+
+// RenderMermaidEmbedded renders a Mermaid diagram and returns a callback that opens
+// its zoom lightbox. When suppressZoomPill is true, the standalone top-right zoom
+// button is omitted so a host editor can consolidate Zoom into its single corner pill.
+func (r *Renderer) RenderMermaidEmbedded(c *ui.Context, source string, maxWidth float32, dark, suppressZoomPill bool) func() {
 	if c == nil {
-		return
+		return nil
 	}
 	trimmed := strings.TrimSpace(source)
+	var openZoomFn func()
 
 	theme.WithDark(dark, func() {
 		// Empty source -> calm muted placeholder (never an orange syntax error card).
@@ -45,7 +53,7 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 			}
 			empty.Children(func() {
 				design.Icon(c, "list-tree", 16, design.ColorMutedForeground())
-				ui.Text(c, "Type Mermaid syntax to preview").
+				ui.Text(c, "Write diagram code to preview (e.g. flowchart LR; A --> B)").
 					Font(theme.UIFamily()).
 					FontSize(design.TextXS).
 					TextColor(design.ColorMutedForeground())
@@ -122,6 +130,7 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 			r.lightboxZoom = 0
 			r.lightboxMu.Unlock()
 		}
+		openZoomFn = openLightbox
 
 		card.Children(func() {
 			// Centered cached GPU vector surface (scene-diffed retained layer; outside hover button so hover never invalidates).
@@ -134,49 +143,51 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 					})
 			})
 
-			// Unified floating corner pill zoom affordance (0pt layout impact, hover-revealed with AnimateOpacity).
-			zoomOpacity := float32(0)
-			if hovered {
-				zoomOpacity = 1
-			}
-			pillR := design.SurfaceRadiusPopover()
-			btnR := design.InnerRadius(pillR, 3)
-			zoomPill := ui.Row(c).Key("mermaid-zoom-pill").
-				Absolute().
-				Top(8).
-				Right(8).
-				Padding(3).
-				Radius(pillR).
-				Background(design.ColorPopover()).
-				Border(1, design.ColorBorder()).
-				AlignItems(ui.Center).
-				Justify(ui.Center)
-			design.ApplyShadows(zoomPill, design.ShadowPopover())
-			if !hovered {
-				zoomPill.IgnoreInput(true)
-			}
-			design.AnimateOpacity(c, zoomPill, zoomOpacity).
-				Children(func() {
-					design.InRaised(func() {
-						design.GhostButton("mermaid-zoom-btn").
-							Size(design.ButtonXs).
-							Radius(btnR).
-							Icon("zoom-in").
-							Tooltip("Zoom diagram").
-							KeepFocus().
-							OnClick(func() {
-								if !hovered {
-									return
-								}
-								openLightbox()
-							}).
-							Render(c).
-							Label("Expand diagram")
+			if !suppressZoomPill {
+				// Unified floating corner pill zoom affordance (0pt layout impact, hover-revealed with AnimateOpacity).
+				zoomOpacity := float32(0)
+				if hovered {
+					zoomOpacity = 1
+				}
+				pillR := design.SurfaceRadiusPopover()
+				btnR := design.InnerRadius(pillR, 3)
+				zoomPill := ui.Row(c).Key("mermaid-zoom-pill").
+					Absolute().
+					Top(8).
+					Right(8).
+					Padding(3).
+					Radius(pillR).
+					Background(design.ColorPopover()).
+					Border(1, design.ColorBorder()).
+					AlignItems(ui.Center).
+					Justify(ui.Center)
+				design.ApplyShadows(zoomPill, design.ShadowPopover())
+				if !hovered {
+					zoomPill.IgnoreInput(true)
+				}
+				design.AnimateOpacity(c, zoomPill, zoomOpacity).
+					Children(func() {
+						design.InRaised(func() {
+							design.GhostButton("mermaid-zoom-btn").
+								Size(design.ButtonXs).
+								Radius(btnR).
+								Icon("zoom-in").
+								Tooltip("Zoom diagram").
+								KeepFocus().
+								OnClick(func() {
+									if !hovered {
+										return
+									}
+									openLightbox()
+								}).
+								Render(c).
+								Label("Expand diagram")
+						})
 					})
-				})
+			}
 		})
 
-		if card.Clicked() {
+		if !suppressZoomPill && card.Clicked() {
 			openLightbox()
 		}
 
@@ -185,6 +196,7 @@ func (r *Renderer) RenderMermaid(c *ui.Context, source string, maxWidth float32,
 			r.renderMermaidLightboxIfOwner(c, cardID, dark)
 		}
 	})
+	return openZoomFn
 }
 
 func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fallbackDark bool) {

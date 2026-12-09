@@ -165,6 +165,7 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 				GhostButton(d.id + ":close").
 					Size(ButtonSm).
 					Icon("x").
+					Tooltip("Close (Esc)").
 					OnClick(d.onClose).
 					Render(c).
 					Absolute().

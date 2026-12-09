@@ -16,14 +16,14 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestNoteTagsHeaderAddAutocompleteRemoveAndUndo(t *testing.T) {
@@ -291,8 +291,11 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 	if got := app.CurrentTarget(); got.Kind != state.NavTag || got.ID != "architecture" {
 		t.Fatalf("expected NavTag(architecture), got %+v", got)
 	}
-	if !tt.HasText("#architecture") || !tt.HasText("All notes") || !tt.HasText("All tags") {
-		t.Fatalf("expected Topbar breadcrumb #architecture, 'All tags', and 'All notes' controls; texts=%v", tt.Texts())
+	if !tt.HasText("#architecture") || !tt.HasText("Rename tag") || !tt.HasText("Delete tag") {
+		t.Fatalf("expected #architecture heading with Rename tag and Delete tag controls; texts=%v", tt.Texts())
+	}
+	if tt.HasText("All notes") || tt.HasText("All tags") {
+		t.Fatalf("expected duplicate 'All tags' / 'All notes' buttons removed in favor of topbar breadcrumbs; texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Rendering & Math Spec") {
 		t.Fatalf("expected Rendering & Math Spec in #architecture filtered view; texts=%v", tt.Texts())
@@ -301,39 +304,49 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 		saveRetinaPNG(t, outDir, "05_tag_browse_light.png", tt.Image())
 	}
 
-	// Clicking "All tags" returns cleanly to the Tags index view (NavTags).
-	if err := tt.Click("All tags"); err != nil {
-		t.Fatalf("Click All tags failed: %v", err)
+	// Clicking topbar breadcrumb "Tags" returns cleanly to the Tags index view (NavTags).
+	var clickTopbarCrumb = func(name string) {
+		for _, n := range tt.AccessAll() {
+			if n.Name == name && n.Bounds.Y < HeaderH && n.Bounds.X > 200 {
+				tt.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+				return
+			}
+		}
+		t.Fatalf("missing topbar breadcrumb %q; access=%+v", name, tt.AccessAll())
 	}
+	clickTopbarCrumb("Tags")
 	tt.Frame()
 	tt.Frame()
 	if got := app.CurrentTarget(); got.Kind != state.NavTags {
-		t.Fatalf("expected NavTags after clicking All tags, got %+v", got)
+		t.Fatalf("expected NavTags after clicking topbar Tags breadcrumb, got %+v", got)
 	}
 
-	// Clicking "All notes" from a tag view clears tag filter back to Home.
+	// Clicking topbar breadcrumb "Workspace" from a tag view returns to Workspace root.
 	app.OpenTag("design")
 	tt.Frame()
 	tt.Frame()
 	if got := app.CurrentTarget(); got.Kind != state.NavTag || got.ID != "design" {
 		t.Fatalf("expected NavTag(design), got %+v", got)
 	}
-	if err := tt.Click("All notes"); err != nil {
-		t.Fatalf("Click All notes failed: %v", err)
-	}
+	clickTopbarCrumb("Workspace")
 	tt.Frame()
 	tt.Frame()
 	if got := app.CurrentTarget(); got.Kind != state.NavHome {
-		t.Fatalf("expected NavHome after clicking All notes, got %+v", got)
+		t.Fatalf("expected NavHome after clicking topbar Workspace breadcrumb, got %+v", got)
 	}
 
-	// 3. Command Palette (⌘K) supports searching & jumping to #tags.
+	// 3. Command Palette (⌘K) supports searching & jumping to #tags without double "# #tag".
 	app.OpenCommandSearch()
 	tt.Frame()
 	tt.Type("#canv")
 	tt.Frame()
-	if !tt.HasText("#canvas") {
-		t.Fatalf("expected Command Palette to surface #canvas for '#canv'; texts=%v", tt.Texts())
+	if !tt.HasText("canvas") {
+		t.Fatalf("expected Command Palette to surface hash icon + 'canvas'; texts=%v", tt.Texts())
+	}
+	for _, it := range app.buildSearchItems(app.st.Snapshot(), app.st.Prefs()) {
+		if it.key == "tag-canvas" && (it.title != "canvas" || it.icon != "hash") {
+			t.Fatalf("expected tag-canvas row without leading '#' (hash icon instead), got %+v", it)
+		}
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()

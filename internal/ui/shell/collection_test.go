@@ -11,8 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestCollectionInstantZeroModalCreationAndInPageH1Rename(t *testing.T) {
@@ -136,8 +136,8 @@ func TestMultiCollectionCreatePlaceAndSwitch(t *testing.T) {
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
-	if !tt.HasText("产品路线图") || !tt.HasText("0 items") {
-		t.Fatalf("expected root collection '产品路线图' with '0 items' in Home List View; texts=%v", tt.Texts())
+	if !tt.HasText("产品路线图") || !tt.HasText("0 records") {
+		t.Fatalf("expected root collection '产品路线图' with '0 records' in Home List View; texts=%v", tt.Texts())
 	}
 
 	// Open folder-nested Collection -> verifies RouteCollection and real folder breadcrumb!
@@ -341,8 +341,8 @@ func TestCollectionSchemaAgnosticBatchBarAndUndo(t *testing.T) {
 	cs.selectedRows[n1.ID] = true
 	cs.selectedRows[n2.ID] = true
 	tt.Frame()
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("click Delete failed: %v", err)
+	if err := tt.Click("Move to Trash"); err != nil {
+		t.Fatalf("click Move to Trash failed: %v", err)
 	}
 	tt.Frame()
 	if rows := collectionRowsForDB(fx.st.Snapshot(), col.ID); len(rows) != 0 {
@@ -607,8 +607,8 @@ func TestCollectionZeroWarningBoardViewAddGroupAndCardDragDrop(t *testing.T) {
 			t.Fatalf("zero-property Board must NOT render warning text, got %q", txt)
 		}
 	}
-	if !tt.HasText("No status") || !tt.HasText("Add group") || !tt.HasText("Alpha Task") || !tt.HasText("Beta Task") {
-		t.Fatalf("expected 'No status', 'Add group', and existing cards on 0-property Board; texts=%v", tt.Texts())
+	if !tt.HasText("Ungrouped") || !tt.HasText("Add group") || !tt.HasText("Alpha Task") || !tt.HasText("Beta Task") {
+		t.Fatalf("expected 'Ungrouped', 'Add group', and existing cards on 0-property Board; texts=%v", tt.Texts())
 	}
 
 	// 2. Click "+ Add group", type "In Progress", and submit -> creates "Status" Select property & column!

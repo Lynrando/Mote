@@ -429,9 +429,9 @@ func TestExternalMDMainWiringIntegration(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Clicking "Save to Mote" imports into SQLite, then clicking "Saved in Mote · Open" navigates main App!
-	if err := tt.Click("Save to Mote"); err != nil {
-		t.Fatalf("click Save to Mote: %v", err)
+	// Clicking "Import copy" imports into SQLite, then clicking "In Mote · Open" navigates main App!
+	if err := tt.Click("Import copy"); err != nil {
+		t.Fatalf("click Import copy: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -441,8 +441,8 @@ func TestExternalMDMainWiringIntegration(t *testing.T) {
 		t.Fatalf("expected 1 imported note 'Wired Markdown', got %+v err=%v", listRes, err)
 	}
 
-	if err := tt.Click("Saved in Mote · Open"); err != nil {
-		t.Fatalf("click Saved in Mote · Open: %v", err)
+	if err := tt.Click("In Mote · Open"); err != nil {
+		t.Fatalf("click In Mote · Open: %v", err)
 	}
 	tt.Frame()
 	if nativeApp.CurrentTarget().ID != listRes.Notes[0].ID {

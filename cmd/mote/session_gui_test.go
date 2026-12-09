@@ -559,7 +559,7 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 	if err := os.WriteFile(badPath, []byte("file"), 0o644); err != nil {
 		t.Fatalf("write badPath: %v", err)
 	}
-	sess.app.OpenSettings()
+	sess.app.OpenSettingsSection("sync_data")
 	tt.Frame()
 	tt.Frame()
 
@@ -627,8 +627,12 @@ func TestDesktopSessionSettingsSyncFolderLiveSwitchErrorAndCLISync(t *testing.T)
 		t.Fatalf("click Settings Sync options (⋯): %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Disconnect"); err != nil {
-		t.Fatalf("click Settings Disconnect: %v", err)
+	if err := tt.Click("Disconnect…"); err != nil {
+		t.Fatalf("click Settings Disconnect…: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Disconnect sync"); err != nil {
+		t.Fatalf("confirm Disconnect sync: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()

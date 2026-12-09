@@ -21,10 +21,10 @@ import (
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -76,20 +76,20 @@ const (
 )
 
 type activeDrag struct {
-	mode        dragMode
-	startLocal  Point
-	startWorld  Point
-	curLocal    Point
-	curWorld    Point
-	startVP     Viewport
-	snapshot    Scene
-	moved       bool
-	elementID   string
-	handle      ResizeHandle
-	origBounds  RectBounds
-	origElems   map[string]Element
-	moveIDs     map[string]bool
-	movingFrame bool
+	mode                 dragMode
+	startLocal           Point
+	startWorld           Point
+	curLocal             Point
+	curWorld             Point
+	startVP              Viewport
+	snapshot             Scene
+	moved                bool
+	elementID            string
+	handle               ResizeHandle
+	origBounds           RectBounds
+	origElems            map[string]Element
+	moveIDs              map[string]bool
+	movingFrame          bool
 	penPoints            []PenPoint
 	penStrokeWidth       float64
 	penDraftChunks       []*ui.Path
@@ -101,9 +101,9 @@ type activeDrag struct {
 	penPressureMin       float64
 	penPressureMax       float64
 	startAnchor          *AnchorHit
-	endAnchor   *AnchorHit
-	draggingEnd bool // false=startPoint, true=endPoint for dragConnectorEndpoint
-	erasedIDs   map[string]bool
+	endAnchor            *AnchorHit
+	draggingEnd          bool // false=startPoint, true=endPoint for dragConnectorEndpoint
+	erasedIDs            map[string]bool
 }
 
 type inlineEditState struct {
@@ -175,10 +175,12 @@ type Canvas struct {
 	cardTitleFocus       bool
 	cardTitleHandle      ui.Handle
 	picker               pickerState
-	ctxMenu        contextMenuState
-	helpOpen       bool
-	shapesMenuOpen bool
-	noteCardMenuID string
+	ctxMenu              contextMenuState
+	helpOpen             bool
+	shapesMenuOpen       bool
+	noteCardMenuID       string
+	miniBarPopover       string // "", "stroke", "fill", "connector"
+	miniBarSelKey        string
 
 	// Last measured canvas surface dimensions (in DIPs).
 	canvasW float32
@@ -280,6 +282,8 @@ func (cv *Canvas) resetTransientUI() {
 	cv.ctxMenu = contextMenuState{}
 	cv.noteCardMenuID = ""
 	cv.shapesMenuOpen = false
+	cv.miniBarPopover = ""
+	cv.miniBarSelKey = ""
 	cv.picker.open = false
 	cv.picker.selected = make(map[string]bool)
 	cv.picker.focusSearch = false
@@ -315,6 +319,7 @@ func (cv *Canvas) ActiveTool() Tool { return cv.tool }
 // SetTool switches the active tool programmatically.
 func (cv *Canvas) SetTool(t Tool) {
 	cv.shapesMenuOpen = false
+	cv.miniBarPopover = ""
 	cv.clearNoteCardTitleEdit()
 	cv.tool = t
 	if t == ToolNoteCard {
@@ -405,6 +410,7 @@ func (cv *Canvas) HasEscapeTarget() bool {
 		cv.ctxMenu.open ||
 		cv.noteCardMenuID != "" ||
 		cv.shapesMenuOpen ||
+		cv.miniBarPopover != "" ||
 		cv.inlineEdit != nil ||
 		cv.editingCardTitleElID != "" ||
 		cv.drag != nil ||
@@ -840,6 +846,22 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 			})
 		})
 
+		// --- Layer 1b: Calm empty-state guidance on blank interactive canvas (click-through) ---
+		if len(cv.scene.Elements) == 0 && !props.ReadOnly && cv.drag == nil && cv.inlineEdit == nil && dragOverLabel == "" {
+			ui.Column(c).Key("wb-empty-hint").
+				Absolute().Left(24).Top(0).Right(24).Bottom(56).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				PassThrough().
+				ZIndex(2).
+				Children(func() {
+					ui.Text(c, "Double-click to add text · Pick a tool below · Drop notes or images").
+						Font(theme.UIFamily()).
+						FontSize(13).
+						TextColor(design.Alpha(design.ColorMutedForeground(), 0.72))
+				})
+		}
+
 		// --- Layer 2: Drag-over Subtle dashed highlight overlay ---
 		if dragOverLabel != "" {
 			cv.renderDragOverOverlay(c, pal, dragOverLabel)
@@ -880,7 +902,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 		h = 280
 	}
 
-	card := ui.Box(c).Key("wb-embedded-"+props.WhiteboardID).
+	card := ui.Box(c).Key("wb-embedded-" + props.WhiteboardID).
 		FillWidth().
 		Height(h).
 		Radius(design.SurfaceRadiusCard()).
@@ -906,7 +928,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 						Font(theme.UIFamily()).
 						FontSize(design.TextXXS).
 						TextColor(design.ColorMutedForeground())
-					design.OutlineButton("wb-embedded-retry-"+props.WhiteboardID).
+					design.OutlineButton("wb-embedded-retry-" + props.WhiteboardID).
 						Size(design.ButtonXs).
 						Label("Retry").
 						OnClick(func() { cv.RetryLoad() }).
@@ -1258,11 +1280,7 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 
 func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 	cv.pruneCardTitleEdit(readOnly)
-	if cv.picker.open || cv.helpOpen {
-		return
-	}
-	if cv.ctxMenu.open && c.Shortcut(0, ui.KeyEscape) {
-		cv.closeContextMenu()
+	if cv.picker.open || cv.helpOpen || cv.ctxMenu.open {
 		return
 	}
 	if cv.noteCardMenuID != "" && c.Shortcut(0, ui.KeyEscape) {
@@ -1271,6 +1289,10 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 	}
 	if cv.shapesMenuOpen && c.Shortcut(0, ui.KeyEscape) {
 		cv.shapesMenuOpen = false
+		return
+	}
+	if cv.miniBarPopover != "" && c.Shortcut(0, ui.KeyEscape) {
+		cv.miniBarPopover = ""
 		return
 	}
 	if cv.editingCardTitleElID != "" && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
@@ -1520,6 +1542,7 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 			cv.closeContextMenu()
 		}
 		cv.shapesMenuOpen = false
+		cv.miniBarPopover = ""
 		cv.noteCardMenuID = ""
 
 		if cv.inlineEdit != nil {

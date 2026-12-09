@@ -145,24 +145,17 @@ func PaletteFor(dark bool) BoardPalette {
 				{Name: "ink", Label: "Ink", Hex: ColorToHex(fg), Color: fg},
 				{Name: "#64748b", Label: "Slate", Hex: "#94a3b8", Color: ui.Hex("#94a3b8")},
 				{Name: "#336df4", Label: "Blue", Hex: "#60a5fa", Color: ui.Hex("#60a5fa")},
-				{Name: "#10b981", Label: "Emerald", Hex: "#34d399", Color: ui.Hex("#34d399")},
+				{Name: "#10b981", Label: "Green", Hex: "#34d399", Color: ui.Hex("#34d399")},
 				{Name: "#d97706", Label: "Amber", Hex: "#fbbf24", Color: ui.Hex("#fbbf24")},
-				{Name: "#e11d48", Label: "Rose", Hex: "#fb7185", Color: ui.Hex("#fb7185")},
-				{Name: "#7c3aed", Label: "Violet", Hex: "#a78bfa", Color: ui.Hex("#a78bfa")},
+				{Name: "#e11d48", Label: "Pink", Hex: "#fb7185", Color: ui.Hex("#fb7185")},
+				{Name: "#7c3aed", Label: "Purple", Hex: "#a78bfa", Color: ui.Hex("#a78bfa")},
 			}
-			pal.StrokeSwatches = []ColorSwatch{
-				pal.Strokes[0],
-				pal.Strokes[2],
-				pal.Strokes[3],
-				pal.Strokes[4],
-				pal.Strokes[5],
-				pal.Strokes[6],
-			}
+			pal.StrokeSwatches = append([]ColorSwatch(nil), pal.Strokes...)
 			pal.Fills = []ColorSwatch{
 				{Name: "transparent", Label: "Transparent", Hex: "transparent", Color: ui.Transparent},
 				{Name: "paper", Label: "Paper", Hex: ColorToHex(card), Color: card},
 				{Name: "tint-gray", Label: "Gray", Hex: "#2c2d31", Color: ui.Hex("#2c2d31")},
-				{Name: "tint-blue", Label: "Sky", Hex: "#1e2c44", Color: ui.Hex("#1e2c44")},
+				{Name: "tint-blue", Label: "Blue", Hex: "#1e2c44", Color: ui.Hex("#1e2c44")},
 				{Name: "tint-green", Label: "Green", Hex: "#1c3328", Color: ui.Hex("#1c3328")},
 				{Name: "tint-amber", Label: "Amber", Hex: "#382f1e", Color: ui.Hex("#382f1e")},
 				{Name: "tint-rose", Label: "Pink", Hex: "#3a2229", Color: ui.Hex("#3a2229")},
@@ -180,24 +173,17 @@ func PaletteFor(dark bool) BoardPalette {
 				{Name: "ink", Label: "Ink", Hex: ColorToHex(fg), Color: fg},
 				{Name: "#64748b", Label: "Slate", Hex: "#64748b", Color: ui.Hex("#64748b")},
 				{Name: "#336df4", Label: "Blue", Hex: "#336df4", Color: ui.Hex("#336df4")},
-				{Name: "#10b981", Label: "Emerald", Hex: "#10b981", Color: ui.Hex("#10b981")},
+				{Name: "#10b981", Label: "Green", Hex: "#10b981", Color: ui.Hex("#10b981")},
 				{Name: "#d97706", Label: "Amber", Hex: "#d97706", Color: ui.Hex("#d97706")},
-				{Name: "#e11d48", Label: "Rose", Hex: "#e11d48", Color: ui.Hex("#e11d48")},
-				{Name: "#7c3aed", Label: "Violet", Hex: "#7c3aed", Color: ui.Hex("#7c3aed")},
+				{Name: "#e11d48", Label: "Pink", Hex: "#e11d48", Color: ui.Hex("#e11d48")},
+				{Name: "#7c3aed", Label: "Purple", Hex: "#7c3aed", Color: ui.Hex("#7c3aed")},
 			}
-			pal.StrokeSwatches = []ColorSwatch{
-				pal.Strokes[0],
-				pal.Strokes[2],
-				pal.Strokes[3],
-				pal.Strokes[4],
-				pal.Strokes[5],
-				pal.Strokes[6],
-			}
+			pal.StrokeSwatches = append([]ColorSwatch(nil), pal.Strokes...)
 			pal.Fills = []ColorSwatch{
 				{Name: "transparent", Label: "Transparent", Hex: "transparent", Color: ui.Transparent},
 				{Name: "paper", Label: "Paper", Hex: ColorToHex(card), Color: card},
 				{Name: "tint-gray", Label: "Gray", Hex: "#f2f3f5", Color: ui.Hex("#f2f3f5")},
-				{Name: "tint-blue", Label: "Sky", Hex: "#edf3ff", Color: ui.Hex("#edf3ff")},
+				{Name: "tint-blue", Label: "Blue", Hex: "#edf3ff", Color: ui.Hex("#edf3ff")},
 				{Name: "tint-green", Label: "Green", Hex: "#eaf7f0", Color: ui.Hex("#eaf7f0")},
 				{Name: "tint-amber", Label: "Amber", Hex: "#fcf4e3", Color: ui.Hex("#fcf4e3")},
 				{Name: "tint-rose", Label: "Pink", Hex: "#fcecef", Color: ui.Hex("#fcecef")},

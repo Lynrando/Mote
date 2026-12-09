@@ -13,9 +13,6 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -23,6 +20,9 @@ import (
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 // TestIssue49CollectionInlineRenameSidebarAndHome verifies that clicking "Rename"
@@ -149,13 +149,13 @@ func TestIssue49CollectionInlineRenameSidebarAndHome(t *testing.T) {
 }
 
 // TestIssue49IconsTopbarSearchDocMenuAndSettingsBack verifies:
-// - star = Favorites on Sidebar, Home Grid Note/Whiteboard cards, and Home List (with feedback toast)
-// - Topbar search icon consistently opens Global Command Search (⌘K) on Note View
-// - Note "⋯" menu omits duplicate Pin to desktop & Comments and exposes Favorite, Page width,
-//   Find in page, Duplicate, Move to…, Copy Markdown, Export Markdown…, Version history,
-//   Document info, and Move to Trash
-// - Settings topbar Back button returns straight to the previous Note route
-// - Unified breadcrumbs include Home root across Note, Canvas, and Collection without "/" separators
+//   - star = Favorites on Sidebar, Home Grid Note/Whiteboard cards, and Home List (with feedback toast)
+//   - Topbar search icon consistently opens Global Command Search (⌘K) on Note View
+//   - Note "⋯" menu omits duplicate Pin to desktop & Comments and exposes Favorite, Page width,
+//     Find in page, Duplicate, Move to…, Copy Markdown, Export Markdown…, Version history,
+//     Document info, and Move to Trash
+//   - Settings topbar Back button returns straight to the previous Note route
+//   - Unified breadcrumbs include Home root across Note, Canvas, and Collection without "/" separators
 func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 	fx := newHomeGalleryFixture(t)
 	defer fx.cleanup()
@@ -212,14 +212,25 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 	if tt.HasText("/") {
 		t.Fatalf("expected unified chevron breadcrumbs without '/' separators on Note view, texts=%v", tt.Texts())
 	}
+	// Topbar Search magnifying glass is hidden when sidebar is expanded (avoid duplicating sb-search-trigger)
+	// and appears when collapsed, opening Global Command Search (⌘K), NOT in-page Find!
+	if _, dup := tt.Find("Search"); dup {
+		t.Fatalf("expected duplicate Topbar Search hidden on Note view while sidebar is expanded")
+	}
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	tt.Frame()
 	if err := tt.Click("Search"); err != nil {
-		t.Fatalf("click Topbar Search on Note view: %v (access=%+v)", err, tt.AccessAll())
+		t.Fatalf("click collapsed Topbar Search on Note view: %v (access=%+v)", err, tt.AccessAll())
 	}
 	tt.Frame()
 	if !fx.app.CommandSearchOpen() {
 		t.Fatal("expected Topbar magnifying glass Search on Note View to open Global Command Search (⌘K)")
 	}
 	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	fx.app.ToggleSidebar()
+	tt.Frame()
 	tt.Frame()
 
 	// 3. Open Note "⋯" menu -> verify ZERO duplicate topbar actions (no "Pin to desktop", no "Comments" menu row)
@@ -241,6 +252,7 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Page width",
+		"Focus mode",
 		"Find in page",
 		"⌘F",
 		"Duplicate",
@@ -379,8 +391,8 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	tt.Frame()
 
 	// 1. Sidebar Filter menu must omit redundant Sort by & non-functional "Manual".
-	if err := tt.Click("Filter workspace"); err != nil {
-		t.Fatalf("click Filter workspace: %v", err)
+	if err := tt.Click("Filter sidebar"); err != nil {
+		t.Fatalf("click Filter sidebar: %v", err)
 	}
 	tt.Frame()
 	if tt.HasText("Manual") || tt.HasText("Sort by") {
@@ -391,8 +403,8 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 
 	// 2. Honest Home Collection card: "Unassigned Task" has NO select value set, so none of the
 	// template's select options ("Todo", "Doing", "In Progress", "Done") may be fabricated!
-	if !tt.HasText("Unassigned Ta…") {
-		t.Fatalf("expected Collection preview row 'Unassigned Ta…' on Home Grid, texts=%v", tt.Texts())
+	if !tt.HasText("Unassigned Task") {
+		t.Fatalf("expected Collection preview row 'Unassigned Task' on Home Grid, texts=%v", tt.Texts())
 	}
 	for _, fabricated := range []string{"Todo", "Doing", "In P", "Done"} {
 		if tt.HasText(fabricated) {
@@ -435,7 +447,9 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	// 4. 0pt horizontal hover stability on Folder card!
 	tt.Move(5, 5) // clear hover
 	tt.Frame()
-	restFolderTitle, foundFolderTitle := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Role == ui.RoleText && strings.HasPrefix(n.Name, "Long Workspace") })
+	restFolderTitle, foundFolderTitle := findHomeAccRect(func(n ui.AccessInfo) bool {
+		return n.Role == ui.RoleText && strings.HasPrefix(n.Name, "Long Workspace")
+	})
 	if !foundFolderTitle {
 		t.Fatalf("could not find long Folder card title on Home Grid; texts=%v", tt.Texts())
 	}
@@ -445,7 +459,9 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 	if _, okFMore := tt.Access("Folder actions"); !okFMore {
 		t.Fatalf("expected hover 'Folder actions' button on Folder card")
 	}
-	hoverFolderTitle, _ := findHomeAccRect(func(n ui.AccessInfo) bool { return n.Role == ui.RoleText && strings.HasPrefix(n.Name, "Long Workspace") })
+	hoverFolderTitle, _ := findHomeAccRect(func(n ui.AccessInfo) bool {
+		return n.Role == ui.RoleText && strings.HasPrefix(n.Name, "Long Workspace")
+	})
 	if math.Abs(float64(hoverFolderTitle.X-restFolderTitle.X)) > 0.01 || math.Abs(float64(hoverFolderTitle.W-restFolderTitle.W)) > 0.01 {
 		t.Fatalf("Folder card title shifted horizontally on hover! rest=%+v hover=%+v", restFolderTitle, hoverFolderTitle)
 	}
@@ -477,12 +493,12 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 		t.Fatal("expected Home to remain in Grid view while sorting")
 	}
 
-	// 6. Home Folder card context menu includes New Collection & New Subfolder.
-	if err := tt.RightClick("4 items"); err != nil {
+	// 6. Home Folder card context menu includes New from template, New Collection, New Subfolder & Move to….
+	if err := tt.RightClick("3 items"); err != nil {
 		t.Fatalf("RightClick folder card: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"Open", "New Note", "New Canvas", "New Collection", "New Subfolder", "Rename", "Move to Trash"} {
+	for _, want := range []string{"New Note", "New from template", "New Canvas", "New Collection", "New Subfolder", "Rename", "Move to…", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Home Folder menu item %q, texts=%v", want, tt.Texts())
 		}

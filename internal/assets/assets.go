@@ -37,7 +37,7 @@ var aliases = map[string]string{
 	"caret-up":         "chevron-up",
 	"code-fold-down":   "chevron-down",
 	"code-fold-right":  "chevron-right",
-	"page-width":       "chevrons-left-right",
+	"page-width":       "move-horizontal",
 	"fit-page":         "maximize",
 	"section-add":      "plus",
 	"home-filled":      "home",
@@ -84,7 +84,7 @@ var aliases = map[string]string{
 	"sort-up":            "arrow-up-narrow-wide",
 	"text-search":        "list-filter",
 	"batch":              "list-checks",
-	"catalogue-list":     "list",
+	"catalogue-list":     "table-of-contents",
 	"catalogue-collapse": "list-collapse",
 
 	// Editor blocks, formatting, tables
@@ -111,15 +111,15 @@ var aliases = map[string]string{
 	"column-add":      "between-vertical-end",
 	"merge-cells":     "table-cells-merge",
 	"split-cells":     "table-cells-split",
-	"distribute-cols": "columns-2",
-	"header-row":      "table-properties",
-	"header-col":      "table-properties",
+	"distribute-cols": "columns-3",
+	"header-row":      "table-header-row",
+	"header-col":      "table-header-col",
 
 	// Table / database field types
 	"ft-text":   "type",
 	"ft-select": "circle-chevron-down",
 	"ft-multi":  "tags",
-	"ft-number": "hash",
+	"ft-number": "sigma",
 	"ft-date":   "calendar",
 	"ft-check":  "square-check",
 	"ft-person": "user",

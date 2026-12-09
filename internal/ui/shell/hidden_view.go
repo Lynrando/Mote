@@ -588,7 +588,7 @@ func (a *App) HideNote(noteID string) {
 	a.stripHiddenFromRecentNotes(id)
 	_ = a.st.Refresh(context.Background())
 	a.enforceHiddenGuards(a.st.Snapshot())
-	a.ToastUndo(fmt.Sprintf("Hidden %q", title), func() { a.UnhideNote(id) })
+	a.ToastUndo(fmt.Sprintf("Hidden %q · Press ⌘⇧H to view", title), func() { a.UnhideNote(id) })
 }
 
 // UnhideNote restores noteID to its original foreground location with ToastUndo.
@@ -646,7 +646,7 @@ func (a *App) HideFolder(folderID string) {
 	}
 	a.stripHiddenFromRecentNotes(dropIDs...)
 	a.enforceHiddenGuards(snap)
-	a.ToastUndo(fmt.Sprintf("Hidden %q", name), func() { a.UnhideFolder(id) })
+	a.ToastUndo(fmt.Sprintf("Hidden %q · Press ⌘⇧H to view", name), func() { a.UnhideFolder(id) })
 }
 
 // UnhideFolder unhides folderID and restores its subtree (preserving individually hidden children) with ToastUndo.
@@ -694,7 +694,7 @@ func (a *App) HideWhiteboard(wbID string) {
 	a.stripHiddenFromRecentNotes(id)
 	_ = a.st.Refresh(context.Background())
 	a.enforceHiddenGuards(a.st.Snapshot())
-	a.ToastUndo(fmt.Sprintf("Hidden %q", title), func() { a.UnhideWhiteboard(id) })
+	a.ToastUndo(fmt.Sprintf("Hidden %q · Press ⌘⇧H to view", title), func() { a.UnhideWhiteboard(id) })
 }
 
 // UnhideWhiteboard restores wbID to the foreground with ToastUndo.
@@ -747,7 +747,7 @@ func (a *App) HideCollection(dbID string) {
 	}
 	a.stripHiddenFromRecentNotes(dropIDs...)
 	a.enforceHiddenGuards(snap)
-	a.ToastUndo(fmt.Sprintf("Hidden %q", name), func() { a.UnhideCollection(id) })
+	a.ToastUndo(fmt.Sprintf("Hidden %q · Press ⌘⇧H to view", name), func() { a.UnhideCollection(id) })
 }
 
 // UnhideCollection restores Collection dbID to the foreground with ToastUndo.
@@ -855,7 +855,7 @@ func (a *App) batchHideHomeItems(selected []homeGalleryItem) {
 	if failed > 0 {
 		a.ToastError(fmt.Sprintf("Failed to hide %s", formatItemCount(failed)), firstErr.Error())
 	}
-	label := fmt.Sprintf("Hidden %s", formatItemCount(total))
+	label := fmt.Sprintf("Moved %s to Hidden · Press ⌘⇧H to view", formatItemCount(total))
 	a.ToastUndo(label, func() {
 		uCtx := context.Background()
 		uFailed := 0
@@ -1083,7 +1083,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		}
 	}
 	showNew := openKind == ""
-	showTrashBtn := openKind == "" && folderID == "" && hiddenTrashCount > 0
+	showTrashBtn := openKind == "" && hiddenTrashCount > 0
 	if !hasUnhide && !showNew && !showTrashBtn {
 		return
 	}
@@ -1098,7 +1098,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					Radius(btnR).
 					Icon("trash-2").
 					Label(fmt.Sprintf("Trash (%d)", hiddenTrashCount)).
-					Tooltip("Soft-deleted hidden items").
+					Tooltip("Deleted hidden items").
 					OnClick(func() {
 						hiddenStateMu.Lock()
 						hs.viewingTrash = true
@@ -1985,8 +1985,9 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected, scr
 					Background(design.ColorSurfaceSubtle()).
 					Border(0.5, design.ColorCardBorder()).
 					Center().
+					Tooltip("Hidden because its parent folder is hidden").
 					Children(func() {
-						ui.Text(c, "Inherited").
+						ui.Text(c, "From folder").
 							SingleLine().
 							Font(theme.UIFamily()).
 							FontSize(10.5).
@@ -2006,7 +2007,7 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected, scr
 			}
 			var moreBtn ui.Element
 			moreBtn = ui.ButtonBase(c.Key("hidden-more-"+it.kind+"-"+it.id)).
-				Label("More actions for " + it.title).
+				Label("More actions for "+it.title).
 				Tooltip("More actions").
 				Size(24, 24).
 				Radius(design.RadiusPill).
@@ -2068,35 +2069,62 @@ func (a *App) renderHiddenRowMenu(c *ui.Context, kind, id, title string, anchor 
 	}
 	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, design.MenuWSM, 120, 220)
 	ui.Overlay(c, func() {
-		ui.Box(c).Key("hidden-row-menu-backdrop").
+		bg := ui.Box(c).Key("hidden-row-menu-backdrop").
 			Absolute().
 			Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(closeMenu)
+		sel := ui.Local(bg, "sel", func() int { return 0 })
 
-		design.NewPopover("hidden-row-menu-popover").
+		doRename := func() {
+			closeMenu()
+			a.OpenRenameDialog(kind, id, title)
+		}
+		doTrash := func() {
+			closeMenu()
+			switch kind {
+			case "folder":
+				a.DeleteFolderToTrash(id)
+			case "whiteboard":
+				a.DeleteWhiteboardToTrash(id)
+			case "collection":
+				a.DeleteCollection(id)
+			default:
+				a.DeleteNoteToTrash(id)
+			}
+		}
+
+		pop := design.NewPopover("hidden-row-menu-popover").
 			Menu().
 			Width(design.MenuWSM).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				design.NewMenuItem("hrm-rename").Icon("pencil").Label("Rename").OnClick(func() {
+				if c.Shortcut(0, ui.KeyEscape) {
 					closeMenu()
-					a.OpenRenameDialog(kind, id, title)
-				}).Render(c)
-				design.MenuSeparator(c)
-				design.NewMenuItem("hrm-trash").Icon("trash-2").Label("Move to Trash").Destructive(true).OnClick(func() {
-					closeMenu()
-					switch kind {
-					case "folder":
-						a.DeleteFolderToTrash(id)
-					case "whiteboard":
-						a.DeleteWhiteboardToTrash(id)
-					case "collection":
-						a.DeleteCollection(id)
-					default:
-						a.DeleteNoteToTrash(id)
+					return
+				}
+				if c.Shortcut(0, ui.KeyDown) {
+					*sel = (*sel + 1) % 2
+					a.st.Invalidate()
+					return
+				}
+				if c.Shortcut(0, ui.KeyUp) {
+					*sel = (*sel + 1) % 2
+					a.st.Invalidate()
+					return
+				}
+				if c.Shortcut(0, ui.KeyEnter) {
+					if *sel == 0 {
+						doRename()
+					} else {
+						doTrash()
 					}
-				}).Render(c)
-			}).
+					return
+				}
+				design.NewMenuItem("hrm-rename").Icon("pencil").Label("Rename").Selected(*sel == 0).OnClick(doRename).Render(c)
+				design.MenuSeparator(c)
+				design.NewMenuItem("hrm-trash").Icon("trash-2").Label("Move to Trash").Destructive(true).Selected(*sel == 1).OnClick(doTrash).Render(c)
+			})
+		pop.Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().
 			Left(left).
 			Top(top)
@@ -2228,7 +2256,7 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 									}
 								}
 							})
-							design.OutlineButton("ht-restore-"+it.kind+"-"+it.id).
+							design.OutlineButton("ht-restore-" + it.kind + "-" + it.id).
 								Size(design.ButtonXs).
 								Label("Restore").
 								OnClick(func() {
@@ -2255,7 +2283,7 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 									a.ToastSuccess("Restored", it.title)
 								}).
 								Render(c)
-							design.GhostButton("ht-purge-"+it.kind+"-"+it.id).
+							design.GhostButton("ht-purge-" + it.kind + "-" + it.id).
 								Size(design.ButtonXs).
 								Icon("trash-2").
 								Tooltip("Delete permanently").
@@ -2310,29 +2338,60 @@ func (a *App) renderHiddenNewMenu(c *ui.Context, folderID string, anchor ui.Rect
 	}
 	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, design.MenuWSM, 160, 260)
 	ui.Overlay(c, func() {
-		ui.Box(c).Key("hidden-new-backdrop").
+		bg := ui.Box(c).Key("hidden-new-backdrop").
 			Absolute().
 			Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(closeMenu)
+		sel := ui.Local(bg, "sel", func() int { return 0 })
 
-		design.NewPopover("hidden-new-popover").
+		doNote := func() {
+			closeMenu()
+			a.createHiddenNoteAndOpen(folderID)
+		}
+		doWB := func() {
+			closeMenu()
+			a.createHiddenWhiteboardAndOpen(folderID)
+		}
+		doFolder := func() {
+			closeMenu()
+			a.createHiddenFolder(folderID)
+		}
+
+		pop := design.NewPopover("hidden-new-popover").
 			Menu().
 			Width(design.MenuWSM).
 			Fit(fitH).
 			Render(c, func(c *ui.Context) {
-				design.NewMenuItem("hn-note").Icon("file-plus").Label("New Hidden Note").OnClick(func() {
+				if c.Shortcut(0, ui.KeyEscape) {
 					closeMenu()
-					a.createHiddenNoteAndOpen(folderID)
-				}).Render(c)
-				design.NewMenuItem("hn-wb").Icon("board").Label("New Hidden Canvas").OnClick(func() {
-					closeMenu()
-					a.createHiddenWhiteboardAndOpen(folderID)
-				}).Render(c)
-				design.NewMenuItem("hn-folder").Icon("folder-plus").Label("New Hidden Folder").OnClick(func() {
-					closeMenu()
-					a.createHiddenFolder(folderID)
-				}).Render(c)
-			}).
+					return
+				}
+				if c.Shortcut(0, ui.KeyDown) {
+					*sel = (*sel + 1) % 3
+					a.st.Invalidate()
+					return
+				}
+				if c.Shortcut(0, ui.KeyUp) {
+					*sel = (*sel + 2) % 3
+					a.st.Invalidate()
+					return
+				}
+				if c.Shortcut(0, ui.KeyEnter) {
+					switch *sel {
+					case 0:
+						doNote()
+					case 1:
+						doWB()
+					case 2:
+						doFolder()
+					}
+					return
+				}
+				design.NewMenuItem("hn-note").Icon("file-plus").Label("New Hidden Note").Selected(*sel == 0).OnClick(doNote).Render(c)
+				design.NewMenuItem("hn-wb").Icon("board").Label("New Hidden Canvas").Selected(*sel == 1).OnClick(doWB).Render(c)
+				design.NewMenuItem("hn-folder").Icon("folder-plus").Label("New Hidden Folder").Selected(*sel == 2).OnClick(doFolder).Render(c)
+			})
+		pop.Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().
 			Left(left).
 			Top(top)
@@ -2422,7 +2481,7 @@ func (a *App) createHiddenFolderNamed(parentID, name string) {
 	a.openHiddenFolder(created.ID)
 }
 
-// --- Settings → Hidden Space Section (Lightweight Frontend Hiding inside Settings → Appearance) ---
+// --- Settings → Hidden Space Section (Lightweight Frontend Hiding inside Settings → Sync & Data) ---
 
 func (a *App) renderSettingsHiddenRow(c *ui.Context, snap state.WorkspaceSnapshot) {
 	showInSidebar := snap.DesktopSettings.ShowHiddenInSidebar
@@ -2441,8 +2500,7 @@ func (a *App) renderSettingsHiddenRow(c *ui.Context, snap state.WorkspaceSnapsho
 					FontSize(13.5).
 					FontWeight(500).
 					TextColor(design.ColorForeground())
-				ui.Text(c, "Hide selected items from views and search (⌘⇧H).").
-					SingleLine().
+				ui.Text(c, "Hides selected items from views and search (⌘⇧H). Not password-locked or encrypted.").
 					Font(theme.UIFamily()).
 					FontSize(11.5).
 					TextColor(design.ColorMutedForeground())
@@ -2457,7 +2515,9 @@ func (a *App) renderSettingsHiddenRow(c *ui.Context, snap state.WorkspaceSnapsho
 						TextColor(design.ColorMutedForeground())
 					design.Switch(c, "settings-show-hidden-sidebar", showInSidebar,
 						design.WithSwitchOnChange(func(next bool) {
-							_ = a.SetShowHiddenInSidebar(next)
+							if err := a.SetShowHiddenInSidebar(next); err != nil {
+								a.ToastError("Failed to update Hidden Space setting", err.Error())
+							}
 						}),
 					)
 				})

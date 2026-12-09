@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -12,12 +13,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/editor"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -53,6 +54,7 @@ type PinnedNoteSession struct {
 	note              *noteops.NoteDetail
 	trashed           bool
 	missing           bool
+	loadErr           string
 	title             string
 	lastSavedTitle    string
 	lastSavedJSON     json.RawMessage
@@ -211,12 +213,29 @@ func (s *PinnedNoteSession) loadInitial() {
 		return
 	}
 	detail, err := ops.GetNote(context.Background(), s.noteID)
-	if err != nil || detail == nil {
+	if err != nil {
 		s.mu.Lock()
-		s.missing = true
+		if errors.Is(err, noteops.ErrNotFound) {
+			s.missing = true
+			s.loadErr = ""
+		} else {
+			s.missing = true
+			s.loadErr = err.Error()
+		}
 		s.mu.Unlock()
 		return
 	}
+	if detail == nil {
+		s.mu.Lock()
+		s.missing = true
+		s.loadErr = ""
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	s.missing = false
+	s.loadErr = ""
+	s.mu.Unlock()
 	s.applyLoadedDetail(detail, true)
 }
 
@@ -360,8 +379,14 @@ func (s *PinnedNoteSession) RequestClose() {
 	}
 }
 
-// SaveNow flushes edits synchronously and shows a single calm "Saved" confirmation in the topbar status.
+// SaveNow flushes edits synchronously and shows a single calm "Saved" confirmation only when dirty.
 func (s *PinnedNoteSession) SaveNow() {
+	s.mu.Lock()
+	wasDirty := s.dirty || s.saving
+	s.mu.Unlock()
+	if !wasDirty {
+		return
+	}
 	if !s.flushAndReport() {
 		return
 	}
@@ -370,6 +395,13 @@ func (s *PinnedNoteSession) SaveNow() {
 	s.savedConfirmUntil = time.Time{}
 	s.mu.Unlock()
 	s.invalidate()
+}
+
+func (s *PinnedNoteSession) hasActiveToast() bool {
+	s.mu.Lock()
+	active := s.savedConfirmShow || !s.lastSavedAt.IsZero()
+	s.mu.Unlock()
+	return active
 }
 
 func (s *PinnedNoteSession) dismissToasts() {
@@ -1155,7 +1187,7 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 			s.editor.Redo()
 		}
 	}
-	if c.Shortcut(0, ui.KeyEscape) {
+	if s.hasActiveToast() && c.Shortcut(0, ui.KeyEscape) {
 		s.dismissToasts()
 	}
 
@@ -1300,15 +1332,18 @@ func (s *PinnedNoteSession) renderHeader(
 					Radius(iconR).
 					Center().
 					FocusRing(false).
-					Cursor(ui.CursorPointer).
 					Shrink(0).
-					Transition(design.WithMotion(c, design.TransitionColors())).
-					OnClick(func() { s.OpenInMainWindow() })
+					Transition(design.WithMotion(c, design.TransitionColors()))
 
 				openIconCol := design.ColorMutedForeground()
-				if openBtn.Hovered() {
-					openBtn.Background(design.ColorWashHover())
-					openIconCol = design.ColorForeground()
+				if missing {
+					openBtn.Disabled(true).DimDisabled(false).Opacity(0.35).Tooltip("Note is unavailable")
+				} else {
+					openBtn.Cursor(ui.CursorPointer).OnClick(func() { s.OpenInMainWindow() })
+					if openBtn.Hovered() {
+						openBtn.Background(design.ColorWashHover())
+						openIconCol = design.ColorForeground()
+					}
 				}
 				openBtn.Children(func() {
 					design.Icon(c, "external-link", 13.5, openIconCol)
@@ -1479,6 +1514,17 @@ func (s *PinnedNoteSession) renderTrashedState(c *ui.Context) {
 }
 
 func (s *PinnedNoteSession) renderMissingState(c *ui.Context) {
+	s.mu.Lock()
+	loadErr := s.loadErr
+	s.mu.Unlock()
+	title := "Note not found"
+	desc := "This note may have been permanently deleted."
+	iconName := "doc"
+	if loadErr != "" {
+		title = "Couldn't load note"
+		desc = loadErr
+		iconName = "triangle-alert"
+	}
 	ui.Column(c).Key("pn-missing-state").
 		FillWidth().
 		Grow(1).
@@ -1486,13 +1532,13 @@ func (s *PinnedNoteSession) renderMissingState(c *ui.Context) {
 		Padding(24).
 		Gap(10).
 		Children(func() {
-			design.Icon(c, "doc", 28, design.ColorMutedForeground())
-			ui.Text(c, "Note not found").
+			design.Icon(c, iconName, 28, design.ColorMutedForeground())
+			ui.Text(c, title).
 				Font(theme.UIFamily()).
 				FontSize(15).
 				FontWeight(600).
 				TextColor(design.ColorForeground())
-			ui.Text(c, "This note may have been permanently deleted.").
+			ui.Text(c, desc).
 				Font(theme.UIFamily()).
 				FontSize(design.TextXS).
 				TextColor(design.ColorMutedForeground())
@@ -1502,6 +1548,16 @@ func (s *PinnedNoteSession) renderMissingState(c *ui.Context) {
 				Gap(8).
 				AlignItems(ui.Center).
 				Children(func() {
+					if loadErr != "" {
+						design.PrimaryButton("pn-missing-retry-btn").
+							Size(design.ButtonSm).
+							Label("Retry").
+							OnClick(func() {
+								s.loadInitial()
+								s.invalidate()
+							}).
+							Render(c)
+					}
 					design.OutlineButton("pn-missing-close-btn").
 						Size(design.ButtonSm).
 						Label("Close").

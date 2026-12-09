@@ -14,8 +14,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 // --- 1. LaTeX Math Parser & 2D Layout Unit Tests ---
@@ -1066,7 +1066,7 @@ func TestStage2BMermaidCalmEmptyStateAndTransparentGlassDarkCanvas(t *testing.T)
 		Dark:        true,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
-	if !ttEmpty.HasText("Type Mermaid syntax to preview") {
+	if !ttEmpty.HasText("Write diagram code to preview (e.g. flowchart LR; A --> B)") {
 		t.Fatalf("expected calm empty Mermaid placeholder text, got %v", ttEmpty.Texts())
 	}
 	for _, txt := range ttEmpty.Texts() {

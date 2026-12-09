@@ -6,8 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 type issue25LayoutSnapshot struct {
@@ -55,11 +55,6 @@ func TestIssue25ColumnListZeroLayoutShiftAndFlushLeftAlignment(t *testing.T) {
 	ed := New(contracts.BlockEditorDeps{})
 	ed.SetDocument("n_issue25_geo", EncodeDocument(doc))
 
-	// Re-grab decoded IDs from ed.doc
-	clNode := ed.doc.Blocks[1]
-	col0ID := clNode.Children[0].ID
-	col1ID := clNode.Children[1].ID
-
 	props := contracts.BlockEditorProps{
 		NoteID:     "n_issue25_geo",
 		PaperWidth: contracts.WidthStandard,
@@ -75,10 +70,10 @@ func TestIssue25ColumnListZeroLayoutShiftAndFlushLeftAlignment(t *testing.T) {
 
 	capture := func(label string) issue25LayoutSnapshot {
 		t.Helper()
-		clAcc, okCL := tt.Access("col-list-" + clNode.ID)
-		c0Acc, okC0 := tt.Access("col-" + col0ID)
-		c1Acc, okC1 := tt.Access("col-" + col1ID)
-		dvAcc, okDV := tt.Access("col-div-" + clNode.ID + "-0")
+		clAcc, okCL := tt.Access("Columns")
+		c0Acc, okC0 := tt.Access("Column 1")
+		c1Acc, okC1 := tt.Access("Column 2")
+		dvAcc, okDV := tt.Access("Resize columns")
 		aboveR, okP0 := findAccessBlock(tt, "paragraph", 0)
 		leftR, okP1 := findAccessBlock(tt, "paragraph", 1)
 		rightR, okP2 := findAccessBlock(tt, "paragraph", 2)
@@ -87,7 +82,7 @@ func TestIssue25ColumnListZeroLayoutShiftAndFlushLeftAlignment(t *testing.T) {
 			t.Fatalf("%s: missing expected layout nodes: cl=%v c0=%v c1=%v dv=%v p=[%v,%v,%v,%v]",
 				label, okCL, okC0, okC1, okDV, okP0, okP1, okP2, okP3)
 		}
-		if tt.HasText("Add column") || tt.HasText("Equalize widths") || tt.HasText("Unwrap columns") {
+		if tt.HasText("Add column") || tt.HasText("Equalize widths") || tt.HasText("Stack vertically") {
 			t.Fatalf("%s: removed top column toolbar must never render; texts=%v", label, tt.Texts())
 		}
 		return issue25LayoutSnapshot{
@@ -193,7 +188,6 @@ func TestIssue25SmoothCursorLockedDividerResizeDoubleClickAndSingleStepUndo(t *t
 
 	ed := New(contracts.BlockEditorDeps{})
 	ed.SetDocument("n_issue25_resize", EncodeDocument(doc))
-	clNode := ed.doc.Blocks[0]
 	props := contracts.BlockEditorProps{
 		NoteID:     "n_issue25_resize",
 		PaperWidth: contracts.WidthStandard,
@@ -209,11 +203,11 @@ func TestIssue25SmoothCursorLockedDividerResizeDoubleClickAndSingleStepUndo(t *t
 	tt.Frame()
 	tt.Frame()
 
-	divInit, ok := tt.Access("col-div-" + clNode.ID + "-0")
+	divInit, ok := tt.Access("Resize columns")
 	if !ok {
-		t.Fatalf("missing divider col-div-%s-0", clNode.ID)
+		t.Fatalf("missing divider 'Resize columns'")
 	}
-	clInit, _ := tt.Access("col-list-" + clNode.ID)
+	clInit, _ := tt.Access("Columns")
 	flexPoolW := clInit.Bounds.W - columnDividerWidth
 
 	startX := divInit.Bounds.X + divInit.Bounds.W/2
@@ -229,7 +223,7 @@ func TestIssue25SmoothCursorLockedDividerResizeDoubleClickAndSingleStepUndo(t *t
 	for _, stepDX := range []float32{20, 40, 60, 80, 100, 120} {
 		tt.Move(startX+stepDX, startY)
 		tt.Frame()
-		divCur, _ := tt.Access("col-div-" + clNode.ID + "-0")
+		divCur, _ := tt.Access("Resize columns")
 		actualDX := divCur.Bounds.X - divInit.Bounds.X
 		if math.Abs(float64(actualDX-stepDX)) > 0.6 {
 			t.Fatalf("step +%.0fpt: divider did not track cursor 1:1! actualDX=%.2f (init=%.2f cur=%.2f)",
@@ -259,7 +253,7 @@ func TestIssue25SmoothCursorLockedDividerResizeDoubleClickAndSingleStepUndo(t *t
 	if undoWidths[0] != 50 || undoWidths[1] != 50 {
 		t.Fatalf("expected Undo() to restore exact [50, 50] in 1 step, got %v", undoWidths)
 	}
-	divAfterUndo, _ := tt.Access("col-div-" + ed.doc.Blocks[0].ID + "-0")
+	divAfterUndo, _ := tt.Access("Resize columns")
 	if math.Abs(float64(divAfterUndo.Bounds.X-divInit.Bounds.X)) > 0.1 {
 		t.Fatalf("expected divider X restored after Undo: want %.2f, got %.2f", divInit.Bounds.X, divAfterUndo.Bounds.X)
 	}
@@ -267,7 +261,7 @@ func TestIssue25SmoothCursorLockedDividerResizeDoubleClickAndSingleStepUndo(t *t
 	// Redo re-applies +120pt, then double-clicking divider equalizes back to 50/50!
 	ed.Redo()
 	tt.Frame()
-	divShifted, _ := tt.Access("col-div-" + ed.doc.Blocks[0].ID + "-0")
+	divShifted, _ := tt.Access("Resize columns")
 	dblX := divShifted.Bounds.X + divShifted.Bounds.W/2
 	dblY := divShifted.Bounds.Y + divShifted.Bounds.H/2
 	tt.ClickAt(dblX, dblY)
@@ -319,7 +313,7 @@ func TestIssue25ColumnBlockMenuActionsDragReflowAndAutoUnwrap(t *testing.T) {
 
 	// 1. Open ⋮⋮ menu on "Left" -> verify Columns section and click "Insert column right"
 	openBlockMenuOnParagraph(0)
-	for _, want := range []string{"Columns", "Insert column left", "Insert column right", "Equalize widths", "Unwrap columns"} {
+	for _, want := range []string{"Columns", "Insert column left", "Insert column right", "Equalize widths", "Stack vertically", "Delete column", "Delete block"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in ⋮⋮ block action menu for column child; texts=%v", want, tt.Texts())
 		}
@@ -355,10 +349,10 @@ func TestIssue25ColumnBlockMenuActionsDragReflowAndAutoUnwrap(t *testing.T) {
 		}
 	}
 
-	// 3. Trigger "Unwrap columns" via ⋮⋮ menu on "Left" -> flattens cleanly into ["Left", "Middle", "Right"]
+	// 3. Trigger "Stack vertically" via ⋮⋮ menu on "Left" -> flattens cleanly into ["Left", "Middle", "Right"]
 	openBlockMenuOnParagraph(0)
-	if err := tt.Click("Unwrap columns"); err != nil {
-		t.Fatalf("click 'Unwrap columns' failed: %v", err)
+	if err := tt.Click("Stack vertically"); err != nil {
+		t.Fatalf("click 'Stack vertically' failed: %v", err)
 	}
 	tt.Frame()
 	if len(ed.doc.Blocks) != 3 ||
@@ -376,8 +370,8 @@ func TestIssue25ColumnBlockMenuActionsDragReflowAndAutoUnwrap(t *testing.T) {
 		t.Fatalf("expected Undo to restore 3-column columnList")
 	}
 	openBlockMenuOnParagraph(1) // "Middle"
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("click Delete on 'Middle' failed: %v", err)
+	if err := tt.Click("Delete block"); err != nil {
+		t.Fatalf("click Delete block on 'Middle' failed: %v", err)
 	}
 	tt.Frame()
 	if ed.doc.Blocks[0].Type != "columnList" || len(ed.doc.Blocks[0].Children) != 2 {
@@ -385,8 +379,8 @@ func TestIssue25ColumnBlockMenuActionsDragReflowAndAutoUnwrap(t *testing.T) {
 	}
 
 	openBlockMenuOnParagraph(1) // "Right" (only block in 2nd column)
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("click Delete on 'Right' failed: %v", err)
+	if err := tt.Click("Delete block"); err != nil {
+		t.Fatalf("click Delete block on 'Right' failed: %v", err)
 	}
 	tt.Frame()
 	if len(ed.doc.Blocks) != 1 || ed.doc.Blocks[0].Type != "paragraph" || ed.doc.Blocks[0].PlainText() != "Left" {

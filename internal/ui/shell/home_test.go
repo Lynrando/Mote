@@ -18,15 +18,15 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 type homeGalleryFixture struct {
@@ -337,7 +337,7 @@ func TestHomeGalleryLightAndDarkRenders(t *testing.T) {
 	// Verify Mote Top Action Row (icon-button-first Select & Grid/List) and unified mixed gallery contents.
 	for _, want := range []string{
 		"All", "Favorites",
-		"产品研发", "空白目录", "4 items", "0 items",
+		"产品研发", "空白目录", "3 items", "0 items",
 		"Beta 架构演进日志", "季度目标拆解", "完成弹簧文件夹动效",
 		"Alpha 置顶设计规范",
 		"Gamma 系统拓扑白板",
@@ -477,7 +477,7 @@ func TestHomeFavoritesTabSubfolderAndEmptyStates(t *testing.T) {
 		t.Fatalf("expected pinned note card in Favorites tab, texts=%v", tt.Texts())
 	}
 	// Unpinned note preview & folder cards must be hidden from the Favorites gallery pane.
-	if tt.HasText("季度目标拆解") || tt.HasText("4 items") {
+	if tt.HasText("季度目标拆解") || tt.HasText("3 items") {
 		t.Fatalf("expected unpinned note and folders to be hidden in Favorites tab, texts=%v", tt.Texts())
 	}
 
@@ -504,7 +504,7 @@ func TestHomeFavoritesTabSubfolderAndEmptyStates(t *testing.T) {
 	if fx.app.CurrentRoute() != RouteFolder {
 		t.Fatalf("expected RouteFolder, got %v", fx.app.CurrentRoute())
 	}
-	if !tt.HasText("产品研发") || !tt.HasText("4 items") || !tt.HasText("架构方案") || !tt.HasText("渲染管线调研") || !tt.HasText("实时矢量草图") {
+	if !tt.HasText("产品研发") || !tt.HasText("3 items") || !tt.HasText("架构方案") || !tt.HasText("渲染管线调研") || !tt.HasText("实时矢量草图") {
 		t.Fatalf("expected subfolder header + mixed subfolder/note/whiteboard cards, texts=%v", tt.Texts())
 	}
 
@@ -538,6 +538,10 @@ func TestHomeSortMenuAndFinderListView(t *testing.T) {
 	}
 	if got := fx.st.Prefs().HomeViewMode; got != state.HomeViewList {
 		t.Fatalf("expected HomeViewMode=list, got %q", got)
+	}
+	// Sort dropdown pill is hidden in List view (sortable column headers replace it).
+	if _, dupSort := tt.Find("Sort"); dupSort {
+		t.Fatalf("expected redundant Sort pill hidden in List view")
 	}
 	for _, col := range []string{"Name", "Updated", "Created", "产品研发", "Beta 架构演进日志", "Gamma 系统拓扑白板"} {
 		if !tt.HasText(col) {
@@ -601,10 +605,13 @@ func TestHomeCardAndFolderContextMenus(t *testing.T) {
 		t.Fatalf("RightClick note card failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"Open", "Add to Favorites", "Rename", "Move to…", "Duplicate", "Move to Trash"} {
+	for _, want := range []string{"Add to Favorites", "Rename", "Move to…", "Duplicate", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected doc context menu item %q, texts=%v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Open") {
+		t.Fatalf("expected redundant 'Open' omitted from doc context menu, texts=%v", tt.Texts())
 	}
 	// Trigger "Duplicate" from the menu -> creates a duplicate and opens it.
 	if err := tt.Click("Duplicate"); err != nil {
@@ -615,25 +622,31 @@ func TestHomeCardAndFolderContextMenus(t *testing.T) {
 		t.Fatalf("expected DuplicateNote to open copied note, got route=%v", fx.app.CurrentRoute())
 	}
 
-	// Return Home and right-click the pocket folder card's "4 items" count label -> opens folder design.Popover.Menu.
+	// Return Home and right-click the pocket folder card's "3 items" count label -> opens folder design.Popover.Menu.
 	fx.app.OpenHome()
 	tt.Frame()
 	tt.Frame()
-	if err := tt.RightClick("4 items"); err != nil {
+	if err := tt.RightClick("3 items"); err != nil {
 		t.Fatalf("RightClick folder card failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"Open", "Rename", "New Note", "New Canvas", "Move to Trash"} {
+	for _, want := range []string{"New Note", "New from template", "New Canvas", "New Collection", "New Subfolder", "Rename", "Move to…", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected folder context menu item %q, texts=%v", want, tt.Texts())
 		}
 	}
-	if err := tt.Click("Open"); err != nil {
-		t.Fatalf("click folder menu Open failed: %v", err)
+	if tt.HasText("Open") {
+		t.Fatalf("expected redundant 'Open' omitted from folder context menu, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	// Clicking the folder card directly opens the folder.
+	if err := tt.Click("3 items"); err != nil {
+		t.Fatalf("click folder card failed: %v", err)
 	}
 	tt.Frame()
 	if fx.app.CurrentRoute() != RouteFolder || fx.app.CurrentTarget().ID != fx.folderMainID {
-		t.Fatalf("expected folder menu Open to navigate to %s, got route=%v target=%+v",
+		t.Fatalf("expected clicking folder card to navigate to %s, got route=%v target=%+v",
 			fx.folderMainID, fx.app.CurrentRoute(), fx.app.CurrentTarget())
 	}
 }
@@ -679,15 +692,15 @@ func TestHomeBatchSelectAndDeleteWithUndoToast(t *testing.T) {
 		t.Fatalf("select folder card in batch mode failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"2 selected", "Add to Favorites", "Move", "Delete", "Select all", "Cancel"} {
+	for _, want := range []string{"2 selected", "Add to Favorites", "Move", "Move to Trash", "Select all", "Cancel"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected floating batch toolbar control %q, texts=%v", want, tt.Texts())
 		}
 	}
 
 	// Trigger batch delete -> soft-deletes both items and shows ToastUndo with "Undo".
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("click batch Delete failed: %v", err)
+	if err := tt.Click("Move to Trash"); err != nil {
+		t.Fatalf("click batch Move to Trash failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -1170,7 +1183,7 @@ func TestHomeFolderPreviewDeterministicTonesStackAndContentTypes(t *testing.T) {
 		tt.Frame()
 
 		allTexts := strings.Join(tt.Texts(), "\n")
-		for _, want := range []string{"开源项目选型", "LiveKit Agents", "模型架构", "训练与对齐"} {
+		for _, want := range []string{"开源项目选型", "LiveKit Agents", "模型架构", "训练与对齐", "2 folders"} {
 			if !strings.Contains(allTexts, want) {
 				t.Fatalf("[%s] expected folder front sheet to show %q, texts=%v", mode, want, tt.Texts())
 			}
@@ -1193,4 +1206,167 @@ func TestHomeFolderPreviewDeterministicTonesStackAndContentTypes(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestTrackAShellAndHomeSimplicityContracts(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	// Empty collection verifies "No records yet" (no grey skeleton) and "0 records" in List view.
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Empty Ledger"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	// Empty code preview labels omit raw "// ".
+	for _, tc := range []struct{ norm, raw, want string }{
+		{"go", "go", "Go code"},
+		{"mermaid", "mermaid", "Mermaid diagram"},
+		{"", "", "Empty code block"},
+		{"ruby", "ruby", "Ruby code"},
+	} {
+		if got := formatEmptyCodePreviewLabel(tc.norm, tc.raw); got != tc.want || strings.HasPrefix(got, "//") {
+			t.Fatalf("formatEmptyCodePreviewLabel(%q, %q) = %q, want %q", tc.norm, tc.raw, got, tc.want)
+		}
+	}
+	if got := homeSortButtonLabel(state.SortModeManual); got != "Manual" {
+		t.Fatalf("homeSortButtonLabel(manual) = %q, want Manual", got)
+	}
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// Empty collection card shows calm "No records yet".
+	if !tt.HasText("No records yet") {
+		t.Fatalf("expected empty collection card 'No records yet'; texts=%v", tt.Texts())
+	}
+
+	// Home Sort menu uses natural direction labels ("Newest first" / "Oldest first" for date, "A → Z" / "Z → A" for title).
+	if err := tt.Click("Sort"); err != nil {
+		t.Fatalf("click Sort: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Newest first") || !tt.HasText("Oldest first") {
+		t.Fatalf("expected natural date sort labels, texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// List view hides duplicate Sort pill, renders "0 records", and omits duplicate "Select all" in floating batch bar.
+	fx.app.setHomeViewMode(state.HomeViewList)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("0 records") {
+		t.Fatalf("expected '0 records' for collection in List view; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Select"); err != nil {
+		t.Fatalf("click Select in List view: %v", err)
+	}
+	tt.Frame()
+	batchSelAllCount := 0
+	for _, n := range tt.AccessAll() {
+		if n.Name == "Select all" {
+			batchSelAllCount++
+		}
+	}
+	if batchSelAllCount != 1 {
+		t.Fatalf("expected exactly 1 'Select all' (table header checkbox only) in List view batch mode, got %d", batchSelAllCount)
+	}
+	fx.app.homeState().exitBatchMode()
+	fx.app.setHomeViewMode(state.HomeViewGrid)
+	tt.Frame()
+
+	// Opening a favorited note highlights ONLY the primary Workspace tree row (no dual CurrentPage).
+	fx.app.OpenNote(fx.pinnedNoteID)
+	tt.Frame()
+	tt.Frame()
+	currentPages := 0
+	for _, n := range tt.AccessAll() {
+		if n.Current == ui.CurrentPage && n.Bounds.X < 240 {
+			currentPages++
+		}
+	}
+	if currentPages != 1 {
+		t.Fatalf("expected single CurrentPage sidebar highlight for favorited note, got %d", currentPages)
+	}
+
+	// Collapsed topbar "+" menu has Import parity, and Collection topbar Search hides when sidebar expanded.
+	fx.app.OpenCollection(col.ID)
+	tt.Frame()
+	tt.Frame()
+	if _, dup := tt.Find("Search"); dup {
+		t.Fatal("expected topbar Search hidden on Collection view when sidebar is expanded")
+	}
+	// Collection topbar "⋯ → Rename" focuses inline H1 title instead of opening rename dialog.
+	if err := tt.Click("Collection actions"); err != nil {
+		t.Fatalf("click Collection actions: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatalf("click Collection Rename: %v", err)
+	}
+	tt.Frame()
+	if fx.app.renameDlgOpen {
+		t.Fatal("expected Collection topbar Rename NOT to open modal rename dialog")
+	}
+	// tt.Click already ran a frame consuming focusCollectionTitle into the live H1 TextInputBase;
+	// typing directly verifies the inline H1 title actually received keyboard focus.
+	prevTitle := fx.app.colState().collectionTitle
+	tt.Type("2")
+	tt.Frame()
+	if fx.app.colState().collectionTitle == prevTitle {
+		t.Fatalf("expected Collection topbar Rename to focus inline H1 title input (remained %q)", prevTitle)
+	}
+
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Search"); !ok {
+		t.Fatal("expected topbar Search visible on Collection view when sidebar is collapsed")
+	}
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("click collapsed topbar New: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Import") {
+		t.Fatalf("expected Import in collapsed topbar '+' menu; texts=%v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	fx.app.ToggleSidebar()
+	tt.Frame()
+
+	// DocMenu Focus mode toggle & Page width hover-open on Note view.
+	fx.app.OpenNote(fx.rootNoteID)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("click More actions: %v", err)
+	}
+	tt.Frame()
+	if pwRect, ok := tt.Find("Page width"); ok {
+		tt.Move(pwRect.X+pwRect.W/2, pwRect.Y+pwRect.H/2)
+		tt.Frame()
+		tt.Frame()
+		if !fx.app.docMenuSubWidth {
+			t.Fatal("expected hovering 'Page width' in Note DocMenu to open submenu")
+		}
+	} else {
+		t.Fatal("missing 'Page width' in Note DocMenu")
+	}
+	if err := tt.Click("Focus mode"); err != nil {
+		t.Fatalf("click Focus mode in Note DocMenu: %v", err)
+	}
+	tt.Frame()
+	if !fx.app.focusMode {
+		t.Fatal("expected Focus mode toggled on from Note DocMenu")
+	}
+	fx.app.ToggleFocusMode()
+	tt.Frame()
 }

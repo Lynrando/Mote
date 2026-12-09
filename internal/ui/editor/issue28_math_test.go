@@ -8,9 +8,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/renderers"
-	"github.com/Lynrando/Mote/internal/theme"
 )
 
 func TestIssue28BlockMathEmptyBarTransparentRestAndSingleSurfacePopover(t *testing.T) {
@@ -40,9 +40,9 @@ func TestIssue28BlockMathEmptyBarTransparentRestAndSingleSurfacePopover(t *testi
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Empty block math displays Mote's "TeX" + "Add a TeX equation" bar (no legacy "Enter LaTeX formula…").
-	if !tt.HasText("TeX") || !tt.HasText("Add a TeX equation") {
-		t.Fatalf("expected Mote empty block math bar ('TeX' + 'Add a TeX equation'), texts=%v", tt.Texts())
+	// 1. Empty block math displays Mote's "TeX" + "Add an equation" bar (no legacy "Enter LaTeX formula…").
+	if !tt.HasText("TeX") || !tt.HasText("Add an equation") {
+		t.Fatalf("expected Mote empty block math bar ('TeX' + 'Add an equation'), texts=%v", tt.Texts())
 	}
 	if tt.HasText("Enter LaTeX formula…") {
 		t.Fatalf("legacy 'Enter LaTeX formula…' placeholder must not appear")
@@ -86,9 +86,9 @@ func TestIssue28BlockMathEmptyBarTransparentRestAndSingleSurfacePopover(t *testi
 		t.Fatalf("expected subtle wash hover highlight when hovering blockMath")
 	}
 
-	// 3. Click empty "Add a TeX equation" bar -> opens Mote single-surface popover (420pt wide) with borderless input + Accent "Done ↵".
-	if err := tt.Click("Add a TeX equation"); err != nil {
-		t.Fatalf("Click 'Add a TeX equation' failed: %v", err)
+	// 3. Click empty "Add an equation" bar -> opens Mote single-surface popover (420pt wide) with borderless input + Accent "Done ↵".
+	if err := tt.Click("Add an equation"); err != nil {
+		t.Fatalf("Click 'Add an equation' failed: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()

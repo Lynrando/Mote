@@ -124,7 +124,7 @@ func TestSettingsAutoUpdateFlowAndSidebarBadge(t *testing.T) {
 	u.openURLFn = func(raw string) { openedReleaseURL = raw }
 	u.mu.Unlock()
 
-	fx.app.OpenSettings()
+	fx.app.OpenSettingsSection(settingsSecSyncData)
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 900, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})

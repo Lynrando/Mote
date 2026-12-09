@@ -80,7 +80,7 @@ func TestQuickNoteVisualRenderAndRetinaPreviews(t *testing.T) {
 
 	// 1. Fresh empty scratchpad in Apple Glass Light
 	ttEmpty := newQNTester(false, theme.SurfaceGlass)
-	if !ttEmpty.HasText("Home") || !ttEmpty.HasText("0 words · 0 chars") || !ttEmpty.HasText("Save & New") || !ttEmpty.HasText("Save") {
+	if !ttEmpty.HasText("Workspace") || !ttEmpty.HasText("0 words · 0 chars") || !ttEmpty.HasText("Save & New") || !ttEmpty.HasText("Save") {
 		t.Fatalf("expected calm empty Quick Note chrome, texts=%v", ttEmpty.Texts())
 	}
 	if ttEmpty.HasText("⌘↵ Save  ·  Esc Close") || strings.Contains(strings.Join(ttEmpty.Texts(), " "), "⌘↵ Save") {
@@ -133,7 +133,7 @@ func TestQuickNoteVisualRenderAndRetinaPreviews(t *testing.T) {
 	}
 	ttPop.Frame()
 	ttPop.Frame()
-	if !ttPop.HasText("Workspace (Root)") || !ttPop.HasText("Folders") || !ttPop.HasText("Collections") || !ttPop.HasText("Product Roadmap") {
+	if !ttPop.HasText("Workspace") || !ttPop.HasText("Folders") || !ttPop.HasText("Collections") || !ttPop.HasText("Product Roadmap") {
 		t.Fatalf("expected destination popover sections and items, texts=%v", ttPop.Texts())
 	}
 	writeQuickNotePreviewPNG(t, previewDir, "quick_note_dest_popover_light.png", ttPop.Image())
@@ -301,8 +301,8 @@ func TestQuickNoteTagsDestinationsAndSaveAndNew(t *testing.T) {
 	}
 
 	// 2. Open Destination popover, verify Esc closes only popover, then choose nested folder "Projects / Mote".
-	if err := tt.Click("Destination: Home"); err != nil {
-		t.Fatalf("click Destination Home: %v", err)
+	if err := tt.Click("Destination: Workspace"); err != nil {
+		t.Fatalf("click Destination Workspace: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Projects / Mote") || !tt.HasText("Reading List") {
@@ -314,7 +314,7 @@ func TestQuickNoteTagsDestinationsAndSaveAndNew(t *testing.T) {
 		t.Fatalf("expected Esc to close destination popover only, closeCount=%d open=%v", closeCount, fx.app.qnDestMenuOpen)
 	}
 
-	if err := tt.Click("Destination: Home"); err != nil {
+	if err := tt.Click("Destination: Workspace"); err != nil {
 		t.Fatalf("re-open Destination popover: %v", err)
 	}
 	tt.Frame()

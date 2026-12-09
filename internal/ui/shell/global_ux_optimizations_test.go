@@ -451,7 +451,7 @@ func TestGlobalUXStage4MoveDialogUndoQuickNoteAndHistoryKeyboard(t *testing.T) {
 		t.Fatalf("expected Tab to accept 'roadmap' suggestion, got %v", fx.app.qnTags)
 	}
 
-	if err := qn.Click("Destination: Home"); err != nil {
+	if err := qn.Click("Destination: Workspace"); err != nil {
 		t.Fatalf("click Destination pill in Quick Note: %v (texts=%v)", err, qn.Texts())
 	}
 	qn.Frame()

@@ -53,7 +53,7 @@ func collectionFolderPath(snap state.WorkspaceSnapshot, db model.Database) strin
 }
 
 func collectionSearchSubtitle(snap state.WorkspaceSnapshot, db model.Database) string {
-	meta := formatItemCount(countCollectionRows(snap, db.ID))
+	meta := formatRecordCount(countCollectionRows(snap, db.ID))
 	if fp := collectionFolderPath(snap, db); fp != "" {
 		return fp + " · " + meta
 	}
@@ -129,7 +129,7 @@ func buildSearchColRowCounts(snap state.WorkspaceSnapshot) map[string]int {
 }
 
 func collectionSearchSubtitleFast(folderPaths map[string]string, colCounts map[string]int, db model.Database) string {
-	meta := formatItemCount(colCounts[db.ID])
+	meta := formatRecordCount(colCounts[db.ID])
 	if db.FolderID != nil {
 		if fp := folderPaths[strings.TrimSpace(*db.FolderID)]; fp != "" {
 			return fp + " · " + meta
@@ -146,6 +146,7 @@ type searchItem struct {
 	icon      string
 	iconColor ui.Color
 	keys      []string
+	isCommand bool
 	run       func()
 }
 
@@ -160,91 +161,44 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 	q := strings.ToLower(qRaw)
 	curFolder := a.activeContextFolderID()
 
-	quickActions := []searchItem{
+	_, hasPinnedHome := a.validHomeNote(snap, prefs)
+	goHomeTitle := "Go to Workspace"
+	if hasPinnedHome {
+		goHomeTitle = "Go to Home"
+	}
+
+	createActions := []searchItem{
 		{
-			key: "act-new-note", section: "Quick actions", title: "New Note", subtitle: "Create a blank note in the current location",
-			icon: "file-plus", keys: []string{"⌘", "N"},
+			key: "act-new-note", section: "Create", title: "New Note", subtitle: "Create a blank note in the current location",
+			icon: "file-plus", keys: []string{"⌘", "N"}, isCommand: true,
 			run: func() { a.CreateNoteAndOpen(curFolder) },
 		},
 		{
-			key: "act-new-wb", section: "Quick actions", title: "New Canvas", subtitle: "Create an infinite canvas",
-			icon: "board",
-			run:  func() { a.CreateWhiteboardAndOpen(curFolder) },
+			key: "act-new-wb", section: "Create", title: "New Canvas", subtitle: "Create an infinite canvas",
+			icon: "board", isCommand: true,
+			run: func() { a.CreateWhiteboardAndOpen(curFolder) },
 		},
 		{
-			key: "act-new-col", section: "Quick actions", title: "New Collection", subtitle: "Create a multi-view structured collection",
-			icon: "layers",
-			run:  func() { a.OpenCreateCollectionDialog(curFolder) },
+			key: "act-new-col", section: "Create", title: "New Collection", subtitle: "Create a multi-view structured collection",
+			icon: "layers", isCommand: true,
+			run: func() { a.OpenCreateCollectionDialog(curFolder) },
 		},
 		{
-			key: "act-new-folder", section: "Quick actions", title: "New Folder", subtitle: "Organize notes, canvases, and collections",
-			icon: "folder-plus",
-			run:  func() { a.OpenCreateFolderDialog(curFolder) },
-		},
-		{
-			key: "act-dark", section: "Quick actions", title: "Toggle Dark / Light Mode",
-			icon: "moon", keys: []string{"⌃", "⌘", "D"},
-			run: func() { a.ToggleDarkMode() },
-		},
-		{
-			key: "act-sidebar", section: "Quick actions", title: "Toggle Sidebar",
-			icon: "sidebar", keys: []string{"⌘", "\\"},
-			run: func() { a.ToggleSidebar() },
-		},
-		{
-			key: "act-focus", section: "Quick actions", title: "Toggle Focus Mode",
-			icon: "maximize", keys: []string{"⌘", "."},
-			run: func() { a.ToggleFocusMode() },
-		},
-		{
-			key: "act-home", section: "Quick actions", title: "Go to Home",
-			icon: "home",
-			run:  func() { a.OpenHome() },
-		},
-		{
-			key: "act-tags", section: "Quick actions", title: "Browse All Tags",
-			subtitle: "View and filter all #tags across folders",
-			icon:     "hash",
-			run:      func() { a.OpenTags() },
-		},
-		{
-			key: "act-trash", section: "Quick actions", title: "Open Trash", subtitle: "Restore or empty deleted notes, folders, canvases, and collections",
-			icon: "bin",
-			run:  func() { a.OpenSettingsSection(settingsSecTrash) },
-		},
-		{
-			key: "act-import-files", section: "Quick actions", title: "Import Markdown Files…", subtitle: "Import .md, .markdown, or .zip archives",
-			icon: "upload",
-			run:  func() { a.TriggerImport() },
-		},
-		{
-			key: "act-import-folder", section: "Quick actions", title: "Import Markdown Folder…", subtitle: "Recursively import a folder of Markdown files and local images",
-			icon: "upload",
-			run:  func() { a.TriggerImportFolder() },
-		},
-		{
-			key: "act-export-zip", section: "Quick actions", title: "Export Workspace Backup (.zip)…", subtitle: "Save a full portable archive of all notes and assets",
-			icon: "download",
-			run:  func() { a.ExportWorkspaceZip() },
-		},
-		{
-			key: "act-settings", section: "Quick actions", title: "Open Settings",
-			icon: "settings", keys: []string{"⌘", ","},
-			run: func() { a.OpenSettings() },
-		},
-		{
-			key: "act-shortcuts", section: "Quick actions", title: "Keyboard Shortcuts",
-			icon: "keyboard", keys: []string{"⌘", "/"},
-			run: func() { a.OpenShortcuts() },
+			key: "act-new-folder", section: "Create", title: "New Folder", subtitle: "Organize notes, canvases, and collections",
+			icon: "folder-plus", isCommand: true,
+			run: func() { a.OpenCreateFolderDialog(curFolder) },
 		},
 	}
-	quickActions = append(quickActions, searchItem{
-		key:      "act-new-note-tpl",
-		section:  "Quick actions",
-		title:    "New Note Template",
-		subtitle: "Create a reusable note template",
-		icon:     "template",
-		run:      func() { a.CreateAndOpenNoteTemplate() },
+
+	templateActions := make([]searchItem, 0, 1+len(snap.NoteTemplates))
+	templateActions = append(templateActions, searchItem{
+		key:       "act-new-note-tpl",
+		section:   "Templates",
+		title:     "New Note Template",
+		subtitle:  "Create a reusable note template",
+		icon:      "template",
+		isCommand: true,
+		run:       func() { a.CreateAndOpenNoteTemplate() },
 	})
 	for _, tpl := range snap.NoteTemplates {
 		t := tpl
@@ -252,14 +206,83 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		if name == "" {
 			name = "Template"
 		}
-		quickActions = append(quickActions, searchItem{
-			key:      "act-tpl-" + t.ID,
-			section:  "Quick actions",
-			title:    "New from " + name,
-			subtitle: "Create a new note from saved template",
-			icon:     "template",
-			run:      func() { a.InstantiateNoteTemplateAndOpen(t.ID, curFolder) },
+		templateActions = append(templateActions, searchItem{
+			key:       "act-tpl-" + t.ID,
+			section:   "Templates",
+			title:     "New from " + name,
+			subtitle:  "Create a new note from saved template",
+			icon:      "template",
+			isCommand: true,
+			run:       func() { a.InstantiateNoteTemplateAndOpen(t.ID, curFolder) },
 		})
+	}
+
+	navActions := []searchItem{
+		{
+			key: "act-home", section: "Navigate", title: goHomeTitle,
+			icon: "home",
+			run: func() {
+				if hasPinnedHome {
+					a.OpenHome()
+				} else {
+					a.OpenWorkspaceRoot()
+				}
+			},
+		},
+		{
+			key: "act-tags", section: "Navigate", title: "Browse All Tags",
+			subtitle: "View and filter all #tags across folders",
+			icon:     "hash",
+			run:      func() { a.OpenTags() },
+		},
+		{
+			key: "act-trash", section: "Navigate", title: "Open Trash", subtitle: "Restore or empty deleted notes, folders, canvases, and collections",
+			icon: "bin",
+			run:  func() { a.OpenSettingsSection(settingsSecTrash) },
+		},
+		{
+			key: "act-settings", section: "Navigate", title: "Open Settings",
+			icon: "settings", keys: []string{"⌘", ","},
+			run: func() { a.OpenSettings() },
+		},
+	}
+
+	utilityActions := []searchItem{
+		{
+			key: "act-dark", section: "Actions", title: "Toggle Dark / Light Mode",
+			icon: "moon", keys: []string{"⌃", "⌘", "D"}, isCommand: true,
+			run: func() { a.ToggleDarkMode() },
+		},
+		{
+			key: "act-sidebar", section: "Actions", title: "Toggle Sidebar",
+			icon: "sidebar", keys: []string{"⌘", "\\"}, isCommand: true,
+			run: func() { a.ToggleSidebar() },
+		},
+		{
+			key: "act-focus", section: "Actions", title: "Toggle Focus Mode",
+			icon: "maximize", keys: []string{"⌘", "."}, isCommand: true,
+			run: func() { a.ToggleFocusMode() },
+		},
+		{
+			key: "act-import-files", section: "Actions", title: "Import Markdown Files…", subtitle: "Markdown files or .zip backups",
+			icon: "upload", isCommand: true,
+			run: func() { a.TriggerImport() },
+		},
+		{
+			key: "act-import-folder", section: "Actions", title: "Import Markdown Folder…", subtitle: "Import folder and subfolders with local images",
+			icon: "folder-open", isCommand: true,
+			run: func() { a.TriggerImportFolder() },
+		},
+		{
+			key: "act-export-zip", section: "Actions", title: "Export Workspace Backup (.zip)…", subtitle: "Save a full portable archive of all notes and assets",
+			icon: "download", isCommand: true,
+			run: func() { a.ExportWorkspaceZip() },
+		},
+		{
+			key: "act-shortcuts", section: "Actions", title: "Keyboard Shortcuts",
+			icon: "keyboard", keys: []string{"⌘", "/"}, isCommand: true,
+			run: func() { a.OpenShortcuts() },
+		},
 	}
 
 	var items []searchItem
@@ -362,7 +385,10 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 				appendRecentCol(db)
 			}
 		}
-		items = append(items, quickActions...)
+		items = append(items, createActions...)
+		items = append(items, templateActions...)
+		items = append(items, navActions...)
+		items = append(items, utilityActions...)
 		return items, false
 	}
 
@@ -378,6 +404,9 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 
 	if ops := a.st.NoteOps(); ops != nil {
 		if res, err := ops.SearchDetailedWithVisibility(context.Background(), qRaw, 12, noteops.VisibilityExcludeHidden); err == nil && res != nil {
+			if len(res.Results) >= 12 {
+				truncated = true
+			}
 			for _, hit := range res.Results {
 				seenNote[hit.ID] = true
 				nid := hit.ID
@@ -490,7 +519,13 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		}
 	}
 
-	// 2b. Templates (edit existing Note Templates or Collection Templates directly via ⌘K)
+	// 2b. Templates (create from / edit existing Note Templates or Collection Templates directly via ⌘K)
+	for _, act := range templateActions {
+		hay := strings.ToLower(act.title + " " + act.subtitle)
+		if strings.Contains(hay, q) {
+			items = append(items, act)
+		}
+	}
 	for _, tpl := range snap.NoteTemplates {
 		t := tpl
 		name := strings.TrimSpace(t.Name)
@@ -504,7 +539,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 				section:  "Templates",
 				title:    "Edit template: " + name,
 				subtitle: "Note template",
-				icon:     "pencil",
+				icon:     "template",
 				run:      func() { a.openNoteTemplateEditor(t.ID, false) },
 			})
 		}
@@ -530,7 +565,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 				section:  "Templates",
 				title:    "Edit template: " + name,
 				subtitle: colName + " template",
-				icon:     "pencil",
+				icon:     "template",
 				run: func() {
 					a.OpenCollection(dbID)
 					a.openCollectionTemplateEditor(dbID, t.ID, false)
@@ -540,6 +575,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 	}
 
 	// 3. Folders
+	wsIdx := a.workspaceIdx(snap)
 	folderItemsAdded := 0
 	for _, f := range snap.Folders {
 		if f.DeletedAt != nil {
@@ -554,7 +590,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			fid := f.ID
 			sub := f.Path
 			if sub == "" || sub == f.Name {
-				sub = formatItemCount(state.FolderItemCount(snap, fid))
+				sub = folderDisplayCountLabel(wsIdx, fid)
 			}
 			folderItemsAdded++
 			items = append(items, searchItem{
@@ -587,7 +623,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			items = append(items, searchItem{
 				key:       "tag-" + tagName,
 				section:   "Tags",
-				title:     "#" + tagName,
+				title:     tagName,
 				subtitle:  formatItemCount(ti.Count),
 				icon:      "hash",
 				iconColor: tagDot,
@@ -652,20 +688,23 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			checkNoteHeadings(cand.id, cand.title)
 		}
 		for _, n := range snap.Notes {
+			if n.DeletedAt != nil || checkedHeadings[n.ID] {
+				continue
+			}
 			if len(checkedHeadings) >= 8 {
 				break
 			}
-			if n.DeletedAt == nil {
-				checkNoteHeadings(n.ID, noteDisplayTitle(n.Title, n.Excerpt))
-			}
+			checkNoteHeadings(n.ID, noteDisplayTitle(n.Title, n.Excerpt))
 		}
 	}
 
-	// 4. Quick Actions
-	for _, act := range quickActions {
-		hay := strings.ToLower(act.title + " " + act.subtitle)
-		if strings.Contains(hay, q) {
-			items = append(items, act)
+	// 4. Grouped Commands (Create / Navigate / Actions; Templates already matched in section 2b)
+	for _, group := range [][]searchItem{createActions, navActions, utilityActions} {
+		for _, act := range group {
+			hay := strings.ToLower(act.title + " " + act.subtitle)
+			if strings.Contains(hay, q) {
+				items = append(items, act)
+			}
 		}
 	}
 
@@ -673,7 +712,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 }
 
 func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool) {
-	recentKey := strings.Join(prefs.RecentNoteIDs, ",")
+	recentKey := strings.Join(prefs.RecentNoteIDs, ",") + "|" + strings.TrimSpace(prefs.HomeNoteID)
 	a.mu.Lock()
 	activeID := a.activeNoteID
 	a.mu.Unlock()
@@ -823,7 +862,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					prevQ := a.searchQuery
 					wantFocus := a.searchFocus
 					a.searchFocus = false
-					design.TextField(c, "search-input", &a.searchQuery, "Search notes, collections, canvases, folders, or commands…",
+					design.TextField(c, "search-input", &a.searchQuery, "Search notes, #tags, or commands…",
 						design.WithLeadingIcon("search"),
 						design.WithClearable(true),
 						design.WithClearTooltip("Clear search"),
@@ -1025,12 +1064,14 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					enterHint := "Open"
 					if len(items) == 0 && strings.TrimSpace(a.searchQuery) != "" {
 						enterHint = "New Note"
+					} else if a.searchIndex >= 0 && a.searchIndex < len(items) && items[a.searchIndex].isCommand {
+						enterHint = "Run"
 					}
 					ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↑")
 							design.Kbd(c, "↓")
-							ui.Text(c, "Select").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							ui.Text(c, "Navigate").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↵")

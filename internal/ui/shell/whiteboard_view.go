@@ -12,12 +12,12 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/editor"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/ui/whiteboard"
-	"github.com/Lynrando/Mote/internal/service/noteops"
-	"github.com/Lynrando/Mote/internal/theme"
 )
 
 type wbModalTitleState struct {
@@ -42,6 +42,31 @@ func (a *App) wbModalTitleUI() *wbModalTitleState {
 	return st
 }
 
+func (a *App) isWhiteboardContextHidden() bool {
+	if a.route == RouteHidden {
+		return true
+	}
+	if a.wbModalOpen {
+		if a.wbModalID != "" {
+			if sum, ok := a.st.FindWhiteboardAny(a.wbModalID); ok && (sum.EffectiveHidden || sum.Hidden) {
+				return true
+			}
+		}
+		if a.activeNoteID != "" {
+			if n, ok := a.st.FindNoteAny(a.activeNoteID); ok && (n.EffectiveHidden || n.Hidden) {
+				return true
+			}
+		}
+		return false
+	}
+	if a.route == RouteWhiteboard && a.wbID != "" {
+		if sum, ok := a.st.FindWhiteboardAny(a.wbID); ok && (sum.EffectiveHidden || sum.Hidden) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) guardWhiteboardNoteAccess(ops *noteops.Service, noteID string) (*noteops.NoteDetail, error) {
 	detail, err := ops.GetNote(context.Background(), noteID)
 	if err != nil {
@@ -53,7 +78,7 @@ func (a *App) guardWhiteboardNoteAccess(ops *noteops.Service, noteID string) (*n
 	if detail.DeletedAt != nil {
 		return nil, fmt.Errorf("Note is in Trash")
 	}
-	if detail.EffectiveHidden && a.route != RouteHidden {
+	if detail.EffectiveHidden && !a.isWhiteboardContextHidden() {
 		return nil, fmt.Errorf("Note is hidden")
 	}
 	return detail, nil
@@ -103,10 +128,18 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			return updated, err
 		},
 		ListNotes: func() []noteops.NoteSummary {
-			return a.st.Snapshot().Notes
+			snap := a.st.Snapshot()
+			if a.isWhiteboardContextHidden() {
+				return snap.HiddenNotes
+			}
+			return snap.Notes
 		},
 		ListFolders: func() []noteops.FolderInfo {
-			return a.st.Snapshot().Folders
+			snap := a.st.Snapshot()
+			if a.isWhiteboardContextHidden() {
+				return snap.HiddenFolders
+			}
+			return snap.Folders
 		},
 		FetchNoteJSON: func(noteID string) (string, json.RawMessage, error) {
 			ops := a.st.NoteOps()
@@ -158,9 +191,11 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			if ops == nil {
 				return nil, fmt.Errorf("noteops unavailable")
 			}
+			isHidden := a.isWhiteboardContextHidden()
 			created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
 				Title:    strings.TrimSpace(title),
 				FolderID: folderID,
+				Hidden:   model.FlexBool(isHidden),
 			})
 			if err != nil {
 				return nil, err
@@ -226,7 +261,9 @@ func (a *App) syncWhiteboardHeader(wbID string) {
 }
 
 func (a *App) wireWhiteboardErrorCallback(h contracts.WhiteboardHandle) {
-	if s, ok := h.(interface{ SetOnError(func(title, detail string)) }); ok {
+	if s, ok := h.(interface {
+		SetOnError(func(title, detail string))
+	}); ok {
 		s.SetOnError(func(title, detail string) {
 			a.ToastError(title, detail)
 		})
@@ -300,7 +337,7 @@ func (a *App) exportWhiteboardSVG(h interface{ ExportSVG() string }, title strin
 		return
 	}
 	svg := h.ExportSVG()
-	name := sanitizeFilename(title, "whiteboard") + ".svg"
+	name := sanitizeFilename(title, "canvas") + ".svg"
 	a.saveFileWithDialog(name, []byte(svg), "SVG Image", []string{"svg"})
 }
 
@@ -313,7 +350,7 @@ func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, ti
 		a.ToastError("Failed to export PNG", err.Error())
 		return
 	}
-	name := sanitizeFilename(title, "whiteboard") + ".png"
+	name := sanitizeFilename(title, "canvas") + ".png"
 	a.saveFileWithDialog(name, pngBytes, "PNG Image", []string{"png"})
 }
 

@@ -1010,8 +1010,9 @@ func RenderCommentRichComposer(c *ui.Context, cfg CommentComposerConfig) Comment
 		hasSel = false
 	}
 
-	// Calm Notion-style floating mini formatting bar on text selection (or inline link prompt via ⌘K).
-	if (edFocused && hasSel) || st.linkOpen {
+	// Calm Notion-style floating mini formatting bar on text selection (suppressed when the
+	// inline formatting strip is already visible, except for the ⌘K inline link prompt).
+	if (edFocused && hasSel && !cfg.ShowFmtStrip) || st.linkOpen {
 		edBounds := ed.Bounds()
 		anchor := edBounds
 		if cr, ok := st.doc.CaretRect(); ok && edBounds.W > 0 {
@@ -1193,7 +1194,7 @@ func renderCommentFloatingFormatBar(
 
 			_, validURL := NormalizeCommentLinkURL(st.linkDraft)
 			isInvalid := strings.TrimSpace(st.linkDraft) != "" && !validURL
-			box := ui.Row(c).Key(key + "-url-wrap").Width(166).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center)
+			box := ui.Row(c).Key(key+"-url-wrap").Width(166).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center)
 			var inp ui.Element
 			box.Children(func() {
 				inp = ui.TextInputBase(c.Key(key+"-url-in"), &st.linkDraft).

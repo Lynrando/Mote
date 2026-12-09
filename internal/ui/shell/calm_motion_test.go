@@ -612,12 +612,12 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	fx.app.dismissFrontToast()
 	settleMotion(tt, 400*time.Millisecond)
 
-	// 2. Settings segmented tabs ("Appearance" -> "CLI & MCP") glide smoothly and settle to 0 FPS.
+	// 2. Settings segmented tabs ("Appearance" -> "Sync & Data") glide smoothly and settle to 0 FPS.
 	fx.app.OpenSettings()
 	tt.Frame()
 	settleMotion(tt, 400*time.Millisecond)
-	if err := tt.Click("CLI & MCP"); err != nil {
-		t.Fatalf("Click CLI & MCP tab: %v", err)
+	if err := tt.Click("Sync & Data"); err != nil {
+		t.Fatalf("Click Sync & Data tab: %v", err)
 	}
 	tt.Advance(40 * time.Millisecond)
 	tt.Frame()
@@ -626,7 +626,7 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	}
 	settleMotion(tt, 400*time.Millisecond)
 	if tt.FramePending() {
-		t.Fatalf("expected 0 FPS idle after Settings CLI & MCP tab settles")
+		t.Fatalf("expected 0 FPS idle after Settings Sync & Data tab settles")
 	}
 
 	// 3. Collection Side-Peek switching between records reuses stable drawer key and settles cleanly.

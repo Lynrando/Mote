@@ -172,8 +172,8 @@ func TestExternalMDOpenEditDiskRoundTripZeroDBWritesAndSaveToMoteWithImage(t *te
 	tt.Frame()
 	tt.Frame()
 
-	if !tt.HasText("architecture.md") || !tt.HasText("Save to Mote") {
-		t.Fatalf("expected filename and Save to Mote button in topbar, texts=%v", tt.Texts())
+	if !tt.HasText("architecture.md") || !tt.HasText("Import copy") {
+		t.Fatalf("expected filename and Import copy button in topbar, texts=%v", tt.Texts())
 	}
 	if sess.IsDirty() {
 		t.Fatal("expected clean session right after initial disk load")
@@ -239,8 +239,8 @@ func TestExternalMDOpenEditDiskRoundTripZeroDBWritesAndSaveToMoteWithImage(t *te
 	}
 
 	// 3. Click "Save to Mote" -> imports note + uploads relative PNG into blob.Service + updates AppState + exposes Open button!
-	if err := tt.Click("Save to Mote"); err != nil {
-		t.Fatalf("click Save to Mote: %v", err)
+	if err := tt.Click("Import copy"); err != nil {
+		t.Fatalf("click Import copy: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -249,8 +249,8 @@ func TestExternalMDOpenEditDiskRoundTripZeroDBWritesAndSaveToMoteWithImage(t *te
 	if importedID == "" {
 		t.Fatal("expected ImportedNoteID populated after clicking Save to Mote")
 	}
-	if !tt.HasText("Saved in Mote · Open") {
-		t.Fatalf("expected topbar CTA replaced with 'Saved in Mote · Open', texts=%v", tt.Texts())
+	if !tt.HasText("In Mote · Open") {
+		t.Fatalf("expected topbar CTA replaced with 'In Mote · Open', texts=%v", tt.Texts())
 	}
 
 	// Verify note persisted in SQLite with extracted title, tags, body, and uploaded CAS image!
@@ -301,8 +301,8 @@ func TestExternalMDOpenEditDiskRoundTripZeroDBWritesAndSaveToMoteWithImage(t *te
 	}
 
 	// 4. Click "Saved in Mote · Open" -> focuses main Mote window directly on the imported note!
-	if err := tt.Click("Saved in Mote · Open"); err != nil {
-		t.Fatalf("click Saved in Mote · Open: %v", err)
+	if err := tt.Click("In Mote · Open"); err != nil {
+		t.Fatalf("click In Mote · Open: %v", err)
 	}
 	tt.Frame()
 	if openedInMainID != importedID {
@@ -357,8 +357,8 @@ func TestExternalMDSaveToMoteIntoChosenFolderViaChevronPopover(t *testing.T) {
 	}
 	tt.Frame()
 
-	if !tt.HasText("Workspace (Root)") || !tt.HasText("Research") {
-		t.Fatalf("expected folder picker popover with Workspace (Root) and Research, texts=%v", tt.Texts())
+	if !tt.HasText("Workspace") || !tt.HasText("Research") {
+		t.Fatalf("expected folder picker popover with Workspace and Research, texts=%v", tt.Texts())
 	}
 
 	// Click the "Research" folder item -> immediately imports into that folder!
@@ -537,8 +537,8 @@ func TestExternalMDCloseGuardSaveDiscardCancelAndEnterSafety(t *testing.T) {
 	if !tt.HasText("Save changes to draft.md?") || !tt.HasText("Your edits haven't been saved to disk yet.") {
 		t.Fatalf("expected calm unsaved close title & subtitle, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Save & Close") || !tt.HasText("Discard") || !tt.HasText("Cancel") {
-		t.Fatalf("expected Save & Close / Discard / Cancel buttons, texts=%v", tt.Texts())
+	if !tt.HasText("Save & Close") || !tt.HasText("Discard changes") || !tt.HasText("Cancel") {
+		t.Fatalf("expected Save & Close / Discard changes / Cancel buttons, texts=%v", tt.Texts())
 	}
 
 	// 3. Bare Enter MUST NOT trigger Discard, close the window, or silently touch disk!
@@ -580,8 +580,8 @@ func TestExternalMDCloseGuardSaveDiscardCancelAndEnterSafety(t *testing.T) {
 		t.Fatal("expected third dirty RequestClose() == false")
 	}
 	tt.Frame()
-	if err := tt.Click("Discard"); err != nil {
-		t.Fatalf("click Discard: %v", err)
+	if err := tt.Click("Discard changes"); err != nil {
+		t.Fatalf("click Discard changes: %v", err)
 	}
 	tt.Frame()
 	if sess.IsClosePromptOpen() || forceCloseCalls != 1 {
@@ -720,8 +720,8 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	tt.Frame()
 
 	// 1. Initial "Save to Mote" transitions cleanly to green synced "Saved in Mote · Open".
-	if err := tt.Click("Save to Mote"); err != nil {
-		t.Fatalf("click Save to Mote: %v", err)
+	if err := tt.Click("Import copy"); err != nil {
+		t.Fatalf("click Import copy: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -730,8 +730,8 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	if importedID == "" || sess.IsImportedOutOfSync() {
 		t.Fatalf("expected synced post-import state, id=%q outOfSync=%v", importedID, sess.IsImportedOutOfSync())
 	}
-	if !tt.HasText("Saved in Mote · Open") || tt.HasText("Update in Mote") {
-		t.Fatalf("expected calm green 'Saved in Mote · Open' right after import, texts=%v", tt.Texts())
+	if !tt.HasText("In Mote · Open") || tt.HasText("Update copy") {
+		t.Fatalf("expected calm green 'In Mote · Open' right after import, texts=%v", tt.Texts())
 	}
 
 	// 2. Further edits immediately transition header out of stale green to honest "Update in Mote"!
@@ -745,8 +745,8 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	if !sess.IsImportedOutOfSync() {
 		t.Fatal("expected IsImportedOutOfSync() == true immediately after editing post-import")
 	}
-	if !tt.HasText("Update in Mote") || tt.HasText("Saved in Mote · Open") {
-		t.Fatalf("expected header transitioned from stale green to 'Update in Mote', texts=%v", tt.Texts())
+	if !tt.HasText("Update copy") || tt.HasText("In Mote · Open") {
+		t.Fatalf("expected header transitioned from stale green to 'Update copy', texts=%v", tt.Texts())
 	}
 
 	// 3. Saving newer edits to disk clears disk dirty state, yet keeps "Update in Mote" honest!
@@ -755,13 +755,13 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	if sess.IsDirty() {
 		t.Fatal("expected disk dirty cleared after ⌘S")
 	}
-	if !sess.IsImportedOutOfSync() || !tt.HasText("Update in Mote") {
+	if !sess.IsImportedOutOfSync() || !tt.HasText("Update copy") {
 		t.Fatalf("disk save alone must NOT mark Mote copy synced; outOfSync=%v texts=%v", sess.IsImportedOutOfSync(), tt.Texts())
 	}
 
 	// 4. Clicking "Update in Mote" updates existing Mote note + uploads newly referenced local image!
-	if err := tt.Click("Update in Mote"); err != nil {
-		t.Fatalf("click Update in Mote: %v", err)
+	if err := tt.Click("Update copy"); err != nil {
+		t.Fatalf("click Update copy: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -772,8 +772,8 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	if sess.ImportedNoteID() != importedID {
 		t.Fatalf("expected existing imported note updated in place: got %q want %q", sess.ImportedNoteID(), importedID)
 	}
-	if !tt.HasText("Saved in Mote · Open") || !tt.HasText("Updated in Mote") {
-		t.Fatalf("expected synced pill and 'Updated in Mote' toast, texts=%v", tt.Texts())
+	if !tt.HasText("In Mote · Open") || !tt.HasText("Updated copy in Mote") {
+		t.Fatalf("expected synced pill and 'Updated copy in Mote' toast, texts=%v", tt.Texts())
 	}
 
 	updatedNote, err := fx.ops.GetNote(ctx, importedID)
@@ -802,11 +802,11 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	tt.Type("Fresh copy v3. ")
 	tt.Frame()
 
-	if !sess.IsImportedOutOfSync() || !tt.HasText("Update in Mote") {
+	if !sess.IsImportedOutOfSync() || !tt.HasText("Update copy") {
 		t.Fatalf("expected Update in Mote after editing post-trash, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Update in Mote"); err != nil {
-		t.Fatalf("click Update in Mote (trashed fallback): %v", err)
+	if err := tt.Click("Update copy"); err != nil {
+		t.Fatalf("click Update copy (trashed fallback): %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -815,7 +815,7 @@ func TestExternalMDHonestPostImportSyncUpdateAndDeletedFallback(t *testing.T) {
 	if freshID == "" || freshID == importedID {
 		t.Fatalf("expected graceful fallback to create a fresh note ID distinct from trashed %q, got %q", importedID, freshID)
 	}
-	if sess.IsImportedOutOfSync() || !tt.HasText("Saved in Mote · Open") {
+	if sess.IsImportedOutOfSync() || !tt.HasText("In Mote · Open") {
 		t.Fatalf("expected clean synced state after fallback fresh copy, outOfSync=%v texts=%v", sess.IsImportedOutOfSync(), tt.Texts())
 	}
 	freshNote, err := fx.ops.GetNote(ctx, freshID)
@@ -934,12 +934,12 @@ func TestExternalMDCompactPathHeaderPopoverAndDimmedCleanSave(t *testing.T) {
 		t.Fatalf("open folder picker popover: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Workspace (Root)") {
+	if !tt.HasText("Import copy to") || !tt.HasText("Workspace") {
 		t.Fatalf("expected destination folder popover open, texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if tt.HasText("Workspace (Root)") || closedCount != 0 {
+	if tt.HasText("Import copy to") || closedCount != 0 {
 		t.Fatalf("Esc must dismiss folder picker popover without closing window: closed=%d texts=%v", closedCount, tt.Texts())
 	}
 }

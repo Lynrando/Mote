@@ -447,7 +447,8 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 			openPageThreads = append(openPageThreads, th)
 		}
 	}
-	composerOpen := a.pageCommentComposerOpen && a.pageCommentNoteID == noteID
+	drawerCoversNote := a.commentsDrawerOpen && a.activeNoteID == noteID
+	composerOpen := !drawerCoversNote && a.pageCommentComposerOpen && a.pageCommentNoteID == noteID
 	// Show inline tags on regular notes and Collection Side-Peek records.
 	showTags := (a.route == RouteNote && a.activeNoteID == noteID) || (a.colState().peekNoteID == noteID)
 
@@ -456,9 +457,11 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 		Padding(4, 0, 2, 0).
 		Gap(0).
 		Children(func() {
-			// 1. Unified single-row header strip: inline #tag pills + "+ Tag"/"Add tag" + "Add comment" (0pt extra height).
-			// Wrapped in Disclosure so opening/closing the composer glides monotonically without an opposing height jump.
-			design.Disclosure(c, "page-comment-ctrl-wrap-"+noteID, !composerOpen, func() {
+			// 1. Unified single-row header strip: inline #tag pills stay visible even while
+			// the inline page-comment composer is open; only hide "Add comment" while composing
+			// or while the right-side Comments Drawer already surfaces page comments & quick-add.
+			showAddCommentBtn := !composerOpen && !drawerCoversNote
+			if showTags || showAddCommentBtn {
 				ui.Row(c).Key("page-comment-ctrl-row-"+noteID).
 					FillWidth().
 					Padding(0, 0, 4, 0).
@@ -470,50 +473,54 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 							a.renderNoteTagsInlineItems(c, snap, noteID, tags, headerHovered)
 						}
 
-						addBtn := ui.ButtonBase(c.Key("page-add-comment-"+noteID)).
-							Label("Add comment").
-							Tooltip("Add page comment").
-							Height(24).
-							Padding(0, 7).
-							Radius(design.G.MenuRowR).
-							Row().
-							Gap(5).
-							AlignItems(ui.Center).
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							Transition(design.WithMotion(c, design.TransitionColors())).
-							OnClick(func() {
-								a.closeNoteTagEditor()
-								a.pageCommentComposerOpen = true
-								a.pageCommentNoteID = noteID
-								a.pageCommentDraft = ""
-								a.pageCommentFocus = true
-								a.st.Invalidate()
+						if showAddCommentBtn {
+							addBtn := ui.ButtonBase(c.Key("page-add-comment-"+noteID)).
+								Label("Add comment").
+								Tooltip("Add page comment").
+								Height(24).
+								Padding(0, 7).
+								Radius(design.G.MenuRowR).
+								Row().
+								Gap(5).
+								AlignItems(ui.Center).
+								FocusRing(false).
+								Cursor(ui.CursorPointer).
+								Transition(design.WithMotion(c, design.TransitionColors())).
+								OnClick(func() {
+									a.closeNoteTagEditor()
+									a.pageCommentComposerOpen = true
+									a.pageCommentNoteID = noteID
+									a.pageCommentDraft = ""
+									a.pageCommentFocus = true
+									a.st.Invalidate()
+								})
+
+							btnHovered := addBtn.Hovered()
+							fg := design.ColorMutedForeground()
+							// Calm whisper-quiet resting affordance (no invisible opacity==0 click trap);
+							// brightens to full opacity when hovering the header or when page comments exist.
+							targetOp := float32(0.45)
+							if btnHovered {
+								addBtn.Background(design.ColorWashHover())
+								fg = design.ColorForeground()
+								targetOp = 1
+							} else if headerHovered || len(openPageThreads) > 0 {
+								targetOp = 1
+							}
+							design.AnimateOpacity(c, addBtn, targetOp)
+
+							addBtn.Children(func() {
+								design.Icon(c, "message-square", 12.5, fg)
+								ui.Text(c, "Add comment").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(12).
+									FontWeight(500).
+									TextColor(fg)
 							})
-
-						btnHovered := addBtn.Hovered()
-						fg := design.ColorMutedForeground()
-						targetOp := float32(0)
-						if btnHovered {
-							addBtn.Background(design.ColorWashHover())
-							fg = design.ColorForeground()
-							targetOp = 1
-						} else if headerHovered || len(openPageThreads) > 0 {
-							targetOp = 1
 						}
-						design.AnimateOpacity(c, addBtn, targetOp)
-
-						addBtn.Children(func() {
-							design.Icon(c, "message-square", 12.5, fg)
-							ui.Text(c, "Add comment").
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(12).
-								FontWeight(500).
-								TextColor(fg)
-						})
 					})
-			})
+			}
 
 			// 2. Inline page comment composer when open (smooth pre-layout height glide; auto-dismisses when empty)
 			design.Disclosure(c, "page-comment-composer-wrap-"+noteID, composerOpen, func() {
@@ -622,8 +629,9 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 				})
 			})
 
-			// 3. Compact Mote page discussion rows for open page-level comment threads
-			if len(openPageThreads) > 0 {
+			// 3. Compact Mote page discussion rows (hidden while Comments Drawer is open to avoid
+			// rendering page comments twice side-by-side).
+			if !drawerCoversNote && len(openPageThreads) > 0 {
 				ui.Column(c).Key("page-comment-list-"+noteID).
 					FillWidth().
 					Padding(2, 0, 6, 0).
@@ -646,14 +654,20 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 	first := th.Messages[0]
 	replyOpen := a.pageReplyOpenID == th.ID
 
+	type pageRootEditState struct {
+		editing bool
+		draft   string
+		focus   bool
+	}
 	rowCard := ui.Column(c).Key("page-thread-"+th.ID).
 		FillWidth().
 		Padding(6, 8).
 		Radius(8).
 		Gap(0).
 		Transition(design.WithMotion(c, design.TransitionColors()))
+	editSt := ui.Local(rowCard, "root-edit", func() pageRootEditState { return pageRootEditState{} })
 	hovered := rowCard.Hovered()
-	if hovered || replyOpen {
+	if hovered || replyOpen || editSt.editing {
 		rowCard.Background(design.ColorSurfaceSubtle())
 	}
 
@@ -674,16 +688,73 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 						FontSize(11.5).
 						TextColor(design.ColorMutedForeground())
 				})
-				editor.RenderCommentMarkdown(c, "page-cmsg-md-"+first.ID, first.Body, editor.CommentBodyOptions{
-					FontSize:   13.5,
-					LineHeight: 19,
-				})
+				if editSt.editing {
+					saveRootEdit := func() {
+						if strings.TrimSpace(editSt.draft) == "" {
+							return
+						}
+						if _, err := a.editCommentMessage(first.ID, editSt.draft); err == nil {
+							editSt.editing = false
+							editSt.draft = ""
+						}
+					}
+					editWrap := ui.Column(c).Key("page-cmsg-edit-"+first.ID).FillWidth().Padding(2, 0, 2, 0).Gap(4)
+					var editRes editor.CommentComposerResult
+					editWrap.Children(func() {
+						fieldBox := ui.Box(c).Key("page-cmsg-edit-field-" + first.ID).
+							FillWidth().
+							Radius(6).
+							Transition(design.WithMotion(c, design.TransitionColors()))
+						fieldBox.Children(func() {
+							editRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
+								Key:          "page-cmsg-edit-ta-" + first.ID,
+								Draft:        &editSt.draft,
+								Label:        "Edit comment",
+								Placeholder:  "Edit comment…",
+								FontSize:     13.5,
+								LineHeight:   19,
+								MinLines:     1,
+								MaxLines:     6,
+								WrapWidth:    480,
+								PadX:         6,
+								PadY:         4,
+								AutoFocus:    &editSt.focus,
+								ShowFmtStrip: true,
+								OnSubmit:     saveRootEdit,
+								OnEscape: func() {
+									editSt.editing = false
+									editSt.draft = ""
+									a.st.Invalidate()
+								},
+								OnInvalidate: a.st.Invalidate,
+							})
+						})
+						design.ApplyFieldSurface(fieldBox, fieldBox.Hovered(), editRes.Focused, false)
+						canSave := strings.TrimSpace(editSt.draft) != ""
+						ui.Row(c).FillWidth().Justify(ui.End).Gap(4).Children(func() {
+							design.GhostButton("page-cmsg-edit-cancel-" + first.ID).Size(design.ButtonXs).Label("Cancel").OnClick(func() {
+								editSt.editing = false
+								editSt.draft = ""
+								a.st.Invalidate()
+							}).Render(c)
+							design.PrimaryButton("page-cmsg-edit-save-" + first.ID).Size(design.ButtonXs).Label("Save").Disabled(!canSave).OnClick(saveRootEdit).Render(c)
+						})
+					})
+				} else {
+					editor.RenderCommentMarkdown(c, "page-cmsg-md-"+first.ID, first.Body, editor.CommentBodyOptions{
+						FontSize:   13.5,
+						LineHeight: 19,
+					})
+				}
 
 				if len(th.Messages) > 1 {
 					ui.Column(c).FillWidth().Padding(4, 0, 0, 10).Gap(4).BorderWidth(0, 0, 0, 1.5).BorderColor(design.ColorBorder()).Children(func() {
 						for _, rep := range th.Messages[1:] {
-							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
-								ui.Text(c, shellAuthorName(rep.Author)+":").
+							r := rep
+							repRow := ui.Row(c).Key("page-crep-row-" + r.ID).FillWidth().Gap(6).AlignItems(ui.Start)
+							repHovered := repRow.Hovered()
+							repRow.Children(func() {
+								ui.Text(c, shellAuthorName(r.Author)+":").
 									SingleLine().
 									Shrink(0).
 									Font(theme.UIFamily()).
@@ -691,10 +762,30 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 									FontWeight(600).
 									TextColor(design.ColorMutedForeground())
 								ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-									editor.RenderCommentMarkdown(c, "page-crep-md-"+rep.ID, rep.Body, editor.CommentBodyOptions{
+									editor.RenderCommentMarkdown(c, "page-crep-md-"+r.ID, r.Body, editor.CommentBodyOptions{
 										FontSize:   12.5,
 										LineHeight: 18,
 									})
+								})
+								delOp := float32(0)
+								if repHovered {
+									delOp = 1
+								}
+								delSlot := ui.Box(c).Key("page-crep-del-slot-"+r.ID).Size(22, 20).Center().Shrink(0)
+								design.AnimateOpacity(c, delSlot, delOp)
+								if !repHovered {
+									delSlot.IgnoreInput(true)
+								}
+								delSlot.Children(func() {
+									design.GhostButton("page-crep-del-" + r.ID).
+										Size(design.ButtonXs).
+										Icon("bin").
+										Tooltip("Delete reply").
+										OnClick(func() {
+											_ = a.deleteCommentItem(r.ID)
+										}).
+										Render(c).
+										Label("Delete reply")
 								})
 							})
 						}
@@ -702,7 +793,22 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				}
 			})
 
-			ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+			showActions := (hovered || replyOpen) && !editSt.editing
+			actionOp := float32(0)
+			if showActions {
+				actionOp = 1
+			}
+			actionsRow := ui.Row(c).Key("page-thread-actions-" + th.ID).
+				Gap(2).
+				MinWidth(84).
+				Justify(ui.End).
+				AlignItems(ui.Center).
+				Shrink(0)
+			design.AnimateOpacity(c, actionsRow, actionOp)
+			if !showActions {
+				actionsRow.IgnoreInput(true)
+			}
+			actionsRow.Children(func() {
 				replyLabel := "Reply"
 				if n := len(th.Messages) - 1; n > 0 {
 					replyLabel = fmt.Sprintf("%d", n)
@@ -723,6 +829,19 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 						a.st.Invalidate()
 					}).
 					Render(c)
+
+				design.GhostButton("page-thread-edit-" + th.ID).
+					Size(design.ButtonXs).
+					Icon("pencil").
+					Tooltip("Edit comment").
+					OnClick(func() {
+						editSt.editing = true
+						editSt.draft = first.Body
+						editSt.focus = true
+						a.st.Invalidate()
+					}).
+					Render(c).
+					Label("Edit comment")
 
 				design.GhostButton("page-thread-del-" + th.ID).
 					Size(design.ButtonXs).
@@ -944,7 +1063,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								FontSize(design.TextSM).
 								FontWeight(500).
 								TextColor(design.ColorForeground())
-							ui.Text(c, "Select any text in the document and press ⌘⇧M to add an inline comment.").
+							ui.Text(c, "Type above for a page comment, or select text and press ⌘⇧M.").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
 								FixedLineHeight(18).
@@ -1138,7 +1257,51 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 	}
 
 	card.Children(func() {
-		// Messages (single Edit + Delete on hover, hidden while editing; zero duplicate quote header)
+		// Compact anchor context strip: subtle scope badge (Page / Inline / Block) + quoted snippet when anchored.
+		scopeLabel := "Inline"
+		switch th.Scope {
+		case model.CommentScopePage:
+			scopeLabel = "Page"
+		case model.CommentScopeBlock:
+			scopeLabel = "Block"
+		}
+		quote := strings.TrimSpace(th.QuoteText)
+		ui.Row(c).Key("drawer-thread-ctx-" + th.ID).
+			FillWidth().
+			Gap(6).
+			AlignItems(ui.Center).
+			Children(func() {
+				ui.Box(c).
+					Padding(1, 6).
+					Radius(design.RadiusPill).
+					Background(design.ColorMuted()).
+					Shrink(0).
+					Children(func() {
+						ui.Text(c, scopeLabel).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(10).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground())
+					})
+				if quote != "" {
+					ui.Box(c).
+						Grow(1).
+						MinWidth(0).
+						Padding(0, 0, 0, 6).
+						BorderWidth(0, 0, 0, 2).
+						BorderColor(design.ColorCommentAmberStroke()).
+						Children(func() {
+							ui.Text(c, truncateRunes(quote, 64)).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(11).
+								TextColor(design.ColorMutedForeground())
+						})
+				}
+			})
+
+		// Messages (single Edit + Delete on hover, hidden while editing)
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			for idx, msg := range th.Messages {
 				m := msg
@@ -1260,6 +1423,17 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 							a.drawerEditMsgDraft = ""
 							a.st.Invalidate()
 						}
+					} else if th.Scope == model.CommentScopePage {
+						ui.Box(c).Key("drawer-msg-body-"+m.ID).
+							Label(truncateRunes(editor.CommentBodyPlainPreview(m.Body), 80)).
+							FillWidth().
+							Padding(2, 4, 2, 26).
+							Children(func() {
+								editor.RenderCommentMarkdown(c, "drawer-cmsg-md-"+m.ID, m.Body, editor.CommentBodyOptions{
+									FontSize:   13,
+									LineHeight: 18,
+								})
+							})
 					} else {
 						bodyBtn := ui.ButtonBase(c.Key("drawer-msg-body-"+m.ID)).
 							Label(truncateRunes(editor.CommentBodyPlainPreview(m.Body), 80)).

@@ -8,10 +8,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // OpenConfirmDialog opens a Mote AlertDialog for destructive or guarded actions.
@@ -100,12 +100,12 @@ func (a *App) OpenDocInfo(noteID string) {
 	if detail == nil {
 		return
 	}
-	body := tiptap.DocToMarkdown(detail.ContentJSON)
+	body := detail.PlainText
 	if strings.TrimSpace(body) == "" {
-		body = detail.PlainText
+		body = tiptap.DocToMarkdown(detail.ContentJSON)
 	}
 	fullText := detail.Title + "\n" + body
-	loc := "Workspace (Root)"
+	loc := "Workspace"
 	if strings.TrimSpace(detail.FolderPath) != "" {
 		loc = "Workspace / " + detail.FolderPath
 	} else if detail.FolderID != nil && *detail.FolderID != "" {
@@ -168,17 +168,19 @@ func (a *App) renderConfirmDialog(c *ui.Context) {
 			}
 			dlg.Footer(func(c *ui.Context) {
 				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					design.OutlineButton("confirm-cancel").
+					cancelEl := design.OutlineButton("confirm-cancel").
 						Size(design.ButtonSm).
 						Label("Cancel").
 						OnClick(closeDlg).
 						Render(c)
 					if a.confirmDlg.destructive {
+						cancelEl.AutoFocus()
 						design.DestructiveButton("confirm-ok").
 							Size(design.ButtonSm).
 							Label(a.confirmDlg.confirmLabel).
 							OnClick(confirm).
-							Render(c)
+							Render(c).
+							TabStop(false)
 					} else {
 						design.PrimaryButton("confirm-ok").
 							Size(design.ButtonSm).
@@ -203,7 +205,11 @@ func (a *App) renderCreateFolderDialog(c *ui.Context) {
 	}
 	if a.createFolderParentID != nil && *a.createFolderParentID != "" {
 		if f, ok := a.st.FindFolderAny(*a.createFolderParentID); ok {
-			title = fmt.Sprintf("New Subfolder in \"%s\"", f.Name)
+			if a.createFolderHidden {
+				title = fmt.Sprintf("New Hidden Subfolder in \"%s\"", f.Name)
+			} else {
+				title = fmt.Sprintf("New Subfolder in \"%s\"", f.Name)
+			}
 		}
 	}
 	closeDlg := func() {
@@ -274,14 +280,17 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 	if !a.renameDlgOpen {
 		return
 	}
-	title := "Rename"
+	title := "Rename Note"
 	iconName := "doc"
 	switch a.renameDlgKind {
 	case rowMenuFolder:
+		title = "Rename Folder"
 		iconName = "folder"
 	case rowMenuWhiteboard:
+		title = "Rename Canvas"
 		iconName = "board"
 	case rowMenuCollection:
+		title = "Rename Collection"
 		iconName = "layers"
 	}
 	closeDlg := func() {
@@ -326,7 +335,7 @@ func (a *App) renderRenameDialog(c *ui.Context) {
 							Render(c)
 						design.PrimaryButton("ren-submit").
 							Size(design.ButtonSm).
-							Label("Save").
+							Label("Rename").
 							Disabled(strings.TrimSpace(a.renameDlgText) == "").
 							OnClick(submit).
 							Render(c)
@@ -449,10 +458,10 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 	buildRows := func(rawQ string) ([]moveRowSpec, []int) {
 		qLow := strings.ToLower(strings.TrimSpace(rawQ))
 		var out []moveRowSpec
-		if qLow == "" || strings.Contains("workspace (root)", qLow) || strings.Contains("home", qLow) {
+		if qLow == "" || strings.Contains("workspace", qLow) || strings.Contains("root", qLow) || strings.Contains("home", qLow) {
 			out = append(out, moveRowSpec{
 				key:       "move-root",
-				label:     "Workspace (Root)",
+				label:     "Workspace",
 				isRoot:    true,
 				isCurrent: isCurrentRoot,
 			})
@@ -659,14 +668,14 @@ func (a *App) renderDocInfoDialog(c *ui.Context) {
 	info := a.docInfo
 	closeDlg := func() { a.docInfoOpen = false }
 
-	renderTile := func(label, val string, big bool) {
+	renderTile := func(label, val, tip string, big bool) {
 		valSize := design.TextSM
 		valWeight := 400
 		if big {
 			valSize = 18
 			valWeight = 600
 		}
-		ui.Row(c).
+		tile := ui.Row(c).
 			Grow(1).
 			MinWidth(180).
 			Height(44).
@@ -674,21 +683,24 @@ func (a *App) renderDocInfoDialog(c *ui.Context) {
 			Gap(12).
 			AlignItems(ui.Center).
 			Radius(design.R).
-			Background(design.ColorSurfaceRecessedOnRaised()).
-			Children(func() {
-				ui.Text(c, label).
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(design.TextXS).
-					TextColor(design.ColorMutedForeground())
-				ui.Spacer(c)
-				ui.Text(c, val).
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(valSize).
-					FontWeight(valWeight).
-					TextColor(design.ColorForeground())
-			})
+			Background(design.ColorSurfaceRecessedOnRaised())
+		if tip != "" {
+			tile.Tooltip(tip)
+		}
+		tile.Children(func() {
+			ui.Text(c, label).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				TextColor(design.ColorMutedForeground())
+			ui.Spacer(c)
+			ui.Text(c, val).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(valSize).
+				FontWeight(valWeight).
+				TextColor(design.ColorForeground())
+		})
 	}
 
 	ui.Overlay(c, func() {
@@ -704,20 +716,20 @@ func (a *App) renderDocInfoDialog(c *ui.Context) {
 						ui.Column(c).FillWidth().Gap(8).Children(func() {
 							design.Label(c, "Overview")
 							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								renderTile("Created", formatDate(info.created), false)
-								renderTile("Last edited", formatRelativeTime(info.modified), false)
+								renderTile("Created", formatDate(info.created), "", false)
+								renderTile("Last edited", formatRelativeTime(info.modified), "", false)
 							})
 						})
 
 						ui.Column(c).FillWidth().Gap(8).Children(func() {
 							design.Label(c, "Statistics")
 							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								renderTile("Words", fmt.Sprintf("%d", info.words), true)
-								renderTile("Characters", fmt.Sprintf("%d", info.chars), true)
+								renderTile("Words", fmt.Sprintf("%d", info.words), "", true)
+								renderTile("Characters", fmt.Sprintf("%d", info.chars), "", true)
 							})
 							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								renderTile("Size", formatByteSize(info.size), true)
-								renderTile("Location", truncateRunes(info.location, 18), false)
+								renderTile("Stored size", formatByteSize(info.size), "Document JSON storage size", true)
+								renderTile("Location", truncateRunes(info.location, 18), info.location, false)
 							})
 						})
 					})
@@ -761,7 +773,7 @@ func (a *App) renderShortcutsDialog(c *ui.Context, snap state.WorkspaceSnapshot)
 										Children(func() {
 											for _, item := range grp.items {
 												ui.Row(c).
-													Key("sc-row-"+item.id).
+													Key("sc-row-" + item.id).
 													FillWidth().
 													Height(30).
 													AlignItems(ui.Center).

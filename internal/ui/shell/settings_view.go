@@ -6,17 +6,18 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -27,8 +28,9 @@ const (
 	settingsPreviewThumbR float32 = 10
 
 	settingsSecAppear    = "appearance"
+	settingsSecSyncData  = "sync_data"
 	settingsSecShortcuts = "shortcuts"
-	settingsSecCLIMCP    = "cli_mcp"
+	settingsSecCLIMCP    = "cli_mcp" // legacy alias routed to Sync & Data → Developer tools
 	settingsSecTrash     = "trash"
 )
 
@@ -49,6 +51,8 @@ type settingsViewState struct {
 	syncMoreMenuOpen bool
 	syncMoreMenuIdx  int
 	syncMoreMenuRect ui.Rect
+	devToolsExpanded bool
+	lastRawSec       string
 
 	scroll        ui.ScrollState
 	viewportH     float32
@@ -89,7 +93,7 @@ func (a *App) cancelSettingsInlineEdit() bool {
 	settingsStateMu.Lock()
 	handled := false
 	switch sec {
-	case settingsSecAppear:
+	case settingsSecSyncData:
 		if st.syncMoreMenuOpen {
 			st.syncMoreMenuOpen = false
 			st.syncMoreMenuIdx = -1
@@ -136,9 +140,11 @@ func (a *App) resetSettingsTransientUI() {
 
 func (a *App) SetSurfaceMaterial(preset theme.SurfacePreset) {
 	theme.SetSurface(preset)
-	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.SurfaceMaterial = string(preset)
-	})
+	}); err != nil {
+		a.ToastError("Failed to save appearance setting", err.Error())
+	}
 	a.st.Invalidate()
 }
 
@@ -208,10 +214,10 @@ func (a *App) purgeFolderPermanent(folderID string) {
 
 func normalizeSettingsSectionKey(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case settingsSecSyncData, "sync", "data", "general", settingsSecCLIMCP, "cli", "mcp", "advanced":
+		return settingsSecSyncData
 	case settingsSecShortcuts:
 		return settingsSecShortcuts
-	case settingsSecCLIMCP, "cli", "mcp":
-		return settingsSecCLIMCP
 	case settingsSecTrash:
 		return settingsSecTrash
 	default:
@@ -219,13 +225,85 @@ func normalizeSettingsSectionKey(raw string) string {
 	}
 }
 
-// renderSettingsView renders the minimal 3-tab Settings view (Appearance / Shortcuts / Trash)
+func isLegacyCLIMCPSection(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case settingsSecCLIMCP, "cli", "mcp":
+		return true
+	default:
+		return false
+	}
+}
+
+func friendlySyncError(raw string) string {
+	msg := strings.TrimSpace(raw)
+	if msg == "" {
+		return ""
+	}
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "wrong passphrase"),
+		strings.Contains(low, "invalid passphrase"),
+		strings.Contains(low, "invalid recovery"),
+		strings.Contains(low, "incorrect passphrase"),
+		strings.Contains(low, "passphrase mismatch"),
+		strings.Contains(low, "key slot") && strings.Contains(low, "decrypt"),
+		strings.Contains(low, "cipher: message authentication failed"):
+		return "Incorrect passphrase or recovery key. Check your entry and try again."
+	case strings.Contains(low, "malformed passphrase key slot"),
+		strings.Contains(low, "missing key_commitment"),
+		strings.Contains(low, "missing vault_id"),
+		strings.Contains(low, "invalid manifest.json"):
+		return "This sync folder looks damaged or isn't a valid Mote sync folder."
+	case strings.Contains(low, "chunk checksum mismatch"),
+		strings.Contains(low, "partial download"),
+		strings.Contains(low, "blob checksum or authentication mismatch"):
+		return "Some sync files haven't finished downloading yet. Wait for cloud sync to finish, then retry."
+	case strings.Contains(low, "authenticate/decrypt"):
+		return "Couldn't decrypt synced data. Try unlocking again or verify your cloud folder finished syncing."
+	case strings.Contains(low, "permission denied"):
+		return "Mote doesn't have permission to read or write this folder."
+	case strings.Contains(low, "no such file or directory"):
+		return "Sync folder could not be found. Reconnect or choose a new location."
+	default:
+		return msg
+	}
+}
+
+func defaultSyncDirPlaceholder() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "~/Library/CloudStorage/GoogleDrive/Mote"
+	case "windows":
+		return `C:\Users\you\OneDrive\Mote`
+	default:
+		return "~/Sync/Mote"
+	}
+}
+
+// renderSettingsView renders the 4-tab Settings view (Appearance / Sync & Data / Shortcuts / Trash)
 // inside the main workspace canvas — preserving the main workspace sidebar with a direct Back button.
 func (a *App) renderSettingsView(c *ui.Context) {
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
 	st := a.settingsUI()
-	sec := normalizeSettingsSectionKey(a.SettingsSection())
+	rawSec := a.SettingsSection()
+	sec := normalizeSettingsSectionKey(rawSec)
+	settingsStateMu.Lock()
+	if st.lastRawSec != rawSec {
+		st.lastRawSec = rawSec
+		if isLegacyCLIMCPSection(rawSec) {
+			st.devToolsExpanded = true
+		}
+	}
+	settingsStateMu.Unlock()
+	syncSt := a.SyncStatus()
+	syncNeedsAttention := syncSt.State == syncfolder.StateError ||
+		(syncSt.Enabled && (syncSt.Locked || syncSt.State == syncfolder.StateLocked)) ||
+		strings.TrimSpace(syncSt.PendingRecoveryKey) != ""
+	syncBadgeCol := design.ColorDestructive()
+	if syncSt.State != syncfolder.StateError {
+		_, _, syncBadgeCol = syncLockedColors()
+	}
 
 	trashCount := snap.TrashCount()
 	var deletedDocs []state.DocItem
@@ -279,8 +357,8 @@ func (a *App) renderSettingsView(c *ui.Context) {
 								}
 								tabs := []tabSpec{
 									{key: settingsSecAppear, label: "Appearance"},
+									{key: settingsSecSyncData, label: "Sync & Data"},
 									{key: settingsSecShortcuts, label: "Shortcuts"},
-									{key: settingsSecCLIMCP, label: "CLI & MCP"},
 									{key: settingsSecTrash, label: "Trash"},
 								}
 								tabR := design.SurfaceRadiusControl()
@@ -348,6 +426,9 @@ func (a *App) renderSettingsView(c *ui.Context) {
 												FontSize(design.TextXS).
 												FontWeight(weight).
 												TextColor(fg)
+											if t.key == settingsSecSyncData && syncNeedsAttention {
+												ui.Box(c).Size(6, 6).Radius(3).Background(syncBadgeCol)
+											}
 											if t.key == settingsSecTrash && trashCount > 0 {
 												ui.Text(c, fmt.Sprintf("%d", trashCount)).
 													SingleLine().
@@ -366,14 +447,14 @@ func (a *App) renderSettingsView(c *ui.Context) {
 							Transition(design.WithMotion(c, design.TransitionRouteFade())).
 							Children(func() {
 								switch sec {
+								case settingsSecSyncData:
+									a.renderSettingsSyncDataCard(c, snap, st)
 								case settingsSecShortcuts:
 									a.renderSettingsShortcutsCard(c, snap, st)
-								case settingsSecCLIMCP:
-									a.renderSettingsCLIMCPCard(c)
 								case settingsSecTrash:
 									a.renderSettingsTrashCard(c, snap, deletedDocs, st, trashCount)
 								default:
-									a.renderSettingsAppearanceCard(c, prefs, st)
+									a.renderSettingsAppearanceCard(c, prefs)
 								}
 							})
 					})
@@ -398,7 +479,7 @@ func renderSettingsCardShell(c *ui.Context, id string, body func()) {
 
 // --- Appearance: Visual Preview Cards (Surface style / Theme / Page width) ---
 
-func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, st *settingsViewState) {
+func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 	isGlass := theme.IsGlassSurface()
 	isDark := theme.Dark()
 	curMode := contracts.ParseThemeMode(string(prefs.ThemeMode))
@@ -526,20 +607,38 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 						)
 					})
 			})
+	})
+}
 
-		design.Separator(c)
+// --- Sync & Data: Sync folder, Backup, Hidden Space, Updates, Demo, Developer tools ---
 
-		// Section 4: Sync folder (cloud-drive-safe folder sync while local SQLite stays in ~/.mote)
+func (a *App) renderSettingsSyncDataCard(c *ui.Context, snap state.WorkspaceSnapshot, st *settingsViewState) {
+	settingsStateMu.Lock()
+	devOpen := st.devToolsExpanded
+	settingsStateMu.Unlock()
+
+	renderSettingsCardShell(c, "settings-card-sync-data", func() {
+		// Section 1: Sync folder (cloud-drive-safe folder sync while local SQLite stays in ~/.mote)
 		a.renderSettingsSyncDirRow(c, st)
 
 		design.Separator(c)
 
-		// Section 5: Updates (version, auto-check toggle, check/install/restart)
+		// Section 2: Data & backup (Import files/folder + Export .zip backup anytime)
+		a.renderSettingsDataBackupRow(c)
+
+		design.Separator(c)
+
+		// Section 3: Hidden Space (visibility, stealth sidebar toggle)
+		a.renderSettingsHiddenRow(c, snap)
+
+		design.Separator(c)
+
+		// Section 4: Updates (version, auto-check toggle, check/install/restart)
 		a.renderSettingsUpdatesRow(c)
 
 		design.Separator(c)
 
-		// Section 6: Demo workspace ("Load demo")
+		// Section 5: Demo workspace ("Load demo")
 		ui.Row(c).Key("settings-row-demo").
 			FillWidth().
 			Padding(14, 20).
@@ -547,12 +646,18 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 			Justify(ui.SpaceBetween).
 			Gap(16).
 			Children(func() {
-				ui.Text(c, "Demo workspace").
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(13.5).
-					FontWeight(500).
-					TextColor(design.ColorForeground())
+				ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, "Demo workspace").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					ui.Text(c, "Add sample notes, a collection, and a canvas without replacing your existing notes.").
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorMutedForeground())
+				})
 
 				design.OutlineButton("settings-load-demo").
 					Size(design.ButtonSm).
@@ -567,9 +672,11 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 							a.ToastError("Failed to load demo workspace", err.Error())
 							return
 						}
-						_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+						if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
 							p.DemoSeeded = true
-						})
+						}); err != nil {
+							a.ToastError("Failed to save demo state", err.Error())
+						}
 						_ = a.st.Refresh(ctx)
 						a.ToastSuccess("Demo workspace loaded")
 					}).
@@ -578,13 +685,54 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs, s
 
 		design.Separator(c)
 
-		// Section 7: Data & backup (Import files/folder + Export .zip backup anytime)
-		a.renderSettingsDataBackupRow(c)
+		// Section 6: Developer tools (collapsible CLI, Agent Skill, and MCP setup reference)
+		ui.Column(c).Key("settings-row-devtools").
+			FillWidth().
+			Children(func() {
+				togBtn := ui.ButtonBase(c.Key("settings-devtools-toggle")).
+					Label("Developer tools").
+					FillWidth().
+					Padding(14, 20).
+					Row().
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(12).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						settingsStateMu.Lock()
+						st.devToolsExpanded = !st.devToolsExpanded
+						settingsStateMu.Unlock()
+						a.st.Invalidate()
+					})
+				if togBtn.Hovered() {
+					togBtn.Background(design.ColorWashHover())
+				}
+				togBtn.Children(func() {
+					ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, "Developer tools").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(13.5).
+							FontWeight(500).
+							TextColor(design.ColorForeground())
+						ui.Text(c, "Optional command-line tools and external assistant integrations.").
+							Font(theme.UIFamily()).
+							FontSize(11.5).
+							TextColor(design.ColorMutedForeground())
+					})
+					chev := "chevron-right"
+					if devOpen {
+						chev = "chevron-down"
+					}
+					design.Icon(c, chev, 15, design.ColorMutedForeground())
+				})
 
-		design.Separator(c)
-
-		// Section 8: Hidden Space (visibility, stealth sidebar toggle)
-		a.renderSettingsHiddenRow(c, a.st.Snapshot())
+				design.Disclosure(c, "settings-devtools-disclosure", devOpen, func() {
+					design.Separator(c)
+					a.renderSettingsCLIMCPSections(c)
+				})
+			})
 	})
 }
 
@@ -647,24 +795,28 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 								TextColor(design.ColorForeground())
 
 							if syncEnabled {
-								ui.Row(c).Key("settings-sync-status-pill").
+								syncDetail := formatSyncStatusLabel(syncSt, time.Now())
+								pillEl := ui.Row(c).Key("settings-sync-status-pill").
 									Height(20).
 									Padding(0, 8).
 									Radius(design.RadiusPill).
 									Background(design.ColorSurfaceSubtle()).
 									Border(0.5, design.ColorBorder()).
 									AlignItems(ui.Center).
-									Gap(5).
-									Children(func() {
-										ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
-										design.Icon(c, "lock", 10.5, lockCol)
-										ui.Text(c, formatSettingsSyncPillLabel(syncSt)).
-											SingleLine().
-											Font(theme.UIFamily()).
-											FontSize(11).
-											FontWeight(500).
-											TextColor(design.ColorMutedForeground())
-									})
+									Gap(5)
+								if syncDetail != "" {
+									pillEl.Tooltip(syncDetail)
+								}
+								pillEl.Children(func() {
+									ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
+									design.Icon(c, "lock", 10.5, lockCol)
+									ui.Text(c, formatSettingsSyncPillLabel(syncSt)).
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11).
+										FontWeight(500).
+										TextColor(design.ColorMutedForeground())
+								})
 							}
 						})
 
@@ -679,7 +831,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 								Radius(6).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
-								Tooltip("Reveal in Finder").
+								Tooltip(revealInFinderLabel()).
 								OnClick(func() {
 									a.revealSettingsFolder(syncSt.SyncDir)
 								})
@@ -715,29 +867,35 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 								}).
 								Render(c)
 
-							moreEl := design.GhostButton("settings-sync-more").
-								Size(design.ButtonSm).
-								Icon("ellipsis").
-								Tooltip("Sync options").
-								Selected(moreOpen).
-								OnClick(func() {
-									settingsStateMu.Lock()
-									st.syncMoreMenuOpen = !st.syncMoreMenuOpen
-									if syncLocked {
-										st.syncMoreMenuIdx = -1
-									} else {
+							if syncLocked {
+								design.GhostButton("settings-sync-disconnect-btn").
+									Size(design.ButtonSm).
+									Label("Disconnect").
+									OnClick(func() {
+										a.confirmDisconnectSync(st)
+									}).
+									Render(c)
+							} else {
+								moreEl := design.GhostButton("settings-sync-more").
+									Size(design.ButtonSm).
+									Icon("ellipsis").
+									Tooltip("Sync options").
+									Selected(moreOpen).
+									OnClick(func() {
+										settingsStateMu.Lock()
+										st.syncMoreMenuOpen = !st.syncMoreMenuOpen
 										st.syncMoreMenuIdx = 0
-									}
+										settingsStateMu.Unlock()
+										a.st.Invalidate()
+									}).
+									Render(c)
+								moreEl.Label("Sync options")
+								if b := moreEl.Bounds(); b.W > 0 && b.H > 0 {
+									settingsStateMu.Lock()
+									st.syncMoreMenuRect = b
 									settingsStateMu.Unlock()
-									a.st.Invalidate()
-								}).
-								Render(c)
-							moreEl.Label("Sync options")
-							if b := moreEl.Bounds(); b.W > 0 && b.H > 0 {
-								settingsStateMu.Lock()
-								st.syncMoreMenuRect = b
-								settingsStateMu.Unlock()
-								moreRect = b
+									moreRect = b
+								}
 							}
 						} else {
 							design.OutlineButton("settings-syncdir-choose").
@@ -758,7 +916,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 					AlignItems(ui.Center).
 					Children(func() {
 						design.Icon(c, "triangle-alert", 13, design.ColorDestructive())
-						ui.Text(c, syncSt.LastError).
+						ui.Text(c, friendlySyncError(syncSt.LastError)).
 							Font(theme.UIFamily()).
 							FontSize(design.TextXS).
 							TextColor(design.ColorDestructive()).
@@ -821,7 +979,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 							AlignItems(ui.Center).
 							Children(func() {
 								ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-									design.TextField(c, "settings-syncdir-input", &draftDir, "~/Library/CloudStorage/GoogleDrive/Mote",
+									design.TextField(c, "settings-syncdir-input", &draftDir, defaultSyncDirPlaceholder(),
 										design.WithFieldSize(design.FieldSm),
 										design.WithFieldInvalid(syncDirErr != ""),
 										design.WithAutoFocus(focusDir),
@@ -875,12 +1033,17 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			}
 		})
 
-	if moreOpen && syncEnabled {
+	if moreOpen && syncEnabled && !syncLocked {
 		closeMenu := func() {
 			settingsStateMu.Lock()
 			st.syncMoreMenuOpen = false
 			settingsStateMu.Unlock()
 			a.st.Invalidate()
+		}
+		runSyncNow := func() {
+			closeMenu()
+			a.TriggerSyncNow()
+			a.ToastInfo("Syncing folder…")
 		}
 		openChangePass := func() {
 			settingsStateMu.Lock()
@@ -889,34 +1052,25 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			settingsStateMu.Unlock()
 			a.st.Invalidate()
 		}
-		runDisconnect := func() {
-			settingsStateMu.Lock()
-			st.syncMoreMenuOpen = false
-			settingsStateMu.Unlock()
-			if err := a.DisconnectSync(); err != nil {
-				a.ToastError("Failed to disconnect sync folder", err.Error())
+		runLock := func() {
+			closeMenu()
+			if err := a.LockSync(); err != nil {
+				a.ToastError("Failed to lock sync folder", friendlySyncError(err.Error()))
 				return
 			}
-			settingsStateMu.Lock()
-			st.syncAuth.Reset()
-			settingsStateMu.Unlock()
-			a.ToastSuccess("Sync folder disconnected", "Notes stay stored locally.")
+			a.ToastInfo("Sync folder locked")
+		}
+		runDisconnect := func() {
+			closeMenu()
+			a.confirmDisconnectSync(st)
 		}
 
-		itemCount := 1
-		if !syncLocked {
-			itemCount = 2
-		}
-		if syncLocked {
-			// Destructive safety: never pre-select Disconnect for bare Enter when locked.
-			if moreIdx < -1 || moreIdx >= itemCount {
-				moreIdx = -1
-			}
-		} else if moreIdx < 0 || moreIdx >= itemCount {
+		const itemCount = 4
+		if moreIdx < 0 || moreIdx >= itemCount {
 			moreIdx = 0
 		}
 
-		left, top, fitH, _ := placePopover(c, moreRect, design.AlignEnd, design.MenuWSM, 120, 220)
+		left, top, fitH, _ := placePopover(c, moreRect, design.AlignEnd, design.MenuWSM, 168, 260)
 		ui.Overlay(c, func() {
 			pop := design.NewPopover("settings-sync-more-popover").
 				Menu().
@@ -929,10 +1083,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						return
 					}
 					if c.Shortcut(0, ui.KeyDown) {
-						next := 0
-						if moreIdx >= 0 {
-							next = (moreIdx + 1) % itemCount
-						}
+						next := (moreIdx + 1) % itemCount
 						settingsStateMu.Lock()
 						st.syncMoreMenuIdx = next
 						settingsStateMu.Unlock()
@@ -940,10 +1091,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						return
 					}
 					if c.Shortcut(0, ui.KeyUp) {
-						prev := itemCount - 1
-						if moreIdx >= 0 {
-							prev = (moreIdx - 1 + itemCount) % itemCount
-						}
+						prev := (moreIdx - 1 + itemCount) % itemCount
 						settingsStateMu.Lock()
 						st.syncMoreMenuIdx = prev
 						settingsStateMu.Unlock()
@@ -951,38 +1099,45 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						return
 					}
 					if c.Shortcut(0, ui.KeyEnter) {
-						if !syncLocked && moreIdx == 0 {
+						switch moreIdx {
+						case 0:
+							runSyncNow()
+						case 1:
 							openChangePass()
-						} else if (!syncLocked && moreIdx == 1) || (syncLocked && moreIdx == 0) {
+						case 2:
+							runLock()
+						case 3:
 							runDisconnect()
 						}
 						return
 					}
 
-					if !syncLocked {
-						design.NewMenuItem("settings-sync-menu-pass").
-							Icon("lock").
-							Label("Change passphrase…").
-							Selected(moreIdx == 0).
-							OnClick(openChangePass).
-							Render(c)
-						design.MenuSeparator(c)
-						design.NewMenuItem("settings-sync-menu-disconnect").
-							Icon("x").
-							Label("Disconnect").
-							Destructive(true).
-							Selected(moreIdx == 1).
-							OnClick(runDisconnect).
-							Render(c)
-					} else {
-						design.NewMenuItem("settings-sync-menu-disconnect").
-							Icon("x").
-							Label("Disconnect").
-							Destructive(true).
-							Selected(moreIdx == 0).
-							OnClick(runDisconnect).
-							Render(c)
-					}
+					design.NewMenuItem("settings-sync-menu-now").
+						Icon("refresh-cw").
+						Label("Sync now").
+						Selected(moreIdx == 0).
+						OnClick(runSyncNow).
+						Render(c)
+					design.NewMenuItem("settings-sync-menu-pass").
+						Icon("lock").
+						Label("Change passphrase…").
+						Selected(moreIdx == 1).
+						OnClick(openChangePass).
+						Render(c)
+					design.NewMenuItem("settings-sync-menu-lock").
+						Icon("lock").
+						Label("Lock sync").
+						Selected(moreIdx == 2).
+						OnClick(runLock).
+						Render(c)
+					design.MenuSeparator(c)
+					design.NewMenuItem("settings-sync-menu-disconnect").
+						Icon("x").
+						Label("Disconnect…").
+						Destructive(true).
+						Selected(moreIdx == 3).
+						OnClick(runDisconnect).
+						Render(c)
 				})
 			pop.Modal().Focusable().FocusRing(false).AutoFocus().
 				Absolute().
@@ -990,6 +1145,26 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 				Top(top)
 		})
 	}
+}
+
+func (a *App) confirmDisconnectSync(st *settingsViewState) {
+	a.OpenConfirmDialog(
+		"Disconnect sync folder?",
+		"Mote will stop syncing with this folder. Your local notes stay safe on this device.",
+		"Disconnect sync",
+		true,
+		func() {
+			if err := a.DisconnectSync(); err != nil {
+				a.ToastError("Failed to disconnect sync folder", friendlySyncError(err.Error()))
+				return
+			}
+			settingsStateMu.Lock()
+			st.syncAuth.Reset()
+			st.syncMoreMenuOpen = false
+			settingsStateMu.Unlock()
+			a.ToastSuccess("Sync folder disconnected", "Notes stay stored locally.")
+		},
+	)
 }
 
 func (a *App) renderSettingsDataBackupRow(c *ui.Context) {
@@ -1071,12 +1246,16 @@ func (a *App) triggerSettingsSyncDirPick(currentDir string) {
 
 func (a *App) applySettingsSyncDir(raw string, toastTitle string) {
 	st := a.settingsUI()
-	setErr := func(msg string) {
+	reportErr := func(title, msg string) {
 		settingsStateMu.Lock()
-		if st.editingSyncDir {
+		inline := st.editingSyncDir
+		if inline {
 			st.syncDirErr = msg
 		}
 		settingsStateMu.Unlock()
+		if !inline {
+			a.ToastError(title, msg)
+		}
 		if a.st != nil {
 			a.st.Invalidate()
 		}
@@ -1084,30 +1263,25 @@ func (a *App) applySettingsSyncDir(raw string, toastTitle string) {
 
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
-		setErr("Enter a folder path or click Cancel.")
-		a.ToastError("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
+		reportErr("Sync folder path cannot be empty", "Enter a folder path or click Cancel.")
 		return
 	}
 	localDir := a.ActiveOrProposedDataDir()
 	validDir, err := config.ValidateSyncDirCandidate(localDir, clean)
 	if err != nil {
-		setErr(err.Error())
-		a.ToastError("Failed to update sync folder", err.Error())
+		reportErr("Failed to update sync folder", friendlySyncError(err.Error()))
 		return
 	}
 
 	insp := syncfolder.InspectSyncFolder(localDir, validDir)
 	switch insp.State {
 	case syncfolder.VaultInvalid:
-		msg := "Choose an empty folder or an existing encrypted Mote sync folder."
-		setErr(msg)
-		a.ToastError("Unsupported sync folder", msg)
+		reportErr("Unsupported sync folder", "Choose an empty folder or an existing encrypted Mote sync folder.")
 		return
 	case syncfolder.VaultUnlocked:
 		savedDir, _, _, cErr := a.ConfigureSyncDirWithCredential(validDir, "")
 		if cErr != nil {
-			setErr(cErr.Error())
-			a.ToastError("Failed to connect sync folder", cErr.Error())
+			reportErr("Failed to connect sync folder", friendlySyncError(cErr.Error()))
 			return
 		}
 		settingsStateMu.Lock()
@@ -1155,7 +1329,7 @@ func (a *App) submitSettingsSyncSetup(st *settingsViewState) {
 	savedDir, _, _, err := a.ConfigureSyncDirWithCredential(targetDir, pass)
 	if err != nil {
 		settingsStateMu.Lock()
-		st.syncAuth.errText = err.Error()
+		st.syncAuth.errText = friendlySyncError(err.Error())
 		settingsStateMu.Unlock()
 		a.st.Invalidate()
 		return
@@ -1197,7 +1371,7 @@ func (a *App) submitSettingsSyncUnlock(st *settingsViewState, isSwitching bool) 
 	}
 	if err != nil {
 		settingsStateMu.Lock()
-		st.syncAuth.errText = err.Error()
+		st.syncAuth.errText = friendlySyncError(err.Error())
 		settingsStateMu.Unlock()
 		a.st.Invalidate()
 		return
@@ -1228,7 +1402,7 @@ func (a *App) submitSettingsSyncChangePass(st *settingsViewState) {
 
 	if _, err := a.ChangeSyncPassphrase(pass, rotate); err != nil {
 		settingsStateMu.Lock()
-		st.syncAuth.errText = err.Error()
+		st.syncAuth.errText = friendlySyncError(err.Error())
 		settingsStateMu.Unlock()
 		a.st.Invalidate()
 		return
@@ -1429,6 +1603,30 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 					TextColor(design.ColorDestructive())
 			}
 
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+				ui.Text(c, "Other synced devices will ask for the new passphrase next time they unlock.").
+					Font(theme.UIFamily()).
+					FontSize(11).
+					TextColor(design.ColorMutedForeground()).
+					Grow(1).
+					Shrink(1)
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+					ui.Text(c, "Rotate recovery key").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorMutedForeground())
+					design.Switch(c, "settings-sync-rotate-recovery", snap.rotateRecovery,
+						design.WithSwitchOnChange(func(next bool) {
+							settingsStateMu.Lock()
+							st.syncAuth.rotateRecovery = next
+							settingsStateMu.Unlock()
+							a.st.Invalidate()
+						}),
+					)
+				})
+			})
+
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				design.PrimaryButton("settings-sync-changepass-save").
 					Size(design.ButtonSm).
@@ -1491,7 +1689,7 @@ func renderAppearancePreviewCard(
 		// Outer selection ring shell (always reserves 2pt border + 2.5pt gap -> 0pt reflow)
 		ring := ui.Box(c).
 			Padding(2.5).
-			Radius(settingsPreviewThumbR + 3).
+			Radius(settingsPreviewThumbR+3).
 			Border(2, ringCol).
 			Transition(design.WithMotion(c, design.TransitionColors()))
 		if active {
@@ -1929,14 +2127,29 @@ func buildUnifiedShortcutGroups(snap state.WorkspaceSnapshot) []shortcutGroup {
 			},
 		},
 		{
-			title: "Editing & Canvas",
+			title: "Editing",
 			items: []shortcutEntry{
 				{id: "find-in-page", label: "Find in Page", keyGroups: [][]string{{"⌘", "F"}}},
+				{id: "find-replace", label: "Find & Replace", keyGroups: [][]string{{"⌘", "⌥", "F"}}},
 				{id: "undo-redo", label: "Undo / Redo", keyGroups: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
 				{id: "add-comment", label: "Add Comment", keyGroups: [][]string{{"⌘", "⇧", "M"}}},
-				{id: "delete-block", label: "Delete Selected Block", keyGroups: [][]string{{"Backspace ×2"}}},
+				{id: "delete-block", label: "Delete Selected Block", keyGroups: [][]string{{"⌫ ×2"}}},
 				{id: "slash-cmd", label: "Slash Commands", keyGroups: [][]string{{"/"}}},
 				{id: "note-link", label: "Note Link", keyGroups: [][]string{{"[["}}},
+				{id: "rename-folder", label: "Rename Selected Folder", keyGroups: [][]string{{"F2"}}},
+			},
+		},
+		{
+			title: "Canvas",
+			items: []shortcutEntry{
+				{id: "canvas-select-pan", label: "Select / Pan Tool", keyGroups: [][]string{{"V"}, {"H"}}},
+				{id: "canvas-shapes", label: "Rectangle / Diamond / Ellipse", keyGroups: [][]string{{"R"}, {"D"}, {"O"}}},
+				{id: "canvas-connect", label: "Connector / Line", keyGroups: [][]string{{"A"}, {"L"}}},
+				{id: "canvas-draw-text", label: "Draw / Text / Sticky Note", keyGroups: [][]string{{"P"}, {"T"}, {"S"}}},
+				{id: "canvas-attach", label: "Attach Note", keyGroups: [][]string{{"N"}}},
+				{id: "canvas-pan-temp", label: "Temporary Pan", keyGroups: [][]string{{"Space", "Drag"}}},
+				{id: "canvas-fit", label: "Fit to Canvas", keyGroups: [][]string{{"⇧", "1"}}},
+				{id: "canvas-help", label: "All Canvas Shortcuts", keyGroups: [][]string{{"?"}}},
 			},
 		},
 	}
@@ -2296,7 +2509,13 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 					} else if *lastHkRec {
 						ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).
 							Children(func() {
-								ui.Text(c, "Press a shortcut combination, or").
+								ui.Text(c, "Press a shortcut combination,").
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+								design.Kbd(c, "⌫")
+								ui.Text(c, "to clear, or").
 									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(design.TextXS).
@@ -2334,67 +2553,67 @@ func renderSettingsTrashRow(
 		Justify(ui.SpaceBetween).
 		Gap(12)
 	row.Children(func() {
-			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(11).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).
-					Size(28, 28).
-					Radius(8).
-					Background(design.ColorSurfaceSubtle()).
-					Center().
-					Shrink(0).
-					Children(func() {
-						design.Icon(c, iconName, 14, design.ColorMutedForeground())
-					})
-
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, title).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(13).
-						FontWeight(500).
-						TextColor(design.ColorForeground())
-					ui.Text(c, subtitle).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(11).
-						TextColor(design.ColorMutedForeground())
+		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(11).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).
+				Size(28, 28).
+				Radius(8).
+				Background(design.ColorSurfaceSubtle()).
+				Center().
+				Shrink(0).
+				Children(func() {
+					design.Icon(c, iconName, 14, design.ColorMutedForeground())
 				})
-			})
 
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				design.GhostButton(restoreKey).
-					Size(design.ButtonXs).
-					Label("Restore").
-					OnClick(onRestore).
-					Render(c)
-
-				purgeBtn := ui.ButtonBase(c.Key(purgeKey)).
-					Label("Delete permanently").
-					Height(24).
-					Padding(0, 8).
-					Radius(design.SurfaceRadiusControl()).
-					Row().
-					Center().
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					OnClick(onPurge)
-				purgeFg := design.ColorMutedForeground()
-				if purgeBtn.Pressed() {
-					purgeBtn.Background(design.ColorDestructiveHover())
-					purgeFg = design.ColorDestructive()
-				} else if purgeBtn.Hovered() {
-					purgeBtn.Background(design.ColorDestructiveSoft())
-					purgeFg = design.ColorDestructive()
-				}
-				purgeBtn.Children(func() {
-					ui.Text(c, "Delete permanently").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(design.TextXS).
-						FontWeight(500).
-						TextColor(purgeFg)
-				})
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, title).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
+				ui.Text(c, subtitle).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(11).
+					TextColor(design.ColorMutedForeground())
 			})
 		})
+
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			design.GhostButton(restoreKey).
+				Size(design.ButtonXs).
+				Label("Restore").
+				OnClick(onRestore).
+				Render(c)
+
+			purgeBtn := ui.ButtonBase(c.Key(purgeKey)).
+				Label("Delete permanently").
+				Height(24).
+				Padding(0, 8).
+				Radius(design.SurfaceRadiusControl()).
+				Row().
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(onPurge)
+			purgeFg := design.ColorMutedForeground()
+			if purgeBtn.Pressed() {
+				purgeBtn.Background(design.ColorDestructiveHover())
+				purgeFg = design.ColorDestructive()
+			} else if purgeBtn.Hovered() {
+				purgeBtn.Background(design.ColorDestructiveSoft())
+				purgeFg = design.ColorDestructive()
+			}
+			purgeBtn.Children(func() {
+				ui.Text(c, "Delete permanently").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(500).
+					TextColor(purgeFg)
+			})
+		})
+	})
 	return row
 }
 
@@ -2410,9 +2629,16 @@ func (a *App) renderSettingsTrashCard(
 			ui.Column(c).Key("settings-trash-empty").
 				FillWidth().
 				Padding(32, 18).
+				Gap(4).
 				Center().
 				Children(func() {
 					ui.Text(c, "Trash is empty").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(design.TextSM).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					ui.Text(c, "Deleted items stay here until you restore or remove them permanently.").
 						SingleLine().
 						Font(theme.UIFamily()).
 						FontSize(design.TextXS).
@@ -2420,6 +2646,33 @@ func (a *App) renderSettingsTrashCard(
 				})
 			return
 		}
+
+		// Header row keeps Empty Trash reachable without scrolling past long lists (mirrors Hidden Trash).
+		ui.Row(c).Key("settings-trash-header").
+			FillWidth().
+			Padding(10, 18).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(12).
+			Children(func() {
+				ui.Text(c, fmt.Sprintf("%s · Kept until you restore or remove them permanently.", formatItemCount(trashCount))).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					TextColor(design.ColorMutedForeground()).
+					Grow(1).
+					Shrink(1)
+				design.DestructiveButton("settings-empty-trash-btn").
+					Size(design.ButtonXs).
+					Label("Empty Trash").
+					OnClick(func() {
+						settingsStateMu.Lock()
+						st.confirmEmptyTrash = true
+						settingsStateMu.Unlock()
+					}).
+					Render(c)
+			})
+		design.Separator(c)
 
 		nDocs := len(deletedDocs)
 		nDBs := len(snap.DeletedDatabases)
@@ -2587,19 +2840,6 @@ func (a *App) renderSettingsTrashCard(
 		if botSpacerH > 0 {
 			ui.Box(c).Key("settings-trash-virt-bot").FillWidth().Height(botSpacerH).Shrink(0)
 		}
-
-		design.Separator(c)
-		ui.Row(c).FillWidth().Padding(10, 18).Justify(ui.End).Children(func() {
-			design.DestructiveButton("settings-empty-trash-btn").
-				Size(design.ButtonXs).
-				Label("Empty Trash").
-				OnClick(func() {
-					settingsStateMu.Lock()
-					st.confirmEmptyTrash = true
-					settingsStateMu.Unlock()
-				}).
-				Render(c)
-		})
 	})
 }
 
@@ -2641,12 +2881,14 @@ func (a *App) renderSettingsEmptyTrashDialog(
 							Size(design.ButtonSm).
 							Label("Cancel").
 							OnClick(closeDlg).
-							Render(c)
+							Render(c).
+							AutoFocus()
 						design.DestructiveButton("settings-empty-confirm").
 							Size(design.ButtonSm).
 							Label("Delete permanently").
 							OnClick(confirm).
-							Render(c)
+							Render(c).
+							TabStop(false)
 					})
 				}).
 				Render(c, nil)
@@ -2712,9 +2954,9 @@ const (
 	mcpStdioConfigJSON  = "{\n  \"mcpServers\": {\n    \"mote\": {\n      \"command\": \"mote\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}"
 )
 
-// renderSettingsCLIMCPCard renders the strictly read-only CLI & MCP reference tab so users
-// who connect external coding agents or terminal tools can copy setup snippets without leaving Mote.
-func (a *App) renderSettingsCLIMCPCard(c *ui.Context) {
+// renderSettingsCLIMCPSections renders the strictly read-only CLI & MCP setup reference inside
+// Sync & Data → Developer tools so desktop chrome stays calm while power users still have one-click copy.
+func (a *App) renderSettingsCLIMCPSections(c *ui.Context) {
 	mcpEndpoint := a.localMCPEndpoint()
 
 	renderCodeSnippet := func(id, title, copyLabel, code string) {
@@ -2727,7 +2969,7 @@ func (a *App) renderSettingsCLIMCPCard(c *ui.Context) {
 					FontWeight(500).
 					TextColor(design.ColorForeground())
 
-				design.GhostButton(id+"-copy").
+				design.GhostButton(id + "-copy").
 					Size(design.ButtonXs).
 					Height(24).
 					Icon("copy").
@@ -2741,7 +2983,7 @@ func (a *App) renderSettingsCLIMCPCard(c *ui.Context) {
 					Label(copyLabel)
 			})
 
-			ui.Box(c).Key(id + "-box").
+			ui.Box(c).Key(id+"-box").
 				FillWidth().
 				Padding(10, 12).
 				Radius(design.SurfaceRadiusControl()).
@@ -2757,7 +2999,7 @@ func (a *App) renderSettingsCLIMCPCard(c *ui.Context) {
 		})
 	}
 
-	renderSettingsCardShell(c, "settings-card-cli-mcp", func() {
+	ui.Column(c).Key("settings-card-cli-mcp").FillWidth().Children(func() {
 		// Section 1: CLI & Agent Skill (read-only setup reference)
 		ui.Column(c).Key("settings-cli-section").
 			FillWidth().
@@ -2783,12 +3025,7 @@ func (a *App) renderSettingsCLIMCPCard(c *ui.Context) {
 
 				renderCodeSnippet("settings-cli-install", "Install CLI", "Copy CLI install", cliInstallScriptCmd)
 				renderCodeSnippet("settings-skill-install", "Install Agent Skill", "Copy skill install", cliSkillInstallCmd)
-
-				ui.Text(c, "Alternative via Go: "+cliGoInstallCmd).
-					Font(theme.MonoFamily()).
-					FontSize(11).
-					FixedLineHeight(16).
-					TextColor(design.ColorMutedForeground())
+				renderCodeSnippet("settings-cli-go-install", "Alternative via Go", "Copy Go install", cliGoInstallCmd)
 			})
 
 		design.Separator(c)

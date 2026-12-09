@@ -9,8 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 const (
@@ -24,10 +24,10 @@ const (
 	tableBottomStripH    float32 = 16
 	tableStripGap        float32 = 3
 
-	tableRowPillW float32 = 13
-	tableRowPillH float32 = 20
-	tableColPillW float32 = 24
-	tableColPillH float32 = 13
+	tableRowPillW float32 = 14
+	tableRowPillH float32 = 22
+	tableColPillW float32 = 26
+	tableColPillH float32 = 14
 )
 
 type tableMenuKind uint8
@@ -1165,11 +1165,11 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						for cIdx := 0; cIdx < numCols; cIdx++ {
 							colI := cIdx
 							borderX := 1 + colLefts[colI] + colWidths[colI]
-							handleW := float32(7)
+							handleW := float32(9)
 							handleLeft := borderX - handleW/2
 							lineOffX := (handleW - 2) / 2
 							if colI == numCols-1 {
-								handleW = 6
+								handleW = 8
 								handleLeft = borderX - handleW + 0.5
 								lineOffX = handleW - 2.5
 							}
@@ -1177,6 +1177,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 							resHandle := ui.Box(c).
 								Key("tbl-col-resize-" + blk.ID + "-" + itoa(colI)).
 								Label("Resize column " + itoa(colI+1)).
+								Tooltip("Drag to resize · Double-click to reset all columns").
 								Absolute().
 								Left(handleLeft).
 								Top(0).
@@ -1773,7 +1774,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 		targetRow := clampInt(e.tableMenuRow, 0, numRows-1)
 		targetCol := clampInt(e.tableMenuCol, 0, numCols-1)
 		ui.Overlay(c, func() {
-			const menuW float32 = 212
+			const menuW float32 = 244
 			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, 344, 420)
 			pop := design.NewPopover("table-row-popover").
 				Menu().
@@ -1785,7 +1786,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 				Render(c, func(c *ui.Context) {
 					design.NewMenuItem("tbl-row-hdr").
 						Icon("header-row").
-						Label("Header row").
+						Label("Header row (first row)").
 						Switch(hasHeaderRow).
 						KeepFocus().
 						OnClick(func() {
@@ -1799,7 +1800,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					design.MenuSeparator(c)
 
 					design.NewMenuItem("tbl-row-ins-above").
-						Icon("row-add").
+						Icon("arrow-up").
 						Label("Insert above").
 						KeepFocus().
 						OnClick(func() {
@@ -1812,7 +1813,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-row-ins-below").
-						Icon("row-add").
+						Icon("arrow-down").
 						Label("Insert below").
 						KeepFocus().
 						OnClick(func() {
@@ -1921,7 +1922,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 		targetCol := clampInt(e.tableMenuCol, 0, numCols-1)
 		hasCustomW := TableHasCustomColumnWidths(blk)
 		ui.Overlay(c, func() {
-			const menuW float32 = 220
+			const menuW float32 = 256
 			estH := float32(344)
 			if hasCustomW {
 				estH = 378
@@ -1937,7 +1938,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 				Render(c, func(c *ui.Context) {
 					design.NewMenuItem("tbl-col-hdr").
 						Icon("header-col").
-						Label("Header column").
+						Label("Header column (first column)").
 						Switch(hasHeaderCol).
 						KeepFocus().
 						OnClick(func() {
@@ -1951,7 +1952,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					design.MenuSeparator(c)
 
 					design.NewMenuItem("tbl-col-ins-left").
-						Icon("column-add").
+						Icon("arrow-left").
 						Label("Insert left").
 						KeepFocus().
 						OnClick(func() {
@@ -1964,7 +1965,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-col-ins-right").
-						Icon("column-add").
+						Icon("arrow-right").
 						Label("Insert right").
 						KeepFocus().
 						OnClick(func() {
@@ -2104,7 +2105,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 		activeCol = clampInt(activeCol, 0, max(0, len(blk.Children[activeRow].Children)-1))
 
 		ui.Overlay(c, func() {
-			const menuW float32 = 216
+			const menuW float32 = 256
 			left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, menuW, 348, 420)
 			pop := design.NewPopover("table-actions-popover").
 				Menu().
@@ -2116,7 +2117,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 				Render(c, func(c *ui.Context) {
 					design.NewMenuItem("tbl-hdr-toggle").
 						Icon("header-row").
-						Label("Header row").
+						Label("Header row (first row)").
 						Switch(hasHeaderRow).
 						KeepFocus().
 						OnClick(func() {
@@ -2129,7 +2130,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 
 					design.NewMenuItem("tbl-hdr-col-toggle").
 						Icon("header-col").
-						Label("Header column").
+						Label("Header column (first column)").
 						Switch(hasHeaderCol).
 						KeepFocus().
 						OnClick(func() {
@@ -2143,7 +2144,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					design.MenuSeparator(c)
 
 					design.NewMenuItem("tbl-ins-row-above").
-						Icon("row-add").
+						Icon("arrow-up").
 						Label("Insert row above").
 						KeepFocus().
 						OnClick(func() {
@@ -2156,7 +2157,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-ins-row-below").
-						Icon("row-add").
+						Icon("arrow-down").
 						Label("Insert row below").
 						KeepFocus().
 						OnClick(func() {
@@ -2170,7 +2171,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-ins-col-left").
-						Icon("column-add").
+						Icon("arrow-left").
 						Label("Insert column left").
 						KeepFocus().
 						OnClick(func() {
@@ -2183,7 +2184,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Render(c)
 
 					design.NewMenuItem("tbl-ins-col-right").
-						Icon("column-add").
+						Icon("arrow-right").
 						Label("Insert column right").
 						KeepFocus().
 						OnClick(func() {

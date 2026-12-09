@@ -18,9 +18,9 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testing.T) {
@@ -54,7 +54,11 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 		}
 	}
 
-	// Verify all 3 visual stroke width bars work via accessible labels.
+	// Open compact Stroke popover and verify all 3 visual stroke width bars work via accessible labels.
+	if err := tt.Click("Stroke color & width"); err != nil {
+		t.Fatalf("open Stroke popover: %v", err)
+	}
+	tt.Frame()
 	for _, tc := range []struct {
 		label string
 		want  float64
@@ -71,7 +75,11 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 		}
 	}
 
-	// Verify Fill swatch picker (No fill + harmonious tints).
+	// Open compact Fill popover and verify Fill swatch picker (No fill + harmonious aligned tints).
+	if err := tt.Click("Fill color"); err != nil {
+		t.Fatalf("open Fill popover: %v", err)
+	}
+	tt.Frame()
 	for _, tc := range []struct {
 		label string
 		want  string
@@ -79,7 +87,7 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 		{"Fill: No fill", "transparent"},
 		{"Fill: Pink", "tint-rose"},
 		{"Fill: Paper", "paper"},
-		{"Fill: Sky", "tint-blue"},
+		{"Fill: Blue", "tint-blue"},
 	} {
 		if err := tt.Click(tc.label); err != nil {
 			t.Fatalf("click fill swatch %q: %v", tc.label, err)
@@ -100,6 +108,13 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 	if _, ok := tt.Access("Expand card"); !ok {
 		t.Fatalf("expected 'Expand card' icon action button for compact NoteCard; access=%+v", tt.AccessAll())
 	}
+	// Compact NoteCard has no card header button, so mini-bar exposes Open note.
+	if err := tt.Click("Open note"); err != nil {
+		t.Fatalf("click 'Open note' on compact NoteCard: %v", err)
+	}
+	if openedNote != "note-1" {
+		t.Fatalf("expected OpenNote('note-1'), got %q", openedNote)
+	}
 	if err := tt.Click("Expand card"); err != nil {
 		t.Fatalf("click 'Expand card': %v", err)
 	}
@@ -109,12 +124,6 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 	}
 	if _, ok := tt.Access("Collapse card"); !ok {
 		t.Fatalf("expected 'Collapse card' icon action button for expanded NoteCard; access=%+v", tt.AccessAll())
-	}
-	if err := tt.Click("Open note"); err != nil {
-		t.Fatalf("click 'Open note': %v", err)
-	}
-	if openedNote != "note-1" {
-		t.Fatalf("expected OpenNote('note-1'), got %q", openedNote)
 	}
 	if err := tt.Click("Collapse card"); err != nil {
 		t.Fatalf("click 'Collapse card': %v", err)
@@ -426,9 +435,13 @@ func TestIssue52NotePickerAutoFocusKeyboardNavScrollAndSingleClick(t *testing.T)
 			attachCount++
 		}
 	}
-	// Exactly one "Attach" label is allowed: the footer `↵ Attach` Kbd hint (never per-row buttons).
-	if attachCount > 1 {
+	// Footer `↵ Attach` Kbd hint (1) + single primary footer "Attach" button (a11y label + text = 2) = 3 total,
+	// confirming zero duplicate per-row "Attach" buttons across 16 rows.
+	if attachCount > 3 {
 		t.Fatalf("expected duplicate per-row 'Attach' buttons to be removed (got %d); texts=%v", attachCount, tt.Texts())
+	}
+	if acc, ok := tt.Access("Attach"); !ok || acc.Disabled {
+		t.Fatalf("expected primary 'Attach' button enabled when a row is highlighted (matching ↵ Attach); ok=%v acc=%+v", ok, acc)
 	}
 
 	// Typing immediately filters without clicking the search input!
@@ -511,8 +524,8 @@ func TestIssue52NotePickerAutoFocusKeyboardNavScrollAndSingleClick(t *testing.T)
 	if !cv.PickerOpen() {
 		t.Fatal("expected checking multi-select boxes to keep picker open")
 	}
-	if err := tt.Click("Attach 2 notes"); err != nil {
-		t.Fatalf("click 'Attach 2 notes': %v", err)
+	if err := tt.Click("Attach 2"); err != nil {
+		t.Fatalf("click 'Attach 2': %v", err)
 	}
 	tt.Frame()
 	if cv.PickerOpen() {
@@ -575,11 +588,15 @@ func TestIssue52NoteCardDeduplicatedChromeZeroClippedMenu(t *testing.T) {
 		t.Fatal("expanded NoteCard header still duplicates 'Collapse to compact card' alongside Selection MiniBar")
 	}
 
-	// Floating Selection MiniBar cleanly owns Collapse card, Open note, Duplicate, Lock, Remove from canvas.
-	for _, want := range []string{"Collapse card", "Open note", "Duplicate", "Lock", "Remove from canvas"} {
+	// Floating Selection MiniBar cleanly owns Collapse card, Duplicate, Lock, Remove from canvas.
+	// Expanded NoteCard header owns Open note so it is never duplicated on selected+hovered cards.
+	for _, want := range []string{"Collapse card", "Duplicate", "Lock", "Remove from canvas"} {
 		if _, ok := tt.Access(want); !ok {
 			t.Fatalf("expected Selection MiniBar to expose %q; access=%+v", want, tt.AccessAll())
 		}
+	}
+	if _, dup := tt.Access("Open note"); dup {
+		t.Fatalf("expected expanded NoteCard mini-bar to omit duplicate 'Open note' (already in card header)")
 	}
 
 	// Subtle hover open-note button in card header still works directly.
@@ -918,5 +935,133 @@ func TestStage2BWhiteboardPaletteTokensSingleNoteCardDeleteAndFlushErr(t *testin
 	}
 	if len(errTitles) != 1 {
 		t.Fatalf("expected exactly 1 error report for failed FlushSave on switch, got %d (%v)", len(errTitles), errTitles)
+	}
+}
+
+func TestTrackDWhiteboardSimplificationAndPolish(t *testing.T) {
+	// 1. Empty canvas shows calm click-through guidance that disappears on first element.
+	notes := []noteops.NoteSummary{
+		{ID: "n1", Title: "Alpha Note"},
+		{ID: "n2", Title: "Beta Note"},
+	}
+	cv := New(contracts.WhiteboardDeps{
+		ListNotes: func() []noteops.NoteSummary { return notes },
+	})
+	cv.LoadScene("wb-track-d", DefaultScene())
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			cv.Render(c, contracts.WhiteboardProps{WhiteboardID: "wb-track-d"})
+		})
+	}, 620, 700, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("Double-click to add text · Pick a tool below · Drop notes or images") {
+		t.Fatalf("expected calm empty-state hint on blank canvas; texts=%v", tt.Texts())
+	}
+
+	// 2. Narrow canvas (620pt): zoom pill and bottom dock MUST NOT overlap!
+	helpAcc, okHelp := tt.Access("Keyboard shortcuts")
+	selAcc, okSel := tt.Access("Select")
+	if !okHelp || !okSel {
+		t.Fatalf("missing zoom help (%v) or dock Select (%v) at 620pt width", okHelp, okSel)
+	}
+	zoomRight := helpAcc.Bounds.X + helpAcc.Bounds.W
+	if selAcc.Bounds.X < zoomRight {
+		t.Fatalf("narrow canvas overlap at 620pt: zoomRight=%.1f > dockSelectLeft=%.1f", zoomRight, selAcc.Bounds.X)
+	}
+
+	// 3. NoteCardPickerModal: enabled "Attach" button attaches highlighted row with 0 checkboxes ticked.
+	cv.OpenNotePicker()
+	tt.Frame()
+	if tt.HasText("Click a note or press Enter to attach immediately") {
+		t.Fatal("expected redundant NoteCardPickerModal helper paragraph removed")
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	var clickedConfirm bool
+	for _, node := range tt.AccessAll() {
+		if node.Role == ui.RoleButton && node.Name == "Attach" {
+			if node.Disabled {
+				t.Fatalf("expected primary 'Attach' button to be enabled, got disabled: %+v", node)
+			}
+			tt.ClickAt(node.Bounds.X+node.Bounds.W*0.5, node.Bounds.Y+node.Bounds.H*0.5)
+			clickedConfirm = true
+			break
+		}
+	}
+	if !clickedConfirm {
+		t.Fatalf("could not locate primary 'Attach' button in access tree: %+v", tt.AccessAll())
+	}
+	tt.Frame()
+	if cv.PickerOpen() || len(cv.Scene().Elements) != 1 || cv.Scene().Elements[0].NoteID != "n2" {
+		t.Fatalf("expected primary 'Attach' to attach highlighted n2; open=%v elems=%+v", cv.PickerOpen(), cv.Scene().Elements)
+	}
+	if tt.HasText("Double-click to add text · Pick a tool below · Drop notes or images") {
+		t.Fatal("expected empty-state hint to disappear once an element exists")
+	}
+
+	// 4. Text element mini-bar says "Text color" (not "Stroke: ..."), and Slate stroke is reachable.
+	cv.LoadScene("wb-track-d-text", Scene{
+		Version:  SceneVersion,
+		Viewport: Viewport{X: 0, Y: 0, Zoom: 1},
+		Elements: []Element{
+			{ID: "txt1", Type: ElementText, X: 160, Y: 180, Width: 140, Height: 36, StrokeColor: "ink", Opacity: 1, Text: "Hello"},
+		},
+	})
+	cv.selected = map[string]bool{"txt1": true}
+	tt.Frame()
+	if err := tt.Click("Text color"); err != nil {
+		t.Fatalf("expected 'Text color' trigger for selected text element: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Text color: Slate"); err != nil {
+		t.Fatalf("expected reachable 'Text color: Slate' swatch in popover: %v", err)
+	}
+	if got := cv.Scene().Elements[0].StrokeColor; got != "#64748b" {
+		t.Fatalf("expected Slate stroke #64748b, got %q", got)
+	}
+	// Esc closes mini-bar popover before clearing selection!
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if cv.miniBarPopover != "" || len(cv.selected) != 1 {
+		t.Fatalf("expected Esc to close mini-bar popover while preserving selection; pop=%q sel=%v", cv.miniBarPopover, cv.SelectedIDs())
+	}
+
+	// 5. Help dialog omits duplicate "Got it" button and standardizes "Fit to canvas".
+	cv.SetHelpOpen(true)
+	tt.Frame()
+	if tt.HasText("Got it") {
+		t.Fatal("expected duplicate 'Got it' button removed from help dialog")
+	}
+	if tt.HasText("Fit to content") || !tt.HasText("Fit to canvas") {
+		t.Fatalf("expected standardized 'Fit to canvas' wording in help dialog; texts=%v", tt.Texts())
+	}
+	cv.SetHelpOpen(false)
+	tt.Frame()
+
+	// 6. Modal context menu supports ↓ / ↑ / Enter / Esc keyboard navigation.
+	cv.openContextMenu(Point{X: 200, Y: 200}, "txt1")
+	tt.Frame()
+	tt.Frame()
+	tt.Key(0, ui.KeyDown) // Duplicate
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if cv.ContextMenuOpen() {
+		t.Fatal("expected Enter on highlighted context menu item to close menu")
+	}
+	if len(cv.Scene().Elements) != 2 {
+		t.Fatalf("expected Enter on first item (Duplicate) to duplicate element, got %d", len(cv.Scene().Elements))
+	}
+	cv.openContextMenu(Point{X: 200, Y: 200}, "txt1")
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if cv.ContextMenuOpen() {
+		t.Fatal("expected Esc inside modal context menu to close it")
 	}
 }

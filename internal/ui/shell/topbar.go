@@ -8,8 +8,8 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func (a *App) renderTopBar(
@@ -46,23 +46,23 @@ func (a *App) renderTopBar(
 	topBar.Padding(0, padRight, 0, animPadLeft)
 	a.layoutMetrics().topBarRect = topBar.Bounds()
 	topBar.Children(func() {
-			if a.focusMode {
-				a.renderFocusTopBar(c)
-				return
-			}
-			switch a.route {
-			case RouteNote, RouteWhiteboard:
-				a.renderDocTopBar(c, snap, prefs, target)
-			case RouteCollection:
-				a.renderCollectionTopBar(c, snap, prefs, target)
-			case RouteSettings:
-				a.renderSettingsTopBar(c, prefs)
-			case RouteHidden:
-				a.renderHiddenTopBar(c, snap, prefs)
-			default:
-				a.renderBrowseTopBar(c, snap, prefs, target)
-			}
-		})
+		if a.focusMode {
+			a.renderFocusTopBar(c)
+			return
+		}
+		switch a.route {
+		case RouteNote, RouteWhiteboard:
+			a.renderDocTopBar(c, snap, prefs, target)
+		case RouteCollection:
+			a.renderCollectionTopBar(c, snap, prefs, target)
+		case RouteSettings:
+			a.renderSettingsTopBar(c, prefs)
+		case RouteHidden:
+			a.renderHiddenTopBar(c, snap, prefs)
+		default:
+			a.renderBrowseTopBar(c, snap, prefs, target)
+		}
+	})
 }
 
 // wrapGlassPill wraps topbar breadcrumbs or tool clusters in a floating frosted capsule
@@ -94,22 +94,27 @@ func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
 	ui.Row(c).Key("tb-settings-left").AlignItems(ui.Center).Shrink(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-settings-crumb", 6, func() {
-			design.GhostButton("tb-settings-back").
+			backBtn := design.GhostButton("tb-settings-back").
 				Size(design.ButtonXs).
 				Height(24).
 				Radius(btnR).
 				Icon("arrow-left").
 				Label("Back").
-				Tooltip("Back to workspace (Esc)").
 				OnClick(func() {
 					a.resetSettingsTransientUI()
 					a.CloseSettings()
 				}).
 				Render(c)
-			renderCrumbSep(c)
+			design.TooltipBelow(c, backBtn, "Back to workspace (Esc)")
+			ui.Box(c).Key("tb-settings-sep").
+				Width(1).
+				Height(14).
+				Margin(0, 2).
+				Shrink(0).
+				Background(design.ColorSurfaceRim())
 			ui.Text(c, "Settings").
 				SingleLine().
-				Padding(0, 8, 0, 2).
+				Padding(0, 8, 0, 4).
 				Font(theme.UIFamily()).
 				FontSize(12.5).
 				FontWeight(600).
@@ -132,7 +137,6 @@ func (a *App) renderTopBarCreateBtn(c *ui.Context, btnR float32) {
 		Radius(btnR).
 		Icon("plus").
 		Selected(a.topNewMenuOpen).
-		Tooltip("New Note, Canvas, Collection, or Folder").
 		OnClick(func() {
 			wasOpen := a.topNewMenuOpen
 			a.closeAllMenus()
@@ -144,6 +148,7 @@ func (a *App) renderTopBarCreateBtn(c *ui.Context, btnR float32) {
 		}).
 		Render(c).
 		Label("New")
+	design.TooltipBelow(c, addBtn, "New or import")
 }
 
 func (a *App) renderFocusTopBar(c *ui.Context) {
@@ -169,13 +174,13 @@ func (a *App) renderExpandSidebarBtn(c *ui.Context) {
 	if theme.IsGlassSurface() {
 		btnR = design.RadiusPill
 	}
-	design.GhostButton("tb-expand-sb").
+	expandBtn := design.GhostButton("tb-expand-sb").
 		Radius(btnR).
 		Icon("sidebar").
-		Tooltip("Expand sidebar (⌘\\)").
 		OnClick(func() { a.ToggleSidebar() }).
 		Render(c).
 		Label("Expand sidebar")
+	design.TooltipBelow(c, expandBtn, "Expand sidebar (⌘\\)")
 }
 
 // renderExpandSidebarSlot animates the collapsed-sidebar toggle button's horizontal slot
@@ -613,6 +618,20 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 			return
 		}
 		if target.Kind != state.NavFolder {
+			if a.homeState().tab == homeTabFavorites {
+				ui.Row(c).Key("tb-fav-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+					a.renderCrumbBtn(c, "tb-crumb-home", "Workspace", func() { a.OpenWorkspaceRoot() })
+					renderCrumbSep(c)
+					ui.Text(c, "Favorites").
+						SingleLine().
+						Shrink(1).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+				})
+				return
+			}
 			ui.Text(c, "Workspace").
 				SingleLine().
 				Font(theme.UIFamily()).
@@ -645,7 +664,7 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 }
 
 // renderDocTopBar renders the clean document/whiteboard topbar matching the approved prototype:
-// left glass breadcrumb pill; right single glass capsule with Search + More (no extra '+').
+// left glass breadcrumb pill; right single glass capsule with collapsed-sidebar create/search + doc actions + More.
 func (a *App) renderDocTopBar(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -672,7 +691,7 @@ func (a *App) renderDocTopBar(
 	// Draggable window spacer
 	ui.Box(c).Key("tb-doc-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
-	// Right cluster: Collection Record controls (Details / Layout when viewing a record) + Search (⌘K/⌘F) + More (⋯)
+	// Right cluster: Collection Record controls (Details / Layout when viewing a record) + collapsed-sidebar Create/Search (⌘K) + Favorites/Comments/Pin + More (⋯)
 	btnR := design.SurfaceRadiusControl()
 	if isGlass {
 		btnR = design.RadiusPill
@@ -712,8 +731,8 @@ func (a *App) renderDocTopBar(
 				layoutBtn = design.GhostButton("tb-rec-layout").
 					Size(design.ButtonXs).
 					Height(26).Radius(btnR).
+					Icon("layout-dashboard").
 					Label("Layout").
-					Tooltip("Customize record layout").
 					Selected(cs.layoutMenuOpen).
 					OnClick(func() {
 						was := cs.layoutMenuOpen
@@ -725,21 +744,25 @@ func (a *App) renderDocTopBar(
 						}
 					}).
 					Render(c)
+				design.TooltipBelow(c, layoutBtn, "Customize record layout")
 			})
 		}
 	}
 	wrapGlassPill(c, "tb-doc-right", 4, func() {
 		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, 0)
 
-		// Consistent Global Command Search (⌘K) across every route; in-page Find stays on ⌘F and Note "⋯" menu.
-		design.GhostButton("tb-doc-search").
-			Size(design.ButtonXs).
-			Width(26).Height(26).Radius(btnR).
-			Icon("search").
-			Tooltip("Search (⌘K)").
-			OnClick(func() { a.OpenCommandSearch() }).
-			Render(c).
-			Label("Search")
+		// Show Global Command Search (⌘K) in topbar only when the sidebar is collapsed;
+		// when expanded, sb-search-trigger already provides prominent ⌘K access (avoid duplicate controls).
+		if prefs.SidebarCollapsed {
+			searchBtn := design.GhostButton("tb-doc-search").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("search").
+				OnClick(func() { a.OpenCommandSearch() }).
+				Render(c).
+				Label("Search")
+			design.TooltipBelow(c, searchBtn, "Search (⌘K)")
+		}
 
 		if a.route == RouteNote {
 			isFav := false
@@ -754,7 +777,6 @@ func (a *App) renderDocTopBar(
 			}
 			starBtn := ui.ButtonBase(c.Key("tb-doc-star")).
 				Label(starTip).
-				Tooltip(starTip).
 				Size(26, 26).
 				Radius(btnR).
 				Center().
@@ -768,12 +790,15 @@ func (a *App) renderDocTopBar(
 				starBtn.Background(design.ColorWashHover())
 			}
 			starCol := design.ColorForeground()
+			starIcon := "star"
 			if isFav {
 				starCol = favoriteStarColor()
+				starIcon = "star-filled"
 			}
 			starBtn.Children(func() {
-				design.Icon(c, "star", 16, starCol)
+				design.Icon(c, starIcon, 16, starCol)
 			})
+			design.TooltipBelow(c, starBtn, starTip)
 
 			renderTopBarCommentsBtn(c, a, snap, target.ID, btnR)
 
@@ -782,12 +807,11 @@ func (a *App) renderDocTopBar(
 			if isPinnedDesk {
 				pinTip = "Unpin from desktop"
 			}
-			design.GhostButton("tb-doc-pin-desktop").
+			pinBtn := design.GhostButton("tb-doc-pin-desktop").
 				Size(design.ButtonXs).
 				Width(26).Height(26).Radius(btnR).
 				Icon("pin").
 				Selected(isPinnedDesk).
-				Tooltip(pinTip).
 				OnClick(func() {
 					if isPinnedDesk {
 						a.UnpinNoteFromDesktop(target.ID)
@@ -797,6 +821,7 @@ func (a *App) renderDocTopBar(
 				}).
 				Render(c).
 				Label(pinTip)
+			design.TooltipBelow(c, pinBtn, pinTip)
 		} else if a.route == RouteWhiteboard {
 			isFav := a.wbPinned
 			if sum, ok := a.st.FindWhiteboard(target.ID); ok {
@@ -808,7 +833,6 @@ func (a *App) renderDocTopBar(
 			}
 			starBtn := ui.ButtonBase(c.Key("tb-doc-star")).
 				Label(starTip).
-				Tooltip(starTip).
 				Size(26, 26).
 				Radius(btnR).
 				Center().
@@ -822,12 +846,15 @@ func (a *App) renderDocTopBar(
 				starBtn.Background(design.ColorWashHover())
 			}
 			starCol := design.ColorForeground()
+			starIcon := "star"
 			if isFav {
 				starCol = favoriteStarColor()
+				starIcon = "star-filled"
 			}
 			starBtn.Children(func() {
-				design.Icon(c, "star", 16, starCol)
+				design.Icon(c, starIcon, 16, starCol)
 			})
+			design.TooltipBelow(c, starBtn, starTip)
 		}
 
 		var moreBtn ui.Element
@@ -836,7 +863,6 @@ func (a *App) renderDocTopBar(
 			Width(26).Height(26).Radius(btnR).
 			Icon("ellipsis").
 			Selected(a.docMenuOpen).
-			Tooltip("More actions").
 			OnClick(func() {
 				wasOpen := a.docMenuOpen
 				a.closeAllMenus()
@@ -848,6 +874,7 @@ func (a *App) renderDocTopBar(
 			}).
 			Render(c).
 			Label("More actions")
+		design.TooltipBelow(c, moreBtn, "More actions")
 	})
 }
 
@@ -931,14 +958,16 @@ func (a *App) renderCollectionTopBar(
 	}
 	wrapGlassPill(c, "tb-col-right", 4, func() {
 		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, 0)
-		design.GhostButton("tb-col-search").
-			Size(design.ButtonXs).
-			Width(26).Height(26).Radius(btnR).
-			Icon("search").
-			Tooltip("Search (⌘K)").
-			OnClick(func() { a.OpenCommandSearch() }).
-			Render(c).
-			Label("Search")
+		if prefs.SidebarCollapsed {
+			colSearchBtn := design.GhostButton("tb-col-search").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("search").
+				OnClick(func() { a.OpenCommandSearch() }).
+				Render(c).
+				Label("Search")
+			design.TooltipBelow(c, colSearchBtn, "Search (⌘K)")
+		}
 
 		if found {
 			var colMoreBtn ui.Element
@@ -947,7 +976,6 @@ func (a *App) renderCollectionTopBar(
 				Width(26).Height(26).Radius(btnR).
 				Icon("ellipsis").
 				Selected(a.colTopMoreOpen).
-				Tooltip("Collection actions").
 				OnClick(func() {
 					wasOpen := a.colTopMoreOpen
 					a.closeAllMenus()
@@ -958,6 +986,7 @@ func (a *App) renderCollectionTopBar(
 				}).
 				Render(c).
 				Label("Collection actions")
+			design.TooltipBelow(c, colMoreBtn, "Collection actions")
 		}
 	})
 }
@@ -1073,10 +1102,14 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 
 		if inp.Focused() {
 			design.ApplyFieldSurface(inp, false, true, false)
-		} else if inp.Hovered() {
-			inp.Background(design.ColorMuted()).Border(0.75, ui.Color{})
 		} else {
-			inp.Border(0.75, ui.Color{})
+			inp.Cursor(ui.CursorText)
+			design.TooltipBelow(c, inp, "Click to rename canvas")
+			if inp.Hovered() {
+				inp.Background(design.ColorMuted()).Border(0.75, design.ColorSurfaceRim())
+			} else {
+				inp.Border(0.75, ui.Color{})
+			}
 		}
 		if inp.Shortcut(0, ui.KeyEscape) {
 			a.wbTitleEscCanceled = true
@@ -1117,7 +1150,6 @@ func (a *App) renderTopBarMenus(
 			a.colTopMoreOpen = false
 		} else {
 			dbID := db.ID
-			dbName := collectionDisplayTitle(db)
 			left, top, fitH, _ := placePopover(c, a.colTopMoreRect, design.AlignEnd, design.MenuWSM, 160, 320)
 			ui.Overlay(c, func() {
 				ui.Box(c).Key("tb-col-more-backdrop").
@@ -1135,7 +1167,8 @@ func (a *App) renderTopBarMenus(
 					Render(c, func(c *ui.Context) {
 						design.NewMenuItem("tbc-rename").Icon("pencil").Label("Rename").OnClick(func() {
 							a.colTopMoreOpen = false
-							a.OpenRenameDialog("collection", dbID, dbName)
+							a.colState().focusCollectionTitle = true
+							a.st.Invalidate()
 						}).Render(c)
 						design.NewMenuItem("tbc-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 							a.colTopMoreOpen = false
@@ -1161,7 +1194,7 @@ func (a *App) renderTopBarMenus(
 	// Topbar "+" New Menu (shown when sidebar is collapsed)
 	if a.topNewMenuOpen {
 		folderID := a.activeContextFolderID()
-		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 216, 340)
+		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 252, 340)
 		ui.Overlay(c, func() {
 			ui.Box(c).Key("tb-new-backdrop").
 				Absolute().Top(0).Right(0).Bottom(0).Left(0).
@@ -1211,14 +1244,19 @@ func (a *App) renderTopBarMenus(
 						a.closeNoteTemplateMenus()
 						a.OpenCreateCollectionDialog(folderID)
 					}).Render(c)
+					design.MenuSeparator(c)
 					if a.topNewAllowDir {
-						design.MenuSeparator(c)
 						design.NewMenuItem("tbn-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
 							a.topNewMenuOpen = false
 							a.closeNoteTemplateMenus()
 							a.OpenCreateFolderDialog(folderID)
 						}).Render(c)
 					}
+					design.NewMenuItem("tbn-import").Icon("upload").Label("Import").OnClick(func() {
+						a.topNewMenuOpen = false
+						a.closeNoteTemplateMenus()
+						a.TriggerImport()
+					}).Render(c)
 				}).
 				Absolute().
 				Left(left).

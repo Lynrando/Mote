@@ -434,11 +434,11 @@ func TestPinnedNoteSingleSavedIndicatorAndNoTopbarClose(t *testing.T) {
 		t.Fatalf("expected Esc to clear 'Saved' status back to calm idle topbar, savedCount=%d texts=%v", got, tt.Texts())
 	}
 
-	// 3. Pressing ⌘S on an already-clean note also shows exactly ONE "Saved" confirmation in topbar.
+	// 3. Pressing ⌘S on an already-clean note stays calm and silent (consistent with External .md).
 	tt.Key(ui.Cmd, ui.KeyS)
 	tt.Frame()
-	if got := countSaved(tt.Texts()); got != 1 {
-		t.Fatalf("expected exactly 1 'Saved' badge after ⌘S on clean note, got %d (texts=%v)", got, tt.Texts())
+	if got := countSaved(tt.Texts()); got != 0 {
+		t.Fatalf("expected silent ⌘S on clean note (0 'Saved' badges), got %d (texts=%v)", got, tt.Texts())
 	}
 }
 

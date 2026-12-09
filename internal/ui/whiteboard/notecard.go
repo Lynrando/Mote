@@ -14,10 +14,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -508,7 +508,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 
 		isSelected := cv.selected[elID]
 
-		card := ui.Column(c).Key("expanded-notecard-"+elID).
+		card := ui.Column(c).Key("expanded-notecard-" + elID).
 			Absolute().
 			Left(float32(topLeft.X)).
 			Top(float32(topLeft.Y)).
@@ -602,8 +602,8 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							cv.commitNoteCardTitleEdit(elID, noteID)
 						}
 					} else if !readOnly && !locked && !passThroughToCanvas && cv.deps.RenameNote != nil {
-						titleBtn := ui.ButtonBase(c.Key("nc-title-btn-" + elID)).
-							Label("Rename note: " + title).
+						titleBtn := ui.ButtonBase(c.Key("nc-title-btn-"+elID)).
+							Label("Rename note: "+title).
 							Tooltip("Click to rename note").
 							Shrink(1).
 							MinWidth(0).
@@ -670,14 +670,14 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 
 					// Reserve 24pt geometry up front for subtle hover-revealed open-note icon (0pt reflow).
 					if cv.deps.OpenNote != nil && !passThroughToCanvas {
-						openWrap := ui.Box(c).Key("nc-open-slot-" + elID).
+						openWrap := ui.Box(c).Key("nc-open-slot-"+elID).
 							Size(24, 24).
 							AlignItems(ui.Center).
 							Justify(ui.Center).
 							Shrink(0)
 						var openFocusedOrHovered bool
 						openWrap.Children(func() {
-							openBtn := design.GhostButton("nc-open-"+elID).
+							openBtn := design.GhostButton("nc-open-" + elID).
 								Size(design.ButtonXs).
 								Icon("external-link").
 								Tooltip("Open note").
@@ -689,7 +689,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							openFocusedOrHovered = openBtn.Hovered() || openBtn.Focused()
 						})
 						openOp := float32(0)
-						if cardHovered || openFocusedOrHovered {
+						if cardHovered || isSelected || openFocusedOrHovered {
 							openOp = 1
 						}
 						design.AnimateOpacity(c, openWrap, openOp)

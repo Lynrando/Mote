@@ -10,8 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestCommandPaletteModalKeyboardNavigationScrollAndToggleClose(t *testing.T) {
@@ -44,8 +44,8 @@ func TestCommandPaletteModalKeyboardNavigationScrollAndToggleClose(t *testing.T)
 	if !fx.app.CommandSearchOpen() {
 		t.Fatal("expected ⌘K to open Command Palette")
 	}
-	if !tt.HasText("Search notes, collections, canvases, folders, or commands…") {
-		t.Fatalf("expected updated Collections search placeholder, texts=%v", tt.Texts())
+	if !tt.HasText("Search notes, #tags, or commands…") {
+		t.Fatalf("expected updated search placeholder mentioning #tags, texts=%v", tt.Texts())
 	}
 
 	// Filter to the 18 seeded notes so we have a deterministic 18-item scrollable list.
@@ -609,5 +609,168 @@ func TestMainWindowCmdNAlwaysNoteCmdSScopedAndImportErrorToast(t *testing.T) {
 	joined := strings.Join(tt.Texts(), " ")
 	if !strings.Contains(joined, "Failed to select import files") || !strings.Contains(joined, "picker denied") {
 		t.Fatalf("expected ToastError from TriggerImport failure, texts=%v", tt.Texts())
+	}
+}
+
+func TestCommandPaletteWave1To3GroupingCopyIconsAndHints(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	col, err := fx.ops.CreateDatabase(ctx, noteops.CreateDatabaseInput{Name: "Spec Registry"})
+	if err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	subParent, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Empty Tree"})
+	if err != nil {
+		t.Fatalf("CreateFolder parent: %v", err)
+	}
+	if _, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Leaf Only", ParentID: &subParent.ID}); err != nil {
+		t.Fatalf("CreateFolder child: %v", err)
+	}
+	if _, err := fx.ops.CreateTemplate(ctx, noteops.CreateTemplateInput{Name: "Weekly Sync", Content: "## Notes"}); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	if _, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Tagged Spec", Tags: []string{"roadmap"}}); err != nil {
+		t.Fatalf("CreateNote tagged: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	snap := fx.st.Snapshot()
+	prefs := fx.st.Prefs()
+
+	// 1. Empty state groups actions under Create, Templates, Navigate, Actions (no flat "Quick actions").
+	fx.app.searchQuery = ""
+	emptyItems, _ := fx.app.buildSearchItemsWithMeta(snap, prefs)
+	seenSec := make(map[string]bool)
+	byKey := make(map[string]searchItem, len(emptyItems))
+	for _, it := range emptyItems {
+		if it.section == "Quick actions" {
+			t.Fatalf("expected flat 'Quick actions' replaced with grouped sections, got %+v", it)
+		}
+		seenSec[it.section] = true
+		byKey[it.key] = it
+	}
+	for _, wantSec := range []string{"Create", "Templates", "Navigate", "Actions"} {
+		if !seenSec[wantSec] {
+			t.Fatalf("expected empty-state section %q, got %v", wantSec, seenSec)
+		}
+	}
+	if byKey["act-home"].title != "Go to Workspace" {
+		t.Fatalf("expected 'Go to Workspace' when no pinned Home note, got %q", byKey["act-home"].title)
+	}
+	if byKey["act-import-folder"].icon != "folder-open" || strings.Contains(strings.ToLower(byKey["act-import-folder"].subtitle), "recursively") {
+		t.Fatalf("unexpected import folder item: %+v", byKey["act-import-folder"])
+	}
+	if strings.Contains(byKey["act-import-files"].subtitle, ".markdown") {
+		t.Fatalf("expected jargon-free import files subtitle, got %q", byKey["act-import-files"].subtitle)
+	}
+	if !byKey["act-new-note"].isCommand || byKey["act-home"].isCommand {
+		t.Fatalf("expected command flag true on Create and false on Navigate")
+	}
+
+	// Pinning a Home note switches "Go to Workspace" -> "Go to Home".
+	prefsWithHome := prefs
+	prefsWithHome.HomeNoteID = fx.richNoteID
+	withHomeItems, _ := fx.app.cachedSearchItems(snap, prefsWithHome)
+	for _, it := range withHomeItems {
+		if it.key == "act-home" && it.title != "Go to Home" {
+			t.Fatalf("expected 'Go to Home' when HomeNoteID is pinned, got %q", it.title)
+		}
+	}
+
+	// 2. Collection subtitle uses "records" and folder-only subtitle uses "1 folder".
+	fx.app.searchQuery = "Spec Registry"
+	colHits := fx.app.buildSearchItems(snap, prefs)
+	foundCol := false
+	for _, it := range colHits {
+		if it.key == "col-"+col.ID {
+			foundCol = true
+			if it.subtitle != "0 records" {
+				t.Fatalf("expected '0 records' subtitle for empty collection, got %q", it.subtitle)
+			}
+		}
+	}
+	if !foundCol {
+		t.Fatalf("expected collection hit for Spec Registry")
+	}
+
+	fx.app.searchQuery = "Empty Tree"
+	fHits := fx.app.buildSearchItems(snap, prefs)
+	foundFolder := false
+	for _, it := range fHits {
+		if it.key == "folder-"+subParent.ID {
+			foundFolder = true
+			if it.subtitle != "1 folder" {
+				t.Fatalf("expected '1 folder' subtitle for subfolder-only folder, got %q", it.subtitle)
+			}
+		}
+	}
+	if !foundFolder {
+		t.Fatalf("expected folder hit for Empty Tree")
+	}
+
+	// 3. Edit template uses "template" icon (not "pencil"), and tag omits redundant leading "#".
+	fx.app.searchQuery = "Weekly Sync"
+	tplHits := fx.app.buildSearchItems(snap, prefs)
+	foundEditTpl := false
+	for _, it := range tplHits {
+		if strings.HasPrefix(it.key, "edit-ntpl-") {
+			foundEditTpl = true
+			if it.icon != "template" {
+				t.Fatalf("expected 'template' icon on edit template hit, got %q", it.icon)
+			}
+		}
+	}
+	if !foundEditTpl {
+		t.Fatalf("expected edit-ntpl hit for Weekly Sync, got %+v", tplHits)
+	}
+
+	fx.app.searchQuery = "#roadmap"
+	tagHits := fx.app.buildSearchItems(snap, prefs)
+	foundTag := false
+	for _, it := range tagHits {
+		if it.key == "tag-roadmap" {
+			foundTag = true
+			if it.title != "roadmap" || it.icon != "hash" {
+				t.Fatalf("expected tag title 'roadmap' with 'hash' icon, got %+v", it)
+			}
+		}
+	}
+	if !foundTag {
+		t.Fatalf("expected tag-roadmap hit, got %+v", tagHits)
+	}
+
+	// 4. Footer shows "Navigate" + contextual "Run" for commands vs "Open" for documents.
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	fx.app.OpenCommandSearch()
+	fx.app.searchQuery = "Toggle Dark"
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Navigate") || !tt.HasText("Run") {
+		t.Fatalf("expected 'Navigate' and contextual 'Run' hint on command row; texts=%v", tt.Texts())
+	}
+	fx.app.searchQuery = "Tagged Spec"
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Open") {
+		t.Fatalf("expected contextual 'Open' hint on document row; texts=%v", tt.Texts())
+	}
+
+	// 5. Unmatched query in a >8-note workspace must NOT falsely show a truncation cue
+	// when no result section actually hit its match cap.
+	for i := 0; i < 10; i++ {
+		_, _ = fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: fmt.Sprintf("Extra Note %d", i)})
+	}
+	_ = fx.st.Refresh(ctx)
+	fx.app.searchQuery = "zzzzunmatchedquery"
+	_, trunc := fx.app.buildSearchItemsWithMeta(fx.st.Snapshot(), fx.st.Prefs())
+	if trunc {
+		t.Fatal("expected truncated=false when zero results matched despite >8 workspace notes")
 	}
 }

@@ -57,12 +57,17 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 		{
 			key:       settingsSecAppear,
 			label:     "Appearance",
-			mustTexts: []string{"Surface style", "Apple Glass", "Crafted Minimal", "Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full", "Demo workspace", "Load demo"},
+			mustTexts: []string{"Surface style", "Apple Glass", "Crafted Minimal", "Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full"},
+		},
+		{
+			key:       settingsSecSyncData,
+			label:     "Sync & Data",
+			mustTexts: []string{"Sync folder", "Data & backup", "Hidden Space", "Updates", "Demo workspace", "Load demo", "Developer tools"},
 		},
 		{
 			key:       settingsSecShortcuts,
 			label:     "Shortcuts",
-			mustTexts: []string{"Global & Navigation", "Editing & Canvas", "Global Quick Note", "Command Palette", "New Note", "Find in Page", "Toggle Sidebar", "Navigate Back / Forward", "Undo / Redo", "Add Comment", "Delete Selected Block", "Settings", "Shortcuts"},
+			mustTexts: []string{"Global & Navigation", "Editing", "Canvas", "Global Quick Note", "Command Palette", "New Note", "Find in Page", "Toggle Sidebar", "Navigate Back / Forward", "Undo / Redo", "Add Comment", "Delete Selected Block", "Settings", "Shortcuts"},
 		},
 		{
 			key:       settingsSecTrash,
@@ -180,14 +185,14 @@ func TestSettingsLoadDemoWorkspaceButton(t *testing.T) {
 	fx := newShellFixture(t)
 	defer fx.cleanup()
 
-	fx.app.OpenSettingsSection(settingsSecAppear)
+	fx.app.OpenSettingsSection(settingsSecSyncData)
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
 
 	if !tt.HasText("Demo workspace") || !tt.HasText("Load demo") {
-		t.Fatalf("expected Demo workspace row in Appearance settings, texts=%v", tt.Texts())
+		t.Fatalf("expected Demo workspace row in Sync & Data settings, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Load demo"); err != nil {
 		t.Fatalf("click Load demo failed: %v", err)
@@ -398,7 +403,7 @@ func TestSettingsLiveHotkeyRebindingAndUnifiedShortcutsModal(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Global & Navigation",
-		"Editing & Canvas",
+		"Editing",
 		"Global Quick Note",
 		"Command Palette",
 		"New Note",
@@ -408,7 +413,9 @@ func TestSettingsLiveHotkeyRebindingAndUnifiedShortcutsModal(t *testing.T) {
 		"Undo / Redo",
 		"Add Comment",
 		"Delete Selected Block",
-		"Backspace ×2",
+		"⌫ ×2",
+		"Canvas",
+		"Fit to Canvas",
 		"Settings",
 		"Shortcuts",
 		"Q",
@@ -474,7 +481,7 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 		return targetSyncDir, nil
 	})
 
-	fx.app.OpenSettingsSection(settingsSecAppear)
+	fx.app.OpenSettingsSection(settingsSecSyncData)
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 920, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
@@ -587,8 +594,8 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 		t.Fatalf("click Sync options (⋯): %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Change passphrase…") || !tt.HasText("Disconnect") {
-		t.Fatalf("expected Sync options popover with Change passphrase… and Disconnect; texts=%v", tt.Texts())
+	if !tt.HasText("Sync now") || !tt.HasText("Change passphrase…") || !tt.HasText("Lock sync") || !tt.HasText("Disconnect…") {
+		t.Fatalf("expected Sync options popover with Sync now, Change passphrase…, Lock sync, and Disconnect…; texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -645,8 +652,12 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 		t.Fatalf("open Sync options before Disconnect: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Disconnect"); err != nil {
-		t.Fatalf("click Disconnect: %v", err)
+	if err := tt.Click("Disconnect…"); err != nil {
+		t.Fatalf("click Disconnect…: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Disconnect sync"); err != nil {
+		t.Fatalf("confirm Disconnect sync: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
@@ -671,8 +682,8 @@ func TestSettingsSyncFolderPickerPersistsAndDisconnects(t *testing.T) {
 		t.Fatalf("click inline Save with empty path: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Sync folder path cannot be empty") {
-		t.Fatalf("expected honest error toast on empty sync folder submit; texts=%v", tt.Texts())
+	if !tt.HasText("Enter a folder path or click Cancel.") {
+		t.Fatalf("expected inline error message on empty sync folder submit; texts=%v", tt.Texts())
 	}
 	// Pressing Esc immediately cancels ONLY the inline editor without closing Settings.
 	tt.Key(0, ui.KeyEscape)

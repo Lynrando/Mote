@@ -750,22 +750,22 @@ type HTMLPoolConfig struct {
 
 // HTMLPoolStats reports live performance and memory telemetry for a window's HTMLBlockPool.
 type HTMLPoolStats struct {
-	LiveWebViews       int   `json:"live_webviews"`
-	MaxLiveWebViews    int   `json:"max_live_webviews"`
-	HasPrewarmedSpare  bool  `json:"has_prewarmed_spare,omitempty"`
-	TotalCreated       int64 `json:"total_created"`
-	TotalRecycled      int64 `json:"total_recycled"`
-	TotalDestroyed     int64 `json:"total_destroyed"`
-	TotalEvictions     int64 `json:"total_evictions"`
-	TotalPrewarmHits   int64 `json:"total_prewarm_hits,omitempty"`
-	TotalDiskHits      int64 `json:"total_disk_hits,omitempty"`
-	CachedSnapshots    int   `json:"cached_snapshots"`
-	SnapshotBytes      int64 `json:"snapshot_bytes"`
-	DiskSnapshots      int   `json:"disk_snapshots,omitempty"`
-	DiskSnapshotBytes  int64 `json:"disk_snapshot_bytes,omitempty"`
-	CachedHeights      int   `json:"cached_heights"`
-	WebContentPIDs     []int `json:"web_content_pids,omitempty"`
-	GPUPIDs            []int `json:"gpu_pids,omitempty"`
+	LiveWebViews      int   `json:"live_webviews"`
+	MaxLiveWebViews   int   `json:"max_live_webviews"`
+	HasPrewarmedSpare bool  `json:"has_prewarmed_spare,omitempty"`
+	TotalCreated      int64 `json:"total_created"`
+	TotalRecycled     int64 `json:"total_recycled"`
+	TotalDestroyed    int64 `json:"total_destroyed"`
+	TotalEvictions    int64 `json:"total_evictions"`
+	TotalPrewarmHits  int64 `json:"total_prewarm_hits,omitempty"`
+	TotalDiskHits     int64 `json:"total_disk_hits,omitempty"`
+	CachedSnapshots   int   `json:"cached_snapshots"`
+	SnapshotBytes     int64 `json:"snapshot_bytes"`
+	DiskSnapshots     int   `json:"disk_snapshots,omitempty"`
+	DiskSnapshotBytes int64 `json:"disk_snapshot_bytes,omitempty"`
+	CachedHeights     int   `json:"cached_heights"`
+	WebContentPIDs    []int `json:"web_content_pids,omitempty"`
+	GPUPIDs           []int `json:"gpu_pids,omitempty"`
 }
 
 type htmlHeightKey struct {
@@ -1038,10 +1038,16 @@ func (p *HTMLBlockPool) SetDiskCacheDir(dir string) {
 	p.cacheEpoch++
 	prev := p.diskStore
 	p.diskStore = nil
+	if prev != nil {
+		p.diskWG.Add(1)
+	}
 	p.mu.Unlock()
 
 	if prev != nil {
-		go prev.Close()
+		go func() {
+			defer p.diskWG.Done()
+			prev.Close()
+		}()
 	}
 	if trimmed != "" {
 		p.attachDiskStoreAsync(trimmed)

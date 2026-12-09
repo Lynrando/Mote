@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -77,7 +78,7 @@ type workspaceIndex struct {
 	deletedDocs           []state.DocItem
 	deletedDocsReady      bool
 	folderCounts          map[string]int // direct children count (matches state.FolderItemCount)
-	folderTotalItems      map[string]int // recursive active docs + visible collections count for sidebar
+	folderTotalItems      map[string]int // recursive active docs + standalone canvases + visible collections count
 	folderPeekDocs        map[string][]state.DocItem
 	folderDescCache       map[string]map[string]bool // lazily cached self+descendant sets for DnD
 	colRowCounts          map[string]int
@@ -253,6 +254,47 @@ func buildWorkspaceIndex(snap state.WorkspaceSnapshot) *workspaceIndex {
 		folderPeekDocs:   make(map[string][]state.DocItem),
 		colRowCounts:     colRowCounts,
 	}
+}
+
+func formatRecordCount(n int) string {
+	if n == 1 {
+		return "1 record"
+	}
+	return fmt.Sprintf("%d records", n)
+}
+
+func formatFolderCount(n int) string {
+	if n == 1 {
+		return "1 folder"
+	}
+	return fmt.Sprintf("%d folders", n)
+}
+
+func folderDirectSubfolderCount(idx *workspaceIndex, folderID string) int {
+	if idx == nil || folderID == "" {
+		return 0
+	}
+	if node := idx.tree.ByID[folderID]; node != nil {
+		return len(node.Children)
+	}
+	return 0
+}
+
+// folderDisplayCountLabel returns the unified recursive content count label for a folder
+// (matching sidebar folderTotalItems and folder card fanned sheets). When a folder has zero
+// recursive notes/canvases/collections but contains direct empty subfolders, it reports
+// "N folder(s)" instead of a misleading "0 items".
+func folderDisplayCountLabel(idx *workspaceIndex, folderID string) string {
+	if idx == nil {
+		return formatItemCount(0)
+	}
+	if total := idx.folderTotalItems[folderID]; total > 0 {
+		return formatItemCount(total)
+	}
+	if subs := folderDirectSubfolderCount(idx, folderID); subs > 0 {
+		return formatFolderCount(subs)
+	}
+	return formatItemCount(0)
 }
 
 func (idx *workspaceIndex) getFolderColsByUpdated(folderID string) []model.Database {

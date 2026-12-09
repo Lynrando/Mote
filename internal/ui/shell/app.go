@@ -983,6 +983,7 @@ func (a *App) CloseSettings() {
 	if a.route != RouteSettings {
 		return
 	}
+	a.resetSettingsTransientUI()
 	a.route = routeForTarget(a.st.History().Current())
 	a.st.Invalidate()
 }
@@ -2165,26 +2166,26 @@ func (a *App) MainView(c *ui.Context) {
 					stage.Transition(design.WithMotion(c, design.TransitionRouteFade()))
 				}
 				stage.Children(func() {
-						switch a.route {
-						case RouteNote:
-							a.renderNoteView(c, snap, prefs, target.ID)
-							a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
-						case RouteWhiteboard:
-							a.renderWhiteboardView(c, snap, target.ID)
-						case RouteCollection:
-							a.renderCollectionView(c, snap, prefs, target.ID)
-						case RouteSettings:
-							a.renderSettingsView(c)
-						case RouteHidden:
-							a.renderHiddenView(c, snap, prefs)
-						default:
-							// RouteHome, RouteFolder
-							a.renderHomeView(c)
-						}
-						if a.route != RouteSettings && a.route != RouteHidden {
-							a.renderNoteTemplateSidePeek(c, snap, prefs)
-						}
-					})
+					switch a.route {
+					case RouteNote:
+						a.renderNoteView(c, snap, prefs, target.ID)
+						a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
+					case RouteWhiteboard:
+						a.renderWhiteboardView(c, snap, target.ID)
+					case RouteCollection:
+						a.renderCollectionView(c, snap, prefs, target.ID)
+					case RouteSettings:
+						a.renderSettingsView(c)
+					case RouteHidden:
+						a.renderHiddenView(c, snap, prefs)
+					default:
+						// RouteHome, RouteFolder
+						a.renderHomeView(c)
+					}
+					if a.route != RouteSettings && a.route != RouteHidden {
+						a.renderNoteTemplateSidePeek(c, snap, prefs)
+					}
+				})
 			})
 			refreshTarget(true)
 		})

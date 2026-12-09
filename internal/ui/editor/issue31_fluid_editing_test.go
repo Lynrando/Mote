@@ -6,10 +6,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
 )
 
 func TestIssue31PerItemListGutterHandlesNoTaskHoverBoxAndZeroDeadZone(t *testing.T) {
@@ -138,8 +138,8 @@ func TestIssue31PerItemListGutterHandlesNoTaskHoverBoxAndZeroDeadZone(t *testing
 		t.Fatalf("click '⋮⋮' on 'Step two' failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Delete"); err != nil {
-		t.Fatalf("click 'Delete' on 'Step two' failed: %v", err)
+	if err := tt.Click("Delete block"); err != nil {
+		t.Fatalf("click 'Delete block' on 'Step two' failed: %v", err)
 	}
 	tt.Frame()
 
