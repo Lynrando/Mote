@@ -147,7 +147,7 @@ func measureMultilineText(text string, font ui.Font, lineGap float32) (lines []s
 	for i, ln := range raw {
 		ln = strings.TrimSpace(ln)
 		lines = append(lines, ln)
-		lw := measureSingleLineWidth(ln, font)
+		lw := measureSingleLineWidthCached(ln, font)
 		if lw > w {
 			w = lw
 		}
@@ -549,7 +549,7 @@ func layoutLayeredGraph(diag *MermaidDiagram) *MermaidLayout {
 			H:        (maxY - minY) + sgPadTop + sgPadBottom,
 		}
 		// Ensure subgraph is wide enough for its title text.
-		titleW := measureSingleLineWidth(sg.Title, mermaidLabelFont(11.5, 600)) + 24
+		titleW := measureSingleLineWidthCached(sg.Title, mermaidLabelFont(11.5, 600)) + 24
 		if titleW > sgl.W {
 			diff := titleW - sgl.W
 			sgl.X -= diff / 2
@@ -899,13 +899,13 @@ func measureClassNode(nd *MermaidNode) MermaidNodeLayout {
 	stereoFont := mermaidLabelFont(10.5, 400)
 	memberFont := mermaidLabelFont(11.5, 400)
 
-	w := measureSingleLineWidth(nd.Label, titleFont) + 32
+	w := measureSingleLineWidthCached(nd.Label, titleFont) + 32
 	if w < 140 {
 		w = 140
 	}
 	headerH := float32(34)
 	if nd.Stereotype != "" {
-		sw := measureSingleLineWidth(nd.Stereotype, stereoFont) + 28
+		sw := measureSingleLineWidthCached(nd.Stereotype, stereoFont) + 28
 		if sw > w {
 			w = sw
 		}

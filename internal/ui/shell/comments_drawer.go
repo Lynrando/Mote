@@ -322,6 +322,50 @@ func cloneCommentThreads(in []model.CommentThread) []model.CommentThread {
 	return out
 }
 
+// trySkipZeroCommentReload satisfies comment state in-memory with zero SQLite queries when
+// the Comments Drawer is closed and the loaded WorkspaceSnapshot reports 0 non-deleted comment
+// threads for noteID (SQLStore.ListAllOpenCommentCounts counts all non-deleted threads).
+func (a *App) trySkipZeroCommentReload(id string) bool {
+	if a.commentsDrawerOpen || a.st == nil {
+		return false
+	}
+	snap := a.st.Snapshot()
+	if snap.Version == 0 || snap.CommentCounts == nil || snap.CommentCounts[id] != 0 {
+		return false
+	}
+	commentsExtraMu.Lock()
+	if ex := commentsExtraMap[a]; ex != nil && ex.loadErrNoteID == id {
+		ex.loadErrNoteID = ""
+		ex.loadErrMsg = ""
+		ex.toastedErrKey = ""
+	}
+	commentsExtraMu.Unlock()
+	a.mu.Lock()
+	if a.activeNoteID == id {
+		a.activeNoteComments = nil
+		a.activeNoteCommentsID = id
+		a.noteCommentsVer++
+	}
+	if cs := a.colUI; cs != nil && cs.peekNoteID == id {
+		a.peekNoteComments = nil
+		a.peekNoteCommentsID = id
+		a.noteCommentsVer++
+	}
+	a.mu.Unlock()
+	return true
+}
+
+func (a *App) reloadNoteCommentsOnOpen(noteID string) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return
+	}
+	if a.trySkipZeroCommentReload(id) {
+		return
+	}
+	a.reloadNoteComments(id)
+}
+
 func (a *App) reloadNoteComments(noteID string) {
 	id := strings.TrimSpace(noteID)
 	if id == "" {
@@ -364,10 +408,12 @@ func (a *App) reloadNoteComments(noteID string) {
 	if a.activeNoteID == id {
 		a.activeNoteComments = stored
 		a.activeNoteCommentsID = id
+		a.noteCommentsVer++
 	}
 	if cs := a.colState(); cs != nil && cs.peekNoteID == id {
 		a.peekNoteComments = stored
 		a.peekNoteCommentsID = id
+		a.noteCommentsVer++
 	}
 	a.mu.Unlock()
 }
@@ -397,6 +443,10 @@ func (a *App) commentsForNote(noteID string) []model.CommentThread {
 	hasLoadErr := ex.loadErrNoteID == id
 	commentsExtraMu.Unlock()
 	if hasLoadErr {
+		return nil
+	}
+
+	if a.trySkipZeroCommentReload(id) {
 		return nil
 	}
 

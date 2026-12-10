@@ -16,15 +16,15 @@ import (
 	"golang.org/x/image/draw"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/shell"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/shell"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func main() {
@@ -78,6 +78,7 @@ func main() {
 	_ = st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.OnboardingCompleted = true
 		p.DemoSeeded = true
+		p.SidebarCollapsed = true
 		p.SurfaceMaterial = string(theme.SurfaceGlass)
 		p.PageWidth = state.PageWidthStandard
 	})
@@ -100,45 +101,59 @@ func main() {
 			Dark:        dark,
 			Preferences: ui.Preferences{ReduceMotion: true},
 		})
-		tt.SetTitleBar(ui.TitleBar{Height: 42, Left: 76, Bottom: 30})
+		tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
 		tt.SetScale(2.0)
 		// Render several frames so async layout/Mermaid/math/caches settle cleanly.
 		for i := 0; i < 4; i++ {
 			tt.Frame()
 		}
 		img := tt.Image()
-		drawTrafficLights(img, 2.0, 26, 31)
-		return frameWindow(img, 16, dark, 1600)
+		drawTrafficLights(img, 2.0, 26, 37.75)
+		return frameWindow(img, 20, dark, 1600)
 	}
 
-	// 1. Hero Light Editor (960pt tall so the live Mermaid diagram fits completely in frame)
 	if !*onlyHTML {
-		editorLight := renderMain(false, 960, func() {
+		// 0. Home Workspace Gallery (Light & Dark Apple Liquid Glass prism-aurora stage)
+		homeLight := renderMain(false, 560, func() {
+			app.OpenWorkspaceRoot()
+		})
+		writePNG(filepath.Join(outDir, "mote-home-light.png"), homeLight)
+
+		homeDark := renderMain(true, 560, func() {
+			app.OpenWorkspaceRoot()
+		})
+		writePNG(filepath.Join(outDir, "mote-home-dark.png"), homeDark)
+
+		// 1. Hero Light Editor (framed cleanly below the live Mermaid diagram)
+		editorLight := renderMain(false, 845, func() {
 			app.OpenNote(seed.PrimaryNoteID)
 		})
 		writePNG(filepath.Join(outDir, "mote-editor-light.png"), editorLight)
 
 		// 2. Hero Dark Editor
-		editorDark := renderMain(true, 960, func() {
+		editorDark := renderMain(true, 845, func() {
 			app.OpenNote(seed.PrimaryNoteID)
 		})
 		writePNG(filepath.Join(outDir, "mote-editor-dark.png"), editorDark)
 
 		// 3. Multi-View Collection (Product Roadmap)
-		colLight := renderMain(false, 820, func() {
+		colLight := renderMain(false, 640, func() {
 			app.OpenCollection(seed.CollectionID)
 		})
 		writePNG(filepath.Join(outDir, "mote-collections.png"), colLight)
 
 		// 4. Infinite Vector Canvas (Mote Canvas)
-		canvasLight := renderMain(false, 820, func() {
+		canvasLight := renderMain(false, 680, func() {
 			app.OpenWhiteboard(seed.WhiteboardID)
 		})
 		writePNG(filepath.Join(outDir, "mote-canvas.png"), canvasLight)
 	}
 
-	// 4b. HTML Block + Agent Collaboration Showcase (Light & Dark, with side-by-side block comment)
-	generateHTMLBlockShowcase(ctx, ops, st, app, outDir, *htmlLightPath, *htmlDarkPath)
+	// 4b. HTML Block + Agent Collaboration Showcase (only regenerate when explicitly requested
+	// or when captured WKWebView PNGs are provided so existing real captures are preserved).
+	if *onlyHTML || *htmlLightPath != "" || *htmlDarkPath != "" {
+		generateHTMLBlockShowcase(ctx, ops, st, app, outDir, *htmlLightPath, *htmlDarkPath)
+	}
 	if *onlyHTML {
 		return
 	}
@@ -151,24 +166,24 @@ func main() {
 		IsAlwaysOnTop: func() bool { return true },
 	})
 	defer pinnedSess.Close()
-	ttPin := ui.NewTesterWith(pinnedSess.View, 480, 560, ui.TesterOptions{
+	ttPin := ui.NewTesterWith(pinnedSess.View, 480, 572, ui.TesterOptions{
 		Dark:        false,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
-	ttPin.SetTitleBar(ui.TitleBar{Height: 42, Left: 72, Bottom: 30})
+	ttPin.SetTitleBar(ui.TitleBar{Height: 46, Left: 72, Bottom: 30})
 	ttPin.SetScale(2.0)
 	for i := 0; i < 4; i++ {
 		ttPin.Frame()
 	}
 	pinRaw := ttPin.Image()
-	drawTrafficLights(pinRaw, 2.0, 20, 21)
+	drawTrafficLights(pinRaw, 2.0, 20, 23)
 
 	app.PrepareQuickNoteForOpen()
 	ttQuick := ui.NewTesterWith(app.QuickNoteView, 520, 440, ui.TesterOptions{
 		Dark:        false,
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
-	ttQuick.SetTitleBar(ui.TitleBar{Height: 42, Left: 72, Bottom: 30})
+	ttQuick.SetTitleBar(ui.TitleBar{Height: 46, Left: 72, Bottom: 30})
 	ttQuick.SetScale(2.0)
 	for i := 0; i < 3; i++ {
 		ttQuick.Frame()
@@ -190,7 +205,7 @@ func main() {
 		ttQuick.Frame()
 	}
 	quickRaw := ttQuick.Image()
-	drawTrafficLights(quickRaw, 2.0, 20, 21)
+	drawTrafficLights(quickRaw, 2.0, 20, 23)
 
 	floatingShowcase := composeFloatingShowcase(pinRaw, quickRaw, 1600)
 	writePNG(filepath.Join(outDir, "mote-floating.png"), floatingShowcase)

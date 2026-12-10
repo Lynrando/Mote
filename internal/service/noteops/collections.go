@@ -3369,6 +3369,85 @@ func (ws *workspaceSnapshot) buildCollectionRecordWithSchema(
 
 // ListCollectionRecords lists active records in a Collection, optionally evaluating a view's filter_json and sort_json.
 func (s *Service) ListCollectionRecords(ctx context.Context, colRef, viewRef string, limit, offset int) (*CollectionRecordListResult, error) {
+	if scoped, ok := s.store.(collectionRecordsScopedStore); ok {
+		var out *CollectionRecordListResult
+		err := s.withReadTx(ctx, func(rctx context.Context) error {
+			trimmedRef := strings.TrimSpace(colRef)
+			if trimmedRef == "" {
+				emptyWS := buildWorkspaceSnapshot(nil, nil, nil, nil, nil, nil, nil)
+				_, err := emptyWS.resolveCollectionRef(colRef, false)
+				return err
+			}
+			var col *model.Database
+			dbRec, err := s.store.GetDatabase(rctx, trimmedRef)
+			if err != nil {
+				return err
+			}
+			if dbRec != nil && dbRec.DeletedAt == nil {
+				col = dbRec
+			} else {
+				dbs, err := s.store.ListDatabases(rctx)
+				if err != nil {
+					return err
+				}
+				colWS := buildWorkspaceSnapshot(dbs, nil, nil, nil, nil, nil, nil)
+				col, err = colWS.resolveCollectionRef(colRef, false)
+				if err != nil {
+					return err
+				}
+			}
+			dbProps, err := scoped.ListPropertyDefsByDatabase(rctx, col.ID)
+			if err != nil {
+				return err
+			}
+			tagsDef, err := s.store.GetPropertyDef(rctx, model.SysPropTagsID)
+			if err != nil {
+				return err
+			}
+			propDefs := dbProps
+			if tagsDef != nil {
+				propDefs = append(propDefs, *tagsDef)
+			}
+			dbViews, err := scoped.ListViewsByDatabase(rctx, col.ID)
+			if err != nil {
+				return err
+			}
+			notes, err := scoped.ListActiveNotesMetadataByDatabase(rctx, col.ID)
+			if err != nil {
+				return err
+			}
+			propVals, err := scoped.ListActiveNotePropertyValuesByDatabase(rctx, col.ID)
+			if err != nil {
+				return err
+			}
+			var folders []model.Folder
+			if col.FolderID != nil && *col.FolderID != "" {
+				folders, err = s.store.ListFolders(rctx)
+				if err != nil {
+					return err
+				}
+			}
+			ws := buildWorkspaceSnapshot([]model.Database{*col}, folders, propDefs, dbViews, notes, propVals, nil)
+			res, err := buildCollectionRecordListResult(ws, col, viewRef, limit, offset)
+			if err != nil {
+				return err
+			}
+			for i := range res.Records {
+				sid, err := scoped.UniqueNoteShortIDWithLengths(rctx, res.Records[i].ID, uuidShortIDCandidateLengths(res.Records[i].ID))
+				if err != nil {
+					return err
+				}
+				res.Records[i].ShortID = sid
+			}
+			out = res
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+
 	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
@@ -3377,6 +3456,10 @@ func (s *Service) ListCollectionRecords(ctx context.Context, colRef, viewRef str
 	if err != nil {
 		return nil, err
 	}
+	return buildCollectionRecordListResult(ws, col, viewRef, limit, offset)
+}
+
+func buildCollectionRecordListResult(ws *workspaceSnapshot, col *model.Database, viewRef string, limit, offset int) (*CollectionRecordListResult, error) {
 	props := ws.collectionProperties(col.ID)
 	views := ws.collectionViews(col.ID)
 

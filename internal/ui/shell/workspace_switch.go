@@ -7,7 +7,6 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/tiptap"
 	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 // WorkspaceSwitchOptions controls how the host desktop session activates a deferred
@@ -297,6 +296,7 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.activeNoteCommentsID = ""
 	a.peekNoteComments = nil
 	a.peekNoteCommentsID = ""
+	a.noteCommentsVer++
 	a.activeCommentThreadID = ""
 	a.pageCommentComposerOpen = false
 	a.pageCommentNoteID = ""
@@ -322,6 +322,8 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.lastNavTarget = state.NavTarget{Kind: state.NavHome}
 	a.mu.Unlock()
 
+	a.clearHomeSidebarCaches()
+	a.clearNavAndEmbedCaches()
 	homeViewStates.Delete(a)
 	sidebarViewStates.Delete(a)
 	historyDrawerStates.Delete(a)
@@ -336,7 +338,7 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	if a.peekEditor != nil {
 		a.peekEditor.SetDocument("workspace-reset-peek", tiptap.EmptyDocBytes())
 	}
-	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
+	a.wbHandle = nil
 
 	// Clear collection side-peek / template editor state bound to the old workspace.
 	cs := a.colState()
@@ -359,6 +361,7 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	settingsStateMu.Unlock()
 
 	ob := a.onboardingUI()
+	a.probeAndStoreSyncStatus(a.syncCtrl())
 	activeSyncDir := strings.TrimSpace(a.SyncStatus().SyncDir)
 
 	if keepOnboarding {
@@ -381,7 +384,7 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	} else {
 		a.onboardingReplay = false
 		a.onboardingDismissed = true
-		a.route = RouteHome
+		a.setRoute(RouteHome)
 		onboardingStateMu.Lock()
 		ob.autoLatched = false
 		ob.step = 0

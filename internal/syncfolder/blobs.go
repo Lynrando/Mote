@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/chacha20poly1305"
 
@@ -28,8 +29,17 @@ const (
 	maxBlobFramePlainLen = 16 * 1024 * 1024 // hard upper bound on decoded frame allocation
 )
 
+const defaultBlobStreamChunkSize = 4 * 1024 * 1024
+
 // blobStreamChunkSize is the plaintext frame size for streaming AEAD blob encryption (4 MiB).
-var blobStreamChunkSize = 4 * 1024 * 1024
+var blobStreamChunkSize = defaultBlobStreamChunkSize
+
+var blobUploadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, defaultBlobStreamChunkSize+1)
+		return &b
+	},
+}
 
 var errBlobChecksumMismatch = errors.New("blob checksum or authentication mismatch")
 
@@ -74,20 +84,21 @@ type blobSyncOptions struct {
 // syncBlobs encrypts/decrypts immutable CAS assets bidirectionally between local <data_dir>/assets/
 // and the remote encrypted Transport using HMAC-obfuscated blob IDs and 4 MiB streaming AEAD frames.
 func syncBlobs(ctx context.Context, store *db.SQLStore, dataDir string, tr Transport, vaultID string, kr *vaultKeyring) (pushed, pulled, malformed int, err error) {
-	return syncBlobsWithCache(ctx, store, dataDir, tr, vaultID, kr, blobSyncOptions{})
+	pushed, pulled, malformed, _, err = syncBlobsWithCache(ctx, store, dataDir, tr, vaultID, kr, blobSyncOptions{})
+	return pushed, pulled, malformed, err
 }
 
-func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string, tr Transport, vaultID string, kr *vaultKeyring, opts blobSyncOptions) (pushed, pulled, malformed int, err error) {
+func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string, tr Transport, vaultID string, kr *vaultKeyring, opts blobSyncOptions) (pushed, pulled, malformed, missing int, err error) {
 	if kr == nil {
-		return 0, 0, 0, ErrSyncLocked
+		return 0, 0, 0, 0, ErrSyncLocked
 	}
 	blobs, err := store.ListBlobs(ctx)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("list blobs for sync: %w", err)
+		return 0, 0, 0, 0, fmt.Errorf("list blobs for sync: %w", err)
 	}
 	for _, b := range blobs {
 		if err := ctx.Err(); err != nil {
-			return pushed, pulled, malformed, err
+			return pushed, pulled, malformed, missing, err
 		}
 		sha := strings.ToLower(strings.TrimSpace(b.SHA256))
 		if opts.verified != nil {
@@ -111,7 +122,7 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 				malformed++
 				continue
 			}
-			return pushed, pulled, malformed, fmt.Errorf("stat remote blob %s: %w", sha[:12], rErr)
+			return pushed, pulled, malformed, missing, fmt.Errorf("stat remote blob %s: %w", sha[:12], rErr)
 		}
 
 		switch {
@@ -131,7 +142,7 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 					malformed++
 					continue
 				}
-				return pushed, pulled, malformed, fmt.Errorf("push blob %s: %w", sha[:12], pushErr)
+				return pushed, pulled, malformed, missing, fmt.Errorf("push blob %s: %w", sha[:12], pushErr)
 			}
 			pushed++
 			if opts.verified != nil {
@@ -147,7 +158,7 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 					malformed++
 					continue
 				}
-				return pushed, pulled, malformed, fmt.Errorf("open remote blob %s: %w", sha[:12], openErr)
+				return pushed, pulled, malformed, missing, fmt.Errorf("open remote blob %s: %w", sha[:12], openErr)
 			}
 			decErr := decryptVerifiedBlobAtomic(rc, lPath, vaultID, sha, kr)
 			_ = rc.Close()
@@ -157,15 +168,17 @@ func syncBlobsWithCache(ctx context.Context, store *db.SQLStore, dataDir string,
 					malformed++
 					continue
 				}
-				return pushed, pulled, malformed, fmt.Errorf("pull blob %s: %w", sha[:12], decErr)
+				return pushed, pulled, malformed, missing, fmt.Errorf("pull blob %s: %w", sha[:12], decErr)
 			}
 			pulled++
 			if opts.verified != nil {
 				opts.verified[sha] = struct{}{}
 			}
+		default:
+			missing++
 		}
 	}
-	return pushed, pulled, malformed, nil
+	return pushed, pulled, malformed, missing, nil
 }
 
 func encryptVerifiedBlobStream(srcPath string, dst io.Writer, vaultID, expectedSHA string, kr *vaultKeyring) error {
@@ -190,9 +203,23 @@ func encryptVerifiedBlobStream(srcPath string, dst io.Writer, vaultID, expectedS
 
 	chunkSize := blobStreamChunkSize
 	if chunkSize <= 0 {
-		chunkSize = 4 * 1024 * 1024
+		chunkSize = defaultBlobStreamChunkSize
 	}
-	buf := make([]byte, chunkSize+1)
+	wantLen := chunkSize + 1
+	var (
+		buf        []byte
+		maxTouched int
+	)
+	if wantLen == defaultBlobStreamChunkSize+1 {
+		bp := blobUploadBufPool.Get().(*[]byte)
+		buf = *bp
+		defer func() {
+			clear(buf[:maxTouched])
+			blobUploadBufPool.Put(bp)
+		}()
+	} else {
+		buf = make([]byte, wantLen)
+	}
 	var ctBuf []byte
 	var frameHdr [blobChunkHeaderSize]byte
 	h := sha256.New()
@@ -202,9 +229,15 @@ func encryptVerifiedBlobStream(srcPath string, dst io.Writer, vaultID, expectedS
 	for {
 		nRead, rErr := io.ReadFull(src, buf[carry:])
 		if rErr != nil && !errors.Is(rErr, io.EOF) && !errors.Is(rErr, io.ErrUnexpectedEOF) {
+			if carry+nRead > maxTouched {
+				maxTouched = carry + nRead
+			}
 			return rErr
 		}
 		total := carry + nRead
+		if total > maxTouched {
+			maxTouched = total
+		}
 		eofReached := errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF)
 
 		var chunk []byte

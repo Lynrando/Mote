@@ -635,9 +635,9 @@ func applySecondaryWindowBackdrop(c *ui.Context, root ui.Element, dark bool) {
 			p.FillRadialGradient(r, ui.RadialGradient{
 				Center: ui.Point{X: 0.14, Y: 0.04},
 				Radius: max(r.W, r.H) * 0.62,
-				Oklab:  true,
 				Stops: []ui.GradientStop{
 					{Color: theme.RGBF(56, 128, 246, 0.18*alphaMul), At: 0.0},
+					{Color: theme.RGBF(56, 128, 246, 0.075*alphaMul), At: 0.48},
 					{Color: ui.Transparent, At: 1.0},
 				},
 			}, 0)
@@ -645,9 +645,9 @@ func applySecondaryWindowBackdrop(c *ui.Context, root ui.Element, dark bool) {
 			p.FillRadialGradient(r, ui.RadialGradient{
 				Center: ui.Point{X: 0.14, Y: 0.04},
 				Radius: max(r.W, r.H) * 0.62,
-				Oklab:  true,
 				Stops: []ui.GradientStop{
 					{Color: theme.RGBF(110, 178, 255, 0.20*alphaMul), At: 0.0},
+					{Color: theme.RGBF(110, 178, 255, 0.084*alphaMul), At: 0.48},
 					{Color: ui.Transparent, At: 1.0},
 				},
 			}, 0)

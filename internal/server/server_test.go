@@ -873,13 +873,19 @@ func TestWhiteboardRESTWorkspaceSSEAndZipExport(t *testing.T) {
 	}
 	defer sseResp.Body.Close()
 
-	sseEvents := make(chan map[string]string, 16)
+	type sseChangeEvent struct {
+		Entity string `json:"entity"`
+		ID     string `json:"id"`
+		Action string `json:"action"`
+		Seq    uint64 `json:"seq"`
+	}
+	sseEvents := make(chan sseChangeEvent, 16)
 	go func() {
 		scanner := bufio.NewScanner(sseResp.Body)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if strings.HasPrefix(line, "data: ") {
-				var ev map[string]string
+				var ev sseChangeEvent
 				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) == nil {
 					sseEvents <- ev
 				}
@@ -892,7 +898,7 @@ func TestWhiteboardRESTWorkspaceSSEAndZipExport(t *testing.T) {
 		for {
 			select {
 			case ev := <-sseEvents:
-				if ev["entity"] == entity && ev["id"] == id && ev["action"] == action {
+				if ev.Entity == entity && ev.ID == id && ev.Action == action {
 					return
 				}
 			case <-deadline:

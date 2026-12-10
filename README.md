@@ -4,21 +4,21 @@
 
 # Mote
 
-**Open-source, local-first Markdown notes, live AI-authored HTML blocks, multi-view Collections, and an infinite vector Canvas — built in 100% pure Go (zero Electron, zero CGO) with a 120fps native GPU UI, SQLite WAL, E2EE cloud sync, standalone CLI, and built-in MCP server for AI agents.**
+**Open-source, local-first Markdown notes, live AI-authored HTML blocks, multi-view Collections, and an infinite vector Canvas — built in 100% pure Go (zero Electron, zero CGO) with a 120fps Apple Liquid Glass native GPU UI, SQLite WAL + FTS5, E2EE cloud sync, standalone CLI, and built-in MCP server for AI agents.**
 
 [![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-555555?style=flat-square)](#install)
 [![Go](https://img.shields.io/badge/Go-Pure%20Go%20(Zero%20CGO)-00ADD8?style=flat-square)](go.mod)
 [![License](https://img.shields.io/github/license/Lynrando/Mote?style=flat-square)](LICENSE)
 
-[Why Mote](#why-mote) · [Highlights](#highlights) · [Shortcuts](#keyboard-shortcuts) · [Install](#install) · [CLI Guide](#mote-cli) · [AI & MCP](#ai-agents--mcp) · [Build](#build-from-source)
+[Why Mote](#why-mote) · [Highlights](#highlights) · [Shortcuts](#keyboard-shortcuts) · [Install](#install) · [CLI Guide](#mote-cli) · [AI & MCP](#ai-agents--mcp) · [Configuration](#configuration) · [Build](#build-from-source)
 
 <br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mote-editor-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/mote-editor-light.png" />
-  <img src="docs/assets/mote-editor-light.png" alt="Mote Block Editor with Chromatic Tags, LaTeX Math, and Live Mermaid Diagram" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mote-home-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/mote-home-light.png" />
+  <img src="docs/assets/mote-home-light.png" alt="Mote Apple Liquid Glass Workspace with Frosted Folder Pockets, Note, Canvas, and Collection Previews" width="100%" />
 </picture>
 
 </div>
@@ -29,22 +29,42 @@
 
 Mote brings together the speed and clarity of a native desktop notes app, the structure of multi-view databases, the spatial freedom of an infinite vector canvas, and first-class automation for terminals and AI agents — all without Electron or cloud lock-in:
 
-- **100% Pure Go, Native GPU Speed** — Rendered natively on Metal / OpenGL via [`MyGo`](https://github.com/egoist/mygo) with `CGO_ENABLED=0` and backed by local **SQLite WAL + FTS5**. Instant launch, 120fps scrolling, and full offline ownership.
-- **Plaintext Local Vault + Zero-Knowledge Cloud Sync** — Your workspace lives locally in `~/.mote` for instant full-text search, CLI, and MCP access. Turn on optional **End-to-End Encrypted Sync** (`XChaCha20-Poly1305` + `64 MiB Argon2id` + `160-bit` recovery key) to sync seamlessly across devices through iCloud Drive, Google Drive, Dropbox, OneDrive, or Syncthing — without exposing plaintext to the cloud.
+- **100% Pure Go, Native GPU Speed** — Rendered natively on Metal / OpenGL via [`MyGo`](https://github.com/egoist/mygo) with `CGO_ENABLED=0` and backed by local **SQLite WAL + FTS5 trigram search**. Instant launch, virtualized scrolling, cached OKLab backdrop rendering, and full offline ownership.
+- **Plaintext Local Vault + Zero-Knowledge Cloud Sync** — Your workspace lives locally in `~/.mote` for instant full-text search, CLI, and MCP access. Turn on optional **End-to-End Encrypted Sync** (`XChaCha20-Poly1305` + `64 MiB Argon2id` + `160-bit` recovery key) to sync notes, revision history, and workspace preferences seamlessly through iCloud Drive, Google Drive, Dropbox, OneDrive, or Syncthing — without exposing plaintext to the cloud.
 - **Notes, Databases & Infinite Canvas in One Graph** — Connect rich block notes, structured Collections, and vector whiteboards through `[[wikilinks]]`, live backlinks, chromatic `#tags`, reusable `@Today` / `@Weekday` templates, and lossless Markdown + `.zip` backup/import.
-- **Desktop + CLI + MCP Parity — Built for Human–Agent Co-Creation** — Every workflow works identically from the desktop app, the standalone `mote` CLI (even when the app is closed), and AI agents over the built-in 79-tool MCP server. With **live HTML Blocks**, agents can go far beyond static Markdown to render dashboards, custom charts, interactive calculators, and bespoke visual widgets right inside your notes.
+- **Desktop + CLI + MCP Parity — Built for Human–Agent Co-Creation** — Every workflow works identically from the desktop app, the standalone `mote` CLI (even when the app is closed), and AI agents over the built-in **79-tool MCP server**. With **live HTML Blocks**, agents can go far beyond static Markdown to render dashboards, custom charts, interactive calculators, and bespoke visual widgets right inside your notes.
 
 ---
 
 ## Highlights
 
+### Apple Liquid Glass Workspace & Floating Sidebar
+
+Designed around a single unified **Apple Liquid Glass** interface with a continuous OKLab prism-aurora backdrop, specular Fresnel rims, translucent frosted folder pockets with live nested previews, and calm tinted reading surfaces inside notes and Collections.
+
+- **Default-Collapsed Floating Hover Sidebar (`⌘\` / `Ctrl+\`)**: Keeps the workspace focused on your content. Hover the top-left toggle to reveal a floating glass sidebar lens (kept open automatically while navigating its hover bridge, menus, inline rename, or drag-and-drop), or click / press `⌘\` (`Ctrl+\`) to pin it docked.
+- **Zero-Friction Creation & Dynamic Title Bars**: A streamlined vertical `+` menu (`New Note`, `Folder`, `Canvas`, `Collection`), inline zero-persistence folder drafts, body-first cursor focus on new blank notes, and automatic silent cleanup of untouched empty items. Title bar insets adapt automatically across macOS (windowed & fullscreen), Windows, and Linux.
+- **Appearance & Accessibility**: Configure **System / Light / Dark** themes, **Standard / Wide / Full** page widths, **Text size** (`Small` / `Default` / `Large`), **Reading style** (`Clean Sans` / `Editorial`), and **Reduce transparency** (opaque high-contrast fallback that also respects OS accessibility and reduced-motion preferences) directly in **Settings → Appearance**.
+- **Hidden Space (`⌘⇧H` / `Ctrl+Shift+H`)**: Keep private folders, notes, canvases, and Collections out of standard browse views and default `⌘K` search, with clear inherited indicators and one-click recovery.
+
+---
+
 ### Fluid Block Editor, Math & Diagrams
 
-Write cleanly with slash commands (`/`), multi-column drag-and-drop layouts, callouts, toggle headings, GFM tables, `[[wikilinks]]`, live backlinks, chromatic `#tags`, and full **Version History** with in-place preview and one-click restore. Both **LaTeX math** (inline & block) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
+Write cleanly with `/` slash commands (including full-width `／` triggers and Chinese pinyin aliases), multi-column drag-and-drop layouts (auto-stacking on narrow viewports), callouts, toggle headings, **sortable and alignable GFM tables**, code blocks with alias language filtering (`ts`, `js`, `yml`, `rs`, …) plus soft wrap and line-number toggles, `[[wikilinks]]`, live backlinks, and chromatic `#tags`. Both **LaTeX math** (inline & block, with inline syntax hints) and **Mermaid diagrams** render natively on the GPU — no browser engine required.
 
-- **Side-by-Side Margin Comments & Hover Preview (`⌘⇧M`)**: On wide windows, inline comments appear cleanly beside the document with zero prose reflow; on compact viewports, outer right-gutter badges keep text unobstructed and preview threads on hover.
-- **Hover-Reveal Outline & Regex Find/Replace (`⌘F` / `⌘⌥F`)**: Hover the left-edge `≡` outline trigger to jump across headings without clicking, and step through in-page matches with `Enter` / `Shift+Enter`.
-- **Two Native Surface Styles**: Switch between **Apple Glass** and **Crafted Minimal**, Light / Dark / System themes, and Standard / Wide / Full page widths.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mote-editor-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/mote-editor-light.png" />
+    <img src="docs/assets/mote-editor-light.png" alt="Mote Block Editor with Multi-Column Layout, Chromatic Tags, LaTeX Math, and Live Mermaid Diagram" width="100%" />
+  </picture>
+</p>
+
+- **Side-by-Side Margin Comments & Hover Preview (`⌘⇧M`)**: On wide windows, active comments appear beside the document with zero prose reflow; on compact viewports, right-gutter badges keep text unobstructed and preview threads on hover.
+- **Floating Glass Outline & Enhanced Find/Replace (`⌘F` / `⌘⌥F`)**: Hover or click-pin the circular left-edge `≡` outline trigger with live active-heading tracking across scrolls. Search in page with selection prefill, `⌘G` / `⌘⇧G` navigation, whole-word matching, regex `$1` capture-group replacement, and undoable **Replace all**.
+- **Multi-Block Selection & Formatting Toolbar**: Clear inline formatting in one click from the selection toolbar, or select multiple blocks for batch formatting, indentation, duplication, and moving via the floating multi-block bar.
+- **Version History with Diff & Manual Snapshots**: Browse automatic snapshots alongside manual **Save snapshot** checkpoints, inspect block/line-level **Diff** highlights directly inside the preview banner, and roll back any version with one-click Undo.
 
 ---
 
@@ -60,58 +80,70 @@ Markdown is ideal for human narrative, while **HTML Blocks** unlock an open-ende
   </picture>
 </p>
 
-- **Pure Direct Preview, Zero Learning Curve**: HTML blocks render directly as native visual components with zero code-editor chrome or mode toggles (```` ```html ```` stays a regular syntax-highlighted code block). Automatic `--mote-*` CSS variables and `color-scheme: light dark` keep agent-generated visuals harmonized across Light & Dark themes with intrinsic auto-sizing and smooth outer-document scrolling.
+- **Instant Snapshot Handoff, Zero Flash**: Persisted on-disk **2× Retina PNG snapshots** (bounded LRU cache of 128 snapshots / 64 MiB, 30-day TTL) pair with WebView prewarming and double-`rAF` swap so reopening HTML-rich notes renders immediately with smooth outer-document scrolling.
+- **Pure Direct Preview, Zero Learning Curve**: HTML blocks render directly as native visual components with zero code-editor chrome or mode toggles (```` ```html ```` stays a regular syntax-highlighted code block). Automatic `--mote-*` CSS variables and `color-scheme: light dark` harmonize agent-generated visuals across Light & Dark themes with intrinsic auto-sizing.
 - **Human–Agent Iteration Loop**: Drag HTML blocks into multi-column layouts or leave a **Block Comment (`⌘⇧M`)** directly on any rendered component (highlighted with a warm amber accent). Your agent reads the thread over MCP/CLI and refines the visual block in place while your surrounding notes stay untouched.
-- **Lossless & Searchable**: Persisted cleanly in Markdown as `<!-- mote:html --> ... <!-- /mote:html -->`, with visible text automatically extracted (stripping `<style>` / `<script>`) for instant `⌘K` FTS5 search and `⌘F` in-page find.
-- **On-Demand Sandbox, Zero Plain-Note Overhead**: Notes without HTML blocks create **0 WebViews and 0 MB of WebKit memory**. When needed, HTML blocks mount lazily in an ephemeral, untrusted sandbox (`connect-src 'none'`, capped at 4 live WebViews per window with automatic idle reclaim when switching back to plain notes).
+- **Lossless, Searchable & Sandboxed**: Persisted cleanly in Markdown as `<!-- mote:html --> ... <!-- /mote:html -->`, with visible text extracted (stripping `<style>` / `<script>`) for `⌘K` FTS5 search and `⌘F` in-page find. Plain notes create **0 WebViews and 0 MB of WebKit memory**; active HTML blocks run inside an ephemeral sandbox (`connect-src 'none'`, capped at **6 live WebViews per window** with idle reclamation).
 
 ---
 
 ### Multi-View Collections & Dynamic Templates
 
-Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, and List** views, 12 typed properties, filters, multi-column sorting, Side-Peek editing, embedded `/collection` blocks, and reusable Note & Collection Templates featuring live `@Today`, `@Now`, `@Time`, and `@Weekday` mentions.
+Organize roadmaps, reading lists, or personal trackers in local structured databases with **Table, Board, Gallery, List, and Calendar** views and 12 typed properties (`text`, `number`, `select`, `multi_select`, `status`, `date`, `checkbox`, `url`, `email`, `phone`, `created_time`, `updated_time`).
+
+- **Fast Filtering, Sorting & Batch Actions**: Inline quick-search, property filters, clickable removable sort chips, pinned table headers, `Shift+Click` range selection across views, global `#tag` batch editing, and broad `ToastUndo` recovery.
+- **Rich Board, Gallery & Calendar Controls**: Rename, recolor, collapse, reorder, or hide empty Board columns (with an ungrouped drop target while dragging), display responsive Gallery cover thumbnails, schedule records on a monthly **Calendar** grid, and edit details in place via the resizable **Side-Peek** drawer or embedded `/collection` blocks.
+- **Dynamic Templates**: Build reusable Note and Collection templates with live-previewed `@Today`, `@Now`, `@Time`, and `@Weekday` title tokens.
 
 <p align="center">
-  <img src="docs/assets/mote-collections.png" alt="Mote Multi-View Collections" width="100%" />
+  <img src="docs/assets/mote-collections.png" alt="Mote Multi-View Collections with Inline Search and Removable Sort Chips" width="100%" />
 </p>
 
 ---
 
 ### Infinite Vector Canvas
 
-Sketch system architectures and map ideas with shapes, pressure-sensitive freehand ink, curved connectors, sticky notes, and frames — or drag notes onto any board as live interactive NoteCards and embed `/canvas` blocks inside documents. Export any board to clean vector `.svg`.
+Sketch system architectures and map ideas with shapes, pressure-sensitive freehand ink, curved connectors, sticky notes, and frames — click directly anywhere on a blank canvas to start typing, toggle grid snapping alongside smart alignment guides, paste external text or images, embed `/canvas` blocks inside notes, or attach notes as live interactive NoteCards. Contrast-adapted text colors keep labels crisp across Light and Dark themes, strict scene parsing protects corrupted data from overwrite, and any board exports cleanly to **`.svg`** or **`.png`**.
 
 <p align="center">
-  <img src="docs/assets/mote-canvas.png" alt="Mote Infinite Vector Canvas" width="100%" />
+  <img src="docs/assets/mote-canvas.png" alt="Mote Infinite Vector Canvas with Shapes, Curved Connectors, NoteCard, and Grid Snap" width="100%" />
 </p>
 
 ---
 
 ### Built for Desktop Flow
 
-- **Transparent E2EE Cloud Folder Sync** — Pick any cloud-synced folder once in Settings or Onboarding; Mote syncs automatically in the background, preserves conflict copies in Version History, and protects remote files with `XChaCha20-Poly1305` + `Argon2id`.
-- **Global Quick Note (`⌥ Space` / `Alt+Space`)** — Capture ideas from anywhere with persistent draft recovery, chromatic `#tag` autocomplete, destination/template picking, and live sync to open windows.
+- **Spotlight-Style Command Palette (`⌘K` / `Ctrl+K`)** — Frameless instant search across notes, Collection records, folders, tags, headings, and canvases powered by FTS5 trigram indexing, multi-token matching, and a `>` prefix for commands-only filtering.
+- **Transparent E2EE Cloud Folder Sync** — Pick any cloud-synced folder once in Onboarding or **Settings → Sync & Data**; Mote syncs notes, revisions, and workspace preferences automatically with `XChaCha20-Poly1305` + `Argon2id`, inline retry & pause/resume controls, and a clickable review list for recent conflict copies.
+- **Global Quick Note (`⌥ Space` / `Alt+Space`)** — Capture ideas from anywhere with honest draft save status, undoable **Discard**, chromatic `#tag` autocomplete, destination/template picking, and live sync to open windows.
 - **Pin Notes to Desktop** — Pop out multiple notes simultaneously as always-on-top floating windows with live bidirectional sync.
-- **Standalone `.md` File Editor** — Open any external local Markdown file directly in Mote with direct disk saving and one-click **Save to Mote**.
-- **In-App Auto-Updates** — Check, SHA-256 verify, and apply new GitHub Releases right inside **Settings → Updates**.
+- **Standalone `.md` File Editor** — Open external local Markdown files directly in Mote with **disk-change detection** (auto-reloads clean files, displays a non-blocking reload/keep banner when dirty, and prompts before overwriting concurrent external edits), **Reload from disk**, attachment picking, and one-click **Save to Mote**.
+- **In-App Auto-Updates** — Check, SHA-256 verify, download with progress bar and cancel support, and restart directly from **Settings → Sync & Data** (or via the update-ready toast action).
 
 <p align="center">
-  <img src="docs/assets/mote-floating.png" alt="Mote Pinned Desktop Note and Quick Note" width="100%" />
+  <img src="docs/assets/mote-floating.png" alt="Mote Pinned Desktop Note and Global Quick Note" width="100%" />
 </p>
 
 ---
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action |
-|---|---|
-| `⌘K` / `Ctrl+K` | Global Command Palette & instant FTS5 search |
-| `⌥ Space` / `Alt+Space` | Open Global Quick Note (customizable in Settings) |
-| `⌘N` / `Ctrl+N` | New note in current folder context |
-| `⌘F` / `⌘⌥F` | In-page Find / Find & Replace (`Enter` / `Shift+Enter` to step) |
-| `⌘⇧M` | Add inline or block comment |
-| `/` · `[[` · `@` | Slash block menu · `[[wikilink]]` picker · `@Today` / `@Now` date mentions |
-| `⌘S` / `Ctrl+S` | Save immediately (desktop windows, Quick Note, Pinned Note, external `.md`) |
+Shortcut hints throughout the app automatically adapt to your platform (`⌘`/`⌥` on macOS, `Ctrl`/`Alt` on Windows and Linux).
+
+| macOS | Windows / Linux | Action |
+|---|---|---|
+| `⌘K` | `Ctrl+K` | Global Command Palette & instant search (prefix `>` for commands) |
+| `⌥ Space` | `Alt+Space` | Open Global Quick Note (customizable or clearable in Settings) |
+| `⌘\` | `Ctrl+\` | Pin or collapse the floating sidebar |
+| `⌘N` | `Ctrl+N` | New note in current folder context |
+| `⌘F` / `⌘⌥F` | `Ctrl+F` / `Ctrl+Alt+F` | In-page Find / Find & Replace |
+| `⌘G` / `⌘⇧G` | `Ctrl+G` / `Ctrl+Shift+G` | Jump to next / previous match |
+| `⌘⇧M` | `Ctrl+Shift+M` | Add inline or block comment |
+| `⌘⇧H` | `Ctrl+Shift+H` | Toggle Hidden Space |
+| `⌘/` | `Ctrl+/` | Toggle full keyboard shortcuts reference |
+| `⌘,` | `Ctrl+,` | Open Settings |
+| `/` · `[[` · `@` | `/` · `[[` · `@` | Slash block menu (`／` also supported) · `[[wikilink]]` picker · `@Today` / `@Now` date mentions |
+| `⌘S` | `Ctrl+S` | Save immediately (main window, Quick Note, Pinned Note, external `.md`) |
 
 ---
 
@@ -132,7 +164,7 @@ Automatically detects Apple Silicon (`arm64`) or Intel (`amd64`), verifies `SHA2
 Download the latest release archive or disk image from [GitHub Releases](https://github.com/Lynrando/Mote/releases).
 
 - **macOS `.dmg`**: Open `Mote-<version>-darwin-<arch>.dmg` and drag **Mote.app** to `/Applications`.
-- **Auto-updates**: Once installed, Mote checks for new releases in the background and updates in place without re-triggering Gatekeeper (configurable in **Settings → Updates**).
+- **Auto-updates**: Once installed, Mote checks for new releases in the background and updates in place without re-triggering Gatekeeper (manageable in **Settings → Sync & Data**).
 
 > [!NOTE]
 > **If you downloaded the `.dmg` via a web browser on macOS**, macOS may show *"Apple could not verify Mote is free of malware"* because open-source builds are currently ad-hoc signed rather than Apple-notarized. Either use the one-line terminal installer above, or clear the browser quarantine attribute once after dragging `Mote.app` to `/Applications`:
@@ -143,7 +175,7 @@ Download the latest release archive or disk image from [GitHub Releases](https:/
 
 ### Standalone CLI + Bundled Agent Skill
 
-Need only the terminal and AI agent workflow? Install the **zero-GUI standalone CLI** (`-tags cli`, ~6 MB compressed, zero desktop dependencies). Every CLI install also includes Mote's bundled **Agent Skill** ([`skills/mote/SKILL.md`](skills/mote/SKILL.md)):
+Need only the terminal and AI agent workflow? Install the **zero-GUI standalone CLI** (`-tags cli`, zero desktop dependencies). Every CLI install also includes Mote's bundled **Agent Skill** ([`skills/mote/SKILL.md`](skills/mote/SKILL.md)):
 
 ```bash
 # 1. One-line install from GitHub Releases (verifies SHA-256 & installs Agent Skill)
@@ -175,7 +207,7 @@ The `mote` CLI works seamlessly **whether or not the desktop app is running**:
 
 ```bash
 # Quick capture from arguments, files, or stdin pipes (supports --tag and [[wikilinks]])
-mote add "Ship v0.0.5 release notes" --tag release --pin
+mote add "Ship v0.0.20 release notes" --tag release --pin
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
 echo "Captured from terminal" | mote add --tag ideas
 
@@ -215,7 +247,7 @@ mote block append 0195a3bc --type html --file - --json <<'EOF'
 EOF
 mote block update 0195a3bc <block-id> --html '<div>Updated live component</div>'
 
-# Inspect and roll back automatic revision snapshots
+# Inspect and roll back revision snapshots
 mote history ls 0195a3bc --json
 mote history restore 0195a3bc <rev-prefix>
 ```
@@ -223,10 +255,11 @@ mote history restore 0195a3bc <rev-prefix>
 ### Collections, Templates, Whiteboards & Comments
 
 ```bash
-# Collections (alias: db) — schemas, views, rows, and collection templates
+# Collections (alias: db) — schemas, views (table, board, gallery, list, calendar), rows, and templates
 mote collection create "Roadmap" --folder "Work" --template tasks
 mote collection prop add "Roadmap" "Priority" --type select --options P0:rose,P1:amber,P2:blue
 mote collection view add "Roadmap" "Active" --type board --group-by Status --filter "Status:neq:Done"
+mote collection view add "Roadmap" "Schedule" --type calendar
 mote collection row add "Roadmap" --title "Standalone CLI" --set Status="In progress" --set Priority=P0
 mote collection template new "Roadmap" --title "RFC: Auto-Update"
 
@@ -268,7 +301,7 @@ mote upgrade [--version vX.Y.Z]
 
 ## AI Agents & MCP
 
-Mote ships with a built-in **Model Context Protocol (2025-03-26 / 2025-06-18)** server exposing **79 annotated tools** (notes, structured blocks including live `htmlBlock`s, history, folders, tags, Collections & batch upsert, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
+Mote ships with a built-in **Model Context Protocol (`2025-03-26` / `2025-06-18`)** server exposing **79 annotated tools** (notes, structured blocks including live `htmlBlock`s, history, folders, tags, Collections & batch upsert, templates, whiteboards & elements, comments) and **8 resources** (`mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`).
 
 Together with **Block Comments** and **Live HTML Blocks**, Mote turns your local notes into a collaborative canvas where humans capture ideas, structure knowledge, and leave feedback, while AI agents synthesize data into custom interactive dashboards, diagrams, tables, and visual tools right inside the document.
 

@@ -141,7 +141,7 @@ type cachedMermaidLayout struct {
 }
 
 func quantizeHalf(v float32) int32 {
-	return int32(math.Round(float64(v * 2)))
+	return int32(math.Round(float64(v) * 2))
 }
 
 // lruCache is a concurrency-safe bounded LRU cache.
@@ -181,12 +181,22 @@ func (c *lruCache[K, V]) Get(key K) (V, bool) {
 
 func (c *lruCache[K, V]) GetOrInsert(key K, makeVal func() V) (V, bool) {
 	c.mu.Lock()
+	if elem, ok := c.items[key]; ok {
+		c.ll.MoveToFront(elem)
+		val := elem.Value.(*lruEntry[K, V]).val
+		c.mu.Unlock()
+		return val, true
+	}
+	c.mu.Unlock()
+
+	val := makeVal()
+
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
 		return elem.Value.(*lruEntry[K, V]).val, true
 	}
-	val := makeVal()
 	elem := c.ll.PushFront(&lruEntry[K, V]{key: key, val: val})
 	c.items[key] = elem
 	for c.ll.Len() > c.cap {

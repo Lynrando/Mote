@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	pinnedNoteAutosaveDebounce         = 400 * time.Millisecond
+	pinnedNoteAutosaveDebounce         = 600 * time.Millisecond
 	pinnedNoteHeaderH          float32 = 46
 	pinnedNoteSavedToastTTL            = 2 * time.Second
 	pinnedNoteFlushWaitTimeout         = 3 * time.Second
@@ -67,6 +67,9 @@ type PinnedNoteSession struct {
 	savingTitle        string
 	savingJSON         json.RawMessage
 	dirty              bool
+	pendingFromEditor  bool
+	saveDue            bool
+	saveTimerGen       uint64
 	editSeq            uint64
 	savedSeq           uint64
 	inFlightSeq        uint64
@@ -74,14 +77,25 @@ type PinnedNoteSession struct {
 	savingCount        int
 	saveDone           chan struct{}
 	saveTimer          *time.Timer
+	editorGate         editorAccessGate
 	lastSavedAt        time.Time
 	savedConfirmShow   bool
 	savedConfirmUntil  time.Time
 	extReloadNote      *noteops.NoteDetail
 	extReloadTrashed   bool
 	extReloadMissing   bool
-	hasExtStateUpdate  bool
-	lastWindowTitle    string
+	hasExtStateUpdate   bool
+	lastWindowTitle     string
+	changeWorkerStarted bool
+	changeWorkerCancel  context.CancelFunc
+	changeWorkerWake    chan struct{}
+	changeWorkerWG      sync.WaitGroup
+	changePendingSync   bool
+	changePendingDelete bool
+	changePendingUpsert bool
+	changePendingSeq    uint64
+	changeDoneSeq       uint64
+	changeDoneCond      *sync.Cond
 
 	// UI-thread rendering & focus state
 	extVer                uint64
@@ -218,7 +232,7 @@ func (s *PinnedNoteSession) loadInitial() {
 		s.mu.Unlock()
 		return
 	}
-	detail, err := ops.GetNote(context.Background(), s.noteID)
+	detail, err := ops.GetNoteSkipMarkdown(context.Background(), s.noteID)
 	if err != nil {
 		s.mu.Lock()
 		if errors.Is(err, noteops.ErrNotFound) {
@@ -272,6 +286,9 @@ func (s *PinnedNoteSession) applyLoadedDetail(detail *noteops.NoteDetail, setEdi
 	s.editSeq++
 	s.savedSeq = s.editSeq
 	s.dirty = false
+	s.pendingFromEditor = false
+	s.saveDue = false
+	s.saveTimerGen++
 	s.saving = false
 	s.savingCount = 0
 	s.extReloadNote = nil
@@ -279,7 +296,9 @@ func (s *PinnedNoteSession) applyLoadedDetail(detail *noteops.NoteDetail, setEdi
 	s.mu.Unlock()
 
 	if setEditorDoc && s.editor != nil {
-		s.editor.SetDocument(detail.ID, rawJSON)
+		s.editorGate.withUI(func() {
+			s.editor.SetDocument(detail.ID, rawJSON)
+		})
 	}
 	s.syncWindowTitle(detail.Title)
 }
@@ -388,7 +407,9 @@ func (s *PinnedNoteSession) RequestClose() {
 // SaveNow flushes edits synchronously and shows a single calm "Saved" confirmation only when dirty.
 func (s *PinnedNoteSession) SaveNow() {
 	if s.editor != nil {
-		s.editor.Flush()
+		s.editorGate.withUI(func() {
+			s.editor.Flush()
+		})
 	}
 	s.mu.Lock()
 	wasDirty := s.dirty || s.saving || s.savingCount > 0 || (s.note != nil && s.title != s.lastSavedTitle)
@@ -471,12 +492,27 @@ func (s *PinnedNoteSession) Close() {
 		s.saveTimer.Stop()
 		s.saveTimer = nil
 	}
+	s.pendingFromEditor = false
+	s.saveDue = false
+	s.saveTimerGen++
 	unsub := s.unsubChanges
 	s.unsubChanges = nil
+	changeCancel := s.changeWorkerCancel
+	s.changeWorkerCancel = nil
+	hasChangeWorker := s.changeWorkerStarted
+	if s.changeDoneCond != nil {
+		s.changeDoneCond.Broadcast()
+	}
 	s.mu.Unlock()
 
 	if unsub != nil {
 		unsub()
+	}
+	if changeCancel != nil {
+		changeCancel()
+	}
+	if hasChangeWorker {
+		s.changeWorkerWG.Wait()
 	}
 	if s.app != nil {
 		s.app.unregisterPinnedSession(s)
@@ -484,6 +520,151 @@ func (s *PinnedNoteSession) Close() {
 }
 
 // --- Autosave, Synchronous Flush & Bidirectional Real-Time Sync ---
+
+func (s *PinnedNoteSession) markEditorDirty() {
+	if s.st == nil || s.st.NoteOps() == nil || s.noteID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || s.trashed || s.missing {
+		s.mu.Unlock()
+		return
+	}
+	wasDirty := s.dirty
+	s.pendingTitle = s.title
+	s.pendingFromEditor = true
+	s.saveDue = false
+	s.editSeq++
+	s.dirty = true
+	s.saveTimerGen++
+	gen := s.saveTimerGen
+	if s.deletedWithUnsaved {
+		if s.saveTimer != nil {
+			s.saveTimer.Stop()
+			s.saveTimer = nil
+		}
+		s.mu.Unlock()
+		if !wasDirty {
+			s.invalidate()
+		}
+		return
+	}
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+	}
+	s.saveTimer = time.AfterFunc(pinnedNoteAutosaveDebounce, func() {
+		s.onAutosaveTimer(gen)
+	})
+	s.mu.Unlock()
+	if !wasDirty {
+		s.invalidate()
+	}
+}
+
+func (s *PinnedNoteSession) markTitleDirty(title string) {
+	if s.st == nil || s.st.NoteOps() == nil || s.noteID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || s.trashed || s.missing {
+		s.mu.Unlock()
+		return
+	}
+	s.title = title
+	s.pendingTitle = title
+	s.saveDue = false
+	s.editSeq++
+	s.dirty = true
+	s.saveTimerGen++
+	gen := s.saveTimerGen
+	if s.deletedWithUnsaved {
+		if s.saveTimer != nil {
+			s.saveTimer.Stop()
+			s.saveTimer = nil
+		}
+		s.mu.Unlock()
+		s.syncWindowTitle(title)
+		s.invalidate()
+		return
+	}
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+	}
+	s.saveTimer = time.AfterFunc(pinnedNoteAutosaveDebounce, func() {
+		s.onAutosaveTimer(gen)
+	})
+	s.mu.Unlock()
+	s.syncWindowTitle(title)
+	s.invalidate()
+}
+
+// pullPendingEditorJSON materializes deferred BlockEditor JSON into pendingJSON.
+// Callers MUST own s.editorGate (via enterUI/withUI or trySnapshot) and MUST NOT hold s.mu.
+func (s *PinnedNoteSession) pullPendingEditorJSON(forceWhenEmpty bool) {
+	s.mu.Lock()
+	need := !s.closed && (s.pendingFromEditor || (forceWhenEmpty && len(bytes.TrimSpace(s.pendingJSON)) == 0))
+	ed := s.editor
+	s.mu.Unlock()
+	if !need || ed == nil {
+		return
+	}
+	raw := ed.GetDocumentJSON()
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = tiptap.EmptyDocBytes()
+	}
+	rawCopy := append(json.RawMessage(nil), raw...)
+	s.mu.Lock()
+	if !s.closed {
+		if s.pendingFromEditor {
+			s.pendingJSON = rawCopy
+			s.pendingFromEditor = false
+		} else if forceWhenEmpty && len(bytes.TrimSpace(s.pendingJSON)) == 0 {
+			s.pendingJSON = rawCopy
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *PinnedNoteSession) onAutosaveTimer(gen uint64) {
+	s.mu.Lock()
+	if s.closed || !s.dirty || s.trashed || s.missing || s.deletedWithUnsaved || s.noteID == "" || s.saveTimerGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	needPull := s.pendingFromEditor
+	s.mu.Unlock()
+
+	if needPull {
+		ok := s.editorGate.trySnapshot(func() {
+			s.pullPendingEditorJSON(false)
+		})
+		if !ok {
+			s.mu.Lock()
+			if !s.closed && s.dirty && s.saveTimerGen == gen {
+				s.saveDue = true
+			}
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+	}
+	s.persistPending()
+}
+
+func (s *PinnedNoteSession) drainDueAutosave() {
+	s.mu.Lock()
+	if s.closed || !s.saveDue {
+		s.mu.Unlock()
+		return
+	}
+	s.saveDue = false
+	s.mu.Unlock()
+
+	s.editorGate.withUI(func() {
+		s.pullPendingEditorJSON(false)
+	})
+	go s.persistPending()
+}
 
 func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessage) {
 	if s.st == nil || s.st.NoteOps() == nil || s.noteID == "" {
@@ -499,8 +680,12 @@ func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessa
 	s.title = title
 	s.pendingTitle = title
 	s.pendingJSON = jsonCopy
+	s.pendingFromEditor = false
+	s.saveDue = false
 	s.editSeq++
 	s.dirty = true
+	s.saveTimerGen++
+	gen := s.saveTimerGen
 	if s.deletedWithUnsaved {
 		if s.saveTimer != nil {
 			s.saveTimer.Stop()
@@ -514,7 +699,9 @@ func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessa
 	if s.saveTimer != nil {
 		s.saveTimer.Stop()
 	}
-	s.saveTimer = time.AfterFunc(pinnedNoteAutosaveDebounce, s.persistPending)
+	s.saveTimer = time.AfterFunc(pinnedNoteAutosaveDebounce, func() {
+		s.onAutosaveTimer(gen)
+	})
 	s.mu.Unlock()
 
 	s.syncWindowTitle(title)
@@ -619,6 +806,7 @@ func (s *PinnedNoteSession) persistPending() {
 			s.lastSavedAt = time.Now()
 			if s.editSeq <= s.savedSeq {
 				s.dirty = false
+				s.pendingFromEditor = false
 				s.pendingTitle = updated.Title
 				s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
 			}
@@ -632,6 +820,7 @@ func (s *PinnedNoteSession) persistPending() {
 		if s.savedSeq < seq && !s.trashed && !s.missing {
 			s.dirty = true
 			if s.editSeq == seq {
+				s.pendingFromEditor = false
 				s.pendingTitle = title
 				s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
 			}
@@ -659,18 +848,24 @@ func (s *PinnedNoteSession) Flush() {
 }
 
 func (s *PinnedNoteSession) flushAndReport() bool {
-	if s.editor != nil {
-		s.editor.Flush()
-	}
+	s.editorGate.withUI(func() {
+		if s.editor != nil {
+			s.editor.Flush()
+		}
+		s.pullPendingEditorJSON(true)
+	})
 
 	s.mu.Lock()
 	if s.saveTimer != nil {
 		s.saveTimer.Stop()
 		s.saveTimer = nil
 	}
+	s.saveDue = false
+	s.saveTimerGen++
 	if s.trashed || s.missing || s.deletedWithUnsaved || s.noteID == "" {
 		if !s.deletedWithUnsaved {
 			s.dirty = false
+			s.pendingFromEditor = false
 		}
 		s.mu.Unlock()
 		return false
@@ -681,9 +876,6 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 		}
 		s.dirty = true
 		s.pendingTitle = s.title
-		if len(s.pendingJSON) == 0 && s.editor != nil {
-			s.pendingJSON = s.editor.GetDocumentJSON()
-		}
 	}
 	if s.savingCount > 0 && (!s.dirty || s.inFlightSeq >= s.editSeq) {
 		s.mu.Unlock()
@@ -701,13 +893,9 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 	title := s.pendingTitle
 	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
-		if s.editor != nil {
-			rawJSON = s.editor.GetDocumentJSON()
-		}
-		if len(bytes.TrimSpace(rawJSON)) == 0 {
-			rawJSON = tiptap.EmptyDocBytes()
-		}
+		rawJSON = tiptap.EmptyDocBytes()
 	}
+	s.pendingFromEditor = false
 	seq := s.editSeq
 	s.beginSaveLocked(seq, title, rawJSON)
 	s.mu.Unlock()
@@ -748,6 +936,7 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 			s.lastSavedAt = time.Now()
 			if s.editSeq <= s.savedSeq {
 				s.dirty = false
+				s.pendingFromEditor = false
 				s.pendingTitle = updated.Title
 				s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
 			}
@@ -760,6 +949,7 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 		if s.savedSeq < seq && !s.trashed && !s.missing {
 			s.dirty = true
 			if s.editSeq == seq {
+				s.pendingFromEditor = false
 				s.pendingTitle = title
 				s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
 			}
@@ -783,15 +973,142 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 
 func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	isSyncEvent := ev.Entity == "workspace" && ev.Action == "sync"
-	isNoteEvent := ev.Entity == "note" && ev.ID == s.noteID
+	isNoteEvent := ev.Entity == "note" && ev.ID == s.noteID && (ev.Action == "delete" || ev.Action == "upsert")
 	if (!isSyncEvent && !isNoteEvent) || s.st == nil {
 		return
 	}
-	ops := s.st.NoteOps()
-	if ops == nil {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
 		return
 	}
+	switch {
+	case isSyncEvent:
+		s.changePendingSync = true
+	case ev.Action == "delete":
+		s.changePendingDelete = true
+	case ev.Action == "upsert":
+		s.changePendingUpsert = true
+	}
+	s.changePendingSeq++
+	if !s.changeWorkerStarted {
+		ctx, cancel := context.WithCancel(context.Background())
+		wake := make(chan struct{}, 1)
+		s.changeWorkerStarted = true
+		s.changeWorkerCancel = cancel
+		s.changeWorkerWake = wake
+		s.changeWorkerWG.Add(1)
+		go s.runChangeWorker(ctx, wake)
+	}
+	select {
+	case s.changeWorkerWake <- struct{}{}:
+	default:
+	}
+	s.mu.Unlock()
+}
 
+func (s *PinnedNoteSession) waitForChangeWorker() {
+	s.mu.Lock()
+	target := s.changePendingSeq
+	if s.changeDoneCond == nil {
+		s.changeDoneCond = sync.NewCond(&s.mu)
+	}
+	for !s.closed && s.changeDoneSeq < target {
+		s.changeDoneCond.Wait()
+	}
+	s.mu.Unlock()
+}
+
+func (s *PinnedNoteSession) runChangeWorker(ctx context.Context, wake <-chan struct{}) {
+	defer s.changeWorkerWG.Done()
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.changePendingSync = false
+			s.changePendingDelete = false
+			s.changePendingUpsert = false
+			s.changeDoneSeq = s.changePendingSeq
+			if s.changeDoneCond != nil {
+				s.changeDoneCond.Broadcast()
+			}
+			s.mu.Unlock()
+			return
+		}
+		doSync := s.changePendingSync
+		doDelete := s.changePendingDelete
+		doUpsert := s.changePendingUpsert
+		batchSeq := s.changePendingSeq
+		s.changePendingSync = false
+		s.changePendingDelete = false
+		s.changePendingUpsert = false
+		s.mu.Unlock()
+
+		if !doSync && !doDelete && !doUpsert {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				continue
+			}
+		}
+
+		if ctx.Err() == nil && s.st != nil {
+			if ops := s.st.NoteOps(); ops != nil {
+				s.processCoalescedChange(ctx, ops, doSync, doDelete, doUpsert)
+			}
+		}
+
+		s.mu.Lock()
+		if batchSeq > s.changeDoneSeq {
+			s.changeDoneSeq = batchSeq
+		}
+		if s.changeDoneCond != nil {
+			s.changeDoneCond.Broadcast()
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *PinnedNoteSession) queueExternalDetailIfDistinct(detail *noteops.NoteDetail, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
+	freshTrim := trimmedNoteJSON(detail.ContentJSON)
+	var freshNorm []byte
+	for {
+		if sameNoteContentWithNorm(detail.Title, freshTrim, &freshNorm, lastSavedTitle, lastSavedJSON) ||
+			sameNoteContentWithNorm(detail.Title, freshTrim, &freshNorm, pendingTitle, pendingJSON) ||
+			(len(savingJSON) > 0 && sameNoteContentWithNorm(detail.Title, freshTrim, &freshNorm, savingTitle, savingJSON)) {
+			return
+		}
+		s.mu.Lock()
+		if s.closed || s.dirty || s.saving || s.savingCount > 0 {
+			s.mu.Unlock()
+			return
+		}
+		unchanged := s.lastSavedTitle == lastSavedTitle &&
+			s.pendingTitle == pendingTitle &&
+			s.savingTitle == savingTitle &&
+			bytes.Equal(s.lastSavedJSON, lastSavedJSON) &&
+			bytes.Equal(s.pendingJSON, pendingJSON) &&
+			bytes.Equal(s.savingJSON, savingJSON)
+		if unchanged {
+			s.extReloadNote = detail
+			s.extReloadTrashed = false
+			s.extReloadMissing = false
+			s.hasExtStateUpdate = true
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		lastSavedTitle = s.lastSavedTitle
+		lastSavedJSON = append(json.RawMessage(nil), s.lastSavedJSON...)
+		pendingTitle = s.pendingTitle
+		pendingJSON = append(json.RawMessage(nil), s.pendingJSON...)
+		savingTitle = s.savingTitle
+		savingJSON = append(json.RawMessage(nil), s.savingJSON...)
+		s.mu.Unlock()
+	}
+}
+
+func (s *PinnedNoteSession) processCoalescedChange(ctx context.Context, ops *noteops.Service, doSync, doDelete, doUpsert bool) {
 	s.mu.Lock()
 	closed := s.closed
 	wasTrashed := s.trashed
@@ -812,9 +1129,12 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 
 	// 0. Sync pull broadcast: refresh idle Pinned Notes so subsequent edits never overwrite
 	//    newer synced content, and surface a History shortcut if a local edit is in progress.
-	if isSyncEvent {
-		detail, err := ops.GetNote(context.Background(), s.noteID)
+	if doSync {
+		detail, err := ops.GetNoteSkipMarkdown(ctx, s.noteID)
 		if err != nil || detail == nil {
+			if ctx.Err() != nil {
+				return
+			}
 			if !dirty && !saving && !wasMissing {
 				s.mu.Lock()
 				if !s.closed && !s.dirty && !s.saving && s.savingCount == 0 {
@@ -863,9 +1183,11 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 			s.invalidate()
 			return
 		}
-		matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
-			sameNoteContent(detail, pendingTitle, pendingJSON) ||
-			(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
+		freshTrim := trimmedNoteJSON(detail.ContentJSON)
+		var freshNorm []byte
+		matchesLocal := sameNoteContentWithNorm(detail.Title, freshTrim, &freshNorm, lastSavedTitle, lastSavedJSON) ||
+			sameNoteContentWithNorm(detail.Title, freshTrim, &freshNorm, pendingTitle, pendingJSON) ||
+			(len(savingJSON) > 0 && sameNoteContentWithNorm(detail.Title, freshTrim, &freshNorm, savingTitle, savingJSON))
 		if matchesLocal {
 			return
 		}
@@ -884,30 +1206,22 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 			s.invalidate()
 			return
 		}
-		s.mu.Lock()
-		stillExternal := !s.closed &&
-			!s.dirty &&
-			!s.saving &&
-			s.savingCount == 0 &&
-			!sameNoteContent(detail, s.lastSavedTitle, s.lastSavedJSON) &&
-			!sameNoteContent(detail, s.pendingTitle, s.pendingJSON) &&
-			!(len(s.savingJSON) > 0 && sameNoteContent(detail, s.savingTitle, s.savingJSON))
-		if stillExternal {
-			s.extReloadNote = detail
-			s.extReloadTrashed = false
-			s.extReloadMissing = false
-			s.hasExtStateUpdate = true
-		}
-		s.mu.Unlock()
-		if stillExternal {
-			s.invalidate()
-		}
+		s.queueExternalDetailIfDistinct(detail, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
 		return
 	}
 
-	// 1. Deletion / move-to-Trash broadcast
-	if ev.Action == "delete" {
-		detail, err := ops.GetNote(context.Background(), s.noteID)
+	// 1. Deletion / move-to-Trash broadcast (if a coalesced restore cleared DeletedAt, handle as upsert below).
+	if doDelete {
+		detail, err := ops.GetNoteSkipMarkdown(ctx, s.noteID)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && detail != nil && detail.DeletedAt == nil {
+			if doUpsert || wasTrashed || wasMissing {
+				s.applyFetchedUpsert(detail, wasTrashed, wasMissing, dirty, saving, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
+			}
+			return
+		}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
@@ -946,16 +1260,21 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	}
 
 	// 2. Upsert / Restore broadcast
-	if ev.Action != "upsert" {
+	if !doUpsert {
 		return
 	}
+	if !wasTrashed && !wasMissing && (dirty || saving) {
+		return
+	}
+	detail, err := ops.GetNoteSkipMarkdown(ctx, s.noteID)
+	if err != nil || detail == nil {
+		return
+	}
+	s.applyFetchedUpsert(detail, wasTrashed, wasMissing, dirty, saving, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
+}
 
-	// Always reload when recovering from Trash / Missing state.
+func (s *PinnedNoteSession) applyFetchedUpsert(detail *noteops.NoteDetail, wasTrashed, wasMissing, dirty, saving bool, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
 	if wasTrashed || wasMissing {
-		detail, err := ops.GetNote(context.Background(), s.noteID)
-		if err != nil || detail == nil {
-			return
-		}
 		s.mu.Lock()
 		if !s.closed {
 			s.extReloadNote = detail
@@ -967,14 +1286,7 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		s.invalidate()
 		return
 	}
-
-	// Never clobber active local typing or in-flight local save.
 	if dirty || saving {
-		return
-	}
-
-	detail, err := ops.GetNote(context.Background(), s.noteID)
-	if err != nil || detail == nil {
 		return
 	}
 	if detail.DeletedAt != nil {
@@ -1002,95 +1314,127 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		s.invalidate()
 		return
 	}
-
-	matchesLocal := sameNoteContent(detail, lastSavedTitle, lastSavedJSON) ||
-		sameNoteContent(detail, pendingTitle, pendingJSON) ||
-		(len(savingJSON) > 0 && sameNoteContent(detail, savingTitle, savingJSON))
-	if matchesLocal {
-		return
-	}
-
-	s.mu.Lock()
-	stillExternal := !s.closed &&
-		!s.dirty &&
-		!s.saving &&
-		s.savingCount == 0 &&
-		!sameNoteContent(detail, s.lastSavedTitle, s.lastSavedJSON) &&
-		!sameNoteContent(detail, s.pendingTitle, s.pendingJSON) &&
-		!(len(s.savingJSON) > 0 && sameNoteContent(detail, s.savingTitle, s.savingJSON))
-	if stillExternal {
-		s.extReloadNote = detail
-		s.extReloadTrashed = false
-		s.extReloadMissing = false
-		s.hasExtStateUpdate = true
-	}
-	s.mu.Unlock()
-	if stillExternal {
-		s.invalidate()
-	}
+	s.queueExternalDetailIfDistinct(detail, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
 }
 
 func (s *PinnedNoteSession) applyPendingExternalReload() {
-	s.mu.Lock()
-	if !s.hasExtStateUpdate {
-		s.mu.Unlock()
-		return
-	}
-	incoming := s.extReloadNote
-	nextTrashed := s.extReloadTrashed
-	nextMissing := s.extReloadMissing
-	s.extReloadNote = nil
-	s.hasExtStateUpdate = false
-
-	if nextTrashed {
-		s.trashed = true
-		s.missing = false
-		if incoming != nil {
-			s.note = incoming
+	for {
+		s.mu.Lock()
+		if !s.hasExtStateUpdate {
+			s.mu.Unlock()
+			return
 		}
-		s.mu.Unlock()
-		return
-	}
-	if nextMissing {
-		s.trashed = false
-		s.missing = true
-		s.note = nil
-		s.mu.Unlock()
-		return
-	}
+		incoming := s.extReloadNote
+		nextTrashed := s.extReloadTrashed
+		nextMissing := s.extReloadMissing
+		s.extReloadNote = nil
+		s.hasExtStateUpdate = false
 
-	recovering := s.trashed || s.missing
-	if incoming == nil {
-		s.mu.Unlock()
-		return
-	}
-	if !recovering && (s.dirty || s.saving || s.savingCount > 0) {
-		s.mu.Unlock()
-		return
-	}
-	if !recovering && (sameNoteContent(incoming, s.lastSavedTitle, s.lastSavedJSON) ||
-		sameNoteContent(incoming, s.pendingTitle, s.pendingJSON)) {
-		s.mu.Unlock()
-		return
-	}
+		if nextTrashed {
+			s.trashed = true
+			s.missing = false
+			if incoming != nil {
+				s.note = incoming
+			}
+			s.mu.Unlock()
+			return
+		}
+		if nextMissing {
+			s.trashed = false
+			s.missing = true
+			s.note = nil
+			s.mu.Unlock()
+			return
+		}
 
-	rawJSON := incoming.ContentJSON
-	if len(bytes.TrimSpace(rawJSON)) == 0 {
-		rawJSON = tiptap.EmptyDocBytes()
-	}
-	s.trashed = false
-	s.missing = false
-	s.note = incoming
-	s.title = incoming.Title
-	s.lastSavedTitle = incoming.Title
-	s.lastSavedJSON = append(json.RawMessage(nil), rawJSON...)
-	s.pendingTitle = incoming.Title
-	s.pendingJSON = append(json.RawMessage(nil), rawJSON...)
-	s.dirty = false
-	s.mu.Unlock()
+		recovering := s.trashed || s.missing
+		if incoming == nil {
+			s.mu.Unlock()
+			return
+		}
+		if !recovering && (s.dirty || s.saving || s.savingCount > 0) {
+			s.mu.Unlock()
+			return
+		}
+		rawCopy := append(json.RawMessage(nil), trimmedNoteJSON(incoming.ContentJSON)...)
+		if recovering {
+			s.trashed = false
+			s.missing = false
+			s.note = incoming
+			s.title = incoming.Title
+			s.lastSavedTitle = incoming.Title
+			s.lastSavedJSON = append(json.RawMessage(nil), rawCopy...)
+			s.pendingTitle = incoming.Title
+			s.pendingJSON = rawCopy
+			s.dirty = false
+			s.mu.Unlock()
+			s.extVer++
+			s.syncWindowTitle(incoming.Title)
+			return
+		}
+		lastSavedTitle := s.lastSavedTitle
+		lastSavedJSON := append(json.RawMessage(nil), s.lastSavedJSON...)
+		pendingTitle := s.pendingTitle
+		pendingJSON := append(json.RawMessage(nil), s.pendingJSON...)
+		s.mu.Unlock()
 
-	s.extVer++
-	s.syncWindowTitle(incoming.Title)
+		var freshNorm []byte
+		for {
+			if sameNoteContentWithNorm(incoming.Title, rawCopy, &freshNorm, lastSavedTitle, lastSavedJSON) ||
+				sameNoteContentWithNorm(incoming.Title, rawCopy, &freshNorm, pendingTitle, pendingJSON) {
+				break
+			}
+			s.mu.Lock()
+			if s.hasExtStateUpdate {
+				s.mu.Unlock()
+				goto retryNextUpdate
+			}
+			if s.trashed || s.missing {
+				s.trashed = false
+				s.missing = false
+				s.note = incoming
+				s.title = incoming.Title
+				s.lastSavedTitle = incoming.Title
+				s.lastSavedJSON = append(json.RawMessage(nil), rawCopy...)
+				s.pendingTitle = incoming.Title
+				s.pendingJSON = rawCopy
+				s.dirty = false
+				s.mu.Unlock()
+				s.extVer++
+				s.syncWindowTitle(incoming.Title)
+				return
+			}
+			if s.dirty || s.saving || s.savingCount > 0 {
+				s.mu.Unlock()
+				return
+			}
+			if s.lastSavedTitle == lastSavedTitle &&
+				s.pendingTitle == pendingTitle &&
+				bytes.Equal(s.lastSavedJSON, lastSavedJSON) &&
+				bytes.Equal(s.pendingJSON, pendingJSON) {
+				s.trashed = false
+				s.missing = false
+				s.note = incoming
+				s.title = incoming.Title
+				s.lastSavedTitle = incoming.Title
+				s.lastSavedJSON = append(json.RawMessage(nil), rawCopy...)
+				s.pendingTitle = incoming.Title
+				s.pendingJSON = rawCopy
+				s.dirty = false
+				s.mu.Unlock()
+				s.extVer++
+				s.syncWindowTitle(incoming.Title)
+				return
+			}
+			lastSavedTitle = s.lastSavedTitle
+			lastSavedJSON = append(json.RawMessage(nil), s.lastSavedJSON...)
+			pendingTitle = s.pendingTitle
+			pendingJSON = append(json.RawMessage(nil), s.pendingJSON...)
+			s.mu.Unlock()
+		}
+		return
+	retryNextUpdate:
+	}
 }
 
 func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnapshot) {
@@ -1172,7 +1516,7 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 		return
 	}
 	if inActive && curTrashed && s.st != nil && s.st.NoteOps() != nil {
-		if detail, err := s.st.NoteOps().GetNote(context.Background(), s.noteID); err == nil && detail != nil && detail.DeletedAt == nil {
+		if detail, err := s.st.NoteOps().GetNoteSkipMarkdown(context.Background(), s.noteID); err == nil && detail != nil && detail.DeletedAt == nil {
 			s.applyLoadedDetail(detail, true)
 			s.extVer++
 		}
@@ -1352,6 +1696,9 @@ func (s *PinnedNoteSession) renderDeletedUnsavedBanner(c *ui.Context, isMissing 
 
 // View renders this pinned sticky note window's complete UI frame.
 func (s *PinnedNoteSession) View(c *ui.Context) {
+	s.editorGate.enterUI()
+	defer s.editorGate.leaveUI()
+
 	if s.st != nil {
 		s.st.ApplyTheme(c)
 	}
@@ -1359,6 +1706,7 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 	theme.SetNativeHeaderSupported(c.Vibrancy() && design.UseLiquidGlass(c))
 
 	s.applyPendingExternalReload()
+	s.drainDueAutosave()
 
 	prefs := state.DefaultUIPrefs()
 	var snap state.WorkspaceSnapshot
@@ -1659,13 +2007,7 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 					s.focusTitle = false
 				}
 				if s.title != prevTitle {
-					var curJSON json.RawMessage
-					if s.editor != nil {
-						curJSON = s.editor.GetDocumentJSON()
-					} else if note != nil {
-						curJSON = note.ContentJSON
-					}
-					s.scheduleSave(s.title, curJSON)
+					s.markTitleDirty(s.title)
 				}
 				if titleInp.Shortcut(ui.Cmd, ui.KeyS) {
 					triggerSave()
@@ -1716,9 +2058,9 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 					s.focusTitle = true
 					s.invalidate()
 				},
-				EmitJSONOnly: true,
-				OnChange: func(ch contracts.EditorChange) {
-					s.scheduleSave(s.title, ch.ContentJSON)
+				OnChange: nil,
+				OnDirty: func() {
+					s.markEditorDirty()
 				},
 				OnEscape: func() {
 					s.dismissToasts()

@@ -1,11 +1,13 @@
 package shell
 
 import (
+	"container/list"
 	"fmt"
 	"hash/fnv"
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -275,6 +277,65 @@ func collectFolderPeekDocs(node *folderTreeNode, limit int) []state.DocItem {
 
 // --- Mote GPU Vector Paths for Back Plate, Peeking Papers, and Frosted Front Pocket ---
 
+const folderBackPathCacheCap = 64
+
+type folderBackPathKey struct {
+	w2, h2 int32
+}
+
+type folderBackPathEntry struct {
+	key  folderBackPathKey
+	path *ui.Path
+}
+
+var (
+	folderBackPathMu    sync.Mutex
+	folderBackPathLRU   = list.New()
+	folderBackPathCache = make(map[folderBackPathKey]*list.Element, folderBackPathCacheCap)
+)
+
+// cachedCalmFolderBackPath returns an origin-relative (0, 0) folder back-plate vector path keyed
+// by half-point quantized card dimensions, bounded by a 64-entry LRU cache. Drawing it through
+// p.Transform(ui.Translation(...)) keeps local flattened coordinates constant across hover lift
+// springs and scroll offsets so mygo's MaskAtlas stays hot instead of forcing synchronous Metal
+// pipeline waits.
+func cachedCalmFolderBackPath(w, h float32) *ui.Path {
+	key := folderBackPathKey{
+		w2: int32(math.Round(float64(w) * 2)),
+		h2: int32(math.Round(float64(h) * 2)),
+	}
+	folderBackPathMu.Lock()
+	if el, ok := folderBackPathCache[key]; ok {
+		folderBackPathLRU.MoveToBack(el)
+		p := el.Value.(folderBackPathEntry).path
+		folderBackPathMu.Unlock()
+		return p
+	}
+	folderBackPathMu.Unlock()
+
+	p := buildCalmFolderBackPath(0, 0, float32(key.w2)/2, float32(key.h2)/2, 0)
+
+	folderBackPathMu.Lock()
+	if el, ok := folderBackPathCache[key]; ok {
+		folderBackPathLRU.MoveToBack(el)
+		existing := el.Value.(folderBackPathEntry).path
+		folderBackPathMu.Unlock()
+		return existing
+	}
+	el := folderBackPathLRU.PushBack(folderBackPathEntry{key: key, path: p})
+	folderBackPathCache[key] = el
+	for folderBackPathLRU.Len() > folderBackPathCacheCap {
+		front := folderBackPathLRU.Front()
+		if front == nil {
+			break
+		}
+		evicted := folderBackPathLRU.Remove(front).(folderBackPathEntry)
+		delete(folderBackPathCache, evicted.key)
+	}
+	folderBackPathMu.Unlock()
+	return p
+}
+
 func buildCalmFolderBackPath(ox, oy, w, h, lift float32) *ui.Path {
 	r := clampF32(18, 6, min(w/4, h/4))
 	top := folderTabFraction*h + lift
@@ -303,34 +364,7 @@ func buildCalmFolderBackPath(ox, oy, w, h, lift float32) *ui.Path {
 	return p
 }
 
-func appendCalmFolderFrontEdge(p *ui.Path, ox, oy, w, _, yr, inset, r float32) {
-	// Clean flat-top rounded pocket matching approved prototype (only back plate has the tab ear).
-	p.MoveTo(ox+inset, oy+yr+r)
-	p.QuadTo(ox+inset, oy+yr, ox+inset+r, oy+yr)
-	p.LineTo(ox+w-inset-r, oy+yr)
-	p.QuadTo(ox+w-inset, oy+yr, ox+w-inset, oy+yr+r)
-}
-
-func buildCalmFolderFrontPath(ox, oy, w, h, yl, yr, inset float32) *ui.Path {
-	r := clampF32(18, 6, min(w/4, h/4))
-	p := new(ui.Path)
-	appendCalmFolderFrontEdge(p, ox, oy, w, yl, yr, inset, r)
-	p.LineTo(ox+w, oy+h-r)
-	p.QuadTo(ox+w, oy+h, ox+w-r, oy+h)
-	p.LineTo(ox+r, oy+h)
-	p.QuadTo(ox, oy+h, ox, oy+h-r)
-	p.Close()
-	return p
-}
-
-func buildCalmFolderLipPath(ox, oy, w, yl, yr, inset float32) *ui.Path {
-	r := clampF32(18, 6, min(w/4, 48))
-	p := new(ui.Path)
-	appendCalmFolderFrontEdge(p, ox, oy, w, yl+0.75, yr+0.75, inset, r)
-	return p
-}
-
-func paintFolderPaperSheet(p *ui.Painter, ox, oy float32, pp folderPaperPose, seed uint64, sketchOnly bool, dark bool) {
+func paintFolderPaperSheet(p *ui.Painter, ox, oy float32, pp folderPaperPose, seed uint64, sketchOnly, withShadow, dark bool) {
 	cx := ox + pp.cx
 	cy := oy + pp.cy
 	local := ui.Rect{X: cx - pp.w/2, Y: cy - pp.h/2, W: pp.w, H: pp.h}
@@ -352,7 +386,9 @@ func paintFolderPaperSheet(p *ui.Painter, ox, oy float32, pp folderPaperPose, se
 	})
 
 	drawBody := func() {
-		p.Shadow(local, 10, 0, 3, 10, 0, shadowCol)
+		if withShadow {
+			p.Shadow(local, 10, 0, 3, 10, 0, shadowCol)
+		}
 		p.Fill(local, sheetFill, 10)
 		p.Stroke(local, sheetBorder, 10, 0.75)
 
@@ -499,7 +535,7 @@ func paintFolderBackAndPapers(
 	tone folderGlassTone,
 	dark, dropOver, selected bool,
 ) {
-	backPath := buildCalmFolderBackPath(r.X, r.Y, pose.w, pose.h, pose.lift)
+	backPath := cachedCalmFolderBackPath(pose.w, pose.h)
 
 	backFrom, backTo, backStroke := tone.backFrom, tone.backTo, tone.backStroke
 	var strokeW float32 = 0.65
@@ -513,21 +549,24 @@ func paintFolderBackAndPapers(
 		strokeW = 1.5
 	}
 
-	p.FillPathGradient(backPath, ui.LinearGradient{
-		From:  backFrom,
-		To:    backTo,
-		Angle: 180,
+	p.Transform(ui.Translation(r.X, r.Y+pose.lift), 0, 0, func() {
+		p.FillPathGradient(backPath, ui.LinearGradient{
+			From:  backFrom,
+			To:    backTo,
+			Angle: 180,
+		})
+		p.StrokePath(backPath, strokeW, backStroke)
 	})
-	p.StrokePath(backPath, strokeW, backStroke)
 
 	// Paint peeking papers back-to-front so rear fanned sheets tuck behind sheet 0.
+	// Skip the blurred shadow on the rear-most barely visible sheet (i >= 2).
 	for i := len(pose.papers) - 1; i >= 0; i-- {
 		var sd uint64
 		if i < len(seeds) {
 			sd = seeds[i]
 		}
 		sketchOnly := i > 0 || !hasFrontReal
-		paintFolderPaperSheet(p, r.X, r.Y, pose.papers[i], sd, sketchOnly, dark)
+		paintFolderPaperSheet(p, r.X, r.Y, pose.papers[i], sd, sketchOnly, i < 2, dark)
 	}
 }
 
@@ -553,70 +592,62 @@ func paintFolderFrostedFront(
 	dark, opaque, dropOver, selected bool,
 ) {
 	h := pose.h + pose.lift
-	yl := pose.yl + pose.lift
 	yr := pose.yr + pose.lift
 	inset := pose.inset
 
-	frontPath := buildCalmFolderFrontPath(r.X, r.Y, pose.w, h, yl, yr, inset)
-	lipPath := buildCalmFolderLipPath(r.X, r.Y, pose.w, yl, yr, inset)
+	// Render the front frosted pocket exclusively with analytic GPU rounded-rectangle ops
+	// (no dynamic vector paths or ClipPath) so hover spring flare never churns MaskAtlas.
+	frontRect := ui.Rect{
+		X: r.X + inset*0.5,
+		Y: r.Y + yr,
+		W: max(16, pose.w-inset),
+		H: max(16, h-yr),
+	}
+	frontR := clampF32(18, 6, min(frontRect.W/4, frontRect.H/4))
 
 	// Grounded soft shadow sitting cleanly under the front pocket.
 	liftAmt := clampF32(-pose.lift/5.0, 0, 1.4)
 	shadowRect := ui.Rect{
-		X: r.X + 6,
-		Y: r.Y + yr + 10,
-		W: max(8, pose.w-12),
-		H: max(8, h-yr-10),
+		X: frontRect.X + 6,
+		Y: frontRect.Y + 10,
+		W: max(8, frontRect.W-12),
+		H: max(8, frontRect.H-10),
 	}
 	shadowAlpha := float32(0.065) + 0.04*liftAmt
 	if dark {
 		shadowAlpha = 0.36 + 0.08*liftAmt
 	}
-	p.Shadow(shadowRect, 18, 0, 8+5*liftAmt, 22+8*liftAmt, -2, theme.RGBF(0, 0, 0, shadowAlpha))
+	p.Shadow(shadowRect, frontR, 0, 8+5*liftAmt, 22+8*liftAmt, -2, theme.RGBF(0, 0, 0, shadowAlpha))
 
-	// Crystal-clear curved optical refraction + silky frost blur clipped to the sculpted front
-	// pocket so peeking miniature note pages and diagrams remain visibly diffused & refracted inside.
-	pocketTop := min(yl, yr)
-	pocketRect := ui.Rect{
-		X: r.X - max(0, -inset),
-		Y: r.Y + pocketTop,
-		W: pose.w + 2*max(0, -inset),
-		H: max(8, h-pocketTop),
+	// Layered translucent frosted-acrylic pocket fill (zero per-folder Metal backdrop readback
+	// passes so dense grids of folders keep constant O(1) GPU pass counts during hover and scroll).
+	base := theme.Hex(0xf3f7fd)
+	if dark {
+		base = theme.Hex(0x162035)
 	}
-	frontTop, frontMid, frontBot := tone.frontTop, tone.frontMid, tone.frontBot
+	var aTop, aMid, aBot float32 = 0.76, 0.84, 0.92
+	if dark {
+		aTop, aMid, aBot = 0.72, 0.81, 0.90
+	}
 	if opaque {
-		// Solid same-hue fallback when OpaqueWindow or OS ReduceTransparency suppresses backdrop blur,
-		// preventing the front pocket from turning into a thin film over peeking document text.
-		base := theme.Hex(0xf2f6fc)
-		if dark {
-			base = theme.Hex(0x161f33)
-		}
-		frontTop = blendFolderOpaqueStop(tone.frontTop, base, 0.93)
-		frontMid = blendFolderOpaqueStop(tone.frontMid, base, 0.95)
-		frontBot = blendFolderOpaqueStop(tone.frontBot, base, 0.98)
-	} else {
-		glassTint := theme.RGBF(255, 255, 255, 0.14)
-		if dark {
-			glassTint = theme.RGBF(14, 22, 42, 0.18)
-		}
-		p.ClipPath(frontPath, func() {
-			design.PaintLiquidGlassPocket(p, pocketRect, design.SurfaceRadiusCard(), 3.6, glassTint)
-		})
+		aTop, aMid, aBot = 0.93, 0.95, 0.98
 	}
+	frontTop := blendFolderOpaqueStop(tone.frontTop, base, aTop)
+	frontMid := blendFolderOpaqueStop(tone.frontMid, base, aMid)
+	frontBot := blendFolderOpaqueStop(tone.frontBot, base, aBot)
 
-	p.FillPathGradient(frontPath, ui.LinearGradient{
+	p.FillGradient(frontRect, ui.LinearGradient{
 		Angle: 174,
-		Oklab: true,
 		Stops: []ui.GradientStop{
 			{Color: frontTop, At: 0.0},
 			{Color: frontMid, At: 0.48},
 			{Color: frontBot, At: 1.0},
 		},
-	})
+	}, frontR)
 
 	// Multi-stop diagonal glossy acrylic-glass flare simulating sunlit studio dome reflection.
 	if dark {
-		p.FillPathGradient(frontPath, ui.LinearGradient{
+		p.FillGradient(frontRect, ui.LinearGradient{
 			Angle: 132,
 			Stops: []ui.GradientStop{
 				{Color: theme.RGBF(238, 248, 255, 0.24), At: 0.0},
@@ -624,9 +655,9 @@ func paintFolderFrostedFront(
 				{Color: ui.Transparent, At: 0.56},
 				{Color: theme.RGBF(214, 204, 255, 0.11), At: 1.0},
 			},
-		})
+		}, frontR)
 	} else {
-		p.FillPathGradient(frontPath, ui.LinearGradient{
+		p.FillGradient(frontRect, ui.LinearGradient{
 			Angle: 132,
 			Stops: []ui.GradientStop{
 				{Color: theme.RGBF(255, 255, 255, 0.62), At: 0.0},
@@ -634,18 +665,22 @@ func paintFolderFrostedFront(
 				{Color: theme.RGBF(255, 255, 255, 0.03), At: 0.56},
 				{Color: theme.RGBF(255, 255, 255, 0.34), At: 1.0},
 			},
-		})
+		}, frontR)
 	}
 
-	// Thick beveled liquid meniscus crest along the upper curved pocket lip.
+	// Thick beveled liquid meniscus crest clipped to the upper curved pocket lip (analytic SDF).
 	openClamped := clampF32(pose.open, 0, 1)
-	if dark {
-		p.StrokePath(lipPath, 2.6, design.Alpha(tone.accent, 0.18+0.12*openClamped))
-		p.StrokePath(lipPath, 1.35, theme.RGBF(242, 249, 255, 0.46+0.20*openClamped))
-	} else {
-		p.StrokePath(lipPath, 3.2, theme.RGBF(255, 255, 255, 0.44+0.18*openClamped))
-		p.StrokePath(lipPath, 1.75, theme.RGBF(255, 255, 255, 0.96))
-	}
+	lipClip := ui.Rect{X: frontRect.X - 2, Y: frontRect.Y - 1, W: frontRect.W + 4, H: frontR + 1}
+	lipRect := ui.Rect{X: frontRect.X, Y: frontRect.Y + 0.75, W: frontRect.W, H: frontRect.H}
+	p.Clip(lipClip, 0, func() {
+		if dark {
+			p.Stroke(lipRect, design.Alpha(tone.accent, 0.18+0.12*openClamped), frontR, 2.6)
+			p.Stroke(lipRect, theme.RGBF(242, 249, 255, 0.46+0.20*openClamped), frontR, 1.35)
+		} else {
+			p.Stroke(lipRect, theme.RGBF(255, 255, 255, 0.44+0.18*openClamped), frontR, 3.2)
+			p.Stroke(lipRect, theme.RGBF(255, 255, 255, 0.96), frontR, 1.75)
+		}
+	})
 
 	// Crisp luminous Fresnel glass rim around the entire front pocket.
 	borderCol := theme.RGBF(255, 255, 255, 0.84)
@@ -657,7 +692,7 @@ func paintFolderFrostedFront(
 		borderCol = design.ColorBrandAccent()
 		borderW = 1.75
 	}
-	p.StrokePath(frontPath, borderW, borderCol)
+	p.Stroke(frontRect, borderCol, frontR, borderW)
 }
 
 // renderFolderCard renders a 1:1 Mote spring-animated frosted pocket folder card

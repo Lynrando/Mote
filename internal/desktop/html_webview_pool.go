@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -28,8 +30,20 @@ const (
 	// DefaultMaxLiveHTMLWebViews bounds simultaneous native OS WebViews per window
 	// so long documents with many HTML blocks never spawn unbounded browser processes.
 	DefaultMaxLiveHTMLWebViews = 6
+	// DefaultSecondaryMaxLiveHTMLWebViews caps simultaneous live native WebViews inside
+	// floating secondary windows (pinned notes and standalone external Markdown windows).
+	DefaultSecondaryMaxLiveHTMLWebViews = 2
 	// DefaultMaxCachedHTMLSnapshots caps decoded Retina bitmap snapshots retained in memory.
 	DefaultMaxCachedHTMLSnapshots = 24
+	// defaultSharedMaxCachedHTMLSnapshots prevents unbounded metadata growth in the global
+	// shared RGBA snapshot cache while keeping DefaultMaxCachedHTMLSnapshotBytes (128 MiB) as
+	// the governing memory budget across windows.
+	defaultSharedMaxCachedHTMLSnapshots = 256
+	// maxCachedHTMLGeometryEntries caps the per-pool LRU caches for measured heights and radii.
+	maxCachedHTMLGeometryEntries = 256
+	// maxActiveOverflowHashEntries retains at most the active frame's >2 MiB rawHTML string
+	// headers so overflow blocks skip per-frame SHA-256 while releasing backing memory in EndFrame.
+	maxActiveOverflowHashEntries = 2
 	// DefaultMaxCachedHTMLSnapshotBytes caps total decoded RGBA pixel bytes retained across
 	// cached Retina bitmap snapshots (128 MiB).
 	DefaultMaxCachedHTMLSnapshotBytes int64 = 128 << 20
@@ -45,6 +59,9 @@ const (
 	// DefaultHTMLIdleReclaimDelay keeps warm WebViews alive across quick note/Home round-trips
 	// before reclaiming idle WebKit helper process memory back to zero.
 	DefaultHTMLIdleReclaimDelay = 45 * time.Second
+	// DefaultHTMLSpareIdleReclaimDelay reclaims an unused prewarmed blank WebView after 60s
+	// even when zero live slots are mounted.
+	DefaultHTMLSpareIdleReclaimDelay = 60 * time.Second
 	// DefaultMaxNewHTMLWebViewsPerFrame caps brand-new native WebView allocations per frame so
 	// documents with multiple htmlBlocks mount quickly after Frame 1 without stalling the UI thread.
 	DefaultMaxNewHTMLWebViewsPerFrame = 2
@@ -64,6 +81,10 @@ const (
 	// loading after double-rAF, without delaying interactivity indefinitely if an external host hangs.
 	htmlSnapshotLoadWaitCap = 450 * time.Millisecond
 	htmlDiskDecodeWorkers   = 2
+
+	// DefaultTopGlassGuardDIP spans the 54pt floating topbar plus 14pt of downward Liquid Glass
+	// blur-kernel reach so pills scrolling over a live native WebView never sample transparent-black OpHole pixels.
+	DefaultTopGlassGuardDIP float32 = 68
 
 	htmlMinHeightDIP       = 24
 	htmlMaxHeightDIP       = 2400
@@ -733,6 +754,14 @@ type HTMLPoolConfig struct {
 	SnapshotDelay          time.Duration
 	SyncCreate             bool
 
+	// Optional process-wide shared WebView resources (ephemeral session, 128 MiB global snapshot
+	// LRU, shared workspace disk store, and global 250ms snapshot capture stagger gate).
+	// When nil, the pool operates independently with its own per-pool state.
+	SharedResources *SharedHTMLPoolResources
+	// UseSharedDiskStore opts this pool into reading and writing SharedResources' workspace disk
+	// snapshot store. Leave false (fail-closed) for external Markdown and other non-vault windows.
+	UseSharedDiskStore bool
+
 	// Optional local disk snapshot cache settings (must stay outside synced dataDir).
 	DiskCacheDir         string
 	MaxDiskSnapshots     int
@@ -746,6 +775,15 @@ type HTMLPoolConfig struct {
 	IsWindowVisible func() bool
 	// OnDiskLoaded is called asynchronously once the on-disk index finishes loading.
 	OnDiskLoaded func(entryCount int)
+	// TopGlassGuardDIP defines the top window band (in DIPs) where ready native WebView slots
+	// composite opaque page background plus their cached Retina snapshot above OpHole so floating
+	// Liquid Glass pills refract live card colors instead of transparent black. Defaults to
+	// DefaultTopGlassGuardDIP (68); set negative to disable.
+	TopGlassGuardDIP float32
+	// IsGlassOverlayActive optionally reports when a transient glass overlay (floating hover
+	// sidebar, command palette, drawer, or menu) hovers above the canvas so ready slots paint
+	// their cached Retina snapshot above OpHole while the overlay is open.
+	IsGlassOverlayActive func() bool
 }
 
 // HTMLPoolStats reports live performance and memory telemetry for a window's HTMLBlockPool.
@@ -798,6 +836,289 @@ type htmlHashCacheEntry struct {
 	lastUsed    uint64
 }
 
+type htmlActiveOverflowHash struct {
+	slotKey   string
+	rawHTML   string
+	hash      [32]byte
+	lastFrame uint64
+}
+
+type cachedThemeSignature struct {
+	valid bool
+	tok   HTMLThemeTokens
+	sig   string
+}
+
+// SharedHTMLPoolResources coordinates process-wide resources shared across desktop windows'
+// HTMLBlockPool instances: a single lazy ephemeral mygo.Session, a global decoded RGBA snapshot
+// LRU capped at DefaultMaxCachedHTMLSnapshotBytes (128 MiB by default), a reusable workspace
+// htmlSnapshotDiskStore (read/write only for pools with UseSharedDiskStore enabled), and a
+// global 250ms snapshot capture stagger gate so multiple windows never issue concurrent
+// WKWebView GPU readbacks simultaneously.
+//
+// Lock ordering: HTMLBlockPool.mu may acquire SharedHTMLPoolResources.mu, diskMu, or gateMu
+// as leaf locks; SharedHTMLPoolResources never calls back into HTMLBlockPool or nests its
+// own mutexes.
+type SharedHTMLPoolResources struct {
+	mu               sync.Mutex
+	closed           bool
+	session          *mygo.Session
+	maxSnapshots     int
+	maxSnapshotBytes int64
+	snapSeq          uint64
+	snapshotBytes    int64
+	snapshots        map[htmlSnapshotKey]*htmlSnapshotEntry
+
+	diskMu      sync.Mutex
+	diskClosed  bool
+	diskDir     string
+	diskEpoch   uint64
+	diskStore   *htmlSnapshotDiskStore
+	diskLoaded  bool
+	diskLoadCh  chan struct{}
+	diskHeights map[htmlHeightKey]float32
+	diskRadii   map[htmlHeightKey][4]float32
+	diskCount   int
+	diskWG      sync.WaitGroup
+
+	gateMu         sync.Mutex
+	snapshotBusy   bool
+	lastSnapshotAt time.Time
+}
+
+// NewSharedHTMLPoolResources creates a process-wide shared resource coordinator capped at
+// DefaultMaxCachedHTMLSnapshotBytes (128 MiB) unless a positive maxSnapshotBytes override is supplied.
+func NewSharedHTMLPoolResources(maxSnapshotBytes ...int64) *SharedHTMLPoolResources {
+	budget := DefaultMaxCachedHTMLSnapshotBytes
+	if len(maxSnapshotBytes) > 0 && maxSnapshotBytes[0] > 0 {
+		budget = maxSnapshotBytes[0]
+	}
+	return &SharedHTMLPoolResources{
+		maxSnapshots:     defaultSharedMaxCachedHTMLSnapshots,
+		maxSnapshotBytes: budget,
+		snapshots:        make(map[htmlSnapshotKey]*htmlSnapshotEntry),
+	}
+}
+
+func (s *SharedHTMLPoolResources) getOrCreateSession() *mygo.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session == nil {
+		s.session = mygo.NewEphemeralSession()
+	}
+	return s.session
+}
+
+func (s *SharedHTMLPoolResources) getSnapshot(sKey htmlSnapshotKey, touch bool) (htmlSnapshotEntry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return htmlSnapshotEntry{}, false
+	}
+	e, ok := s.snapshots[sKey]
+	if !ok || e == nil {
+		return htmlSnapshotEntry{}, false
+	}
+	if touch {
+		s.snapSeq++
+		e.lastUsed = s.snapSeq
+	}
+	return *e, true
+}
+
+func (s *SharedHTMLPoolResources) storeSnapshot(sKey htmlSnapshotKey, entry *htmlSnapshotEntry) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	return putSnapshotMapEntry(s.snapshots, &s.snapSeq, &s.snapshotBytes, s.maxSnapshots, s.maxSnapshotBytes, sKey, entry)
+}
+
+func (s *SharedHTMLPoolResources) evictNotes(dropSet map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evictSnapshotNotesFromMap(s.snapshots, &s.snapshotBytes, dropSet)
+}
+
+func (s *SharedHTMLPoolResources) clearMemoryOnlySnapshots() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clearMemoryOnlySnapshotsFromMap(s.snapshots, &s.snapshotBytes)
+}
+
+func (s *SharedHTMLPoolResources) clearSnapshots() {
+	s.mu.Lock()
+	clear(s.snapshots)
+	s.snapshotBytes = 0
+	s.mu.Unlock()
+}
+
+func (s *SharedHTMLPoolResources) snapshotStats() (count int, totalBytes int64) {
+	s.mu.Lock()
+	count = len(s.snapshots)
+	totalBytes = s.snapshotBytes
+	s.mu.Unlock()
+	return count, totalBytes
+}
+
+func (s *SharedHTMLPoolResources) currentDiskStore() (*htmlSnapshotDiskStore, uint64) {
+	s.diskMu.Lock()
+	store := s.diskStore
+	epoch := s.diskEpoch
+	s.diskMu.Unlock()
+	return store, epoch
+}
+
+func (s *SharedHTMLPoolResources) isDiskLoaded() bool {
+	if s == nil {
+		return false
+	}
+	s.diskMu.Lock()
+	loaded := s.diskLoaded && s.diskStore != nil
+	s.diskMu.Unlock()
+	return loaded
+}
+
+func (s *SharedHTMLPoolResources) diskLoadState() (store *htmlSnapshotDiskStore, epoch uint64, ch chan struct{}, loaded bool, heights map[htmlHeightKey]float32, radii map[htmlHeightKey][4]float32, count int) {
+	s.diskMu.Lock()
+	store = s.diskStore
+	epoch = s.diskEpoch
+	ch = s.diskLoadCh
+	loaded = s.diskLoaded
+	heights = s.diskHeights
+	radii = s.diskRadii
+	count = s.diskCount
+	s.diskMu.Unlock()
+	return store, epoch, ch, loaded, heights, radii, count
+}
+
+func (s *SharedHTMLPoolResources) setDiskCacheDir(dir string, cfg htmlDiskStoreConfig) (switched bool) {
+	trimmed := strings.TrimSpace(dir)
+	cleanDir := ""
+	if trimmed != "" {
+		cleanDir = filepath.Clean(trimmed)
+	}
+	s.diskMu.Lock()
+	if s.diskClosed || cleanDir == s.diskDir {
+		s.diskMu.Unlock()
+		return false
+	}
+	s.diskDir = cleanDir
+	s.diskEpoch++
+	epoch := s.diskEpoch
+	prev := s.diskStore
+	s.diskStore = nil
+	s.diskLoaded = false
+	s.diskLoadCh = nil
+	s.diskHeights = nil
+	s.diskRadii = nil
+	s.diskCount = 0
+	var next *htmlSnapshotDiskStore
+	var ch chan struct{}
+	if cleanDir != "" {
+		next = newHTMLSnapshotDiskStore(cleanDir, cfg)
+		ch = make(chan struct{})
+		s.diskStore = next
+		s.diskLoadCh = ch
+		s.diskWG.Add(1)
+	}
+	if prev != nil {
+		s.diskWG.Add(1)
+	}
+	s.diskMu.Unlock()
+
+	s.clearSnapshots()
+
+	if prev != nil {
+		go func() {
+			defer s.diskWG.Done()
+			prev.Close()
+		}()
+	}
+	if next != nil {
+		go func() {
+			defer s.diskWG.Done()
+			defer close(ch)
+			heights, radii, count := next.Load(time.Now())
+			s.diskMu.Lock()
+			if !s.diskClosed && s.diskEpoch == epoch && s.diskStore == next {
+				s.diskHeights = heights
+				s.diskRadii = radii
+				s.diskCount = count
+				s.diskLoaded = true
+			}
+			s.diskMu.Unlock()
+		}()
+	}
+	return true
+}
+
+func (s *SharedHTMLPoolResources) clearDiskCache() {
+	s.diskMu.Lock()
+	s.diskEpoch++
+	s.diskHeights = nil
+	s.diskRadii = nil
+	s.diskCount = 0
+	store := s.diskStore
+	s.diskMu.Unlock()
+	s.clearSnapshots()
+	if store != nil {
+		store.Clear()
+	}
+}
+
+func (s *SharedHTMLPoolResources) tryAcquireSnapshot(now time.Time) (bool, time.Duration) {
+	s.gateMu.Lock()
+	defer s.gateMu.Unlock()
+	if s.snapshotBusy {
+		return false, htmlSnapshotStagger
+	}
+	if !s.lastSnapshotAt.IsZero() {
+		if elapsed := now.Sub(s.lastSnapshotAt); elapsed < htmlSnapshotStagger {
+			return false, htmlSnapshotStagger - elapsed
+		}
+	}
+	s.snapshotBusy = true
+	return true, 0
+}
+
+func (s *SharedHTMLPoolResources) releaseSnapshot(now time.Time) {
+	s.gateMu.Lock()
+	s.snapshotBusy = false
+	s.lastSnapshotAt = now
+	s.gateMu.Unlock()
+}
+
+// Close releases all cached global RGBA bitmaps and flushes/closes the shared disk snapshot store.
+// Should be called during process shutdown after individual window HTMLBlockPools have closed.
+func (s *SharedHTMLPoolResources) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	clear(s.snapshots)
+	s.snapshotBytes = 0
+	s.mu.Unlock()
+
+	s.diskMu.Lock()
+	s.diskClosed = true
+	s.diskEpoch++
+	store := s.diskStore
+	s.diskStore = nil
+	s.diskLoaded = false
+	s.diskHeights = nil
+	s.diskRadii = nil
+	s.diskCount = 0
+	s.diskMu.Unlock()
+
+	s.diskWG.Wait()
+	if store != nil {
+		store.Close()
+	}
+}
+
 type htmlLiveSlot struct {
 	slotKey            string
 	wv                 *mygo.WebView
@@ -824,6 +1145,15 @@ type htmlLiveSlot struct {
 	hasPriorContent    bool
 	hasFallbackOnMount bool
 	pendingLoads       int
+	metaInit           bool
+	isDynamic          bool
+	persistable        bool
+	diskKey            htmlSnapshotDiskKey
+	diskKeyID          string
+	snapshotFreshSet   bool
+	snapshotFreshKey   htmlSnapshotKey
+	snapshotFreshH     float32
+	snapshotFreshEpoch uint64
 }
 
 // HTMLBlockPool manages on-demand, sandboxed, LRU-bounded mygo.WebView instances for a single window.
@@ -832,45 +1162,55 @@ type HTMLBlockPool struct {
 	win        *mygo.Window
 	invalidate func()
 	cfg        HTMLPoolConfig
+	shared     *SharedHTMLPoolResources
+	nowFn      func() time.Time
 
 	displayScalePct atomic.Int32
 	diskDecodeSem   chan struct{}
 	diskWG          sync.WaitGroup
+	bgWG            sync.WaitGroup
 
-	mu               sync.Mutex
-	closed           bool
-	cacheEpoch       uint64
-	diskStore        *htmlSnapshotDiskStore
-	diskLoadPending  map[htmlSnapshotKey]struct{}
-	session          *mygo.Session
-	spare            *htmlLiveSlot
-	prewarmTimer     *time.Timer
-	prewarmInFlight  bool
-	frameGen         uint64
-	frameRendered    int
-	frameNewWebViews int
-	nextDocGen       uint64
-	hashSeq          uint64
-	hashCacheBytes   int64
-	snapSeq          uint64
-	snapshotBytes    int64
-	snapshotBusy     bool
-	lastSnapshotAt   time.Time
-	promotedSlot     string
-	slots            map[string]*htmlLiveSlot
-	deferredSlots    map[string]uint64
-	hashCache        map[string]htmlHashCacheEntry
-	heights          map[htmlHeightKey]float32
-	radii            map[htmlHeightKey][4]float32
-	snapshots        map[htmlSnapshotKey]*htmlSnapshotEntry
-	idleTimer        *time.Timer
-	warmTimer        *time.Timer
-	totalCreated     int64
-	totalRecycled    int64
-	totalDestroyed   int64
-	totalEvictions   int64
-	totalPrewarmHits int64
-	totalDiskHits    int64
+	mu                   sync.Mutex
+	closed               bool
+	cacheEpoch           uint64
+	diskLoadEpoch        uint64
+	diskStore            *htmlSnapshotDiskStore
+	diskLoadPending      map[htmlSnapshotKey]struct{}
+	session              *mygo.Session
+	spare                *htmlLiveSlot
+	prewarmTimer         *time.Timer
+	prewarmInFlight      bool
+	frameGen             uint64
+	frameRendered        int
+	frameNewWebViews     int
+	nextDocGen           uint64
+	hashSeq              uint64
+	hashCacheBytes       int64
+	activeOverflowHashes []htmlActiveOverflowHash
+	themeSigCache        [2]cachedThemeSignature
+	heightSeq            uint64
+	heightUsed           map[htmlHeightKey]uint64
+	radiiSeq             uint64
+	radiiUsed            map[htmlHeightKey]uint64
+	snapSeq              uint64
+	snapshotBytes        int64
+	snapshotBusy         bool
+	lastSnapshotAt       time.Time
+	promotedSlot         string
+	slots                map[string]*htmlLiveSlot
+	deferredSlots        map[string]uint64
+	hashCache            map[string]htmlHashCacheEntry
+	heights              map[htmlHeightKey]float32
+	radii                map[htmlHeightKey][4]float32
+	snapshots            map[htmlSnapshotKey]*htmlSnapshotEntry
+	idleTimer            *time.Timer
+	warmTimer            *time.Timer
+	totalCreated         int64
+	totalRecycled        int64
+	totalDestroyed       int64
+	totalEvictions       int64
+	totalPrewarmHits     int64
+	totalDiskHits        int64
 }
 
 // NewHTMLBlockPool constructs a lazy, zero-overhead HTMLBlockPool bound to win.
@@ -912,6 +1252,8 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 			cfg.SnapshotDelay = c.SnapshotDelay
 		}
 		cfg.SyncCreate = c.SyncCreate
+		cfg.SharedResources = c.SharedResources
+		cfg.UseSharedDiskStore = c.UseSharedDiskStore
 		cfg.DiskCacheDir = strings.TrimSpace(c.DiskCacheDir)
 		if c.MaxDiskSnapshots > 0 {
 			cfg.MaxDiskSnapshots = c.MaxDiskSnapshots
@@ -925,33 +1267,308 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		cfg.ShouldPersistSlot = c.ShouldPersistSlot
 		cfg.IsWindowVisible = c.IsWindowVisible
 		cfg.OnDiskLoaded = c.OnDiskLoaded
+		cfg.TopGlassGuardDIP = c.TopGlassGuardDIP
+		cfg.IsGlassOverlayActive = c.IsGlassOverlayActive
+	}
+	if cfg.TopGlassGuardDIP == 0 {
+		cfg.TopGlassGuardDIP = DefaultTopGlassGuardDIP
 	}
 	p := &HTMLBlockPool{
 		win:             win,
 		invalidate:      invalidate,
 		cfg:             cfg,
+		shared:          cfg.SharedResources,
 		diskDecodeSem:   make(chan struct{}, htmlDiskDecodeWorkers),
 		diskLoadPending: make(map[htmlSnapshotKey]struct{}),
 		slots:           make(map[string]*htmlLiveSlot),
 		deferredSlots:   make(map[string]uint64),
 		hashCache:       make(map[string]htmlHashCacheEntry),
 		heights:         make(map[htmlHeightKey]float32),
+		heightUsed:      make(map[htmlHeightKey]uint64),
 		radii:           make(map[htmlHeightKey][4]float32),
+		radiiUsed:       make(map[htmlHeightKey]uint64),
 		snapshots:       make(map[htmlSnapshotKey]*htmlSnapshotEntry),
 	}
 	p.displayScalePct.Store(int32(normalizeScalePct(0)))
-	if cfg.DiskCacheDir != "" {
+	if p.shared != nil && cfg.UseSharedDiskStore {
+		if cfg.DiskCacheDir != "" {
+			p.shared.setDiskCacheDir(cfg.DiskCacheDir, p.diskStoreConfig())
+		}
+		p.syncSharedDiskStoreAsync()
+	} else if cfg.DiskCacheDir != "" {
 		p.attachDiskStoreAsync(cfg.DiskCacheDir)
 	}
 	return p
 }
 
-func (p *HTMLBlockPool) attachDiskStoreAsync(dir string) {
-	store := newHTMLSnapshotDiskStore(dir, htmlDiskStoreConfig{
+func (p *HTMLBlockPool) now() time.Time {
+	if p != nil && p.nowFn != nil {
+		return p.nowFn()
+	}
+	return time.Now()
+}
+
+func (p *HTMLBlockPool) isClosed() bool {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	return closed
+}
+
+func (p *HTMLBlockPool) tryEnterBgLocked() bool {
+	if p.closed {
+		return false
+	}
+	p.bgWG.Add(1)
+	return true
+}
+
+func (p *HTMLBlockPool) diskStoreConfig() htmlDiskStoreConfig {
+	return htmlDiskStoreConfig{
 		MaxEntries: p.cfg.MaxDiskSnapshots,
 		MaxBytes:   p.cfg.MaxDiskSnapshotBytes,
 		TTL:        p.cfg.DiskSnapshotTTL,
-	})
+	}
+}
+
+func (p *HTMLBlockPool) getOrCreateSessionLocked() *mygo.Session {
+	if p.shared != nil {
+		return p.shared.getOrCreateSession()
+	}
+	if p.session == nil {
+		p.session = mygo.NewEphemeralSession()
+	}
+	return p.session
+}
+
+func (p *HTMLBlockPool) activeDiskStoreLocked() (*htmlSnapshotDiskStore, uint64) {
+	if p.shared != nil {
+		if !p.cfg.UseSharedDiskStore {
+			return nil, p.cacheEpoch
+		}
+		return p.shared.currentDiskStore()
+	}
+	return p.diskStore, p.cacheEpoch
+}
+
+func (p *HTMLBlockPool) themeSignatureLocked(tok HTMLThemeTokens) string {
+	idx := 0
+	if tok.Dark {
+		idx = 1
+	}
+	if entry := p.themeSigCache[idx]; entry.valid && entry.tok == tok {
+		return entry.sig
+	}
+	sig := htmlThemeSignature(tok)
+	p.themeSigCache[idx] = cachedThemeSignature{valid: true, tok: tok, sig: sig}
+	return sig
+}
+
+func (p *HTMLBlockPool) getHeightLocked(k htmlHeightKey) (float32, bool) {
+	h, ok := p.heights[k]
+	if ok {
+		if p.heightUsed == nil {
+			p.heightUsed = make(map[htmlHeightKey]uint64, len(p.heights))
+		}
+		p.heightSeq++
+		p.heightUsed[k] = p.heightSeq
+	}
+	return h, ok
+}
+
+func (p *HTMLBlockPool) setHeightLocked(k htmlHeightKey, h float32) {
+	if p.heights == nil {
+		p.heights = make(map[htmlHeightKey]float32)
+	}
+	if p.heightUsed == nil {
+		p.heightUsed = make(map[htmlHeightKey]uint64)
+	}
+	if _, exists := p.heights[k]; !exists {
+		for len(p.heights) >= maxCachedHTMLGeometryEntries {
+			var oldestKey htmlHeightKey
+			var oldestSeq uint64 = math.MaxUint64
+			found := false
+			for cand := range p.heights {
+				seq := p.heightUsed[cand]
+				if !found || seq < oldestSeq {
+					oldestKey = cand
+					oldestSeq = seq
+					found = true
+				}
+			}
+			if !found {
+				break
+			}
+			delete(p.heights, oldestKey)
+			delete(p.heightUsed, oldestKey)
+		}
+	}
+	p.heights[k] = h
+	p.heightSeq++
+	p.heightUsed[k] = p.heightSeq
+}
+
+func (p *HTMLBlockPool) clearHeightsLocked() {
+	clear(p.heights)
+	clear(p.heightUsed)
+	p.heightSeq = 0
+}
+
+func (p *HTMLBlockPool) getRadiiLocked(k htmlHeightKey) ([4]float32, bool) {
+	r, ok := p.radii[k]
+	if ok {
+		if p.radiiUsed == nil {
+			p.radiiUsed = make(map[htmlHeightKey]uint64, len(p.radii))
+		}
+		p.radiiSeq++
+		p.radiiUsed[k] = p.radiiSeq
+	}
+	return r, ok
+}
+
+func (p *HTMLBlockPool) setRadiiLocked(k htmlHeightKey, r [4]float32) {
+	if !hasAnyCornerRadius(r) {
+		delete(p.radii, k)
+		delete(p.radiiUsed, k)
+		return
+	}
+	if p.radii == nil {
+		p.radii = make(map[htmlHeightKey][4]float32)
+	}
+	if p.radiiUsed == nil {
+		p.radiiUsed = make(map[htmlHeightKey]uint64)
+	}
+	if _, exists := p.radii[k]; !exists {
+		for len(p.radii) >= maxCachedHTMLGeometryEntries {
+			var oldestKey htmlHeightKey
+			var oldestSeq uint64 = math.MaxUint64
+			found := false
+			for cand := range p.radii {
+				seq := p.radiiUsed[cand]
+				if !found || seq < oldestSeq {
+					oldestKey = cand
+					oldestSeq = seq
+					found = true
+				}
+			}
+			if !found {
+				break
+			}
+			delete(p.radii, oldestKey)
+			delete(p.radiiUsed, oldestKey)
+		}
+	}
+	p.radii[k] = r
+	p.radiiSeq++
+	p.radiiUsed[k] = p.radiiSeq
+}
+
+func (p *HTMLBlockPool) clearRadiiLocked() {
+	clear(p.radii)
+	clear(p.radiiUsed)
+	p.radiiSeq = 0
+}
+
+func (p *HTMLBlockPool) seedGeometryLocked(heights map[htmlHeightKey]float32, radii map[htmlHeightKey][4]float32) bool {
+	seeded := false
+	for hk, hv := range heights {
+		if existing, ok := p.heights[hk]; !ok || existing < htmlMinHeightDIP {
+			if len(p.heights) >= maxCachedHTMLGeometryEntries {
+				break
+			}
+			p.setHeightLocked(hk, hv)
+			seeded = true
+		}
+	}
+	for hk, rv := range radii {
+		if _, ok := p.radii[hk]; !ok && hasAnyCornerRadius(rv) {
+			if len(p.radii) >= maxCachedHTMLGeometryEntries {
+				break
+			}
+			p.setRadiiLocked(hk, rv)
+			seeded = true
+		}
+	}
+	return seeded
+}
+
+func (p *HTMLBlockPool) syncSharedDiskStoreAsync() {
+	if p.shared == nil || !p.cfg.UseSharedDiskStore {
+		return
+	}
+	store, epoch, ch, loaded, heights, radii, count := p.shared.diskLoadState()
+	if store == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	onLoaded := p.cfg.OnDiskLoaded
+	inv := p.invalidate
+	if loaded {
+		seeded := p.seedGeometryLocked(heights, radii)
+		needInv := seeded && p.frameRendered > 0
+		spawnNotify := (onLoaded != nil) || (needInv && inv != nil)
+		if spawnNotify {
+			p.diskWG.Add(1)
+		}
+		p.mu.Unlock()
+		if spawnNotify {
+			go func() {
+				defer p.diskWG.Done()
+				if p.isClosed() {
+					return
+				}
+				curStore, curEpoch := p.shared.currentDiskStore()
+				if curStore != store || curEpoch != epoch {
+					return
+				}
+				if onLoaded != nil {
+					onLoaded(count)
+				}
+				if needInv && inv != nil {
+					inv()
+				}
+			}()
+		}
+		return
+	}
+	if ch == nil {
+		p.mu.Unlock()
+		return
+	}
+	p.diskWG.Add(1)
+	p.mu.Unlock()
+
+	go func() {
+		defer p.diskWG.Done()
+		<-ch
+		curStore, curEpoch, _, curLoaded, hMap, rMap, entryCount := p.shared.diskLoadState()
+		if !curLoaded || curStore != store || curEpoch != epoch {
+			return
+		}
+		p.mu.Lock()
+		active := !p.closed
+		seeded := false
+		if active {
+			seeded = p.seedGeometryLocked(hMap, rMap)
+		}
+		needInv := active && seeded && p.frameRendered > 0
+		p.mu.Unlock()
+
+		if active && onLoaded != nil {
+			onLoaded(entryCount)
+		}
+		if needInv && inv != nil {
+			inv()
+		}
+	}()
+}
+
+func (p *HTMLBlockPool) attachDiskStoreAsync(dir string) {
+	store := newHTMLSnapshotDiskStore(dir, p.diskStoreConfig())
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -964,38 +1581,21 @@ func (p *HTMLBlockPool) attachDiskStoreAsync(dir string) {
 	clear(p.diskLoadPending)
 	onLoaded := p.cfg.OnDiskLoaded
 	inv := p.invalidate
+	p.diskWG.Add(1)
 	p.mu.Unlock()
 
 	if prev != nil {
 		prev.Close()
 	}
 
-	p.diskWG.Add(1)
 	go func() {
 		defer p.diskWG.Done()
-		heights, radii, count := store.Load(time.Now())
+		heights, radii, count := store.Load(p.now())
 		p.mu.Lock()
 		active := !p.closed && p.cacheEpoch == epoch && p.diskStore == store
 		seeded := false
 		if active {
-			for hk, hv := range heights {
-				if existing, ok := p.heights[hk]; !ok || existing < htmlMinHeightDIP {
-					if len(p.heights) > 256 {
-						break
-					}
-					p.heights[hk] = hv
-					seeded = true
-				}
-			}
-			for hk, rv := range radii {
-				if _, ok := p.radii[hk]; !ok && hasAnyCornerRadius(rv) {
-					if len(p.radii) > 256 {
-						break
-					}
-					p.radii[hk] = rv
-					seeded = true
-				}
-			}
+			seeded = p.seedGeometryLocked(heights, radii)
 		}
 		needInv := active && seeded && p.frameRendered > 0
 		p.mu.Unlock()
@@ -1016,6 +1616,35 @@ func (p *HTMLBlockPool) SetDiskCacheDir(dir string) {
 		return
 	}
 	trimmed := strings.TrimSpace(dir)
+	if p.shared != nil && p.cfg.UseSharedDiskStore {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return
+		}
+		diskCfg := p.diskStoreConfig()
+		p.mu.Unlock()
+
+		if !p.shared.setDiskCacheDir(trimmed, diskCfg) {
+			return
+		}
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return
+		}
+		p.cfg.DiskCacheDir = trimmed
+		p.clearHeightsLocked()
+		p.clearRadiiLocked()
+		p.clearActiveOverflowHashesLocked()
+		clear(p.diskLoadPending)
+		p.cacheEpoch++
+		p.mu.Unlock()
+		if trimmed != "" {
+			p.syncSharedDiskStoreAsync()
+		}
+		return
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -1025,15 +1654,16 @@ func (p *HTMLBlockPool) SetDiskCacheDir(dir string) {
 	if p.diskStore != nil {
 		curDir = p.diskStore.Dir()
 	}
-	if (trimmed == "" && curDir == "") || (trimmed != "" && curDir != "" && curDir == newHTMLSnapshotDiskStore(trimmed).Dir()) {
+	if (trimmed == "" && curDir == "") || (trimmed != "" && curDir != "" && curDir == filepath.Clean(trimmed)) {
 		p.mu.Unlock()
 		return
 	}
 	p.cfg.DiskCacheDir = trimmed
 	clear(p.snapshots)
 	p.snapshotBytes = 0
-	clear(p.heights)
-	clear(p.radii)
+	p.clearHeightsLocked()
+	p.clearRadiiLocked()
+	p.clearActiveOverflowHashesLocked()
 	clear(p.diskLoadPending)
 	p.cacheEpoch++
 	prev := p.diskStore
@@ -1061,13 +1691,13 @@ func (p *HTMLBlockPool) ReconcileVisibleNotes(visible map[string]struct{}) {
 		return
 	}
 	p.mu.Lock()
-	store := p.diskStore
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || store == nil {
+	store, _ := p.activeDiskStoreLocked()
+	if p.closed || store == nil {
+		p.mu.Unlock()
 		return
 	}
 	p.diskWG.Add(1)
+	p.mu.Unlock()
 	go func() {
 		defer p.diskWG.Done()
 		store.ReconcileVisibleNotes(visible)
@@ -1099,19 +1729,16 @@ func (p *HTMLBlockPool) EvictNotes(noteIDs ...string) {
 			toDestroy = append(toDestroy, sl)
 		}
 	}
-	for k, e := range p.snapshots {
-		if e != nil && e.noteID != "" {
-			if _, hit := dropSet[e.noteID]; hit {
-				p.snapshotBytes -= e.byteSize
-				delete(p.snapshots, k)
-			}
-		}
+	if p.shared != nil {
+		p.shared.evictNotes(dropSet)
+	} else {
+		evictSnapshotNotesFromMap(p.snapshots, &p.snapshotBytes, dropSet)
 	}
-	if p.snapshotBytes < 0 {
-		p.snapshotBytes = 0
+	store, _ := p.activeDiskStoreLocked()
+	deleteDisk := !p.closed && store != nil
+	if deleteDisk {
+		p.diskWG.Add(1)
 	}
-	store := p.diskStore
-	closed := p.closed
 	p.totalDestroyed += int64(len(toDestroy))
 	p.mu.Unlock()
 
@@ -1120,9 +1747,8 @@ func (p *HTMLBlockPool) EvictNotes(noteIDs ...string) {
 			sl.wv.Destroy()
 		}
 	}
-	if !closed && store != nil {
+	if deleteDisk {
 		idsCopy := append([]string(nil), noteIDs...)
-		p.diskWG.Add(1)
 		go func() {
 			defer p.diskWG.Done()
 			store.DeleteNotes(idsCopy...)
@@ -1137,16 +1763,10 @@ func (p *HTMLBlockPool) ClearMemoryOnlySnapshots() {
 		return
 	}
 	p.mu.Lock()
-	for k, e := range p.snapshots {
-		if e == nil || !e.persisted {
-			if e != nil {
-				p.snapshotBytes -= e.byteSize
-			}
-			delete(p.snapshots, k)
-		}
-	}
-	if p.snapshotBytes < 0 {
-		p.snapshotBytes = 0
+	if p.shared != nil {
+		p.shared.clearMemoryOnlySnapshots()
+	} else {
+		clearMemoryOnlySnapshotsFromMap(p.snapshots, &p.snapshotBytes)
 	}
 	p.mu.Unlock()
 }
@@ -1157,12 +1777,24 @@ func (p *HTMLBlockPool) ClearDiskCache() {
 		return
 	}
 	p.mu.Lock()
-	clear(p.snapshots)
-	p.snapshotBytes = 0
+	shared := p.shared
+	useSharedDisk := p.cfg.UseSharedDiskStore
+	if shared == nil {
+		clear(p.snapshots)
+		p.snapshotBytes = 0
+	}
 	clear(p.diskLoadPending)
 	p.cacheEpoch++
 	store := p.diskStore
 	p.mu.Unlock()
+	if shared != nil {
+		if useSharedDisk {
+			shared.clearDiskCache()
+		} else {
+			shared.clearSnapshots()
+		}
+		return
+	}
 	if store != nil {
 		store.Clear()
 	}
@@ -1203,10 +1835,7 @@ func (p *HTMLBlockPool) runPrewarm() {
 		return
 	}
 	p.prewarmInFlight = true
-	if p.session == nil {
-		p.session = mygo.NewEphemeralSession()
-	}
-	sess := p.session
+	sess := p.getOrCreateSessionLocked()
 	win := p.win
 	p.mu.Unlock()
 
@@ -1251,7 +1880,10 @@ func (p *HTMLBlockPool) runPrewarm() {
 	p.prewarmInFlight = false
 	keep := !p.closed && p.spare == nil && len(p.slots) == 0 && (p.cfg.IsWindowVisible == nil || p.cfg.IsWindowVisible())
 	if keep {
+		now := p.now()
+		spare.lastUsedAt = now
 		p.spare = spare
+		p.armIdleTimerLocked(now)
 	}
 	p.mu.Unlock()
 
@@ -1303,22 +1935,60 @@ func (p *HTMLBlockPool) BeginFrame() {
 	p.mu.Unlock()
 }
 
+func (p *HTMLBlockPool) isSpareIdleExpiredLocked(now time.Time) bool {
+	if p == nil || p.spare == nil || p.spare.lastUsedAt.IsZero() {
+		return false
+	}
+	return now.Sub(p.spare.lastUsedAt) >= DefaultHTMLSpareIdleReclaimDelay
+}
+
+func (p *HTMLBlockPool) armIdleTimerLocked(now time.Time) {
+	if p.closed || p.idleTimer != nil {
+		return
+	}
+	var delay time.Duration
+	switch {
+	case len(p.slots) > 0:
+		delay = p.cfg.IdleReclaimDelay
+	case p.spare != nil:
+		if p.spare.lastUsedAt.IsZero() {
+			p.spare.lastUsedAt = now
+			delay = DefaultHTMLSpareIdleReclaimDelay
+		} else {
+			delay = DefaultHTMLSpareIdleReclaimDelay - now.Sub(p.spare.lastUsedAt)
+			if delay < 0 {
+				delay = 0
+			}
+		}
+	default:
+		return
+	}
+	p.idleTimer = time.AfterFunc(delay, func() {
+		p.reclaimIfIdle()
+	})
+}
+
 // EndFrame runs right after the window's ui.View completes a frame.
-// If 0 htmlBlocks were rendered while live WebViews exist, arms the idle reclaim timer.
+// Releases any oversized (>2 MiB) overflow hash references unseen during this frame, and
+// when 0 htmlBlocks were rendered while live WebViews or an idle spare exist, reclaims an
+// expired spare or arms the idle reclaim timer.
 func (p *HTMLBlockPool) EndFrame() {
 	if p == nil {
 		return
 	}
+	var expiredSpare *htmlLiveSlot
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return
 	}
+	p.pruneActiveOverflowHashesLocked()
 	if p.frameRendered > 0 {
 		if p.idleTimer != nil {
 			p.idleTimer.Stop()
 			p.idleTimer = nil
 		}
+		p.mu.Unlock()
 		return
 	}
 	if len(p.deferredSlots) > 0 {
@@ -1328,25 +1998,54 @@ func (p *HTMLBlockPool) EndFrame() {
 		p.warmTimer.Stop()
 		p.warmTimer = nil
 	}
-	if len(p.slots) == 0 {
+	if len(p.slots) == 0 && p.spare == nil {
+		p.mu.Unlock()
 		return
 	}
-	if p.idleTimer == nil {
-		delay := p.cfg.IdleReclaimDelay
-		p.idleTimer = time.AfterFunc(delay, func() {
-			p.reclaimIfIdle()
-		})
+	now := p.now()
+	if len(p.slots) == 0 && p.spare != nil && p.isSpareIdleExpiredLocked(now) {
+		expiredSpare = p.spare
+		p.spare = nil
+		stopSlotTimersLocked(expiredSpare)
+		if p.idleTimer != nil {
+			p.idleTimer.Stop()
+			p.idleTimer = nil
+		}
+		p.totalDestroyed++
+		p.mu.Unlock()
+		if expiredSpare.wv != nil && !expiredSpare.wv.IsDestroyed() {
+			expiredSpare.wv.Destroy()
+		}
+		return
 	}
+	p.armIdleTimerLocked(now)
+	p.mu.Unlock()
 }
 
 func (p *HTMLBlockPool) reclaimIfIdle() {
 	p.mu.Lock()
-	if p.closed || p.frameRendered > 0 || len(p.slots) == 0 {
-		p.idleTimer = nil
+	p.idleTimer = nil
+	if p.closed || p.frameRendered > 0 || (len(p.slots) == 0 && p.spare == nil) {
 		p.mu.Unlock()
 		return
 	}
-	p.idleTimer = nil
+	if len(p.slots) == 0 && p.spare != nil {
+		now := p.now()
+		if !p.isSpareIdleExpiredLocked(now) {
+			p.armIdleTimerLocked(now)
+			p.mu.Unlock()
+			return
+		}
+		spare := p.spare
+		p.spare = nil
+		stopSlotTimersLocked(spare)
+		p.totalDestroyed++
+		p.mu.Unlock()
+		if spare.wv != nil && !spare.wv.IsDestroyed() {
+			spare.wv.Destroy()
+		}
+		return
+	}
 	p.mu.Unlock()
 	// Reclaim live WebViews while keeping bounded snapshot/height/hash caches intact
 	// so navigating back shows cached visuals immediately (snapshots are cleared on Close).
@@ -1392,6 +2091,7 @@ func (p *HTMLBlockPool) DestroyAllLive() {
 		p.prewarmTimer = nil
 	}
 	clear(p.deferredSlots)
+	p.clearActiveOverflowHashesLocked()
 	toDestroy := make([]*htmlLiveSlot, 0, len(p.slots)+1)
 	if p.spare != nil {
 		stopSlotTimersLocked(p.spare)
@@ -1416,7 +2116,9 @@ func (p *HTMLBlockPool) DestroyAllLive() {
 	}
 }
 
-// Close permanently shuts down the pool and destroys all live WebViews and cached bitmaps.
+// Close permanently shuts down the pool and destroys all live WebViews and pool-local caches.
+// When backed by SharedHTMLPoolResources, shared RGBA snapshots and the shared disk store remain
+// intact for sibling windows and future reopens until SharedHTMLPoolResources.Close is called.
 func (p *HTMLBlockPool) Close() {
 	if p == nil {
 		return
@@ -1424,17 +2126,36 @@ func (p *HTMLBlockPool) Close() {
 	p.mu.Lock()
 	p.closed = true
 	p.cacheEpoch++
-	clear(p.snapshots)
-	p.snapshotBytes = 0
+	if p.shared == nil {
+		clear(p.snapshots)
+		p.snapshotBytes = 0
+	}
 	clear(p.diskLoadPending)
-	clear(p.heights)
-	clear(p.radii)
+	p.clearHeightsLocked()
+	p.clearRadiiLocked()
 	clear(p.hashCache)
 	p.hashCacheBytes = 0
+	p.clearActiveOverflowHashesLocked()
 	store := p.diskStore
 	p.diskStore = nil
+	hasWin := p.win != nil
 	p.mu.Unlock()
 	p.DestroyAllLive()
+	if hasWin {
+		bgDone := make(chan struct{})
+		go func() {
+			p.bgWG.Wait()
+			close(bgDone)
+		}()
+		select {
+		case <-bgDone:
+		case <-time.After(150 * time.Millisecond):
+			// Return promptly to the native UI runloop so any in-flight Eval/CapturePage
+			// completion handler dispatched to the main thread can complete and exit cleanly.
+		}
+	} else {
+		p.bgWG.Wait()
+	}
 	p.diskWG.Wait()
 	if store != nil {
 		store.Close()
@@ -1447,7 +2168,8 @@ func (p *HTMLBlockPool) Stats() HTMLPoolStats {
 		return HTMLPoolStats{}
 	}
 	p.mu.Lock()
-	store := p.diskStore
+	store, _ := p.activeDiskStoreLocked()
+	snapCount, snapBytes := p.snapshotStatsLocked()
 	st := HTMLPoolStats{
 		LiveWebViews:      len(p.slots),
 		MaxLiveWebViews:   p.cfg.MaxLiveWebViews,
@@ -1458,8 +2180,8 @@ func (p *HTMLBlockPool) Stats() HTMLPoolStats {
 		TotalEvictions:    p.totalEvictions,
 		TotalPrewarmHits:  p.totalPrewarmHits,
 		TotalDiskHits:     p.totalDiskHits,
-		CachedSnapshots:   len(p.snapshots),
-		SnapshotBytes:     p.snapshotBytes,
+		CachedSnapshots:   snapCount,
+		SnapshotBytes:     snapBytes,
 		CachedHeights:     len(p.heights),
 	}
 	webPIDSet := make(map[int]struct{})
@@ -1513,7 +2235,6 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	wBucket := widthToBucket(width)
 	curSurface := theme.Surface()
 	tok := CurrentHTMLThemeTokens(dark)
-	themeSig := htmlThemeSignature(tok)
 	scalePct := int(p.displayScalePct.Load())
 	if scalePct <= 0 {
 		scalePct = normalizeScalePct(0)
@@ -1524,6 +2245,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		p.mu.Unlock()
 		return false
 	}
+	themeSig := p.themeSignatureLocked(tok)
 	p.frameRendered++
 	curFrame := p.frameGen
 	if p.idleTimer != nil {
@@ -1552,12 +2274,16 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		scalePct:    scalePct,
 	}
 
-	// Non-blocking O(1) disk index check: seeds exact height/radii immediately and starts
-	// asynchronous background PNG decode on memory cache miss (0ms added to UI thread).
-	p.maybeStartDiskSnapshotLoadLocked(sKey, hKey)
+	// Single snapshot lookup (also reused for ready == true glass topbar guard & overlay painting).
+	cachedSnap, hasCachedSnap := p.getSnapshotLocked(sKey, true)
+	if !hasCachedSnap || cachedSnap.bitmap == nil {
+		// Non-blocking O(1) disk index check: seeds exact height/radii immediately and starts
+		// asynchronous background PNG decode on memory cache miss (0ms added to UI thread).
+		p.maybeStartDiskSnapshotLoadLocked(sKey, hKey)
+	}
 
 	// Determine layout height (cached ResizeObserver/disk measurement or pure-Go initial estimate).
-	h, hasH := p.heights[hKey]
+	h, hasH := p.getHeightLocked(hKey)
 	if !hasH || h < htmlMinHeightDIP {
 		p.mu.Unlock()
 		est := float32(tiptap.SummarizeHTMLBlock(rawHTML).EstimatedHeight)
@@ -1570,17 +2296,17 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			p.mu.Unlock()
 			return false
 		}
-		if len(p.heights) > 256 {
-			clear(p.heights)
-		}
-		if existing, ok := p.heights[hKey]; !ok || existing < htmlMinHeightDIP {
-			p.heights[hKey] = h
+		if existing, ok := p.getHeightLocked(hKey); !ok || existing < htmlMinHeightDIP {
+			p.setHeightLocked(hKey, h)
 		} else {
 			h = existing
 		}
+		if !hasCachedSnap || cachedSnap.bitmap == nil {
+			cachedSnap, hasCachedSnap = p.getSnapshotLocked(sKey, true)
+		}
 	}
 
-	detectedRadii := p.radii[hKey]
+	detectedRadii, _ := p.getRadiiLocked(hKey)
 	const isDarwin = runtime.GOOS == "darwin"
 
 	// 1. Existing live slot hit (direct slotKey, or adopt an idle same-note same-HTML slot whose
@@ -1594,7 +2320,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	}
 	if hit && sl != nil && sl.wv != nil && !sl.wv.IsDestroyed() {
 		sl.lastFrame = curFrame
-		sl.lastUsedAt = time.Now()
+		sl.lastUsedAt = p.now()
 		sl.lastRawHTML = rawHTML
 		needReload := sl.htmlHash != hash
 		themeChanged := sl.dark != dark || sl.surface != curSurface || sl.themeSig != themeSig
@@ -1620,27 +2346,36 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			sl.hasPriorContent = true
 			sl.hasFallbackOnMount = false
 			sl.pendingLoads++
+			resetSlotCachedMetaLocked(sl)
 		} else if needTheme {
 			sl.dark = dark
 			sl.surface = curSurface
 			sl.themeSig = themeSig
+			sl.diskKey = htmlSnapshotDiskKey{}
+			sl.diskKeyID = ""
+			sl.snapshotFreshSet = false
 		} else if sl.ready && sl.measured && sl.painted && sl.loadFinished && !sl.loadFailed && (scaleChanged || (sl.captureTimer == nil && !sl.capturePending)) {
-			p.scheduleSnapshotLocked(sl)
+			_, curEpoch := p.activeDiskStoreLocked()
+			freshHit := !scaleChanged && !sl.isDynamic && sl.snapshotFreshSet &&
+				sl.snapshotFreshKey == sKey && sl.snapshotFreshEpoch == curEpoch &&
+				hasCachedSnap && cachedSnap.bitmap != nil &&
+				math.Abs(float64(sl.snapshotFreshH-h)) < 1.0
+			if !freshHit {
+				p.scheduleSnapshotLocked(sl)
+			}
 		}
 		wv := sl.wv
 		ready := sl.ready
 		maskUntilReady := sl.hasPriorContent
 		var fallbackBmp *ui.Bitmap
 		fallbackRadii := detectedRadii
-		if !ready {
-			if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
-				p.snapSeq++
-				snap.lastUsed = p.snapSeq
-				fallbackBmp = snap.bitmap
+		if hasCachedSnap && cachedSnap.bitmap != nil {
+			fallbackBmp = cachedSnap.bitmap
+			if !ready {
 				sl.hasFallbackOnMount = true
-				if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
-					fallbackRadii = snap.radii
-				}
+			}
+			if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(cachedSnap.radii) {
+				fallbackRadii = cachedSnap.radii
 			}
 		}
 		p.mu.Unlock()
@@ -1649,6 +2384,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			if themeChanged {
 				_ = wv.SetBackgroundColor(tok.PageBg)
 			}
+			p.populateSlotLoadMeta(sl, nextGen, slotKey, rawHTML, sKey)
 			doc := BuildSandboxedHTMLDocument(rawHTML, nextGen, tok)
 			wv.Page().LoadHTML(doc, "")
 		} else if needTheme {
@@ -1677,18 +2413,15 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		}
 		if evictSlot == nil {
 			// All live slots are actively displayed in this same frame: render cached snapshot if available.
-			snap, hasSnap := p.snapshots[sKey]
-			if hasSnap && snap != nil && snap.bitmap != nil {
-				p.snapSeq++
-				snap.lastUsed = p.snapSeq
-				bmp := snap.bitmap
+			if hasCachedSnap && cachedSnap.bitmap != nil {
+				bmp := cachedSnap.bitmap
 				snapH := h
-				if snap.heightDIP >= htmlMinHeightDIP {
-					snapH = snap.heightDIP
+				if cachedSnap.heightDIP >= htmlMinHeightDIP {
+					snapH = cachedSnap.heightDIP
 				}
 				snapRadii := detectedRadii
-				if !hasAnyCornerRadius(snapRadii) && hasAnyCornerRadius(snap.radii) {
-					snapRadii = snap.radii
+				if !hasAnyCornerRadius(snapRadii) && hasAnyCornerRadius(cachedSnap.radii) {
+					snapRadii = cachedSnap.radii
 				}
 				displayRadii := safeWebViewCornerRadii(snapRadii, isDarwin)
 				p.mu.Unlock()
@@ -1736,7 +2469,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			evictSlot.scalePct = scalePct
 			evictSlot.gen = gen
 			evictSlot.lastFrame = curFrame
-			evictSlot.lastUsedAt = time.Now()
+			evictSlot.lastUsedAt = p.now()
 			evictSlot.ready = false
 			evictSlot.measured = false
 			evictSlot.painted = false
@@ -1745,18 +2478,17 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			evictSlot.hasPriorContent = true
 			evictSlot.hasFallbackOnMount = false
 			evictSlot.pendingLoads++
+			resetSlotCachedMetaLocked(evictSlot)
 			p.slots[slotKey] = evictSlot
 			p.totalRecycled++
 			wv := evictSlot.wv
 			var fallbackBmp *ui.Bitmap
 			fallbackRadii := detectedRadii
-			if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
-				p.snapSeq++
-				snap.lastUsed = p.snapSeq
-				fallbackBmp = snap.bitmap
+			if hasCachedSnap && cachedSnap.bitmap != nil {
+				fallbackBmp = cachedSnap.bitmap
 				evictSlot.hasFallbackOnMount = true
-				if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
-					fallbackRadii = snap.radii
+				if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(cachedSnap.radii) {
+					fallbackRadii = cachedSnap.radii
 				}
 			}
 			p.mu.Unlock()
@@ -1764,6 +2496,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			if themeChanged {
 				_ = wv.SetBackgroundColor(tok.PageBg)
 			}
+			p.populateSlotLoadMeta(evictSlot, gen, slotKey, rawHTML, sKey)
 			doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
 			wv.Page().LoadHTML(doc, "")
 			p.renderLiveHTMLSlot(c, slotKey, wv, h, false, true, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
@@ -1795,7 +2528,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		spare.scalePct = scalePct
 		spare.gen = gen
 		spare.lastFrame = curFrame
-		spare.lastUsedAt = time.Now()
+		spare.lastUsedAt = p.now()
 		spare.ready = false
 		spare.measured = false
 		spare.painted = false
@@ -1804,19 +2537,18 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		spare.hasPriorContent = false // spare only ever held empty about:blank
 		spare.hasFallbackOnMount = false
 		spare.pendingLoads++ // preserves count if blank prewarm navigation is still finishing
+		resetSlotCachedMetaLocked(spare)
 		p.slots[slotKey] = spare
 		p.totalPrewarmHits++
 		p.totalCreated++
 		wv := spare.wv
 		var fallbackBmp *ui.Bitmap
 		fallbackRadii := detectedRadii
-		if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
-			p.snapSeq++
-			snap.lastUsed = p.snapSeq
-			fallbackBmp = snap.bitmap
+		if hasCachedSnap && cachedSnap.bitmap != nil {
+			fallbackBmp = cachedSnap.bitmap
 			spare.hasFallbackOnMount = true
-			if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
-				fallbackRadii = snap.radii
+			if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(cachedSnap.radii) {
+				fallbackRadii = cachedSnap.radii
 			}
 		}
 		p.mu.Unlock()
@@ -1824,6 +2556,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		if themeChanged {
 			_ = wv.SetBackgroundColor(tok.PageBg)
 		}
+		p.populateSlotLoadMeta(spare, gen, slotKey, rawHTML, sKey)
 		doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
 		wv.Page().LoadHTML(doc, "")
 		p.renderLiveHTMLSlot(c, slotKey, wv, h, false, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
@@ -1836,15 +2569,13 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		var fallbackBmp *ui.Bitmap
 		fallbackH := h
 		fallbackRadii := detectedRadii
-		if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
-			p.snapSeq++
-			snap.lastUsed = p.snapSeq
-			fallbackBmp = snap.bitmap
-			if snap.heightDIP >= htmlMinHeightDIP {
-				fallbackH = snap.heightDIP
+		if hasCachedSnap && cachedSnap.bitmap != nil {
+			fallbackBmp = cachedSnap.bitmap
+			if cachedSnap.heightDIP >= htmlMinHeightDIP {
+				fallbackH = cachedSnap.heightDIP
 			}
-			if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
-				fallbackRadii = snap.radii
+			if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(cachedSnap.radii) {
+				fallbackRadii = cachedSnap.radii
 			}
 		}
 		p.armWarmTimerLocked()
@@ -1857,10 +2588,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	if isPromoted {
 		p.promotedSlot = ""
 	}
-	if p.session == nil {
-		p.session = mygo.NewEphemeralSession()
-	}
-	sess := p.session
+	sess := p.getOrCreateSessionLocked()
 	p.nextDocGen++
 	gen := p.nextDocGen
 	p.mu.Unlock()
@@ -1885,6 +2613,10 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		return false
 	}
 
+	isDyn := isDynamicHTMLContent(rawHTML)
+	_, persistOK := p.checkPersistSlot(slotKey)
+	dk := snapshotDiskKeyFromMem(sKey)
+	dkID := dk.id()
 	sl = &htmlLiveSlot{
 		slotKey:      slotKey,
 		wv:           wv,
@@ -1897,8 +2629,13 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		scalePct:     scalePct,
 		gen:          gen,
 		lastFrame:    curFrame,
-		lastUsedAt:   time.Now(),
+		lastUsedAt:   p.now(),
 		pendingLoads: 1,
+		metaInit:     true,
+		isDynamic:    isDyn,
+		persistable:  persistOK,
+		diskKey:      dk,
+		diskKeyID:    dkID,
 	}
 	p.attachSecurityAndSizingHandlers(sl)
 
@@ -1911,10 +2648,8 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	p.slots[slotKey] = sl
 	p.totalCreated++
 	var fallbackBmp *ui.Bitmap
-	fallbackRadii := p.radii[hKey]
-	if snap, hasSnap := p.snapshots[sKey]; hasSnap && snap != nil && snap.bitmap != nil {
-		p.snapSeq++
-		snap.lastUsed = p.snapSeq
+	fallbackRadii, _ := p.getRadiiLocked(hKey)
+	if snap, hasSnap := p.getSnapshotLocked(sKey, true); hasSnap && snap.bitmap != nil {
 		fallbackBmp = snap.bitmap
 		sl.hasFallbackOnMount = true
 		if !hasAnyCornerRadius(fallbackRadii) && hasAnyCornerRadius(snap.radii) {
@@ -1927,6 +2662,44 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	wv.Page().LoadHTML(doc, "")
 	p.renderLiveHTMLSlot(c, slotKey, wv, h, false, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 	return true
+}
+
+func resetSlotCachedMetaLocked(sl *htmlLiveSlot) {
+	sl.metaInit = false
+	sl.isDynamic = false
+	sl.persistable = false
+	sl.diskKey = htmlSnapshotDiskKey{}
+	sl.diskKeyID = ""
+	sl.snapshotFreshSet = false
+}
+
+func (p *HTMLBlockPool) populateSlotLoadMeta(sl *htmlLiveSlot, gen uint64, slotKey, rawHTML string, sKey htmlSnapshotKey) {
+	isDyn := isDynamicHTMLContent(rawHTML)
+	_, persistOK := p.checkPersistSlot(slotKey)
+	dk := snapshotDiskKeyFromMem(sKey)
+	dkID := dk.id()
+	p.mu.Lock()
+	if !p.closed && sl != nil && sl.gen == gen {
+		sl.metaInit = true
+		sl.isDynamic = isDyn
+		sl.persistable = persistOK
+		sl.diskKey = dk
+		sl.diskKeyID = dkID
+	}
+	p.mu.Unlock()
+}
+
+func slotDiskKeyIDLocked(sl *htmlLiveSlot, sKey htmlSnapshotKey) string {
+	dk := snapshotDiskKeyFromMem(sKey)
+	if sl != nil && sl.diskKeyID != "" && sl.diskKey == dk {
+		return sl.diskKeyID
+	}
+	id := dk.id()
+	if sl != nil {
+		sl.diskKey = dk
+		sl.diskKeyID = id
+	}
+	return id
 }
 
 func slotKeyNotePrefix(slotKey string) string {
@@ -1994,32 +2767,29 @@ func snapshotDiskKeyFromMem(sKey htmlSnapshotKey) htmlSnapshotDiskKey {
 // miss, seeds exact height/radii immediately, and dispatches bounded background PNG decoding.
 // Caller must hold p.mu.
 func (p *HTMLBlockPool) maybeStartDiskSnapshotLoadLocked(sKey htmlSnapshotKey, hKey htmlHeightKey) {
-	if p.closed || p.diskStore == nil {
+	store, epoch := p.activeDiskStoreLocked()
+	if p.closed || store == nil {
 		return
 	}
-	if snap, ok := p.snapshots[sKey]; ok && snap != nil && snap.bitmap != nil {
+	if snap, ok := p.getSnapshotLocked(sKey, false); ok && snap.bitmap != nil {
 		return
+	}
+	if p.diskLoadEpoch != epoch {
+		clear(p.diskLoadPending)
+		p.diskLoadEpoch = epoch
 	}
 	if _, pending := p.diskLoadPending[sKey]; pending {
 		return
 	}
-	store := p.diskStore
-	epoch := p.cacheEpoch
-	entry, pngPath, ok := store.Lookup(snapshotDiskKeyFromMem(sKey), time.Now())
+	entry, pngPath, ok := store.Lookup(snapshotDiskKeyFromMem(sKey), p.now())
 	if !ok {
 		return
 	}
 	if existingH, hasH := p.heights[hKey]; !hasH || existingH < htmlMinHeightDIP {
-		if len(p.heights) > 256 {
-			clear(p.heights)
-		}
-		p.heights[hKey] = entry.HeightDIP
+		p.setHeightLocked(hKey, entry.HeightDIP)
 	}
 	if _, hasR := p.radii[hKey]; !hasR && hasAnyCornerRadius(entry.Radii) {
-		if len(p.radii) > 256 {
-			clear(p.radii)
-		}
-		p.radii[hKey] = entry.Radii
+		p.setRadiiLocked(hKey, entry.Radii)
 	}
 	if p.diskLoadPending == nil {
 		p.diskLoadPending = make(map[htmlSnapshotKey]struct{})
@@ -2036,13 +2806,14 @@ func (p *HTMLBlockPool) maybeStartDiskSnapshotLoadLocked(sKey htmlSnapshotKey, h
 		}
 		clearPending := func() {
 			p.mu.Lock()
-			if p.cacheEpoch == epoch {
+			if p.diskLoadEpoch == epoch {
 				delete(p.diskLoadPending, sKey)
 			}
 			p.mu.Unlock()
 		}
 		p.mu.Lock()
-		aborted := p.closed || p.cacheEpoch != epoch || p.diskStore != store
+		curStore, curEpoch := p.activeDiskStoreLocked()
+		aborted := p.closed || curEpoch != epoch || curStore != store
 		p.mu.Unlock()
 		if aborted {
 			clearPending()
@@ -2073,18 +2844,14 @@ func (p *HTMLBlockPool) maybeStartDiskSnapshotLoadLocked(sKey htmlSnapshotKey, h
 			tagNoteID = entry.NoteIDs[0]
 		}
 		p.mu.Lock()
-		if p.cacheEpoch == epoch {
+		if p.diskLoadEpoch == epoch {
 			delete(p.diskLoadPending, sKey)
 		}
+		curStore, curEpoch = p.activeDiskStoreLocked()
 		notify := false
-		if !p.closed && p.cacheEpoch == epoch && p.diskStore == store {
-			if existing, exists := p.snapshots[sKey]; !exists || existing == nil || existing.bitmap == nil {
-				if p.storeSnapshotLocked(sKey, bmp, byteSize, entry.HeightDIP) {
-					if snap := p.snapshots[sKey]; snap != nil {
-						snap.radii = entry.Radii
-						snap.persisted = true
-						snap.noteID = tagNoteID
-					}
+		if !p.closed && curEpoch == epoch && curStore == store {
+			if existing, exists := p.getSnapshotLocked(sKey, false); !exists || existing.bitmap == nil {
+				if p.storeSnapshotMetaLocked(sKey, bmp, byteSize, entry.HeightDIP, entry.Radii, true, tagNoteID) {
 					p.totalDiskHits++
 					notify = true
 				}
@@ -2121,6 +2888,8 @@ func (p *HTMLBlockPool) adoptWarmSameHashSlotLocked(slotKey string, hash [32]byt
 		}
 		delete(p.slots, oldKey)
 		cand.slotKey = slotKey
+		cand.metaInit = false
+		cand.snapshotFreshSet = false
 		p.slots[slotKey] = cand
 		delete(p.deferredSlots, slotKey)
 		p.totalRecycled++
@@ -2231,6 +3000,67 @@ func (p *HTMLBlockPool) renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *my
 					ph.Radius(design.SurfaceRadiusBlock())
 				}
 			}
+		} else {
+			overlayActive := p.cfg.IsGlassOverlayActive != nil && p.cfg.IsGlassOverlayActive()
+			topGuard := p.cfg.TopGlassGuardDIP
+			if overlayActive && fallbackBmp != nil {
+				pageBg := compositeColorOver(
+					design.ColorSurfaceIslandCanvas(),
+					design.ColorSurfaceWindowBackdrop(),
+				)
+				ui.Box(c).Key("html-wv-overlay-bg-" + slotKey).
+					Absolute().Top(0).Left(0).Right(0).Bottom(0).
+					Background(pageBg).
+					PassThrough()
+				img := ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
+				applyOptionalRadii(img, radii)
+			} else if topGuard > 0 {
+				pageBg := compositeColorOver(
+					design.ColorSurfaceIslandCanvas(),
+					design.ColorSurfaceWindowBackdrop(),
+				)
+				bmp := fallbackBmp
+				ui.Box(c).Key("html-wv-top-guard-" + slotKey).
+					Absolute().Top(0).Left(0).Right(0).Bottom(0).
+					PassThrough().
+					Draw(func(pt *ui.Painter, r ui.Rect) {
+						if r.W <= 0 || r.H <= 0 || r.Y >= topGuard || r.Y+r.H <= 0 {
+							return
+						}
+						overlap := min(r.H, topGuard-r.Y)
+						coverRect := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: overlap}
+						if bmp != nil {
+							pt.Fill(coverRect, pageBg, 0)
+							bw, bh := bmp.Size()
+							dst := r
+							if bw > 0 && bh > 0 && pt.Scale() > 0 {
+								bmpDipH := float32(bh) / pt.Scale()
+								if math.Abs(float64(bmpDipH-r.H)) > 2 {
+									dst.H = bmpDipH
+								}
+							}
+							pt.Clip(coverRect, 0, func() {
+								pt.ImageRegion(bmp, ui.Rect{}, dst, ui.ImageOptions{})
+							})
+							return
+						}
+						// Before the first Retina snapshot finishes capturing, paint the canvas
+						// backdrop beneath the topbar band so glass pills never refract black OpHole.
+						barH := max(float32(0), min(r.H, (topGuard-14)-r.Y))
+						if barH > 0 {
+							pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: barH}, pageBg, 0)
+						}
+						fadeTop := r.Y + barH
+						fadeH := min(r.Y+r.H-fadeTop, 16)
+						if fadeH > 0 {
+							pt.FillGradient(ui.Rect{X: r.X, Y: fadeTop, W: r.W, H: fadeH}, ui.LinearGradient{
+								From:  pageBg,
+								To:    ui.Transparent,
+								Angle: 180,
+							}, 0)
+						}
+					})
+			}
 		}
 	})
 }
@@ -2322,22 +3152,14 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 		oldH := p.heights[hKey]
 		changed := math.Abs(float64(newH-oldH)) >= 1.0
 		if changed {
-			p.heights[hKey] = newH
-		}
-		if p.radii == nil {
-			p.radii = make(map[htmlHeightKey][4]float32)
+			p.setHeightLocked(hKey, newH)
+			sl.snapshotFreshSet = false
 		}
 		oldRadii, hadRadii := p.radii[hKey]
 		radiiChanged := !cornerRadiiEqual(newRadii, oldRadii)
 		if radiiChanged || (!hadRadii && hasAnyCornerRadius(newRadii)) {
-			if len(p.radii) > 256 {
-				clear(p.radii)
-			}
-			if hasAnyCornerRadius(newRadii) {
-				p.radii[hKey] = newRadii
-			} else {
-				delete(p.radii, hKey)
-			}
+			p.setRadiiLocked(hKey, newRadii)
+			sl.snapshotFreshSet = false
 		}
 		sl.measured = true
 		if sl.pendingLoads > 1 {
@@ -2446,7 +3268,14 @@ func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark
 		string(cssJSON), dark,
 	)
 	pageBg := tok.PageBg
+	p.mu.Lock()
+	if !p.tryEnterBgLocked() {
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
 	go func() {
+		defer p.bgWG.Done()
 		if wv == nil || wv.IsDestroyed() {
 			return
 		}
@@ -2457,6 +3286,9 @@ func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark
 			return
 		}
 		_ = wv.SetBackgroundColor(pageBg)
+		if p.isClosed() || wv.IsDestroyed() {
+			return
+		}
 		_, _ = wv.Page().Eval(js)
 		p.mu.Lock()
 		if !p.closed && sl.wv == wv && sl.dark == dark && sl.surface == expectedSurface && sl.themeSig == expectedThemeSig && !wv.IsDestroyed() {
@@ -2466,10 +3298,84 @@ func (p *HTMLBlockPool) applyThemeAsync(sl *htmlLiveSlot, wv *mygo.WebView, dark
 	}()
 }
 
+func sumSHA256String(s string) [32]byte {
+	if len(s) == 0 {
+		return sha256.Sum256(nil)
+	}
+	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
+func (p *HTMLBlockPool) putActiveOverflowHashLocked(slotKey, rawHTML string, hash [32]byte) {
+	for i := range p.activeOverflowHashes {
+		if p.activeOverflowHashes[i].slotKey == slotKey {
+			p.activeOverflowHashes[i] = htmlActiveOverflowHash{
+				slotKey:   slotKey,
+				rawHTML:   rawHTML,
+				hash:      hash,
+				lastFrame: p.frameGen,
+			}
+			return
+		}
+	}
+	entry := htmlActiveOverflowHash{
+		slotKey:   slotKey,
+		rawHTML:   rawHTML,
+		hash:      hash,
+		lastFrame: p.frameGen,
+	}
+	if len(p.activeOverflowHashes) < maxActiveOverflowHashEntries {
+		p.activeOverflowHashes = append(p.activeOverflowHashes, entry)
+		return
+	}
+	evictIdx := 0
+	for i := 1; i < len(p.activeOverflowHashes); i++ {
+		if p.activeOverflowHashes[i].lastFrame < p.activeOverflowHashes[evictIdx].lastFrame {
+			evictIdx = i
+		}
+	}
+	p.activeOverflowHashes[evictIdx] = entry
+}
+
+func (p *HTMLBlockPool) removeActiveOverflowHashLocked(slotKey string) {
+	for i := range p.activeOverflowHashes {
+		if p.activeOverflowHashes[i].slotKey == slotKey {
+			last := len(p.activeOverflowHashes) - 1
+			p.activeOverflowHashes[i] = p.activeOverflowHashes[last]
+			p.activeOverflowHashes[last] = htmlActiveOverflowHash{}
+			p.activeOverflowHashes = p.activeOverflowHashes[:last]
+			return
+		}
+	}
+}
+
+func (p *HTMLBlockPool) pruneActiveOverflowHashesLocked() {
+	if len(p.activeOverflowHashes) == 0 {
+		return
+	}
+	kept := p.activeOverflowHashes[:0]
+	for i := range p.activeOverflowHashes {
+		e := p.activeOverflowHashes[i]
+		if e.lastFrame == p.frameGen {
+			kept = append(kept, e)
+		}
+	}
+	for i := len(kept); i < len(p.activeOverflowHashes); i++ {
+		p.activeOverflowHashes[i] = htmlActiveOverflowHash{}
+	}
+	p.activeOverflowHashes = kept
+}
+
+func (p *HTMLBlockPool) clearActiveOverflowHashesLocked() {
+	for i := range p.activeOverflowHashes {
+		p.activeOverflowHashes[i] = htmlActiveOverflowHash{}
+	}
+	p.activeOverflowHashes = nil
+}
+
 // contentHashLocked returns the SHA-256 digest of rawHTML for slotKey, reusing cached hashes
-// from live slots and the bounded overflow hash cache to avoid copying []byte(rawHTML) or
-// hashing unchanged content on every frame. Caller must hold p.mu; p.mu is temporarily released
-// on a cache miss and returns ok=false if the pool closes during hashing.
+// from live slots, the bounded overflow hash cache, and (for >2 MiB active-frame strings)
+// a 2-entry frame-scoped reference table released in EndFrame. Caller must hold p.mu; p.mu is
+// temporarily released on a cache miss and returns ok=false if the pool closes during hashing.
 func (p *HTMLBlockPool) contentHashLocked(slotKey, rawHTML string) ([32]byte, bool) {
 	if sl, exists := p.slots[slotKey]; exists && sl != nil && sl.lastRawHTML == rawHTML {
 		return sl.htmlHash, true
@@ -2480,8 +3386,16 @@ func (p *HTMLBlockPool) contentHashLocked(slotKey, rawHTML string) ([32]byte, bo
 		p.hashCache[slotKey] = entry
 		return entry.hash, true
 	}
+	for i := range p.activeOverflowHashes {
+		e := &p.activeOverflowHashes[i]
+		if e.slotKey == slotKey && len(e.rawHTML) == len(rawHTML) &&
+			unsafe.StringData(e.rawHTML) == unsafe.StringData(rawHTML) {
+			e.lastFrame = p.frameGen
+			return e.hash, true
+		}
+	}
 	p.mu.Unlock()
-	hash := sha256.Sum256([]byte(rawHTML))
+	hash := sumSHA256String(rawHTML)
 	p.mu.Lock()
 	if p.closed {
 		return [32]byte{}, false
@@ -2511,8 +3425,14 @@ func (p *HTMLBlockPool) putHashCacheLocked(slotKey, rawHTML string, hash [32]byt
 	}
 	entryBytes := int64(len(rawHTML))
 	if entryBytes > maxSingleCachedHTMLHashBytes || entryBytes > maxBytes {
+		if entryBytes > maxSingleCachedHTMLHashBytes {
+			p.putActiveOverflowHashLocked(slotKey, rawHTML, hash)
+		} else {
+			p.removeActiveOverflowHashLocked(slotKey)
+		}
 		return
 	}
+	p.removeActiveOverflowHashLocked(slotKey)
 	for len(p.hashCache) >= maxCount || p.hashCacheBytes+entryBytes > maxBytes {
 		var oldestKey string
 		var oldestSeq uint64 = math.MaxUint64
@@ -2553,9 +3473,150 @@ func bitmapByteSize(bmp *ui.Bitmap) int64 {
 	return int64(bw) * int64(bh) * 4
 }
 
+func putSnapshotMapEntry(m map[htmlSnapshotKey]*htmlSnapshotEntry, seq *uint64, totalBytes *int64, maxCount int, maxBytes int64, sKey htmlSnapshotKey, entry *htmlSnapshotEntry) bool {
+	if entry == nil || entry.bitmap == nil {
+		return false
+	}
+	byteSize := entry.byteSize
+	if byteSize < 0 {
+		byteSize = 0
+	}
+	if byteSize == 0 {
+		byteSize = bitmapByteSize(entry.bitmap)
+	}
+	entry.byteSize = byteSize
+	if old, exists := m[sKey]; exists {
+		if old != nil {
+			*totalBytes -= old.byteSize
+		}
+		delete(m, sKey)
+		if *totalBytes < 0 {
+			*totalBytes = 0
+		}
+	}
+	// Never retain a single decoded snapshot larger than the total byte budget (and avoid
+	// evicting smaller useful snapshots when rejecting it).
+	if byteSize > maxBytes {
+		return false
+	}
+	*seq++
+	entry.lastUsed = *seq
+	m[sKey] = entry
+	*totalBytes += byteSize
+
+	// Enforce bounded snapshot cache count and total decoded RGBA byte budget (LRU eviction).
+	for (maxCount > 0 && len(m) > maxCount) || *totalBytes > maxBytes {
+		var oldestKey htmlSnapshotKey
+		var oldestSeq uint64 = math.MaxUint64
+		found := false
+		for k, v := range m {
+			if k == sKey {
+				continue
+			}
+			vSeq := uint64(0)
+			if v != nil {
+				vSeq = v.lastUsed
+			}
+			if !found || vSeq < oldestSeq {
+				oldestKey = k
+				oldestSeq = vSeq
+				found = true
+			}
+		}
+		if !found {
+			break
+		}
+		if old := m[oldestKey]; old != nil {
+			*totalBytes -= old.byteSize
+		}
+		delete(m, oldestKey)
+	}
+	if *totalBytes < 0 {
+		*totalBytes = 0
+	}
+	return true
+}
+
+func evictSnapshotNotesFromMap(m map[htmlSnapshotKey]*htmlSnapshotEntry, totalBytes *int64, dropSet map[string]struct{}) {
+	for k, e := range m {
+		if e != nil && e.noteID != "" {
+			if _, hit := dropSet[e.noteID]; hit {
+				*totalBytes -= e.byteSize
+				delete(m, k)
+			}
+		}
+	}
+	if *totalBytes < 0 {
+		*totalBytes = 0
+	}
+}
+
+func clearMemoryOnlySnapshotsFromMap(m map[htmlSnapshotKey]*htmlSnapshotEntry, totalBytes *int64) {
+	for k, e := range m {
+		if e == nil || !e.persisted {
+			if e != nil {
+				*totalBytes -= e.byteSize
+			}
+			delete(m, k)
+		}
+	}
+	if *totalBytes < 0 {
+		*totalBytes = 0
+	}
+}
+
+func (p *HTMLBlockPool) getSnapshotLocked(sKey htmlSnapshotKey, touch bool) (htmlSnapshotEntry, bool) {
+	if p.shared != nil {
+		return p.shared.getSnapshot(sKey, touch)
+	}
+	e, ok := p.snapshots[sKey]
+	if !ok || e == nil {
+		return htmlSnapshotEntry{}, false
+	}
+	if touch {
+		p.snapSeq++
+		e.lastUsed = p.snapSeq
+	}
+	return *e, true
+}
+
+func (p *HTMLBlockPool) snapshotStatsLocked() (count int, totalBytes int64) {
+	if p.shared != nil {
+		return p.shared.snapshotStats()
+	}
+	return len(p.snapshots), p.snapshotBytes
+}
+
+func (p *HTMLBlockPool) tryAcquireSnapshotLocked(now time.Time) (bool, time.Duration) {
+	if p.shared != nil {
+		return p.shared.tryAcquireSnapshot(now)
+	}
+	if p.snapshotBusy {
+		return false, htmlSnapshotStagger
+	}
+	if !p.lastSnapshotAt.IsZero() {
+		if elapsed := now.Sub(p.lastSnapshotAt); elapsed < htmlSnapshotStagger {
+			return false, htmlSnapshotStagger - elapsed
+		}
+	}
+	p.snapshotBusy = true
+	return true, 0
+}
+
+func (p *HTMLBlockPool) releaseSnapshot(now time.Time) {
+	if p.shared != nil {
+		p.shared.releaseSnapshot(now)
+		return
+	}
+	p.mu.Lock()
+	p.snapshotBusy = false
+	p.lastSnapshotAt = now
+	p.mu.Unlock()
+}
+
 func (p *HTMLBlockPool) hasFreshSnapshotLocked(sKey htmlSnapshotKey, hKey htmlHeightKey) bool {
-	snap, ok := p.snapshots[sKey]
-	if !ok || snap == nil || snap.bitmap == nil {
+	snap, ok := p.getSnapshotLocked(sKey, false)
+	if !ok || snap.bitmap == nil {
 		return false
 	}
 	curH := p.heights[hKey]
@@ -2566,23 +3627,20 @@ func (p *HTMLBlockPool) hasFreshSnapshotLocked(sKey htmlSnapshotKey, hKey htmlHe
 }
 
 func (p *HTMLBlockPool) storeSnapshotLocked(sKey htmlSnapshotKey, bmp *ui.Bitmap, byteSize int64, heightDIP float32) bool {
-	if bmp == nil {
-		return false
+	return p.storeSnapshotMetaLocked(sKey, bmp, byteSize, heightDIP, [4]float32{}, false, "")
+}
+
+func (p *HTMLBlockPool) storeSnapshotMetaLocked(sKey htmlSnapshotKey, bmp *ui.Bitmap, byteSize int64, heightDIP float32, radii [4]float32, persisted bool, noteID string) bool {
+	entry := &htmlSnapshotEntry{
+		bitmap:    bmp,
+		byteSize:  byteSize,
+		heightDIP: heightDIP,
+		radii:     radii,
+		persisted: persisted,
+		noteID:    noteID,
 	}
-	if byteSize < 0 {
-		byteSize = 0
-	}
-	if byteSize == 0 {
-		byteSize = bitmapByteSize(bmp)
-	}
-	if old, exists := p.snapshots[sKey]; exists {
-		if old != nil {
-			p.snapshotBytes -= old.byteSize
-		}
-		delete(p.snapshots, sKey)
-		if p.snapshotBytes < 0 {
-			p.snapshotBytes = 0
-		}
+	if p.shared != nil {
+		return p.shared.storeSnapshot(sKey, entry)
 	}
 	maxCount := p.cfg.MaxCachedSnapshots
 	if maxCount <= 0 {
@@ -2592,71 +3650,40 @@ func (p *HTMLBlockPool) storeSnapshotLocked(sKey htmlSnapshotKey, bmp *ui.Bitmap
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxCachedHTMLSnapshotBytes
 	}
-	// Never retain a single decoded snapshot larger than the total byte budget (and avoid
-	// evicting smaller useful snapshots when rejecting it).
-	if byteSize > maxBytes {
-		return false
-	}
-	p.snapSeq++
-	p.snapshots[sKey] = &htmlSnapshotEntry{
-		bitmap:    bmp,
-		byteSize:  byteSize,
-		lastUsed:  p.snapSeq,
-		heightDIP: heightDIP,
-	}
-	p.snapshotBytes += byteSize
-
-	// Enforce bounded snapshot cache count and total decoded RGBA byte budget (LRU eviction).
-	for len(p.snapshots) > maxCount || p.snapshotBytes > maxBytes {
-		var oldestKey htmlSnapshotKey
-		var oldestSeq uint64 = math.MaxUint64
-		found := false
-		for k, v := range p.snapshots {
-			if k == sKey {
-				continue
-			}
-			seq := uint64(0)
-			if v != nil {
-				seq = v.lastUsed
-			}
-			if !found || seq < oldestSeq {
-				oldestKey = k
-				oldestSeq = seq
-				found = true
-			}
-		}
-		if !found {
-			break
-		}
-		if old := p.snapshots[oldestKey]; old != nil {
-			p.snapshotBytes -= old.byteSize
-		}
-		delete(p.snapshots, oldestKey)
-	}
-	if p.snapshotBytes < 0 {
-		p.snapshotBytes = 0
-	}
-	return true
+	return putSnapshotMapEntry(p.snapshots, &p.snapSeq, &p.snapshotBytes, maxCount, maxBytes, sKey, entry)
 }
 
 func (p *HTMLBlockPool) hasFreshSnapshotForSlotLocked(sl *htmlLiveSlot, sKey htmlSnapshotKey, hKey htmlHeightKey) bool {
 	memFresh := p.hasFreshSnapshotLocked(sKey, hKey)
-	if p.diskStore == nil || sl == nil {
+	store, _ := p.activeDiskStoreLocked()
+	if store == nil || sl == nil {
 		return memFresh
 	}
 	curH := p.heights[hKey]
 	curRadii := p.radii[hKey]
-	_, persistable := p.checkPersistSlot(sl.slotKey)
+	// Never invoke cfg.ShouldPersistSlot (which may call visTracker.Update) while holding p.mu;
+	// rely on metadata precomputed outside p.mu when loading the slot.
+	persistable := sl.persistable
+	if !sl.metaInit && p.cfg.ShouldPersistSlot == nil &&
+		!strings.HasSuffix(sl.slotKey, ":lightbox") && !strings.HasSuffix(sl.slotKey, ":history") {
+		persistable = SlotKeyNoteID(sl.slotKey) != ""
+	}
 	if !persistable {
 		return memFresh
 	}
-	diskFresh := p.diskStore.HasFresh(snapshotDiskKeyFromMem(sKey), curH, curRadii, isDynamicHTMLContent(sl.lastRawHTML), time.Now())
+	isDyn := sl.isDynamic
+	if !sl.metaInit {
+		isDyn = isDynamicHTMLContent(sl.lastRawHTML)
+		sl.isDynamic = isDyn
+	}
+	diskID := slotDiskKeyIDLocked(sl, sKey)
+	diskFresh := store.HasFreshByID(diskID, curH, curRadii, isDyn, p.now())
 	if memFresh && diskFresh {
 		return true
 	}
 	// If disk already holds a fresh static snapshot (currently loading asynchronously or loaded soon),
 	// avoid redundant main-thread WKWebView.takeSnapshot PNG encoding.
-	return diskFresh && !isDynamicHTMLContent(sl.lastRawHTML)
+	return diskFresh && !isDyn
 }
 
 // scheduleSnapshotLocked arms a debounced background CapturePage() snapshot so overflow blocks
@@ -2675,9 +3702,12 @@ func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 	}
 	hKey := htmlHeightKey{htmlHash: sl.htmlHash, widthBucket: sl.widthBucket}
 	if p.hasFreshSnapshotForSlotLocked(sl, sKey, hKey) {
-		if snap := p.snapshots[sKey]; snap != nil {
-			p.snapSeq++
-			snap.lastUsed = p.snapSeq
+		if snap, ok := p.getSnapshotLocked(sKey, true); ok && snap.bitmap != nil && !sl.isDynamic {
+			_, curEpoch := p.activeDiskStoreLocked()
+			sl.snapshotFreshSet = true
+			sl.snapshotFreshKey = sKey
+			sl.snapshotFreshH = p.heights[hKey]
+			sl.snapshotFreshEpoch = curEpoch
 		}
 		if sl.captureTimer != nil {
 			sl.captureTimer.Stop()
@@ -2685,6 +3715,7 @@ func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 		}
 		return
 	}
+	sl.snapshotFreshSet = false
 	if sl.captureTimer != nil {
 		sl.captureTimer.Stop()
 	}
@@ -2702,22 +3733,28 @@ func (p *HTMLBlockPool) scheduleSnapshotLocked(sl *htmlLiveSlot) {
 }
 
 func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView, gen, seq uint64, sKey htmlSnapshotKey, hKey htmlHeightKey) {
-	if wv == nil || wv.IsDestroyed() {
-		p.mu.Lock()
-		if sl.captureSeq == seq {
-			sl.captureTimer = nil
-		}
-		p.mu.Unlock()
-		return
-	}
 	p.mu.Lock()
 	if sl.captureSeq == seq {
 		sl.captureTimer = nil
 	}
+	if p.closed || wv == nil || wv.IsDestroyed() || !p.tryEnterBgLocked() {
+		p.mu.Unlock()
+		return
+	}
+	defer p.bgWG.Done()
+
+	if !sl.metaInit && sl.gen == gen {
+		slotKeyCopy := sl.slotKey
+		rawCopy := sl.lastRawHTML
+		p.mu.Unlock()
+		p.populateSlotLoadMeta(sl, gen, slotKeyCopy, rawCopy, sKey)
+		p.mu.Lock()
+	}
+
 	// Require layout measurement (width >= 16), double-rAF paint commit, complete resource load
 	// (no failed external requests), and active visibility so half-loaded/0x0/error frames are
 	// never cached in memory or persisted to disk.
-	if p.closed || !sl.measured || !sl.painted || !sl.loadFinished || sl.loadFailed ||
+	if p.closed || wv.IsDestroyed() || !sl.measured || !sl.painted || !sl.loadFinished || sl.loadFailed ||
 		sl.lastFrame != p.frameGen || sl.gen != gen ||
 		sl.dark != sKey.dark || sl.surface != sKey.surface ||
 		sl.themeSig != sKey.themeSig || sl.scalePct != sKey.scalePct ||
@@ -2726,22 +3763,19 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 		return
 	}
 	if p.hasFreshSnapshotForSlotLocked(sl, sKey, hKey) {
-		if snap := p.snapshots[sKey]; snap != nil {
-			p.snapSeq++
-			snap.lastUsed = p.snapSeq
+		if snap, ok := p.getSnapshotLocked(sKey, true); ok && snap.bitmap != nil && !sl.isDynamic {
+			_, curEpoch := p.activeDiskStoreLocked()
+			sl.snapshotFreshSet = true
+			sl.snapshotFreshKey = sKey
+			sl.snapshotFreshH = p.heights[hKey]
+			sl.snapshotFreshEpoch = curEpoch
 		}
 		p.mu.Unlock()
 		return
 	}
-	// Serialize and stagger Retina PNG snapshots globally across the pool so macOS
-	// WKWebView.takeSnapshot never fires multiple main-thread PNG encodes back-to-back.
-	if p.snapshotBusy || (!p.lastSnapshotAt.IsZero() && time.Since(p.lastSnapshotAt) < htmlSnapshotStagger) {
-		wait := htmlSnapshotStagger
-		if !p.snapshotBusy && !p.lastSnapshotAt.IsZero() {
-			if rem := htmlSnapshotStagger - time.Since(p.lastSnapshotAt); rem > 0 {
-				wait = rem
-			}
-		}
+	// Serialize and stagger Retina PNG snapshots globally across pools so macOS
+	// WKWebView.takeSnapshot never fires multiple main-thread PNG encodes simultaneously.
+	if acquired, wait := p.tryAcquireSnapshotLocked(p.now()); !acquired {
 		if sl.captureTimer != nil {
 			sl.captureTimer.Stop()
 		}
@@ -2756,26 +3790,23 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 	capturedH := p.heights[hKey]
 	capturedRadii := p.radii[hKey]
 	capturedSlotKey := sl.slotKey
-	epoch := p.cacheEpoch
-	store := p.diskStore
+	store, epoch := p.activeDiskStoreLocked()
 	sl.capturePending = true
-	p.snapshotBusy = true
 	p.mu.Unlock()
 
 	defer func() {
+		p.releaseSnapshot(p.now())
 		p.mu.Lock()
 		sl.capturePending = false
-		p.snapshotBusy = false
-		p.lastSnapshotAt = time.Now()
 		p.mu.Unlock()
 	}()
 
 	pngBytes, err := wv.CapturePage()
-	if err != nil || len(pngBytes) == 0 {
+	if err != nil || len(pngBytes) == 0 || p.isClosed() {
 		return
 	}
 	bmp, err := ui.DecodeBitmap(pngBytes)
-	if err != nil || bmp == nil {
+	if err != nil || bmp == nil || p.isClosed() {
 		return
 	}
 	bw, bh := bmp.Size()
@@ -2788,7 +3819,8 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 	rawNoteID := slotKeyRawNoteID(capturedSlotKey)
 
 	p.mu.Lock()
-	if p.closed || p.cacheEpoch != epoch || sl.gen != gen ||
+	curStore, curEpoch := p.activeDiskStoreLocked()
+	if p.closed || curEpoch != epoch || sl.gen != gen ||
 		sl.dark != sKey.dark || sl.surface != sKey.surface ||
 		sl.themeSig != sKey.themeSig || sl.scalePct != sKey.scalePct ||
 		sl.widthBucket != sKey.widthBucket || sl.loadFailed {
@@ -2804,21 +3836,21 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 	if curRadii, ok := p.radii[hKey]; ok {
 		finalRadii = curRadii
 	}
-	if p.storeSnapshotLocked(sKey, bmp, byteSize, capturedH) {
-		if snap := p.snapshots[sKey]; snap != nil {
-			snap.radii = finalRadii
-			snap.persisted = allowPersist && store != nil
-			snap.noteID = rawNoteID
-		}
+	if p.storeSnapshotMetaLocked(sKey, bmp, byteSize, capturedH, finalRadii, allowPersist && store != nil, rawNoteID) && !sl.isDynamic {
+		sl.snapshotFreshSet = true
+		sl.snapshotFreshKey = sKey
+		sl.snapshotFreshH = capturedH
+		sl.snapshotFreshEpoch = epoch
 	}
-	shouldWriteDisk := allowPersist && store != nil && p.diskStore == store && noteID != ""
+	shouldWriteDisk := allowPersist && store != nil && curStore == store && noteID != ""
 	if shouldWriteDisk {
 		p.diskWG.Add(1)
 	}
 	p.mu.Unlock()
 
 	if shouldWriteDisk {
-		pngCopy := append([]byte(nil), pngBytes...)
+		// wv.CapturePage returns a freshly allocated immutable PNG slice only read by ui.DecodeBitmap
+		// and store.Put, so hand it off directly without an extra multi-megabyte copy.
 		dKey := snapshotDiskKeyFromMem(sKey)
 		go func() {
 			defer p.diskWG.Done()
@@ -2828,7 +3860,7 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 			if !okBefore || nidBefore != noteID {
 				return
 			}
-			if putErr := store.Put(dKey, pngCopy, capturedH, finalRadii, noteID, time.Now()); putErr != nil {
+			if putErr := store.Put(dKey, pngBytes, capturedH, finalRadii, noteID, p.now()); putErr != nil {
 				return
 			}
 			nidAfter, okAfter := p.checkPersistSlot(capturedSlotKey)

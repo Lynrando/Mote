@@ -494,6 +494,72 @@ type htmlBlockPresenceStore interface {
 	HasVisibleHTMLBlocks(ctx context.Context) (bool, error)
 }
 
+type readTxRunner interface {
+	WithReadTx(ctx context.Context, fn func(ctx context.Context) error) error
+}
+
+type noteExistenceChecker interface {
+	NoteExists(ctx context.Context, id string) (bool, error)
+}
+
+type notesBatchLister interface {
+	ListNotesByIDs(ctx context.Context, ids []string) ([]model.Note, error)
+}
+
+type notesMetadataBatchLister interface {
+	ListNotesMetadataByIDs(ctx context.Context, ids []string) ([]model.Note, error)
+}
+
+type backlinkSourcesLister interface {
+	ListBacklinkSources(ctx context.Context, targetNoteID string) ([]db.BacklinkSourceRow, error)
+}
+
+type activePropValuesLister interface {
+	ListActiveNotePropertyValues(ctx context.Context) ([]model.NotePropertyValue, error)
+}
+
+type activePropValuesByNoteLister interface {
+	ListActiveNotePropertyValuesByNoteID(ctx context.Context, noteID string) ([]model.NotePropertyValue, error)
+}
+
+type noteShortIDResolver interface {
+	UniqueNoteShortID(ctx context.Context, id string) (string, error)
+}
+
+type collectionRecordsScopedStore interface {
+	ListPropertyDefsByDatabase(ctx context.Context, dbID string) ([]model.PropertyDefinition, error)
+	ListViewsByDatabase(ctx context.Context, dbID string) ([]model.View, error)
+	ListActiveNotesMetadataByDatabase(ctx context.Context, dbID string) ([]model.Note, error)
+	ListActiveNotePropertyValuesByDatabase(ctx context.Context, dbID string) ([]model.NotePropertyValue, error)
+	UniqueNoteShortIDWithLengths(ctx context.Context, id string, lengths []int) (string, error)
+}
+
+type noteUnresolvedFlagUpserter interface {
+	UpsertNoteWithLinkFlag(ctx context.Context, n model.Note, hasUnresolvedLinks bool) error
+}
+
+type noteDBMembershipTxLister interface {
+	ListNoteDatabaseIDs(ctx context.Context, ids []string) (map[string]*string, error)
+}
+
+type activePropValuesByNotesPropTxLister interface {
+	ListActiveNotePropertyValuesByNotesAndProp(ctx context.Context, noteIDs []string, propID string) ([]model.NotePropertyValue, error)
+}
+
+func (s *Service) withReadTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if runner, ok := s.store.(readTxRunner); ok {
+		return runner.WithReadTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func upsertNoteWithKnownLinkFlag(ctx context.Context, tx db.Tx, n model.Note, hasUnresolvedLinks bool) error {
+	if upserter, ok := tx.(noteUnresolvedFlagUpserter); ok {
+		return upserter.UpsertNoteWithLinkFlag(ctx, n, hasUnresolvedLinks)
+	}
+	return tx.UpsertNote(ctx, n)
+}
+
 // HasVisibleHTMLBlocks reports whether any active foreground note contains an htmlBlock.
 // Used by the desktop shell to decide whether to idle-prewarm a single spare WebView.
 func (s *Service) HasVisibleHTMLBlocks(ctx context.Context) (bool, error) {
@@ -536,7 +602,12 @@ func (s *Service) loadWorkspaceWithMode(ctx context.Context, metadataOnly bool) 
 	if err != nil {
 		return nil, err
 	}
-	propVals, err := s.store.ListNotePropertyValues(ctx)
+	var propVals []model.NotePropertyValue
+	if activeLister, ok := s.store.(activePropValuesLister); ok {
+		propVals, err = activeLister.ListActiveNotePropertyValues(ctx)
+	} else {
+		propVals, err = s.store.ListNotePropertyValues(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1130,13 +1201,21 @@ func (ws *workspaceSnapshot) collectionRecordCount(dbID string) int {
 	return ws.recordCountByDB[dbID]
 }
 
-// resolveNoteIDFast tries an exact single-row DB lookup first, falling back to metadata snapshot resolution.
+// resolveNoteIDFast tries an exact single-row existence probe first, falling back to metadata snapshot resolution.
 func (s *Service) resolveNoteIDFast(ctx context.Context, idOrPrefix string) (string, error) {
 	trimmed := strings.TrimSpace(idOrPrefix)
 	if trimmed == "" {
 		return "", &BadRequestError{Message: "note id is required"}
 	}
-	if exact, err := s.store.GetNote(ctx, trimmed); err != nil {
+	if checker, ok := s.store.(noteExistenceChecker); ok {
+		exists, err := checker.NoteExists(ctx, trimmed)
+		if err != nil {
+			return "", err
+		}
+		if exists {
+			return trimmed, nil
+		}
+	} else if exact, err := s.store.GetNote(ctx, trimmed); err != nil {
 		return "", err
 	} else if exact != nil {
 		return exact.ID, nil
@@ -1505,8 +1584,61 @@ func unwrapScalarValue(raw string) any {
 
 // GetWorkspace returns the full local workspace snapshot (without heavy content_json) for fast UI startup.
 func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse, error) {
-	ws, err := s.loadWorkspaceMetadata(ctx)
-	if err != nil {
+	var (
+		ws             *workspaceSnapshot
+		backlinkCounts map[string]int
+		hiddenOutlinks []model.NoteLink
+		commentCounts  map[string]int
+		allWhiteboards []model.WhiteboardSummary
+		workspacePrefs map[string]model.WorkspacePref
+	)
+	if err := s.withReadTx(ctx, func(rctx context.Context) error {
+		var err error
+		ws, err = s.loadWorkspaceMetadata(rctx)
+		if err != nil {
+			return err
+		}
+		backlinkCounts, err = s.store.GetBacklinkCounts(rctx)
+		if err != nil {
+			return err
+		}
+		if len(backlinkCounts) > 0 {
+			var hiddenIDs []string
+			for _, n := range ws.notes {
+				if n.DeletedAt == nil && ws.isNoteEffectiveHidden(n) {
+					hiddenIDs = append(hiddenIDs, n.ID)
+				}
+			}
+			if len(hiddenIDs) > 0 {
+				if batcher, ok := s.store.(outlinksBatchLister); ok {
+					if outlinks, err := batcher.ListOutlinksForNotes(rctx, hiddenIDs); err == nil {
+						hiddenOutlinks = outlinks
+					}
+				} else {
+					for _, hid := range hiddenIDs {
+						if outlinks, err := s.store.ListOutlinks(rctx, hid); err == nil {
+							hiddenOutlinks = append(hiddenOutlinks, outlinks...)
+						}
+					}
+				}
+			}
+		}
+		commentCounts, err = s.store.ListAllOpenCommentCounts(rctx)
+		if err != nil {
+			return err
+		}
+		allWhiteboards, err = s.store.ListWhiteboardSummaries(rctx, true, true)
+		if err != nil {
+			return err
+		}
+		if _, ok := s.store.(workspacePrefsLister); ok {
+			workspacePrefs, err = s.ListWorkspacePrefs(rctx)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1547,10 +1679,6 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 		}
 	}
 
-	backlinkCounts, err := s.store.GetBacklinkCounts(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if backlinkCounts == nil {
 		backlinkCounts = map[string]int{}
 	}
@@ -1558,49 +1686,18 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 	for k, v := range backlinkCounts {
 		visibleBacklinkCounts[k] = v
 	}
-	if len(visibleBacklinkCounts) > 0 {
-		var hiddenIDs []string
-		for _, n := range ws.notes {
-			if n.DeletedAt == nil && ws.isNoteEffectiveHidden(n) {
-				hiddenIDs = append(hiddenIDs, n.ID)
-			}
-		}
-		if len(hiddenIDs) > 0 {
-			decrementOutlinks := func(outlinks []model.NoteLink) {
-				for _, ol := range outlinks {
-					if cur := visibleBacklinkCounts[ol.TargetNoteID]; cur > 1 {
-						visibleBacklinkCounts[ol.TargetNoteID] = cur - 1
-					} else {
-						delete(visibleBacklinkCounts, ol.TargetNoteID)
-					}
-				}
-			}
-			if batcher, ok := s.store.(outlinksBatchLister); ok {
-				if outlinks, err := batcher.ListOutlinksForNotes(ctx, hiddenIDs); err == nil {
-					decrementOutlinks(outlinks)
-				}
-			} else {
-				for _, hid := range hiddenIDs {
-					if outlinks, err := s.store.ListOutlinks(ctx, hid); err == nil {
-						decrementOutlinks(outlinks)
-					}
-				}
-			}
+	for _, ol := range hiddenOutlinks {
+		if cur := visibleBacklinkCounts[ol.TargetNoteID]; cur > 1 {
+			visibleBacklinkCounts[ol.TargetNoteID] = cur - 1
+		} else {
+			delete(visibleBacklinkCounts, ol.TargetNoteID)
 		}
 	}
 
-	commentCounts, err := s.store.ListAllOpenCommentCounts(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if commentCounts == nil {
 		commentCounts = map[string]int{}
 	}
 
-	allWhiteboards, err := s.store.ListWhiteboardSummaries(ctx, true, true)
-	if err != nil {
-		return nil, err
-	}
 	whiteboards := make([]model.WhiteboardSummary, 0, len(allWhiteboards))
 	var deletedWhiteboards []model.WhiteboardSummary
 	for i := range allWhiteboards {
@@ -1616,14 +1713,6 @@ func (s *Service) GetWorkspace(ctx context.Context) (*WorkspaceSnapshotResponse,
 			deletedWhiteboards = append(deletedWhiteboards, wb)
 		} else {
 			whiteboards = append(whiteboards, wb)
-		}
-	}
-
-	var workspacePrefs map[string]model.WorkspacePref
-	if _, ok := s.store.(workspacePrefsLister); ok {
-		workspacePrefs, err = s.ListWorkspacePrefs(ctx)
-		if err != nil {
-			return nil, err
 		}
 	}
 
@@ -2908,14 +2997,171 @@ func (s *Service) RenameTag(ctx context.Context, oldTag, newTag string) (*Rename
 
 // --- Write Operations: Notes ---
 
+func (s *Service) newLazyFolderResolver(ctx context.Context) (ensureFolders func() ([]model.Folder, error), resolveRef func(ref string) (*model.Folder, error), snapshot func() ([]model.Folder, bool)) {
+	var (
+		folders []model.Folder
+		loaded  bool
+		ws      *workspaceSnapshot
+	)
+	ensureFolders = func() ([]model.Folder, error) {
+		if loaded {
+			return folders, nil
+		}
+		list, err := s.store.ListFolders(ctx)
+		if err != nil {
+			return nil, err
+		}
+		folders = list
+		loaded = true
+		return folders, nil
+	}
+	resolveRef = func(ref string) (*model.Folder, error) {
+		list, err := ensureFolders()
+		if err != nil {
+			return nil, err
+		}
+		if ws == nil {
+			ws = buildWorkspaceSnapshot(nil, list, nil, nil, nil, nil, nil)
+		}
+		return ws.resolveFolderRef(ref, false)
+	}
+	snapshot = func() ([]model.Folder, bool) {
+		return folders, loaded
+	}
+	return ensureFolders, resolveRef, snapshot
+}
+
 // CreateNote creates a new note with native Tiptap JSON content, explicit tag assignment,
 // mutual-exclusion placement validation, and SSE broadcast.
 func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDetail, error) {
-	ws, err := s.loadWorkspaceMetadata(ctx)
+	ensureFolders, resolveFolderRef, folderSnap := s.newLazyFolderResolver(ctx)
+	var (
+		folderID   *string
+		databaseID *string
+		err        error
+	)
+
+	if in.FolderID != nil && strings.TrimSpace(*in.FolderID) != "" {
+		f, err := resolveFolderRef(*in.FolderID)
+		if err != nil {
+			return nil, err
+		}
+		id := f.ID
+		folderID = &id
+	} else if strings.TrimSpace(in.Folder) != "" {
+		f, err := resolveFolderRef(in.Folder)
+		if err != nil {
+			return nil, err
+		}
+		id := f.ID
+		folderID = &id
+	}
+
+	if in.DatabaseID != nil && strings.TrimSpace(*in.DatabaseID) != "" {
+		id := strings.TrimSpace(*in.DatabaseID)
+		databaseID = &id
+	} else if in.Database {
+		id := model.SysDefaultDatabaseID
+		databaseID = &id
+	}
+
+	if folderID != nil && databaseID != nil {
+		return nil, &BadRequestError{Message: "folder_id and database_id are mutually exclusive"}
+	}
+
+	var docJSON []byte
+	if len(in.ContentJSON) > 0 && string(in.ContentJSON) != "null" {
+		docJSON, err = tiptap.NormalizeDocJSON(in.ContentJSON)
+		if err != nil {
+			return nil, &BadRequestError{Message: err.Error()}
+		}
+	} else if in.Content != "" {
+		docJSON = tiptap.MarkdownToDocBytes(in.Content)
+	} else {
+		docJSON = tiptap.EmptyDocBytes()
+	}
+
+	nowMs := s.nowMs()
+	explicitID := strings.TrimSpace(in.ID)
+	noteID := explicitID
+	if noteID == "" {
+		noteID = model.NewUUIDv7()
+	}
+
+	resolvedDoc, noteLinks, extracted, linkedNotes, _, hasUnresolved, err := s.resolveTargetedNoteLinks(ctx, noteID, folderID, databaseID, docJSON, ensureFolders, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+	docJSON = resolvedDoc
+
+	plainText, excerpt, coverBlobHash, blobHashes := tiptap.ExtractProjection(docJSON)
+	hasBlobs := true
+	mergedTags := MergeTagLists(in.Tags)
+
+	var hiddenAt *int64
+	if bool(in.Hidden) {
+		ts := nowMs
+		hiddenAt = &ts
+	}
+	note := model.Note{
+		ID:            noteID,
+		FolderID:      folderID,
+		DatabaseID:    databaseID,
+		Title:         strings.TrimSpace(in.Title),
+		ContentJSON:   json.RawMessage(docJSON),
+		PlainText:     plainText,
+		Excerpt:       excerpt,
+		CoverBlobHash: coverBlobHash,
+		Pinned:        in.Pinned,
+		CreatedAt:     nowMs,
+		UpdatedAt:     nowMs,
+		HiddenAt:      hiddenAt,
+		DeletedAt:     nil,
+	}
+	ensureDefaultDB := databaseID != nil && *databaseID == model.SysDefaultDatabaseID
+
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		if ensureDefaultDB {
+			if err := ensureDefaultDatabaseTx(ctx, tx, nowMs, EnableDatabaseInput{}); err != nil {
+				return err
+			}
+		}
+		if err := upsertNoteWithKnownLinkFlag(ctx, tx, note, hasUnresolved); err != nil {
+			return err
+		}
+		if explicitID != "" || len(noteLinks) > 0 {
+			if err := tx.ReplaceNoteLinks(ctx, noteID, noteLinks); err != nil {
+				return err
+			}
+		}
+
+		if len(mergedTags) > 0 {
+			if err := setNoteTagsTx(ctx, tx, noteID, mergedTags, nowMs); err != nil {
+				return err
+			}
+		}
+
+		if len(in.Properties) > 0 {
+			if err := applyPropertiesMapTx(ctx, tx, noteID, in.Properties, nowMs); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return s.createNoteWithWS(ctx, ws, in, true, false)
+
+	resolvedCount := 0
+	if strings.TrimSpace(in.Title) != "" || strings.TrimSpace(plainText) != "" {
+		resolvedCount, _ = s.ResolvePendingLinksForNote(ctx, noteID)
+	}
+
+	s.publish("note", noteID, "upsert")
+	folders, foldersLoaded := folderSnap()
+	loadProps := len(mergedTags) > 0 || len(in.Properties) > 0 || explicitID != ""
+	loadBacklinks := resolvedCount > 0 || explicitID != ""
+	return s.finalizeTargetedNoteDetail(ctx, note, noteLinks, extracted, linkedNotes, folders, foldersLoaded, blobHashes, hasBlobs, resolvedCount > 0, loadProps, loadBacklinks, false)
 }
 
 func (s *Service) createNoteWithWS(ctx context.Context, ws *workspaceSnapshot, in CreateNoteInput, resolvePending bool, skipMarkdown bool) (*NoteDetail, error) {
@@ -2971,7 +3217,7 @@ func (s *Service) createNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 		noteID = model.NewUUIDv7()
 	}
 
-	resolvedDoc, noteLinks, _, err := ws.resolveAndBuildNoteLinks(noteID, folderID, databaseID, docJSON, nowMs)
+	resolvedDoc, noteLinks, _, _, hasUnresolved, err := ws.resolveAndBuildNoteLinksWithFlag(noteID, folderID, databaseID, docJSON, nowMs)
 	if err != nil {
 		return nil, &BadRequestError{Message: err.Error()}
 	}
@@ -3009,7 +3255,7 @@ func (s *Service) createNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 				return err
 			}
 		}
-		if err := tx.UpsertNote(ctx, note); err != nil {
+		if err := upsertNoteWithKnownLinkFlag(ctx, tx, note, hasUnresolved); err != nil {
 			return err
 		}
 		if err := tx.ReplaceNoteLinks(ctx, noteID, noteLinks); err != nil {
@@ -3044,11 +3290,478 @@ func (s *Service) createNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 
 // UpdateNote patches note fields (title, content_json, projections, pinned, placement, tags, properties).
 func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNoteInput) (*NoteDetail, error) {
-	ws, err := s.loadWorkspaceMetadata(ctx)
+	trimmed := strings.TrimSpace(idOrPrefix)
+	if trimmed == "" {
+		return nil, &BadRequestError{Message: "note id is required"}
+	}
+	existing, err := s.store.GetNote(ctx, trimmed)
 	if err != nil {
 		return nil, err
 	}
-	return s.updateNoteWithWS(ctx, ws, idOrPrefix, in, true)
+	if existing == nil {
+		ws, err := s.loadWorkspaceMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.updateNoteWithWS(ctx, ws, idOrPrefix, in, true)
+	}
+
+	ensureFolders, resolveFolderRef, folderSnap := s.newLazyFolderResolver(ctx)
+	updated := *existing
+	nowMs := s.nowMs()
+	var (
+		blobHashes []string
+		hasBlobs   bool
+	)
+
+	if in.Title != nil {
+		updated.Title = strings.TrimSpace(*in.Title)
+	}
+	if in.Pinned != nil {
+		updated.Pinned = *in.Pinned
+	}
+	if in.Hidden != nil {
+		if bool(*in.Hidden) {
+			if updated.HiddenAt == nil {
+				ts := nowMs
+				updated.HiddenAt = &ts
+			}
+		} else {
+			updated.HiddenAt = nil
+		}
+	}
+	if in.ContentJSON != nil {
+		norm, err := tiptap.NormalizeDocJSON(*in.ContentJSON)
+		if err != nil {
+			return nil, &BadRequestError{Message: err.Error()}
+		}
+		updated.ContentJSON = json.RawMessage(norm)
+		plainText, excerpt, coverHash, blobs := tiptap.ExtractProjection(norm)
+		updated.PlainText = plainText
+		updated.Excerpt = excerpt
+		updated.CoverBlobHash = coverHash
+		blobHashes = blobs
+		hasBlobs = true
+	} else if in.Content != nil {
+		docJSON := tiptap.MarkdownToDocBytes(*in.Content)
+		updated.ContentJSON = json.RawMessage(docJSON)
+		plainText, excerpt, coverHash, blobs := tiptap.ExtractProjection(docJSON)
+		updated.PlainText = plainText
+		updated.Excerpt = excerpt
+		updated.CoverBlobHash = coverHash
+		blobHashes = blobs
+		hasBlobs = true
+	}
+	if in.PlainText != nil {
+		updated.PlainText = *in.PlainText
+	}
+	if in.Excerpt != nil {
+		updated.Excerpt = *in.Excerpt
+	}
+	if in.CoverBlobHash != nil {
+		updated.CoverBlobHash = strings.TrimSpace(*in.CoverBlobHash)
+	}
+
+	ensureDefaultDB := false
+	placementRequested := in.SetPlacement || in.HasFolderID || in.HasDatabaseID || in.ToInbox || in.Folder != nil || in.ToDatabase
+	if placementRequested {
+		switch {
+		case in.ToInbox:
+			updated.FolderID = nil
+			updated.DatabaseID = nil
+		case in.ToDatabase:
+			id := model.SysDefaultDatabaseID
+			updated.FolderID = nil
+			updated.DatabaseID = &id
+			ensureDefaultDB = true
+		case in.Folder != nil:
+			if strings.TrimSpace(*in.Folder) == "" {
+				updated.FolderID = nil
+				updated.DatabaseID = nil
+			} else {
+				f, err := resolveFolderRef(*in.Folder)
+				if err != nil {
+					return nil, err
+				}
+				id := f.ID
+				updated.FolderID = &id
+				updated.DatabaseID = nil
+			}
+		default:
+			newFolder := updated.FolderID
+			newDB := updated.DatabaseID
+			if in.SetPlacement {
+				newFolder = nil
+				newDB = nil
+			}
+			if in.HasFolderID {
+				if in.FolderID == nil || strings.TrimSpace(*in.FolderID) == "" {
+					newFolder = nil
+				} else {
+					f, err := resolveFolderRef(*in.FolderID)
+					if err != nil {
+						return nil, err
+					}
+					id := f.ID
+					newFolder = &id
+					if !in.HasDatabaseID {
+						newDB = nil
+					}
+				}
+			}
+			if in.HasDatabaseID {
+				if in.DatabaseID == nil || strings.TrimSpace(*in.DatabaseID) == "" {
+					newDB = nil
+				} else {
+					id := strings.TrimSpace(*in.DatabaseID)
+					newDB = &id
+					if id == model.SysDefaultDatabaseID {
+						ensureDefaultDB = true
+					}
+					if !in.HasFolderID {
+						newFolder = nil
+					}
+				}
+			}
+			if newFolder != nil && newDB != nil {
+				return nil, &BadRequestError{Message: "folder_id and database_id are mutually exclusive"}
+			}
+			updated.FolderID = newFolder
+			updated.DatabaseID = newDB
+		}
+	}
+
+	updated.UpdatedAt = nowMs
+
+	resolvedDoc, noteLinks, extracted, linkedNotes, docChanged, hasUnresolved, err := s.resolveTargetedNoteLinks(ctx, updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, ensureFolders, nowMs)
+	if err != nil {
+		return nil, &BadRequestError{Message: err.Error()}
+	}
+	if docChanged {
+		updated.ContentJSON = json.RawMessage(resolvedDoc)
+		if in.ContentJSON != nil || in.Content != nil {
+			plainText, excerpt, coverHash, blobs := tiptap.ExtractProjection(resolvedDoc)
+			if in.PlainText == nil {
+				updated.PlainText = plainText
+			}
+			if in.Excerpt == nil {
+				updated.Excerpt = excerpt
+			}
+			if in.CoverBlobHash == nil {
+				updated.CoverBlobHash = coverHash
+			}
+			blobHashes = blobs
+			hasBlobs = true
+		} else {
+			hasBlobs = false
+		}
+	}
+
+	contentChanged := in.ContentJSON != nil || in.Content != nil
+	var commentRec commentReconcileResult
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		if ensureDefaultDB {
+			if err := ensureDefaultDatabaseTx(ctx, tx, nowMs, EnableDatabaseInput{}); err != nil {
+				return err
+			}
+		}
+		if err := s.maybeSnapshotRevisionTx(ctx, tx, *existing, updated, nowMs); err != nil {
+			return err
+		}
+		reanchoredMarkdown := false
+		if in.ContentJSON == nil && in.Content != nil {
+			reanchored := reanchorInlineCommentsForMarkdownDoc(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, "")
+			updated.ContentJSON = json.RawMessage(reanchored)
+			reanchoredMarkdown = true
+		}
+		if reanchoredMarkdown && bytes.Contains(updated.ContentJSON, []byte(`"noteLink"`)) {
+			if err := tx.UpsertNote(ctx, updated); err != nil {
+				return err
+			}
+		} else {
+			flag := hasUnresolved
+			if reanchoredMarkdown {
+				flag = false
+			}
+			if err := upsertNoteWithKnownLinkFlag(ctx, tx, updated, flag); err != nil {
+				return err
+			}
+		}
+		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
+			return err
+		}
+		if contentChanged {
+			rec, recErr := reconcileDocumentCommentsTx(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, nowMs)
+			if recErr != nil {
+				return recErr
+			}
+			commentRec = rec
+		}
+
+		if in.Tags != nil {
+			if err := setNoteTagsTx(ctx, tx, updated.ID, *in.Tags, nowMs); err != nil {
+				return err
+			}
+		} else if len(in.AddTags) > 0 || len(in.RemoveTags) > 0 {
+			if err := mutateNoteTagsTx(ctx, tx, updated.ID, in.AddTags, in.RemoveTags, nowMs); err != nil {
+				return err
+			}
+		}
+
+		if len(in.Properties) > 0 {
+			if err := applyPropertiesMapTx(ctx, tx, updated.ID, in.Properties, nowMs); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	resolvedCount := 0
+	if updated.DeletedAt == nil && (existing.DeletedAt != nil ||
+		effectiveNoteTitle(*existing) != effectiveNoteTitle(updated) ||
+		!ptrEqual(existing.FolderID, updated.FolderID) ||
+		!ptrEqual(existing.DatabaseID, updated.DatabaseID)) {
+		resolvedCount, _ = s.ResolvePendingLinksForNote(ctx, updated.ID)
+	}
+
+	s.publish("note", updated.ID, "upsert")
+	if commentRec.changed() {
+		s.publish("comment", updated.ID, commentRec.eventAction())
+	}
+	folders, foldersLoaded := folderSnap()
+	detail, err := s.finalizeTargetedNoteDetail(ctx, updated, noteLinks, extracted, linkedNotes, folders, foldersLoaded, blobHashes, hasBlobs, resolvedCount > 0, true, true, in.SkipMarkdown)
+	if err != nil {
+		return nil, err
+	}
+	detail.CommentsChanged = commentRec.changed()
+	return detail, nil
+}
+
+func (s *Service) finalizeTargetedNoteDetail(
+	ctx context.Context,
+	note model.Note,
+	knownOutlinks []model.NoteLink,
+	extracted []tiptap.ExtractedNoteLink,
+	linkedNotes map[string]model.Note,
+	folders []model.Folder,
+	foldersLoaded bool,
+	blobHashes []string,
+	hasBlobs bool,
+	linksResolved bool,
+	loadProps bool,
+	loadBacklinks bool,
+	skipMarkdown bool,
+) (*NoteDetail, error) {
+	shortResolver, hasShort := s.store.(noteShortIDResolver)
+	blLister, hasBL := s.store.(backlinkSourcesLister)
+	metaBatcher, hasMetaBatch := s.store.(notesMetadataBatchLister)
+	if !hasShort || !hasBL || !hasMetaBatch {
+		ws, err := s.loadWorkspaceMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.finalizeNoteDetailInWS(ctx, ws, note, knownOutlinks, blobHashes, hasBlobs, linksResolved, false, false, false, skipMarkdown)
+	}
+
+	var detail *NoteDetail
+	err := s.withReadTx(ctx, func(rctx context.Context) error {
+		if linksResolved {
+			fresh, err := s.store.GetNote(rctx, note.ID)
+			if err != nil {
+				return err
+			}
+			if fresh == nil {
+				return fmt.Errorf("%w: note %q", ErrNotFound, note.ID)
+			}
+			note = *fresh
+			hasBlobs = false
+			knownOutlinks, err = s.store.ListOutlinks(rctx, note.ID)
+			if err != nil {
+				return err
+			}
+			extracted = nil
+			if bytes.Contains(note.ContentJSON, []byte(`"noteLink"`)) {
+				extracted = tiptap.ExtractNoteLinks(note.ContentJSON)
+			}
+		}
+
+		var (
+			propVals []model.NotePropertyValue
+			propDefs []model.PropertyDefinition
+			err      error
+		)
+		if loadProps {
+			if activeByNote, ok := s.store.(activePropValuesByNoteLister); ok {
+				propVals, err = activeByNote.ListActiveNotePropertyValuesByNoteID(rctx, note.ID)
+			} else {
+				propVals, err = s.store.ListNotePropertyValuesByNote(rctx, note.ID)
+			}
+			if err != nil {
+				return err
+			}
+			if len(propVals) > 0 {
+				seenProps := make(map[string]struct{}, len(propVals))
+				propDefs = make([]model.PropertyDefinition, 0, len(propVals))
+				for _, pv := range propVals {
+					if pv.DeletedAt != nil {
+						continue
+					}
+					if _, dup := seenProps[pv.PropertyID]; dup {
+						continue
+					}
+					seenProps[pv.PropertyID] = struct{}{}
+					def, err := s.store.GetPropertyDef(rctx, pv.PropertyID)
+					if err != nil {
+						return err
+					}
+					if def != nil {
+						propDefs = append(propDefs, *def)
+					}
+				}
+			}
+		}
+
+		var rawBacklinks []model.NoteLink
+		if loadBacklinks {
+			blRows, err := blLister.ListBacklinkSources(rctx, note.ID)
+			if err != nil {
+				return err
+			}
+			if len(blRows) > 0 {
+				rawBacklinks = make([]model.NoteLink, len(blRows))
+				if linkedNotes == nil {
+					linkedNotes = make(map[string]model.Note, len(blRows))
+				}
+				for i, row := range blRows {
+					rawBacklinks[i] = row.Link
+					linkedNotes[row.Source.ID] = row.Source
+				}
+			}
+		}
+
+		var missingIDs []string
+		var seenMissing map[string]struct{}
+		queueMissing := func(id string) {
+			if id == "" || id == note.ID {
+				return
+			}
+			if _, ok := linkedNotes[id]; ok {
+				return
+			}
+			if seenMissing == nil {
+				seenMissing = make(map[string]struct{})
+			}
+			if _, dup := seenMissing[id]; dup {
+				return
+			}
+			seenMissing[id] = struct{}{}
+			missingIDs = append(missingIDs, id)
+		}
+		for _, link := range extracted {
+			queueMissing(strings.TrimSpace(link.TargetID))
+		}
+		for _, edge := range knownOutlinks {
+			queueMissing(edge.TargetNoteID)
+		}
+		if len(missingIDs) > 0 {
+			fetched, err := metaBatcher.ListNotesMetadataByIDs(rctx, missingIDs)
+			if err != nil {
+				return err
+			}
+			if linkedNotes == nil {
+				linkedNotes = make(map[string]model.Note, len(fetched))
+			}
+			for _, fn := range fetched {
+				linkedNotes[fn.ID] = fn
+			}
+		}
+
+		var (
+			dbs     []model.Database
+			seenDBs map[string]struct{}
+		)
+		loadDB := func(ptr *string) error {
+			if ptr == nil || *ptr == "" {
+				return nil
+			}
+			id := *ptr
+			if seenDBs == nil {
+				seenDBs = make(map[string]struct{}, 2)
+			}
+			if _, dup := seenDBs[id]; dup {
+				return nil
+			}
+			seenDBs[id] = struct{}{}
+			d, err := s.store.GetDatabase(rctx, id)
+			if err != nil {
+				return err
+			}
+			if d != nil {
+				dbs = append(dbs, *d)
+			}
+			return nil
+		}
+		if err := loadDB(note.DatabaseID); err != nil {
+			return err
+		}
+		needFolders := note.FolderID != nil && *note.FolderID != ""
+		for _, ln := range linkedNotes {
+			if err := loadDB(ln.DatabaseID); err != nil {
+				return err
+			}
+			if ln.FolderID != nil && *ln.FolderID != "" {
+				needFolders = true
+			}
+		}
+		if !needFolders {
+			for _, d := range dbs {
+				if d.FolderID != nil && *d.FolderID != "" {
+					needFolders = true
+					break
+				}
+			}
+		}
+		if needFolders && !foldersLoaded {
+			folders, err = s.store.ListFolders(rctx)
+			if err != nil {
+				return err
+			}
+			foldersLoaded = true
+		}
+
+		notesForWS := make([]model.Note, 0, 1+len(linkedNotes))
+		metaCopy := note
+		metaCopy.ContentJSON = nil
+		metaCopy.PlainText = ""
+		notesForWS = append(notesForWS, metaCopy)
+		for _, ln := range linkedNotes {
+			if ln.ID != note.ID {
+				notesForWS = append(notesForWS, ln)
+			}
+		}
+
+		ws := buildWorkspaceSnapshot(dbs, folders, propDefs, nil, notesForWS, propVals, nil)
+		shortID, err := shortResolver.UniqueNoteShortID(rctx, note.ID)
+		if err != nil {
+			return err
+		}
+		d := ws.buildNoteDetailOpts(note, blobHashes, hasBlobs, skipMarkdown)
+		d.ShortID = shortID
+		if len(rawBacklinks) > 0 || len(knownOutlinks) > 0 || len(extracted) > 0 {
+			linksRes := buildNoteLinksResultWithKnownLinks(ws, note, VisibilityAll, rawBacklinks, knownOutlinks)
+			d.Backlinks = linksRes.Backlinks
+			d.Outlinks = linksRes.Outlinks
+		}
+		detail = d
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return detail, nil
 }
 
 func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, idOrPrefix string, in UpdateNoteInput, resolvePending bool) (*NoteDetail, error) {
@@ -3192,7 +3905,7 @@ func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 
 	updated.UpdatedAt = nowMs
 
-	resolvedDoc, noteLinks, docChanged, err := ws.resolveAndBuildNoteLinks(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
+	resolvedDoc, noteLinks, _, docChanged, hasUnresolved, err := ws.resolveAndBuildNoteLinksWithFlag(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
 	if err != nil {
 		return nil, &BadRequestError{Message: err.Error()}
 	}
@@ -3229,12 +3942,24 @@ func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 		if err := s.maybeSnapshotRevisionTx(ctx, tx, *existing, updated, nowMs); err != nil {
 			return err
 		}
+		reanchoredMarkdown := false
 		if in.ContentJSON == nil && in.Content != nil {
 			reanchored := reanchorInlineCommentsForMarkdownDoc(ctx, tx, updated.ID, existing.ContentJSON, updated.ContentJSON, "")
 			updated.ContentJSON = json.RawMessage(reanchored)
+			reanchoredMarkdown = true
 		}
-		if err := tx.UpsertNote(ctx, updated); err != nil {
-			return err
+		if reanchoredMarkdown && bytes.Contains(updated.ContentJSON, []byte(`"noteLink"`)) {
+			if err := tx.UpsertNote(ctx, updated); err != nil {
+				return err
+			}
+		} else {
+			flag := hasUnresolved
+			if reanchoredMarkdown {
+				flag = false
+			}
+			if err := upsertNoteWithKnownLinkFlag(ctx, tx, updated, flag); err != nil {
+				return err
+			}
 		}
 		if err := tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks); err != nil {
 			return err
@@ -3487,7 +4212,7 @@ func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDeta
 	}
 	updated.UpdatedAt = nowMs
 
-	resolvedDoc, noteLinks, docChanged, err := ws.resolveAndBuildNoteLinks(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
+	resolvedDoc, noteLinks, _, docChanged, hasUnresolved, err := ws.resolveAndBuildNoteLinksWithFlag(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
 	if err != nil {
 		return nil, &BadRequestError{Message: err.Error()}
 	}
@@ -3496,7 +4221,7 @@ func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDeta
 	}
 
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
-		if err := tx.UpsertNote(ctx, updated); err != nil {
+		if err := upsertNoteWithKnownLinkFlag(ctx, tx, updated, hasUnresolved); err != nil {
 			return err
 		}
 		return tx.ReplaceNoteLinks(ctx, updated.ID, noteLinks)
@@ -4648,24 +5373,7 @@ func (s *Service) SetNotePropertyValue(ctx context.Context, noteIDOrPrefix, prop
 				valueJSON = string(raw)
 			}
 		case in.HasValue:
-			if valueType == "multi_select" {
-				ids := extractActiveMultiSelectIDs(string(in.Value))
-				if ids == nil {
-					ids = []string{}
-				}
-				raw, _ := json.Marshal(ids)
-				valueJSON = string(raw)
-			} else {
-				// Store typed JSON directly (or unwrap if already valid JSON)
-				trimmed := strings.TrimSpace(string(in.Value))
-				if trimmed == "" {
-					trimmed = "null"
-				} else if !json.Valid([]byte(trimmed)) {
-					raw, _ := json.Marshal(trimmed)
-					trimmed = string(raw)
-				}
-				valueJSON = trimmed
-			}
+			valueJSON = canonicalizePropertyRawValue(valueType, in.Value)
 		default:
 			return &BadRequestError{Message: "value_json or value is required"}
 		}
@@ -4700,6 +5408,250 @@ func (s *Service) DeleteNotePropertyValue(ctx context.Context, noteIDOrPrefix, p
 	}
 	s.publish("property_value", noteID+":"+propID, "delete")
 	return noteID, nil
+}
+
+func canonicalizePropertyRawValue(valueType string, rawVal json.RawMessage) string {
+	if valueType == "multi_select" {
+		ids := extractActiveMultiSelectIDs(string(rawVal))
+		if ids == nil {
+			ids = []string{}
+		}
+		raw, _ := json.Marshal(ids)
+		return string(raw)
+	}
+	trimmed := strings.TrimSpace(string(rawVal))
+	if trimmed == "" {
+		return "null"
+	}
+	if !json.Valid([]byte(trimmed)) {
+		raw, _ := json.Marshal(trimmed)
+		return string(raw)
+	}
+	return trimmed
+}
+
+func dedupeTrimmedIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func listNoteDBMembershipTx(ctx context.Context, tx db.Tx, ids []string) (map[string]*string, error) {
+	if lister, ok := tx.(noteDBMembershipTxLister); ok {
+		return lister.ListNoteDatabaseIDs(ctx, ids)
+	}
+	out := make(map[string]*string, len(ids))
+	for _, id := range ids {
+		n, err := tx.GetNote(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if n != nil {
+			out[n.ID] = n.DatabaseID
+		}
+	}
+	return out, nil
+}
+
+// BatchUpdateNoteTags adds and/or removes global tags (SysPropTagsID) across noteIDs inside a single
+// write transaction using targeted lookups, returning the count of notes whose active tag list changed
+// and emitting a single workspace summary event on commit.
+func (s *Service) BatchUpdateNoteTags(ctx context.Context, noteIDs []string, addTags, removeTags []string) (updated int, err error) {
+	uniqueIDs := dedupeTrimmedIDs(noteIDs)
+	if len(uniqueIDs) == 0 {
+		return 0, nil
+	}
+	hasAdd := false
+	for _, raw := range addTags {
+		if strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#")) != "" {
+			hasAdd = true
+			break
+		}
+	}
+	rmSet := buildRemoveTagIDSet(removeTags)
+	if !hasAdd && len(rmSet) == 0 {
+		return 0, nil
+	}
+
+	nowMs := s.nowMs()
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		updated = 0
+		membership, err := listNoteDBMembershipTx(ctx, tx, uniqueIDs)
+		if err != nil {
+			return err
+		}
+		targetIDs := make([]string, 0, len(membership))
+		for _, id := range uniqueIDs {
+			if _, exists := membership[id]; exists {
+				targetIDs = append(targetIDs, id)
+			}
+		}
+		if len(targetIDs) == 0 {
+			return nil
+		}
+
+		var addIDs []string
+		if hasAdd {
+			addIDs, err = ensureTagOptionsTx(ctx, tx, addTags, nowMs)
+			if err != nil {
+				return err
+			}
+		}
+
+		curByNote := make(map[string]model.NotePropertyValue, len(targetIDs))
+		if batcher, ok := tx.(activePropValuesByNotesPropTxLister); ok {
+			vals, err := batcher.ListActiveNotePropertyValuesByNotesAndProp(ctx, targetIDs, model.SysPropTagsID)
+			if err != nil {
+				return err
+			}
+			for _, pv := range vals {
+				if pv.DeletedAt == nil {
+					curByNote[pv.NoteID] = pv
+				}
+			}
+		} else {
+			for _, nid := range targetIDs {
+				pv, err := tx.GetNotePropertyValue(ctx, nid, model.SysPropTagsID)
+				if err != nil {
+					return err
+				}
+				if pv != nil && pv.DeletedAt == nil {
+					curByNote[nid] = *pv
+				}
+			}
+		}
+
+		for _, nid := range targetIDs {
+			existing, hasActive := curByNote[nid]
+			var curIDs []string
+			if hasActive {
+				curIDs = extractActiveMultiSelectIDs(existing.ValueJSON)
+			}
+			next := computeNextTagIDs(curIDs, addIDs, rmSet)
+			if hasActive && slices.Equal(curIDs, next) {
+				continue
+			}
+			if !hasActive && len(next) == 0 {
+				continue
+			}
+			raw, _ := json.Marshal(next)
+			if err := tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
+				NoteID:     nid,
+				PropertyID: model.SysPropTagsID,
+				ValueType:  "multi_select",
+				ValueJSON:  string(raw),
+				UpdatedAt:  nowMs,
+				DeletedAt:  nil,
+			}); err != nil {
+				return err
+			}
+			updated++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if updated > 0 {
+		s.publish("workspace", "", "upsert")
+	}
+	return updated, nil
+}
+
+// BatchSetNotePropertyValue validates the collection property definition and note ownership once for dbID,
+// upserts propID to valueJSON across all noteIDs in a single write transaction, and emits one summary event.
+func (s *Service) BatchSetNotePropertyValue(ctx context.Context, dbID string, noteIDs []string, propID string, valueJSON json.RawMessage) ([]model.NotePropertyValue, error) {
+	dbID = strings.TrimSpace(dbID)
+	if dbID == "" {
+		return nil, &BadRequestError{Message: "database id is required"}
+	}
+	propID = strings.TrimSpace(propID)
+	if propID == "" {
+		return nil, &BadRequestError{Message: "property id is required"}
+	}
+	uniqueIDs := dedupeTrimmedIDs(noteIDs)
+	if len(uniqueIDs) == 0 {
+		return []model.NotePropertyValue{}, nil
+	}
+
+	nowMs := s.nowMs()
+	var saved []model.NotePropertyValue
+	err := s.store.WithTx(ctx, func(tx db.Tx) error {
+		dbRec, err := tx.GetDatabase(ctx, dbID)
+		if err != nil {
+			return err
+		}
+		if dbRec == nil || dbRec.DeletedAt != nil {
+			return fmt.Errorf("%w: collection %q", ErrNotFound, dbID)
+		}
+		def, err := tx.GetPropertyDef(ctx, propID)
+		if err != nil {
+			return err
+		}
+		if def == nil || def.DeletedAt != nil {
+			return fmt.Errorf("%w: property %q", ErrNotFound, propID)
+		}
+		if def.ID != model.SysPropTagsID && (def.DatabaseID == nil || *def.DatabaseID != dbID) {
+			return &BadRequestError{Message: fmt.Sprintf("property %q does not belong to collection %q", propID, dbID)}
+		}
+		if model.IsComputedTimestampPropType(def.Type) {
+			return &BadRequestError{Message: fmt.Sprintf("property %q (%s) is a read-only system timestamp", def.Name, def.Type)}
+		}
+		if !validPropertyTypes[def.Type] {
+			return &BadRequestError{Message: fmt.Sprintf("unsupported value_type %q", def.Type)}
+		}
+
+		canonical := canonicalizePropertyRawValue(def.Type, valueJSON)
+		membership, err := listNoteDBMembershipTx(ctx, tx, uniqueIDs)
+		if err != nil {
+			return err
+		}
+		for _, nid := range uniqueIDs {
+			ownerDB, exists := membership[nid]
+			if !exists {
+				return fmt.Errorf("%w: note %q", ErrNotFound, nid)
+			}
+			if ownerDB == nil || *ownerDB != dbID {
+				return &BadRequestError{Message: fmt.Sprintf("note %q does not belong to collection %q", nid, dbID)}
+			}
+		}
+
+		saved = make([]model.NotePropertyValue, 0, len(uniqueIDs))
+		for _, nid := range uniqueIDs {
+			pv := model.NotePropertyValue{
+				NoteID:     nid,
+				PropertyID: propID,
+				ValueType:  def.Type,
+				ValueJSON:  canonical,
+				UpdatedAt:  nowMs,
+				DeletedAt:  nil,
+			}
+			if err := tx.UpsertNotePropertyValue(ctx, pv); err != nil {
+				return err
+			}
+			saved = append(saved, pv)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.publish("property_value", dbID, "upsert")
+	return saved, nil
 }
 
 // --- Write Operations: Views ---
@@ -4976,6 +5928,21 @@ func mutateNoteTagsTx(ctx context.Context, tx db.Tx, noteID string, addTags, rem
 	if err != nil {
 		return err
 	}
+	rmSet := buildRemoveTagIDSet(removeTags)
+	next := computeNextTagIDs(curIDs, addIDs, rmSet)
+
+	raw, _ := json.Marshal(next)
+	return tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
+		NoteID:     noteID,
+		PropertyID: model.SysPropTagsID,
+		ValueType:  "multi_select",
+		ValueJSON:  string(raw),
+		UpdatedAt:  nowMs,
+		DeletedAt:  nil,
+	})
+}
+
+func buildRemoveTagIDSet(removeTags []string) map[string]struct{} {
 	rmSet := make(map[string]struct{}, len(removeTags))
 	for _, raw := range removeTags {
 		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
@@ -4987,9 +5954,12 @@ func mutateNoteTagsTx(ctx context.Context, tx db.Tx, noteID string, addTags, rem
 			rmSet[optID] = struct{}{}
 		}
 	}
+	return rmSet
+}
 
+func computeNextTagIDs(curIDs, addIDs []string, rmSet map[string]struct{}) []string {
 	next := make([]string, 0, len(curIDs)+len(addIDs))
-	seen := make(map[string]struct{})
+	seen := make(map[string]struct{}, len(curIDs)+len(addIDs))
 	for _, id := range curIDs {
 		if _, rm := rmSet[id]; rm {
 			continue
@@ -5010,16 +5980,7 @@ func mutateNoteTagsTx(ctx context.Context, tx db.Tx, noteID string, addTags, rem
 		seen[id] = struct{}{}
 		next = append(next, id)
 	}
-
-	raw, _ := json.Marshal(next)
-	return tx.UpsertNotePropertyValue(ctx, model.NotePropertyValue{
-		NoteID:     noteID,
-		PropertyID: model.SysPropTagsID,
-		ValueType:  "multi_select",
-		ValueJSON:  string(raw),
-		UpdatedAt:  nowMs,
-		DeletedAt:  nil,
-	})
+	return next
 }
 
 func applyPropertiesMapTx(ctx context.Context, tx db.Tx, noteID string, props map[string]any, nowMs int64) error {

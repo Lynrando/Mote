@@ -24,6 +24,11 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
+const (
+	desktopInitialSyncPollDelay = 2500 * time.Millisecond
+	serverInfoReadyTimeout      = 500 * time.Millisecond
+)
+
 // desktopSession coordinates the full desktop workspace lifecycle (startup deferral,
 // live in-process Data Folder activation & hot-swapping, embedded HTTP/SSE server
 // lifecycle, AppState rebinding, and graceful shutdown) independently of mygo.App.Run().
@@ -35,11 +40,13 @@ type desktopSession struct {
 	appState *state.AppState
 	app      *shell.App
 
-	activeDir      string
-	stack          *localStack
-	baseURL        string
-	externalSSEURL string
-	stopStack      func()
+	activeDir         string
+	stack             *localStack
+	baseURL           string
+	externalSSEURL    string
+	stopStack         func()
+	initRefreshCancel context.CancelFunc
+	initRefreshDone   chan struct{}
 
 	closePinnedWindows func()
 	closed             bool
@@ -95,26 +102,9 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 		ExternalSSEURL: extSSEURL,
 		Logger:         logger,
 	})
-	_ = sess.appState.Refresh(context.Background())
-
 	initPrefs := sess.appState.Prefs()
-	if initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
-		// Existing workspace that already completed onboarding: seed starter demo once without re-triggering onboarding.
-		if _, err := stack.noteOps.SeedDemoWorkspace(context.Background(), noteops.SeedDemoInput{}); err != nil {
-			logger.Warn("failed to seed demo workspace on launch", "error", err)
-		} else {
-			_ = sess.appState.UpdatePrefs(func(p *state.UIPrefs) {
-				p.DemoSeeded = true
-			})
-			_ = sess.appState.Refresh(context.Background())
-		}
-	}
-
 	sess.app = shell.NewApp(sess.appState)
 	sess.app.SetLocalServerURL(baseURL)
-	if !initPrefs.OnboardingCompleted && !initPrefs.DemoSeeded {
-		sess.app.SetSeedDemoOnFirstOnboarding(true)
-	}
 	if stack.syncMgr != nil {
 		sess.app.SetSyncManager(stack.syncMgr)
 		stack.syncMgr.SetOnStatusChange(func(_ syncfolder.SyncStatus) {
@@ -123,7 +113,65 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 	}
 	sess.app.SetWorkspaceSwitcher(sess.SwitchDataDir)
 	sess.app.SetLocalStorageMigrator(sess.MoveLocalDataToDefault)
+
+	if initPrefs.OnboardingCompleted {
+		// Returning workspace: hydrate AppState asynchronously so native window launch does not block on SQLite.
+		initCtx, initCancel := context.WithCancel(context.Background())
+		initDone := make(chan struct{})
+		sess.initRefreshCancel = initCancel
+		sess.initRefreshDone = initDone
+		appState := sess.appState
+		app := sess.app
+		go func() {
+			defer close(initDone)
+			runInitialWorkspaceRefresh(initCtx, stack, appState, app, logger)
+		}()
+	} else {
+		// Pre-existing DB without OnboardingCompleted persisted yet: hydrate synchronously so the first
+		// frame never sees an empty snapshot and erroneously latches the first-run onboarding wizard.
+		runInitialWorkspaceRefresh(context.Background(), stack, sess.appState, sess.app, logger)
+	}
 	return sess, nil
+}
+
+func runInitialWorkspaceRefresh(ctx context.Context, stack *localStack, appState *state.AppState, app *shell.App, logger *slog.Logger) {
+	if err := appState.Refresh(ctx); err != nil || ctx.Err() != nil {
+		return
+	}
+	postPrefs := appState.Prefs()
+	if postPrefs.OnboardingCompleted && !postPrefs.DemoSeeded {
+		// Existing workspace that already completed onboarding: seed starter demo once without re-triggering onboarding.
+		if _, err := stack.noteOps.SeedDemoWorkspace(ctx, noteops.SeedDemoInput{}); err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("failed to seed demo workspace on launch", "error", err)
+			}
+		} else {
+			_ = appState.UpdatePrefs(func(p *state.UIPrefs) {
+				p.DemoSeeded = true
+			})
+			_ = appState.Refresh(ctx)
+		}
+	}
+	if !postPrefs.OnboardingCompleted && !postPrefs.DemoSeeded && app != nil {
+		app.SetSeedDemoOnFirstOnboarding(true)
+	}
+}
+
+func (s *desktopSession) detachInitialRefreshLocked() (context.CancelFunc, <-chan struct{}) {
+	cancel := s.initRefreshCancel
+	done := s.initRefreshDone
+	s.initRefreshCancel = nil
+	s.initRefreshDone = nil
+	return cancel, done
+}
+
+func (s *desktopSession) waitInitialRefresh() {
+	s.mu.Lock()
+	done := s.initRefreshDone
+	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 func startWorkspaceStack(
@@ -132,7 +180,10 @@ func startWorkspaceStack(
 	logger *slog.Logger,
 ) (stack *localStack, baseURL string, externalSSEURL string, stopFn func(), err error) {
 	srvCtx, cancelSrv := context.WithCancel(context.Background())
-	stack, err = buildLocalStackWithSettings(srvCtx, cfg, settings, logger)
+	stack, err = buildLocalStackWithOptions(srvCtx, cfg, settings, logger, localStackOptions{
+		deferSyncStartupProbe: true,
+		syncInitialPollDelay:  desktopInitialSyncPollDelay,
+	})
 	if err != nil {
 		cancelSrv()
 		return nil, "", "", nil, err
@@ -205,18 +256,16 @@ func attachOrServeStack(
 		}
 	}()
 
-	// Wait briefly until server.json is visible on disk so immediate CLI calls discover this workspace cleanly.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	waitStep := 250 * time.Microsecond
-	for time.Now().Before(deadline) {
-		if _, readErr := config.ReadServerInfo(cfg.DataDir); readErr == nil {
-			break
-		}
-		time.Sleep(waitStep)
-		if waitStep < 2*time.Millisecond {
-			waitStep *= 2
-		}
+	// Wait until ServeListener finishes writing server.json (with a bounded fallback timeout)
+	// so immediate CLI calls discover this workspace cleanly without blind sleep polling.
+	waitTimer := time.NewTimer(serverInfoReadyTimeout)
+	select {
+	case <-stack.server.ServerInfoReady():
+	case <-srvDone:
+	case <-srvCtx.Done():
+	case <-waitTimer.C:
 	}
+	waitTimer.Stop()
 
 	return baseURL, "", func() {
 		cancelSrv()
@@ -363,6 +412,10 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	}
 
 	// Phase 2: Flush & cleanly tear down previous workspace (freeing cfg.Addr & removing old server.json).
+	if initCancel, initDone := s.detachInitialRefreshLocked(); initDone != nil {
+		initCancel()
+		<-initDone
+	}
 	if s.stack != nil {
 		if s.app != nil {
 			s.app.FlushBeforeWorkspaceSwitch()
@@ -464,6 +517,10 @@ func (s *desktopSession) MoveLocalDataToDefault() (string, error) {
 
 	s.mu.Lock()
 	// 1. Flush editors and cleanly close old SQLite so WAL checkpoints into oldDir/mote.db before copying.
+	if initCancel, initDone := s.detachInitialRefreshLocked(); initDone != nil {
+		initCancel()
+		<-initDone
+	}
 	if s.stack != nil {
 		if s.app != nil {
 			s.app.FlushBeforeWorkspaceSwitch()
@@ -619,6 +676,7 @@ func (s *desktopSession) Close() {
 		return
 	}
 	s.closed = true
+	initCancel, initDone := s.detachInitialRefreshLocked()
 	stopStack := s.stopStack
 	s.stopStack = nil
 	s.stack = nil
@@ -626,6 +684,12 @@ func (s *desktopSession) Close() {
 	appState := s.appState
 	s.mu.Unlock()
 
+	if initCancel != nil {
+		initCancel()
+	}
+	if initDone != nil {
+		<-initDone
+	}
 	if app != nil {
 		app.Close()
 	}

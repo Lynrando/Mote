@@ -1,11 +1,14 @@
 package shell
 
 import (
+	"container/list"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -68,55 +71,327 @@ const (
 	maxSearchTagItems     = 20
 	maxSearchHeadingItems = 16
 	searchVirtThreshold   = 24
-	searchHeadingCacheCap = 64
+	searchHeadingCacheCap = 128
+	searchAsyncDebounce   = 75 * time.Millisecond
 )
 
-type searchHeadingCacheKey struct {
-	ops     *noteops.Service
-	snapVer uint64
-	noteID  string
+type searchHeadingLRUKey struct {
+	noteID    string
+	updatedAt int64
 }
 
-var (
-	searchHeadingCacheMu sync.Mutex
-	searchHeadingCache   = make(map[searchHeadingCacheKey][]tiptap.HeadingItem, 16)
-)
+type searchHeadingLRUEntry struct {
+	key      searchHeadingLRUKey
+	headings []tiptap.HeadingItem
+}
 
-func cachedSearchNoteHeadings(ops *noteops.Service, snapVer uint64, noteID string) ([]tiptap.HeadingItem, bool) {
-	key := searchHeadingCacheKey{ops: ops, snapVer: snapVer, noteID: noteID}
-	searchHeadingCacheMu.Lock()
-	if hs, ok := searchHeadingCache[key]; ok {
-		searchHeadingCacheMu.Unlock()
-		return hs, true
+// searchHeadingLRU is a per-App bounded LRU cache (strict leaf lock) keyed by (noteID, updatedAt)
+// so closed *noteops.Service instances are never pinned in a package-global map.
+type searchHeadingLRU struct {
+	mu      sync.Mutex
+	cap     int
+	order   *list.List
+	entries map[searchHeadingLRUKey]*list.Element
+}
+
+func (c *searchHeadingLRU) limit() int {
+	if c.cap > 0 {
+		return c.cap
 	}
-	searchHeadingCacheMu.Unlock()
+	return searchHeadingCacheCap
+}
 
-	hs, err := ops.GetNoteHeadings(context.Background(), noteID)
+func normalizeHeadingItems(in []tiptap.HeadingItem) []tiptap.HeadingItem {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]tiptap.HeadingItem, len(in))
+	for i, h := range in {
+		h.Text = strings.TrimSpace(h.Text)
+		out[i] = h
+	}
+	return out
+}
+
+func (c *searchHeadingLRU) get(noteID string, updatedAt int64) ([]tiptap.HeadingItem, bool) {
+	if noteID == "" {
+		return nil, false
+	}
+	key := searchHeadingLRUKey{noteID: noteID, updatedAt: updatedAt}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el := c.entries[key]
+	if el == nil {
+		return nil, false
+	}
+	c.order.MoveToFront(el)
+	return el.Value.(*searchHeadingLRUEntry).headings, true
+}
+
+func (c *searchHeadingLRU) put(noteID string, updatedAt int64, headings []tiptap.HeadingItem) {
+	if noteID == "" {
+		return
+	}
+	key := searchHeadingLRUKey{noteID: noteID, updatedAt: updatedAt}
+	norm := normalizeHeadingItems(headings)
+	lim := c.limit()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[searchHeadingLRUKey]*list.Element, lim)
+	}
+	if c.order == nil {
+		c.order = list.New()
+	}
+	if el := c.entries[key]; el != nil {
+		el.Value.(*searchHeadingLRUEntry).headings = norm
+		c.order.MoveToFront(el)
+		return
+	}
+	c.entries[key] = c.order.PushFront(&searchHeadingLRUEntry{
+		key:      key,
+		headings: norm,
+	})
+	for c.order.Len() > lim {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		c.order.Remove(back)
+		delete(c.entries, back.Value.(*searchHeadingLRUEntry).key)
+	}
+}
+
+func (c *searchHeadingLRU) invalidateNote(noteID string) {
+	if noteID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, el := range c.entries {
+		if k.noteID == noteID {
+			c.order.Remove(el)
+			delete(c.entries, k)
+		}
+	}
+}
+
+func (c *searchHeadingLRU) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.order != nil {
+		c.order.Init()
+	}
+	clear(c.entries)
+}
+
+func (c *searchHeadingLRU) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+func (a *App) cachedSearchNoteHeadings(ctx context.Context, ops *noteops.Service, noteID string, updatedAt int64) ([]tiptap.HeadingItem, bool) {
+	if updatedAt > 0 {
+		if hs, ok := a.searchHeadingLRU.get(noteID, updatedAt); ok {
+			return hs, true
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	hs, err := ops.GetNoteHeadings(ctx, noteID)
 	if err != nil {
 		return nil, false
 	}
-	searchHeadingCacheMu.Lock()
-	if len(searchHeadingCache) >= searchHeadingCacheCap {
-		clear(searchHeadingCache)
+	norm := normalizeHeadingItems(hs)
+	if updatedAt > 0 {
+		a.searchHeadingLRU.put(noteID, updatedAt, norm)
 	}
-	searchHeadingCache[key] = hs
-	searchHeadingCacheMu.Unlock()
-	return hs, true
+	return norm, true
 }
 
-func buildSearchFolderPathMap(snap state.WorkspaceSnapshot) map[string]string {
-	m := make(map[string]string, len(snap.Folders))
-	for _, f := range snap.Folders {
-		if f.DeletedAt != nil {
-			continue
-		}
-		if p := strings.TrimSpace(f.Path); p != "" {
-			m[f.ID] = p
-		} else {
-			m[f.ID] = strings.TrimSpace(f.Name)
-		}
+type searchHeadingCandidate struct {
+	id        string
+	title     string
+	updatedAt int64
+}
+
+type searchHeadingMatch struct {
+	noteID    string
+	noteTitle string
+	index     int
+	level     int
+	text      string
+	score     int
+}
+
+type searchAsyncKey struct {
+	query       string
+	snapVer     uint64
+	notesVer    uint64
+	activeID    string
+	routeHidden bool
+}
+
+type searchAsyncPayload struct {
+	key               searchAsyncKey
+	gen               uint64
+	ftsResults        []noteops.SearchHit
+	ftsErr            bool
+	ftsTruncated      bool
+	headings          []searchHeadingMatch
+	headingsTruncated bool
+}
+
+// topKSelector retains at most limit items ordered by better(a, b) == true using a binary heap
+// with the worst retained element at index 0, giving O(N log K) selection with deterministic tie-breaks.
+type topKSelector[T any] struct {
+	limit    int
+	better   func(a, b T) bool
+	items    []T
+	overflow bool
+}
+
+func newTopKSelector[T any](limit int, better func(a, b T) bool) topKSelector[T] {
+	var items []T
+	if limit > 0 {
+		items = make([]T, 0, min(limit, 40))
 	}
-	return m
+	return topKSelector[T]{
+		limit:  limit,
+		better: better,
+		items:  items,
+	}
+}
+
+func (s *topKSelector[T]) worse(i, j int) bool {
+	return s.better(s.items[j], s.items[i])
+}
+
+func (s *topKSelector[T]) siftUp(i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if !s.worse(i, p) {
+			break
+		}
+		s.items[i], s.items[p] = s.items[p], s.items[i]
+		i = p
+	}
+}
+
+func (s *topKSelector[T]) siftDown(i int) {
+	n := len(s.items)
+	for {
+		l := 2*i + 1
+		if l >= n {
+			break
+		}
+		w := l
+		if r := l + 1; r < n && s.worse(r, l) {
+			w = r
+		}
+		if !s.worse(w, i) {
+			break
+		}
+		s.items[i], s.items[w] = s.items[w], s.items[i]
+		i = w
+	}
+}
+
+func (s *topKSelector[T]) push(v T) {
+	if s.limit <= 0 {
+		s.overflow = true
+		return
+	}
+	if len(s.items) < s.limit {
+		s.items = append(s.items, v)
+		s.siftUp(len(s.items) - 1)
+		return
+	}
+	s.overflow = true
+	if s.better(v, s.items[0]) {
+		s.items[0] = v
+		s.siftDown(0)
+	}
+}
+
+func (s *topKSelector[T]) sorted() []T {
+	if len(s.items) > 1 {
+		sort.Slice(s.items, func(i, j int) bool {
+			return s.better(s.items[i], s.items[j])
+		})
+	}
+	return s.items
+}
+
+type scoredSearchDoc struct {
+	isWB         bool
+	id           string
+	title        string
+	folderPath   string
+	elementCount int
+	updatedAt    int64
+	score        int
+	order        int
+}
+
+func scoredSearchDocBetter(a, b scoredSearchDoc) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	if a.updatedAt != b.updatedAt {
+		return a.updatedAt > b.updatedAt
+	}
+	return a.order < b.order
+}
+
+type orderedSearchItem struct {
+	item  searchItem
+	order int
+}
+
+func orderedSearchItemBetter(a, b orderedSearchItem) bool {
+	if a.item.score != b.item.score {
+		return a.item.score > b.item.score
+	}
+	return a.order < b.order
+}
+
+func unwrapOrderedSearchItems(in []orderedSearchItem) []searchItem {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]searchItem, len(in))
+	for i, oi := range in {
+		out[i] = oi.item
+	}
+	return out
+}
+
+func searchFolderPathFromIdx(wsIdx *workspaceIndex, folderID *string) string {
+	if wsIdx == nil || folderID == nil {
+		return ""
+	}
+	fid := strings.TrimSpace(*folderID)
+	if fid == "" {
+		return ""
+	}
+	f, ok := wsIdx.folderByID[fid]
+	if !ok || f.DeletedAt != nil {
+		return ""
+	}
+	if p := strings.TrimSpace(f.Path); p != "" {
+		return p
+	}
+	return strings.TrimSpace(f.Name)
+}
+
+func noteSummaryFolderPath(n noteops.NoteSummary, wsIdx *workspaceIndex) string {
+	if fp := strings.TrimSpace(n.FolderPath); fp != "" {
+		return fp
+	}
+	return searchFolderPathFromIdx(wsIdx, n.FolderID)
 }
 
 func buildSearchColRowCounts(snap state.WorkspaceSnapshot) map[string]int {
@@ -129,14 +404,29 @@ func buildSearchColRowCounts(snap state.WorkspaceSnapshot) map[string]int {
 	return counts
 }
 
-func collectionSearchSubtitleFast(folderPaths map[string]string, colCounts map[string]int, db model.Database) string {
+func collectionSearchSubtitleIdx(wsIdx *workspaceIndex, colCounts map[string]int, db model.Database) string {
 	meta := formatRecordCount(colCounts[db.ID])
-	if db.FolderID != nil {
-		if fp := folderPaths[strings.TrimSpace(*db.FolderID)]; fp != "" {
-			return fp + " · " + meta
-		}
+	if fp := searchFolderPathFromIdx(wsIdx, db.FolderID); fp != "" {
+		return fp + " · " + meta
 	}
 	return meta
+}
+
+func noteSearchExtra(fp, excerpt string, tags []string) string {
+	switch len(tags) {
+	case 0:
+		if excerpt == "" {
+			return fp
+		}
+		if fp == "" {
+			return excerpt
+		}
+		return fp + " " + excerpt
+	case 1:
+		return fp + " " + excerpt + " " + tags[0]
+	default:
+		return fp + " " + excerpt + " " + strings.Join(tags, " ")
+	}
 }
 
 type searchItem struct {
@@ -230,6 +520,48 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 }
 
 func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool, string) {
+	items, truncated, queryErr, _ := a.buildSearchItemsCore(snap, prefs, nil, true)
+	return items, truncated, queryErr
+}
+
+func (a *App) headingMatchesToItems(matches []searchHeadingMatch) []searchItem {
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]searchItem, 0, len(matches))
+	for _, m := range matches {
+		nid := m.noteID
+		headingText := m.text
+		headingIcon := "heading-1"
+		if m.level >= 1 && m.level <= 6 {
+			headingIcon = fmt.Sprintf("heading-%d", m.level)
+		}
+		out = append(out, searchItem{
+			key:      fmt.Sprintf("heading-%s-%d", nid, m.index),
+			section:  "Headings",
+			title:    headingText,
+			subtitle: m.noteTitle,
+			icon:     headingIcon,
+			score:    m.score,
+			run: func() {
+				if a.activeNoteID == nid && a.route == RouteNote && a.noteEditor != nil {
+					a.noteEditor.ScrollToHeading(headingText)
+					return
+				}
+				a.noteScrollHeading = headingText
+				a.OpenNote(nid)
+			},
+		})
+	}
+	return sortSearchSectionByScore(out)
+}
+
+func (a *App) buildSearchItemsCore(
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	remote *searchAsyncPayload,
+	allowSyncRemote bool,
+) ([]searchItem, bool, string, []searchHeadingCandidate) {
 	truncated := false
 	queryErr := ""
 	qRaw := strings.TrimSpace(a.searchQuery)
@@ -378,273 +710,427 @@ func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state
 			}
 			items = append(items, sortSearchSectionByScore(matched)...)
 		}
-		return items, false, ""
+		return items, false, "", nil
 	}
 
 	if q == "" {
 		// Empty state: Recently viewed docs (notes, whiteboards, & collections) + quick actions.
-		folderPaths := buildSearchFolderPathMap(snap)
-		colCounts := buildSearchColRowCounts(snap)
-		colByID := make(map[string]model.Database, len(snap.Databases))
-		for _, db := range snap.Databases {
-			if isVisibleCollection(db) {
-				colByID[db.ID] = db
-			}
-		}
-		// Batch-resolve all candidate doc IDs in a single pass instead of rebuilding maps per item.
-		recentDocIDs := make([]string, 0, len(prefs.RecentNoteIDs))
-		for _, rawID := range prefs.RecentNoteIDs {
-			id := strings.TrimSpace(rawID)
-			if id == "" || strings.HasPrefix(id, "col:") || strings.HasPrefix(id, "db:") {
-				continue
-			}
-			recentDocIDs = append(recentDocIDs, id)
-		}
-		resolvedRecent := make(map[string]state.DocItem, len(recentDocIDs))
-		if len(recentDocIDs) > 0 {
-			for _, d := range state.ResolveRecentDocs(snap, recentDocIDs) {
-				if _, exists := resolvedRecent[d.ID]; !exists {
-					resolvedRecent[d.ID] = d
+		if len(prefs.RecentNoteIDs) > 0 {
+			var (
+				wsIdx     *workspaceIndex
+				colCounts map[string]int
+			)
+			ensureIdx := func() *workspaceIndex {
+				if wsIdx == nil {
+					wsIdx = a.workspaceIdx(snap)
 				}
+				return wsIdx
 			}
-		}
-		seenRecent := make(map[string]bool, len(prefs.RecentNoteIDs))
-		appendRecentCol := func(db model.Database) {
-			rk := "col:" + db.ID
-			if seenRecent[rk] {
-				return
-			}
-			seenRecent[rk] = true
-			dbID := db.ID
-			items = append(items, searchItem{
-				key:      "recent-col-" + dbID,
-				section:  "Recent",
-				title:    collectionDisplayTitle(db),
-				subtitle: collectionSearchSubtitleFast(folderPaths, colCounts, db),
-				icon:     "layers",
-				run:      func() { a.OpenCollection(dbID) },
-			})
-		}
-		for _, rawID := range prefs.RecentNoteIDs {
-			id := strings.TrimSpace(rawID)
-			if id == "" {
-				continue
-			}
-			if strings.HasPrefix(id, "col:") {
-				if db, ok := colByID[strings.TrimPrefix(id, "col:")]; ok {
-					appendRecentCol(db)
+			ensureColCounts := func() map[string]int {
+				if colCounts == nil {
+					idx := ensureIdx()
+					if idx != nil && idx.colRowCounts != nil {
+						colCounts = idx.colRowCounts
+					} else {
+						colCounts = buildSearchColRowCounts(snap)
+					}
 				}
-				continue
+				return colCounts
 			}
-			if strings.HasPrefix(id, "db:") {
-				if db, ok := colByID[strings.TrimPrefix(id, "db:")]; ok {
-					appendRecentCol(db)
-				}
-				continue
-			}
-			if d, ok := resolvedRecent[id]; ok {
-				rk := string(d.Kind) + ":" + d.ID
+			seenRecent := make(map[string]bool, len(prefs.RecentNoteIDs))
+			appendRecentCol := func(db model.Database) {
+				rk := "col:" + db.ID
 				if seenRecent[rk] {
-					continue
+					return
 				}
 				seenRecent[rk] = true
-				sub := d.FolderPath
-				if d.Kind == state.DocKindWhiteboard {
-					meta := formatElementCount(d.ElementCount)
-					if sub != "" {
-						sub += " · " + meta
-					} else {
-						sub = meta
-					}
-				} else if sub == "" {
-					sub = formatRelativeTime(d.UpdatedAt)
-				}
+				dbID := db.ID
+				idx := ensureIdx()
 				items = append(items, searchItem{
-					key:      "recent-" + string(d.Kind) + "-" + d.ID,
+					key:      "recent-col-" + dbID,
 					section:  "Recent",
-					title:    d.DisplayTitle(),
-					subtitle: sub,
-					icon:     docKindIconName(d.Kind),
-					run: func() {
-						if d.Kind == state.DocKindWhiteboard {
-							a.OpenWhiteboard(d.ID)
-						} else {
-							a.OpenNote(d.ID)
-						}
-					},
+					title:    collectionDisplayTitle(db),
+					subtitle: collectionSearchSubtitleIdx(idx, ensureColCounts(), db),
+					icon:     "layers",
+					run:      func() { a.OpenCollection(dbID) },
 				})
-				continue
 			}
-			if db, ok := colByID[id]; ok {
-				appendRecentCol(db)
+			appendRecentNote := func(n noteops.NoteSummary) {
+				rk := string(state.DocKindNote) + ":" + n.ID
+				if seenRecent[rk] {
+					return
+				}
+				seenRecent[rk] = true
+				sub := strings.TrimSpace(n.FolderPath)
+				if sub == "" && n.FolderID != nil && strings.TrimSpace(*n.FolderID) != "" {
+					sub = searchFolderPathFromIdx(ensureIdx(), n.FolderID)
+				}
+				if sub == "" {
+					sub = formatRelativeTime(n.UpdatedAt)
+				}
+				nid := n.ID
+				items = append(items, searchItem{
+					key:      "recent-" + string(state.DocKindNote) + "-" + nid,
+					section:  "Recent",
+					title:    noteDisplayTitle(n.Title, n.Excerpt),
+					subtitle: sub,
+					icon:     docKindIconName(state.DocKindNote),
+					run:      func() { a.OpenNote(nid) },
+				})
+			}
+			appendRecentWB := func(wb model.WhiteboardSummary) {
+				rk := string(state.DocKindWhiteboard) + ":" + wb.ID
+				if seenRecent[rk] {
+					return
+				}
+				seenRecent[rk] = true
+				sub := ""
+				if wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
+					sub = searchFolderPathFromIdx(ensureIdx(), wb.FolderID)
+				}
+				meta := formatElementCount(wb.ElementCount)
+				if sub != "" {
+					sub += " · " + meta
+				} else {
+					sub = meta
+				}
+				wbID := wb.ID
+				items = append(items, searchItem{
+					key:      "recent-" + string(state.DocKindWhiteboard) + "-" + wbID,
+					section:  "Recent",
+					title:    whiteboardDisplayTitle(wb.Title),
+					subtitle: sub,
+					icon:     docKindIconName(state.DocKindWhiteboard),
+					run:      func() { a.OpenWhiteboard(wbID) },
+				})
+			}
+
+			useDirectLookup := a.st != nil && !snap.IncludesHidden && snap.Version > 0 && a.st.Snapshot().Version == snap.Version
+			if useDirectLookup {
+				for _, rawID := range prefs.RecentNoteIDs {
+					id := strings.TrimSpace(rawID)
+					if id == "" {
+						continue
+					}
+					if colID, ok := strings.CutPrefix(id, "col:"); ok {
+						if db, found := a.st.FindDatabase(colID); found && isVisibleCollection(db) {
+							appendRecentCol(db)
+						}
+						continue
+					}
+					if colID, ok := strings.CutPrefix(id, "db:"); ok {
+						if db, found := a.st.FindDatabase(colID); found && isVisibleCollection(db) {
+							appendRecentCol(db)
+						}
+						continue
+					}
+					if wbID, ok := strings.CutPrefix(id, "wb:"); ok {
+						if wb, found := a.st.FindWhiteboard(wbID); found && wb.DeletedAt == nil && !wb.IsEmbedded {
+							appendRecentWB(wb)
+						}
+						continue
+					}
+					if noteID, ok := strings.CutPrefix(id, "note:"); ok {
+						if n, found := a.st.FindNote(noteID); found && n.DeletedAt == nil {
+							appendRecentNote(n)
+						}
+						continue
+					}
+					if n, found := a.st.FindNote(id); found && n.DeletedAt == nil {
+						appendRecentNote(n)
+						continue
+					}
+					if wb, found := a.st.FindWhiteboard(id); found && wb.DeletedAt == nil && !wb.IsEmbedded {
+						appendRecentWB(wb)
+						continue
+					}
+					if db, found := a.st.FindDatabase(id); found && isVisibleCollection(db) {
+						appendRecentCol(db)
+					}
+				}
+			} else {
+				colByID := make(map[string]model.Database, len(snap.Databases))
+				for _, db := range snap.Databases {
+					if isVisibleCollection(db) {
+						colByID[db.ID] = db
+					}
+				}
+				recentDocIDs := make([]string, 0, len(prefs.RecentNoteIDs))
+				for _, rawID := range prefs.RecentNoteIDs {
+					id := strings.TrimSpace(rawID)
+					if id == "" || strings.HasPrefix(id, "col:") || strings.HasPrefix(id, "db:") {
+						continue
+					}
+					recentDocIDs = append(recentDocIDs, id)
+				}
+				resolvedRecent := make(map[string]state.DocItem, len(recentDocIDs))
+				if len(recentDocIDs) > 0 {
+					for _, d := range state.ResolveRecentDocs(snap, recentDocIDs) {
+						if _, exists := resolvedRecent[d.ID]; !exists {
+							resolvedRecent[d.ID] = d
+						}
+					}
+				}
+				for _, rawID := range prefs.RecentNoteIDs {
+					id := strings.TrimSpace(rawID)
+					if id == "" {
+						continue
+					}
+					if colID, ok := strings.CutPrefix(id, "col:"); ok {
+						if db, found := colByID[colID]; found {
+							appendRecentCol(db)
+						}
+						continue
+					}
+					if colID, ok := strings.CutPrefix(id, "db:"); ok {
+						if db, found := colByID[colID]; found {
+							appendRecentCol(db)
+						}
+						continue
+					}
+					lookupID := strings.TrimPrefix(strings.TrimPrefix(id, "wb:"), "note:")
+					if d, ok := resolvedRecent[lookupID]; ok {
+						rk := string(d.Kind) + ":" + d.ID
+						if seenRecent[rk] {
+							continue
+						}
+						seenRecent[rk] = true
+						sub := d.FolderPath
+						if d.Kind == state.DocKindWhiteboard {
+							meta := formatElementCount(d.ElementCount)
+							if sub != "" {
+								sub += " · " + meta
+							} else {
+								sub = meta
+							}
+						} else if sub == "" {
+							sub = formatRelativeTime(d.UpdatedAt)
+						}
+						doc := d
+						items = append(items, searchItem{
+							key:      "recent-" + string(doc.Kind) + "-" + doc.ID,
+							section:  "Recent",
+							title:    doc.DisplayTitle(),
+							subtitle: sub,
+							icon:     docKindIconName(doc.Kind),
+							run: func() {
+								if doc.Kind == state.DocKindWhiteboard {
+									a.OpenWhiteboard(doc.ID)
+								} else {
+									a.OpenNote(doc.ID)
+								}
+							},
+						})
+						continue
+					}
+					if db, ok := colByID[id]; ok {
+						appendRecentCol(db)
+					}
+				}
 			}
 		}
 		items = append(items, createActions...)
 		items = append(items, templateActions...)
 		items = append(items, navActions...)
 		items = append(items, utilityActions...)
-		return items, false, ""
+		return items, false, "", nil
 	}
 
-	folderPaths := buildSearchFolderPathMap(snap)
-	colCounts := buildSearchColRowCounts(snap)
+	wsIdx := a.workspaceIdx(snap)
+	colCounts := wsIdx.colRowCounts
+	if colCounts == nil {
+		colCounts = buildSearchColRowCounts(snap)
+	}
 
 	// 1. Notes (FTS via noteops.SearchDetailed + local active notes including Collection records) & Whiteboards
 	seenNote := make(map[string]bool)
 	var docItems []searchItem
-	var headingCandidates []struct {
-		id    string
-		title string
+	var headingCandidates []searchHeadingCandidate
+	noteUpdatedAt := func(noteID string) int64 {
+		if a.st != nil {
+			if n, ok := a.st.FindNote(noteID); ok {
+				return n.UpdatedAt
+			}
+		}
+		return 0
+	}
+	appendFTSHits := func(results []noteops.SearchHit, wasTruncated, hadErr bool) {
+		if hadErr {
+			queryErr = "Full-text search unavailable — showing local matches"
+			return
+		}
+		if wasTruncated || len(results) >= maxSearchDocItems {
+			truncated = true
+		}
+		for rank, hit := range results {
+			seenNote[hit.ID] = true
+			nid := hit.ID
+			title := noteDisplayTitle(hit.Title, hit.Excerpt)
+			sub := hit.FolderPath
+			if sn := strings.TrimSpace(hit.Snippet); sn != "" {
+				if sub != "" {
+					sub += " · " + truncateRunes(sn, 44)
+				} else {
+					sub = truncateRunes(sn, 52)
+				}
+			}
+			score, ok := matchSearchScore(title, hit.FolderPath+" "+hit.Excerpt+" "+hit.Snippet, q, tokens)
+			if !ok {
+				score = max(100, 320-rank*4)
+			} else {
+				score += max(0, 120-rank*2)
+			}
+			docItems = append(docItems, searchItem{
+				key:      "fts-note-" + nid,
+				section:  "Documents",
+				title:    title,
+				subtitle: sub,
+				icon:     "doc",
+				score:    score,
+				run:      func() { a.OpenNote(nid) },
+			})
+			if len(headingCandidates) < 16 {
+				headingCandidates = append(headingCandidates, searchHeadingCandidate{
+					id:        nid,
+					title:     title,
+					updatedAt: noteUpdatedAt(nid),
+				})
+			}
+		}
 	}
 
-	if ops := a.st.NoteOps(); ops != nil {
-		res, err := ops.SearchDetailedWithVisibility(context.Background(), qRaw, maxSearchDocItems, noteops.VisibilityExcludeHidden)
-		if err != nil {
-			queryErr = "Full-text search unavailable — showing local matches"
-		} else if res != nil {
-			if len(res.Results) >= maxSearchDocItems {
-				truncated = true
+	if remote != nil {
+		appendFTSHits(remote.ftsResults, remote.ftsTruncated, remote.ftsErr)
+	} else if allowSyncRemote {
+		if ops := a.st.NoteOps(); ops != nil {
+			res, err := ops.SearchDetailedWithVisibility(context.Background(), qRaw, maxSearchDocItems, noteops.VisibilityExcludeHidden)
+			if err != nil {
+				appendFTSHits(nil, false, true)
+			} else if res != nil {
+				appendFTSHits(res.Results, len(res.Results) >= maxSearchDocItems, false)
 			}
-			for rank, hit := range res.Results {
-				seenNote[hit.ID] = true
-				nid := hit.ID
-				title := noteDisplayTitle(hit.Title, hit.Excerpt)
-				sub := hit.FolderPath
-				if sn := strings.TrimSpace(hit.Snippet); sn != "" {
-					if sub != "" {
-						sub += " · " + truncateRunes(sn, 44)
-					} else {
-						sub = truncateRunes(sn, 52)
-					}
-				}
-				score, ok := matchSearchScore(title, hit.FolderPath+" "+hit.Excerpt+" "+hit.Snippet, q, tokens)
-				if !ok {
-					score = max(100, 320-rank*4)
-				} else {
-					score += max(0, 120-rank*2)
-				}
+		}
+	}
+
+	// Scan active notes (including Collection records) directly from snap.Notes and standalone
+	// whiteboards from cached wsIdx.unifiedDocs using top-K heap selection (no double workspace copy or full sort).
+	if len(docItems) < maxSearchDocItems {
+		docTop := newTopKSelector(maxSearchDocItems-len(docItems), scoredSearchDocBetter)
+		order := 0
+		for _, n := range snap.Notes {
+			if n.DeletedAt != nil || seenNote[n.ID] {
+				continue
+			}
+			title := noteDisplayTitle(n.Title, n.Excerpt)
+			fp := noteSummaryFolderPath(n, wsIdx)
+			extra := noteSearchExtra(fp, n.Excerpt, n.Tags)
+			if score, ok := matchSearchScore(title, extra, q, tokens); ok {
+				docTop.push(scoredSearchDoc{
+					id:         n.ID,
+					title:      title,
+					folderPath: fp,
+					updatedAt:  n.UpdatedAt,
+					score:      score,
+					order:      order,
+				})
+				order++
+			}
+		}
+		for _, d := range wsIdx.unifiedDocs {
+			if d.Kind != state.DocKindWhiteboard {
+				continue
+			}
+			title := d.DisplayTitle()
+			extra := noteSearchExtra(d.FolderPath, d.Excerpt, d.Tags)
+			if score, ok := matchSearchScore(title, extra, q, tokens); ok {
+				docTop.push(scoredSearchDoc{
+					isWB:         true,
+					id:           d.ID,
+					title:        title,
+					folderPath:   d.FolderPath,
+					elementCount: d.ElementCount,
+					updatedAt:    d.UpdatedAt,
+					score:        score,
+					order:        order,
+				})
+				order++
+			}
+		}
+		if docTop.overflow {
+			truncated = true
+		}
+		for _, md := range docTop.sorted() {
+			if !md.isWB {
+				nid := md.id
+				seenNote[nid] = true
 				docItems = append(docItems, searchItem{
-					key:      "fts-note-" + nid,
+					key:      "doc-note-" + nid,
 					section:  "Documents",
-					title:    title,
-					subtitle: sub,
+					title:    md.title,
+					subtitle: md.folderPath,
 					icon:     "doc",
-					score:    score,
+					score:    md.score,
 					run:      func() { a.OpenNote(nid) },
 				})
 				if len(headingCandidates) < 16 {
-					headingCandidates = append(headingCandidates, struct {
-						id    string
-						title string
-					}{id: nid, title: title})
+					headingCandidates = append(headingCandidates, searchHeadingCandidate{
+						id:        nid,
+						title:     md.title,
+						updatedAt: md.updatedAt,
+					})
 				}
+				continue
 			}
-		}
-	}
-
-	// Merge all active notes (including Collection records) with standalone whiteboards for local fallback.
-	allDocs := state.BuildAllActiveNoteDocs(snap)
-	for _, d := range state.BuildUnifiedDocs(snap) {
-		if d.Kind == state.DocKindWhiteboard {
-			allDocs = append(allDocs, d)
-		}
-	}
-	type scoredDoc struct {
-		doc   state.DocItem
-		score int
-	}
-	var matchedDocs []scoredDoc
-	for _, d := range allDocs {
-		if d.Kind == state.DocKindNote && seenNote[d.ID] {
-			continue
-		}
-		extra := d.FolderPath + " " + d.Excerpt
-		if len(d.Tags) > 0 {
-			extra += " " + strings.Join(d.Tags, " ")
-		}
-		if score, ok := matchSearchScore(d.DisplayTitle(), extra, q, tokens); ok {
-			matchedDocs = append(matchedDocs, scoredDoc{doc: d, score: score})
-		}
-	}
-	sort.SliceStable(matchedDocs, func(i, j int) bool {
-		if matchedDocs[i].score != matchedDocs[j].score {
-			return matchedDocs[i].score > matchedDocs[j].score
-		}
-		return matchedDocs[i].doc.UpdatedAt > matchedDocs[j].doc.UpdatedAt
-	})
-	for _, md := range matchedDocs {
-		d := md.doc
-		if len(docItems) >= maxSearchDocItems {
-			truncated = true
-			break
-		}
-		if d.Kind == state.DocKindNote {
-			seenNote[d.ID] = true
+			wbID := md.id
+			sub := formatElementCount(md.elementCount)
+			if md.folderPath != "" {
+				sub = md.folderPath + " · " + sub
+			}
 			docItems = append(docItems, searchItem{
-				key:      "doc-note-" + d.ID,
+				key:      "doc-wb-" + wbID,
 				section:  "Documents",
-				title:    d.DisplayTitle(),
-				subtitle: d.FolderPath,
-				icon:     "doc",
+				title:    md.title,
+				subtitle: sub,
+				icon:     "board",
 				score:    md.score,
-				run:      func() { a.OpenNote(d.ID) },
+				run:      func() { a.OpenWhiteboard(wbID) },
 			})
-			if len(headingCandidates) < 16 {
-				headingCandidates = append(headingCandidates, struct {
-					id    string
-					title string
-				}{id: d.ID, title: d.DisplayTitle()})
-			}
-			continue
 		}
-		sub := formatElementCount(d.ElementCount)
-		if d.FolderPath != "" {
-			sub = d.FolderPath + " · " + sub
-		}
-		docItems = append(docItems, searchItem{
-			key:      "doc-wb-" + d.ID,
-			section:  "Documents",
-			title:    d.DisplayTitle(),
-			subtitle: sub,
-			icon:     "board",
-			score:    md.score,
-			run:      func() { a.OpenWhiteboard(d.ID) },
-		})
 	}
 	items = append(items, sortSearchSectionByScore(docItems)...)
 
 	// 2. Collections (excluding soft-deleted and unnamed DefaultDatabaseID, matching Sidebar)
 	colNameByID := make(map[string]string, len(snap.Databases))
-	var colItems []searchItem
+	colTop := newTopKSelector(maxSearchColItems, orderedSearchItemBetter)
+	colOrder := 0
 	for _, db := range snap.Databases {
 		if !isVisibleCollection(db) {
 			continue
 		}
 		title := collectionDisplayTitle(db)
 		colNameByID[db.ID] = title
-		fp := ""
-		if db.FolderID != nil {
-			fp = folderPaths[strings.TrimSpace(*db.FolderID)]
-		}
+		fp := searchFolderPathFromIdx(wsIdx, db.FolderID)
 		if score, ok := matchSearchScore(title, fp+" "+db.Description, q, tokens); ok {
 			dbID := db.ID
-			colItems = append(colItems, searchItem{
-				key:      "col-" + dbID,
-				section:  "Collections",
-				title:    title,
-				subtitle: collectionSearchSubtitleFast(folderPaths, colCounts, db),
-				icon:     "layers",
-				score:    score,
-				run:      func() { a.OpenCollection(dbID) },
+			colTop.push(orderedSearchItem{
+				item: searchItem{
+					key:      "col-" + dbID,
+					section:  "Collections",
+					title:    title,
+					subtitle: collectionSearchSubtitleIdx(wsIdx, colCounts, db),
+					icon:     "layers",
+					score:    score,
+					run:      func() { a.OpenCollection(dbID) },
+				},
+				order: colOrder,
 			})
+			colOrder++
 		}
 	}
-	sortSearchSectionByScore(colItems)
-	if len(colItems) > maxSearchColItems {
-		colItems = colItems[:maxSearchColItems]
+	if colTop.overflow {
 		truncated = true
 	}
-	items = append(items, colItems...)
+	items = append(items, unwrapOrderedSearchItems(colTop.sorted())...)
 
 	// 2b. Templates (create from / edit existing Note Templates or Collection Templates directly via ⌘K)
 	var tplItems []searchItem
@@ -704,8 +1190,8 @@ func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state
 	items = append(items, sortSearchSectionByScore(tplItems)...)
 
 	// 3. Folders
-	wsIdx := a.workspaceIdx(snap)
-	var folderItems []searchItem
+	folderTop := newTopKSelector(maxSearchFolderItems, orderedSearchItemBetter)
+	folderOrder := 0
 	for _, f := range snap.Folders {
 		if f.DeletedAt != nil {
 			continue
@@ -716,28 +1202,31 @@ func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state
 			if sub == "" || sub == f.Name {
 				sub = folderDisplayCountLabel(wsIdx, fid)
 			}
-			folderItems = append(folderItems, searchItem{
-				key:      "folder-" + fid,
-				section:  "Folders",
-				title:    f.Name,
-				subtitle: sub,
-				icon:     "folder",
-				score:    score,
-				run:      func() { a.OpenFolder(fid) },
+			folderTop.push(orderedSearchItem{
+				item: searchItem{
+					key:      "folder-" + fid,
+					section:  "Folders",
+					title:    f.Name,
+					subtitle: sub,
+					icon:     "folder",
+					score:    score,
+					run:      func() { a.OpenFolder(fid) },
+				},
+				order: folderOrder,
 			})
+			folderOrder++
 		}
 	}
-	sortSearchSectionByScore(folderItems)
-	if len(folderItems) > maxSearchFolderItems {
-		folderItems = folderItems[:maxSearchFolderItems]
+	if folderTop.overflow {
 		truncated = true
 	}
-	items = append(items, folderItems...)
+	items = append(items, unwrapOrderedSearchItems(folderTop.sorted())...)
 
 	// 3b. Tags (matches "#tag" or plain tag name query; hides unused 0-count tags)
 	tagQuery := strings.TrimLeft(q, "#")
 	tagTokens := strings.Fields(tagQuery)
-	var tagItems []searchItem
+	tagTop := newTopKSelector(maxSearchTagItems, orderedSearchItemBetter)
+	tagOrder := 0
 	for _, ti := range snap.Tags {
 		name := strings.TrimSpace(ti.Label)
 		if name == "" || ti.Count <= 0 {
@@ -751,94 +1240,89 @@ func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state
 		if matched {
 			tagName := name
 			_, _, tagDot := design.TagColors(tagName, ti.Color)
-			tagItems = append(tagItems, searchItem{
-				key:       "tag-" + tagName,
-				section:   "Tags",
-				title:     tagName,
-				subtitle:  formatItemCount(ti.Count),
-				icon:      "hash",
-				iconColor: tagDot,
-				score:     score,
-				run:       func() { a.OpenTag(tagName) },
+			tagTop.push(orderedSearchItem{
+				item: searchItem{
+					key:       "tag-" + tagName,
+					section:   "Tags",
+					title:     tagName,
+					subtitle:  formatItemCount(ti.Count),
+					icon:      "hash",
+					iconColor: tagDot,
+					score:     score,
+					run:       func() { a.OpenTag(tagName) },
+				},
+				order: tagOrder,
 			})
+			tagOrder++
 		}
 	}
-	sortSearchSectionByScore(tagItems)
-	if len(tagItems) > maxSearchTagItems {
-		tagItems = tagItems[:maxSearchTagItems]
+	if tagTop.overflow {
 		truncated = true
 	}
-	items = append(items, tagItems...)
+	items = append(items, unwrapOrderedSearchItems(tagTop.sorted())...)
 
-	// 3c. Headings (active note first, plus candidate hits; cached per (ops, snap.Version, noteID))
-	if ops := a.st.NoteOps(); ops != nil {
-		checkedHeadings := make(map[string]bool)
-		var headingItems []searchItem
-		checkNoteHeadings := func(noteID, noteTitle string) {
-			if noteID == "" || checkedHeadings[noteID] || (len(headingItems) >= maxSearchHeadingItems && truncated) {
-				return
-			}
-			checkedHeadings[noteID] = true
-			hs, ok := cachedSearchNoteHeadings(ops, snap.Version, noteID)
-			if !ok {
-				return
-			}
-			for hi, h := range hs {
-				ht := strings.TrimSpace(h.Text)
-				if ht == "" {
-					continue
-				}
-				score, matched := matchSearchScore(ht, "", q, tokens)
-				if !matched {
-					continue
-				}
-				if len(headingItems) >= maxSearchHeadingItems {
-					truncated = true
+	// 3c. Headings (active note first, plus candidate hits; cached in per-App bounded LRU keyed by (noteID, updatedAt))
+	if remote != nil {
+		if remote.headingsTruncated {
+			truncated = true
+		}
+		items = append(items, a.headingMatchesToItems(remote.headings)...)
+	} else if allowSyncRemote {
+		if ops := a.st.NoteOps(); ops != nil {
+			checkedHeadings := make(map[string]bool)
+			var headingMatches []searchHeadingMatch
+			checkNoteHeadings := func(noteID, noteTitle string, updatedAt int64) {
+				if noteID == "" || checkedHeadings[noteID] || (len(headingMatches) >= maxSearchHeadingItems && truncated) {
 					return
 				}
-				nid := noteID
-				headingText := ht
-				headingIcon := "heading-1"
-				if h.Level >= 1 && h.Level <= 6 {
-					headingIcon = fmt.Sprintf("heading-%d", h.Level)
+				checkedHeadings[noteID] = true
+				hs, ok := a.cachedSearchNoteHeadings(context.Background(), ops, noteID, updatedAt)
+				if !ok {
+					return
 				}
-				headingItems = append(headingItems, searchItem{
-					key:      fmt.Sprintf("heading-%s-%d", nid, hi),
-					section:  "Headings",
-					title:    headingText,
-					subtitle: noteTitle,
-					icon:     headingIcon,
-					score:    score,
-					run: func() {
-						if a.activeNoteID == nid && a.route == RouteNote && a.noteEditor != nil {
-							a.noteEditor.ScrollToHeading(headingText)
-							return
-						}
-						a.noteScrollHeading = headingText
-						a.OpenNote(nid)
-					},
-				})
+				for hi, h := range hs {
+					ht := strings.TrimSpace(h.Text)
+					if ht == "" {
+						continue
+					}
+					score, matched := matchSearchScore(ht, "", q, tokens)
+					if !matched {
+						continue
+					}
+					if len(headingMatches) >= maxSearchHeadingItems {
+						truncated = true
+						return
+					}
+					headingMatches = append(headingMatches, searchHeadingMatch{
+						noteID:    noteID,
+						noteTitle: noteTitle,
+						index:     hi,
+						level:     h.Level,
+						text:      ht,
+						score:     score,
+					})
+				}
 			}
-		}
 
-		if a.route != RouteHidden {
-			if curID, active := a.currentActiveNote(); curID != "" && active != nil && !active.EffectiveHidden {
-				checkNoteHeadings(curID, noteDisplayTitle(active.Title, active.Excerpt))
+			if a.route != RouteHidden {
+				if curID, active := a.currentActiveNote(); curID != "" && active != nil && !active.EffectiveHidden {
+					checkNoteHeadings(curID, noteDisplayTitle(active.Title, active.Excerpt), active.UpdatedAt)
+				}
 			}
-		}
-		for _, cand := range headingCandidates {
-			checkNoteHeadings(cand.id, cand.title)
-		}
-		for _, n := range snap.Notes {
-			if n.DeletedAt != nil || checkedHeadings[n.ID] {
-				continue
+			for _, cand := range headingCandidates {
+				checkNoteHeadings(cand.id, cand.title, cand.updatedAt)
 			}
-			if len(checkedHeadings) >= 32 {
-				break
+			for _, n := range snap.Notes {
+				if n.DeletedAt != nil || checkedHeadings[n.ID] {
+					continue
+				}
+				if len(checkedHeadings) >= 32 {
+					break
+				}
+				checkNoteHeadings(n.ID, noteDisplayTitle(n.Title, n.Excerpt), n.UpdatedAt)
 			}
-			checkNoteHeadings(n.ID, noteDisplayTitle(n.Title, n.Excerpt))
+			items = append(items, a.headingMatchesToItems(headingMatches)...)
 		}
-		items = append(items, sortSearchSectionByScore(headingItems)...)
 	}
 
 	// 4. Grouped Commands (Create / Navigate / Actions; Templates already matched in section 2b)
@@ -853,7 +1337,286 @@ func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state
 		items = append(items, sortSearchSectionByScore(matched)...)
 	}
 
-	return items, truncated, queryErr
+	return items, truncated, queryErr, headingCandidates
+}
+
+func (a *App) cancelAsyncSearch(clearTyped bool) {
+	if clearTyped {
+		a.searchAsyncTyped = false
+	}
+	if !a.searchAsyncActive.Load() {
+		return
+	}
+	a.searchAsyncMu.Lock()
+	a.searchAsyncGen++
+	if a.searchAsyncTimer != nil {
+		a.searchAsyncTimer.Stop()
+		a.searchAsyncTimer = nil
+	}
+	cancel := a.searchAsyncCancel
+	a.searchAsyncCancel = nil
+	a.searchAsyncHasPending = false
+	a.searchAsyncPendingKey = searchAsyncKey{}
+	a.searchAsyncRes = nil
+	a.searchAsyncActive.Store(false)
+	a.searchAsyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) closeAsyncSearch() {
+	a.searchAsyncMu.Lock()
+	a.searchAsyncClosed = true
+	a.searchAsyncGen++
+	if a.searchAsyncTimer != nil {
+		a.searchAsyncTimer.Stop()
+		a.searchAsyncTimer = nil
+	}
+	cancel := a.searchAsyncCancel
+	a.searchAsyncCancel = nil
+	a.searchAsyncHasPending = false
+	a.searchAsyncPendingKey = searchAsyncKey{}
+	a.searchAsyncRes = nil
+	a.searchAsyncActive.Store(false)
+	a.searchAsyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.searchAsyncWG.Wait()
+}
+
+func (a *App) lookupAsyncSearch(key searchAsyncKey) (res *searchAsyncPayload, gen uint64, hasRes, pending bool) {
+	if !a.searchAsyncActive.Load() {
+		return nil, 0, false, false
+	}
+	a.searchAsyncMu.Lock()
+	defer a.searchAsyncMu.Unlock()
+	if a.searchAsyncRes != nil && a.searchAsyncRes.key == key {
+		return a.searchAsyncRes, a.searchAsyncRes.gen, true, false
+	}
+	if a.searchAsyncHasPending && a.searchAsyncPendingKey == key {
+		return nil, 0, false, true
+	}
+	return nil, 0, false, false
+}
+
+func (a *App) scheduleAsyncSearch(key searchAsyncKey, snap state.WorkspaceSnapshot, localCandidates []searchHeadingCandidate) {
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	var activeCand searchHeadingCandidate
+	if !key.routeHidden {
+		if curID, active := a.currentActiveNote(); curID != "" && active != nil && !active.EffectiveHidden {
+			activeCand = searchHeadingCandidate{
+				id:        curID,
+				title:     noteDisplayTitle(active.Title, active.Excerpt),
+				updatedAt: active.UpdatedAt,
+			}
+		}
+	}
+	localCopy := append([]searchHeadingCandidate(nil), localCandidates...)
+	fallbackCands := make([]searchHeadingCandidate, 0, min(32, len(snap.Notes)))
+	for _, n := range snap.Notes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		fallbackCands = append(fallbackCands, searchHeadingCandidate{
+			id:        n.ID,
+			title:     noteDisplayTitle(n.Title, n.Excerpt),
+			updatedAt: n.UpdatedAt,
+		})
+		if len(fallbackCands) >= 32 {
+			break
+		}
+	}
+
+	a.searchAsyncMu.Lock()
+	if a.searchAsyncClosed {
+		a.searchAsyncMu.Unlock()
+		return
+	}
+	if a.searchAsyncTimer != nil {
+		a.searchAsyncTimer.Stop()
+		a.searchAsyncTimer = nil
+	}
+	prevCancel := a.searchAsyncCancel
+	a.searchAsyncGen++
+	gen := a.searchAsyncGen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.searchAsyncCancel = cancel
+	a.searchAsyncHasPending = true
+	a.searchAsyncPendingKey = key
+	a.searchAsyncActive.Store(true)
+	a.searchAsyncTimer = time.AfterFunc(searchAsyncDebounce, func() {
+		a.searchAsyncMu.Lock()
+		if a.searchAsyncClosed || a.searchAsyncGen != gen || ctx.Err() != nil {
+			a.searchAsyncMu.Unlock()
+			return
+		}
+		a.searchAsyncTimer = nil
+		a.searchAsyncWG.Add(1)
+		a.searchAsyncMu.Unlock()
+		defer a.searchAsyncWG.Done()
+
+		a.runAsyncSearch(ctx, gen, key, ops, activeCand, localCopy, fallbackCands)
+	})
+	a.searchAsyncMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+}
+
+func (a *App) runAsyncSearch(
+	ctx context.Context,
+	gen uint64,
+	key searchAsyncKey,
+	ops *noteops.Service,
+	activeCand searchHeadingCandidate,
+	localCands []searchHeadingCandidate,
+	fallbackCands []searchHeadingCandidate,
+) {
+	payload := &searchAsyncPayload{
+		key: key,
+		gen: gen,
+	}
+	res, err := ops.SearchDetailedWithVisibility(ctx, key.query, maxSearchDocItems, noteops.VisibilityExcludeHidden)
+	if ctx.Err() != nil {
+		return
+	}
+	var ftsHeadingCands []searchHeadingCandidate
+	if err != nil {
+		payload.ftsErr = true
+	} else if res != nil {
+		payload.ftsResults = res.Results
+		payload.ftsTruncated = len(res.Results) >= maxSearchDocItems
+		limit := min(16, len(res.Results))
+		ftsHeadingCands = make([]searchHeadingCandidate, 0, limit)
+		for _, hit := range res.Results[:limit] {
+			var updatedAt int64
+			if a.st != nil {
+				if n, ok := a.st.FindNote(hit.ID); ok {
+					updatedAt = n.UpdatedAt
+				}
+			}
+			ftsHeadingCands = append(ftsHeadingCands, searchHeadingCandidate{
+				id:        hit.ID,
+				title:     noteDisplayTitle(hit.Title, hit.Excerpt),
+				updatedAt: updatedAt,
+			})
+		}
+	}
+
+	q := strings.ToLower(key.query)
+	tokens := strings.Fields(q)
+	checked := make(map[string]bool, 32)
+	checkCand := func(cand searchHeadingCandidate) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if cand.id == "" || checked[cand.id] {
+			return true
+		}
+		if len(payload.headings) >= maxSearchHeadingItems && payload.headingsTruncated {
+			return false
+		}
+		checked[cand.id] = true
+		hs, ok := a.cachedSearchNoteHeadings(ctx, ops, cand.id, cand.updatedAt)
+		if !ok {
+			return ctx.Err() == nil
+		}
+		for hi, h := range hs {
+			if h.Text == "" {
+				continue
+			}
+			score, matched := matchSearchScore(h.Text, "", q, tokens)
+			if !matched {
+				continue
+			}
+			if len(payload.headings) >= maxSearchHeadingItems {
+				payload.headingsTruncated = true
+				return false
+			}
+			payload.headings = append(payload.headings, searchHeadingMatch{
+				noteID:    cand.id,
+				noteTitle: cand.title,
+				index:     hi,
+				level:     h.Level,
+				text:      h.Text,
+				score:     score,
+			})
+		}
+		return true
+	}
+
+	if activeCand.id != "" && !checkCand(activeCand) {
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	for _, cand := range ftsHeadingCands {
+		if !checkCand(cand) {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	for _, cand := range localCands {
+		if !checkCand(cand) {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	for _, cand := range fallbackCands {
+		if len(checked) >= 32 {
+			break
+		}
+		if !checkCand(cand) {
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	commit := false
+	a.searchAsyncMu.Lock()
+	if !a.searchAsyncClosed && a.searchAsyncGen == gen && ctx.Err() == nil {
+		a.searchAsyncHasPending = false
+		a.searchAsyncPendingKey = searchAsyncKey{}
+		a.searchAsyncCancel = nil
+		a.searchAsyncRes = payload
+		commit = true
+	}
+	a.searchAsyncMu.Unlock()
+	if commit && a.st != nil {
+		a.st.InvalidateScoped(state.InvalidateMain, "")
+	}
+}
+
+func (a *App) closeCommandSearch() {
+	a.searchOpen = false
+	a.clearSearchCacheOnClose()
+}
+
+func (a *App) clearSearchCacheOnClose() {
+	a.cancelAsyncSearch(true)
+	if !a.searchCacheValid && a.searchCacheItems == nil && a.searchCacheRecentIDs == nil {
+		return
+	}
+	a.searchCacheValid = false
+	a.searchCacheQuery = ""
+	a.searchCacheItems = nil
+	a.searchCacheRecentIDs = nil
+	a.searchCacheRecentKey = ""
+	a.searchCacheHomeNoteID = ""
+	a.searchCacheTruncated = false
+	a.searchCacheErr = ""
+	a.searchCacheAsyncGen = 0
 }
 
 func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool) {
@@ -862,65 +1625,106 @@ func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPref
 }
 
 func (a *App) cachedSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool, string) {
-	recentKey := strings.Join(prefs.RecentNoteIDs, ",") + "|" + strings.TrimSpace(prefs.HomeNoteID)
+	items, truncated, queryErr, _ := a.cachedSearchItemsWithMode(snap, prefs, nil, 0, true)
+	return items, truncated, queryErr
+}
+
+func (a *App) cachedSearchItemsForDialog(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool, string) {
+	qRaw := strings.TrimSpace(a.searchQuery)
+	if qRaw != "" && !strings.HasPrefix(qRaw, ">") && a.searchAsyncTyped {
+		a.mu.Lock()
+		activeID := a.activeNoteID
+		a.mu.Unlock()
+		key := searchAsyncKey{
+			query:       qRaw,
+			snapVer:     snap.Version,
+			notesVer:    snap.NotesVer,
+			activeID:    activeID,
+			routeHidden: a.route == RouteHidden,
+		}
+		remote, remoteGen, hasRemote, isPending := a.lookupAsyncSearch(key)
+		items, truncated, queryErr, localCands := a.cachedSearchItemsWithMode(snap, prefs, remote, remoteGen, false)
+		if !hasRemote && !isPending {
+			a.scheduleAsyncSearch(key, snap, localCands)
+		}
+		return items, truncated, queryErr
+	}
+	items, truncated, queryErr, _ := a.cachedSearchItemsWithMode(snap, prefs, nil, 0, true)
+	return items, truncated, queryErr
+}
+
+func (a *App) cachedSearchItemsWithMode(
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	remote *searchAsyncPayload,
+	asyncGen uint64,
+	allowSyncRemote bool,
+) ([]searchItem, bool, string, []searchHeadingCandidate) {
+	var prefsVer uint64
+	if a.st != nil {
+		prefsVer = a.st.PrefsVersion()
+	}
+	homeID := strings.TrimSpace(prefs.HomeNoteID)
 	a.mu.Lock()
 	activeID := a.activeNoteID
 	a.mu.Unlock()
+	if allowSyncRemote {
+		asyncGen = ^uint64(0)
+	}
+	prefsMatch := (prefsVer == 0 || a.searchCachePrefsVer == prefsVer) &&
+		a.searchCacheHomeNoteID == homeID &&
+		slices.Equal(a.searchCacheRecentIDs, prefs.RecentNoteIDs)
 	if a.searchCacheValid &&
 		a.searchCacheQuery == a.searchQuery &&
 		a.searchCacheSnapVer == snap.Version &&
+		a.searchCacheNotesVer == snap.NotesVer &&
+		a.searchCacheWBsVer == snap.WhiteboardsVer &&
+		a.searchCacheIncHidden == snap.IncludesHidden &&
 		a.searchCacheRoute == a.route &&
 		a.searchCacheActiveID == activeID &&
 		a.searchCacheTheme == string(prefs.ThemeMode) &&
 		a.searchCacheSidebarCol == prefs.SidebarCollapsed &&
-		a.searchCacheRecentKey == recentKey {
-		return a.searchCacheItems, a.searchCacheTruncated, a.searchCacheErr
+		a.searchCacheAsyncGen == asyncGen &&
+		prefsMatch {
+		return a.searchCacheItems, a.searchCacheTruncated, a.searchCacheErr, nil
 	}
-	items, truncated, queryErr := a.buildSearchItemsDetailed(snap, prefs)
+	items, truncated, queryErr, localCands := a.buildSearchItemsCore(snap, prefs, remote, allowSyncRemote)
 	a.searchCacheValid = true
 	a.searchCacheQuery = a.searchQuery
 	a.searchCacheSnapVer = snap.Version
+	a.searchCacheNotesVer = snap.NotesVer
+	a.searchCacheWBsVer = snap.WhiteboardsVer
+	a.searchCacheIncHidden = snap.IncludesHidden
+	a.searchCachePrefsVer = prefsVer
 	a.searchCacheRoute = a.route
 	a.searchCacheActiveID = activeID
 	a.searchCacheTheme = string(prefs.ThemeMode)
 	a.searchCacheSidebarCol = prefs.SidebarCollapsed
-	a.searchCacheRecentKey = recentKey
+	a.searchCacheHomeNoteID = homeID
+	a.searchCacheRecentIDs = append(a.searchCacheRecentIDs[:0], prefs.RecentNoteIDs...)
+	a.searchCacheAsyncGen = asyncGen
 	a.searchCacheItems = items
 	a.searchCacheTruncated = truncated
 	a.searchCacheErr = queryErr
-	return items, truncated, queryErr
+	return items, truncated, queryErr, localCands
 }
 
 // renderSearchDialog renders Mote's ⌘K / ⌘J Command & Search Palette built strictly on
 // design.Scrim + design.NewDialog (w=560) + design.TextField + design.ApplyScrollbar + design.Kbd.
 func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs) {
 	if !a.searchOpen {
-		a.searchCacheValid = false
+		a.clearSearchCacheOnClose()
 		return
 	}
-	if a.searchQuery != a.searchLastQuery {
-		a.searchLastQuery = a.searchQuery
-		a.searchIndex = 0
-		a.searchScrollToSelected = true
-	}
 
-	items, truncated, queryErr := a.cachedSearchItemsDetailed(snap, prefs)
-	commandsOnly := strings.HasPrefix(strings.TrimSpace(a.searchQuery), ">")
-	if a.searchIndex >= len(items) {
-		a.searchIndex = max(0, len(items)-1)
-	}
-	if a.searchIndex < 0 {
-		a.searchIndex = 0
-	}
-
-	closeDlg := func() { a.searchOpen = false }
+	closeDlg := func() { a.closeCommandSearch() }
 	createNoteFromQuery := func(rawQuery string) {
 		q := strings.TrimSpace(rawQuery)
 		if q == "" {
 			return
 		}
 		curFolder := a.activeContextFolderID()
-		a.searchOpen = false
+		a.closeCommandSearch()
 		ops := a.st.NoteOps()
 		if ops == nil {
 			a.ToastError("Failed to create note", "Workspace service unavailable")
@@ -946,7 +1750,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 			return
 		}
 		curFolder := a.activeContextFolderID()
-		a.searchOpen = false
+		a.closeCommandSearch()
 		ops := a.st.NoteOps()
 		if ops == nil {
 			a.ToastError("Failed to create canvas", "Workspace service unavailable")
@@ -969,7 +1773,12 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		if !a.searchOpen {
 			return
 		}
-		curItems, _, _ := a.cachedSearchItemsDetailed(snap, prefs)
+		if a.searchQuery != a.searchLastQuery {
+			a.searchLastQuery = a.searchQuery
+			a.searchIndex = 0
+			a.searchScrollToSelected = true
+		}
+		curItems, _, _ := a.cachedSearchItemsForDialog(snap, prefs)
 		if len(curItems) == 0 {
 			qTrim := strings.TrimSpace(a.searchQuery)
 			if qTrim != "" && !strings.HasPrefix(qTrim, ">") {
@@ -982,7 +1791,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 			idx = 0
 		}
 		chosen := curItems[idx]
-		a.searchOpen = false
+		a.closeCommandSearch()
 		if chosen.run != nil {
 			chosen.run()
 		}
@@ -1000,14 +1809,6 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 			}
 			keyDown := c.Shortcut(0, ui.KeyDown)
 			keyUp := c.Shortcut(0, ui.KeyUp)
-			if keyDown && len(items) > 0 {
-				a.searchIndex = (a.searchIndex + 1) % len(items)
-				a.searchScrollToSelected = true
-			}
-			if keyUp && len(items) > 0 {
-				a.searchIndex = (a.searchIndex - 1 + len(items)) % len(items)
-				a.searchScrollToSelected = true
-			}
 
 			dlg := design.NewDialog("search-dialog").
 				Width(560).
@@ -1026,7 +1827,9 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					}
 
 					// Frameless embedded Spotlight search header above a single calm bottom divider.
+					// Evaluated BEFORE building search items so typed input updates results on the same frame (0-frame lag).
 					prevQ := a.searchQuery
+					clearClicked := false
 					wantFocus := a.searchFocus
 					a.searchFocus = false
 					const searchPlaceholder = "Search notes, #tags, or > commands…"
@@ -1063,14 +1866,43 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									a.searchLastQuery = ""
 									a.searchIndex = 0
 									a.searchScrollToSelected = true
+									clearClicked = true
 									searchIn.Focus()
 								})
 							}
 						})
 					design.AttachFieldFocus(searchRow, searchIn)
-					if a.searchQuery != prevQ {
+					queryChangedByInput := clearClicked || a.searchQuery != prevQ
+					if a.searchQuery != a.searchLastQuery || queryChangedByInput {
 						a.searchLastQuery = a.searchQuery
 						a.searchIndex = 0
+						a.searchScrollToSelected = true
+						if queryChangedByInput {
+							qTrim := strings.TrimSpace(a.searchQuery)
+							if qTrim == "" || strings.HasPrefix(qTrim, ">") {
+								a.cancelAsyncSearch(true)
+							} else {
+								a.searchAsyncTyped = true
+							}
+						} else {
+							a.cancelAsyncSearch(true)
+						}
+					}
+
+					items, truncated, queryErr := a.cachedSearchItemsForDialog(snap, prefs)
+					commandsOnly := strings.HasPrefix(strings.TrimSpace(a.searchQuery), ">")
+					if a.searchIndex >= len(items) {
+						a.searchIndex = max(0, len(items)-1)
+					}
+					if a.searchIndex < 0 {
+						a.searchIndex = 0
+					}
+					if keyDown && len(items) > 0 {
+						a.searchIndex = (a.searchIndex + 1) % len(items)
+						a.searchScrollToSelected = true
+					}
+					if keyUp && len(items) > 0 {
+						a.searchIndex = (a.searchIndex - 1 + len(items)) % len(items)
 						a.searchScrollToSelected = true
 					}
 
@@ -1206,7 +2038,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									Cursor(ui.CursorPointer).
 									Transition(design.WithMotion(c, design.TransitionColors())).
 									OnClick(func() {
-										a.searchOpen = false
+										a.closeCommandSearch()
 										if item.run != nil {
 											item.run()
 										}

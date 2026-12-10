@@ -12,6 +12,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 const (
@@ -65,7 +66,8 @@ type windowFocusHook interface{ OnFocus(func()) func() }
 // callbacks (*mygo.Window and test doubles that expose them) so background goroutines can gate
 // Invalidate() lock-free without ever invoking synchronous mygo.Window.IsVisible() off-main.
 // When visible transitions from false to true, onShown (if non-nil) is invoked.
-func bindWindowVisibility(w any, visible *atomic.Bool, onShown func()) func() {
+// When visible transitions from true to false, any non-nil onHidden callbacks are invoked.
+func bindWindowVisibility(w any, visible *atomic.Bool, onShown func(), onHidden ...func()) func() {
 	if w == nil || visible == nil {
 		return nil
 	}
@@ -76,7 +78,13 @@ func bindWindowVisibility(w any, visible *atomic.Bool, onShown func()) func() {
 		}
 	}
 	markHidden := func() {
-		visible.Store(false)
+		if visible.Swap(false) {
+			for _, fn := range onHidden {
+				if fn != nil {
+					fn()
+				}
+			}
+		}
 	}
 	if h, ok := w.(windowShowHook); ok {
 		offs = append(offs, h.OnShow(markVisible))
@@ -252,17 +260,33 @@ func RenderDefaultPinnedNoteView(c *ui.Context, noteID, title string, hooks Pinn
 	})
 }
 
+// shouldWakePinnedNoteWindow reports whether a pinned note window displaying pinnedNoteID
+// needs to repaint in response to a scoped AppState invalidation.
+func shouldWakePinnedNoteWindow(pinnedNoteID string, scope state.InvalidateScope, targetID string) bool {
+	switch scope {
+	case state.InvalidateAll, state.InvalidateAppearance, state.InvalidateBitmap:
+		return true
+	case state.InvalidateNote:
+		return targetID == "" || targetID == pinnedNoteID
+	default:
+		return false
+	}
+}
+
 // PinnedWindowManagerConfig configures a PinnedWindowManager instance.
 type PinnedWindowManagerConfig struct {
-	Driver              PinnedWindowDriver
-	Logger              *slog.Logger
-	ResolveTitle        func(noteID string) string
-	BuildView           func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
-	FocusMainNote       func(noteID string)
-	AddInvalidateSource func(fn func()) func()
-	OnAfterPaint        func()
-	OnWindowClosed      func(noteID string)
-	OnOpenCountChanged  func(count int)
+	Driver                    PinnedWindowDriver
+	Logger                    *slog.Logger
+	ResolveTitle              func(noteID string) string
+	BuildView                 func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
+	FocusMainNote             func(noteID string)
+	AddInvalidateSource       func(fn func()) func()
+	AddScopedInvalidateSource func(fn func(scope state.InvalidateScope, targetID string)) func()
+	SharedHTMLResources       *SharedHTMLPoolResources
+	ShouldPersistHTMLSlot     func(slotKey string) (noteID string, ok bool)
+	OnAfterPaint              func()
+	OnWindowClosed            func(noteID string)
+	OnOpenCountChanged        func(count int)
 }
 
 type pinnedWindowEntry struct {
@@ -427,6 +451,12 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 				return
 			}
 			mw.Invalidate()
+		}, HTMLPoolConfig{
+			MaxLiveWebViews:    DefaultSecondaryMaxLiveHTMLWebViews,
+			SharedResources:    m.cfg.SharedHTMLResources,
+			UseSharedDiskStore: m.cfg.SharedHTMLResources != nil && m.cfg.ShouldPersistHTMLSlot != nil,
+			ShouldPersistSlot:  m.cfg.ShouldPersistHTMLSlot,
+			IsWindowVisible:    entry.visible.Load,
 		})
 	}
 	m.mu.Unlock()
@@ -435,6 +465,8 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 		if !w.IsDestroyed() && entry.staleWhileHidden.Swap(false) {
 			w.Invalidate()
 		}
+	}, func() {
+		m.destroyEntryLiveHTML(entry)
 	}); unsubVis != nil {
 		m.mu.Lock()
 		if entry.cleanedUp {
@@ -450,17 +482,29 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 		m.cfg.Logger.Debug("failed to set pinned note window icon", "note_id", id, "error", err)
 	}
 
-	if m.cfg.AddInvalidateSource != nil {
-		unsub := m.cfg.AddInvalidateSource(func() {
-			if w.IsDestroyed() {
+	notifyInvalidate := func() {
+		if w.IsDestroyed() {
+			return
+		}
+		if !entry.visible.Load() {
+			entry.staleWhileHidden.Store(true)
+			return
+		}
+		w.Invalidate()
+	}
+	var unsub func()
+	if m.cfg.AddScopedInvalidateSource != nil {
+		pinnedID := id
+		unsub = m.cfg.AddScopedInvalidateSource(func(scope state.InvalidateScope, targetID string) {
+			if !shouldWakePinnedNoteWindow(pinnedID, scope, targetID) {
 				return
 			}
-			if !entry.visible.Load() {
-				entry.staleWhileHidden.Store(true)
-				return
-			}
-			w.Invalidate()
+			notifyInvalidate()
 		})
+	} else if m.cfg.AddInvalidateSource != nil {
+		unsub = m.cfg.AddInvalidateSource(notifyInvalidate)
+	}
+	if unsub != nil {
 		m.mu.Lock()
 		if entry.cleanedUp {
 			m.mu.Unlock()
@@ -474,6 +518,7 @@ func (m *PinnedWindowManager) PinNote(noteID string) {
 	w.OnClose(func(_ *mygo.CloseEvent) {
 		entry.visible.Store(false)
 		m.flushEntry(entry)
+		m.destroyEntryLiveHTML(entry)
 	})
 	w.OnClosed(func() {
 		entry.visible.Store(false)
@@ -756,6 +801,18 @@ func (m *PinnedWindowManager) Shutdown() {
 		if w != nil && !w.IsDestroyed() {
 			w.Close()
 		}
+	}
+}
+
+func (m *PinnedWindowManager) destroyEntryLiveHTML(entry *pinnedWindowEntry) {
+	if entry == nil {
+		return
+	}
+	m.mu.Lock()
+	hp := entry.htmlPool
+	m.mu.Unlock()
+	if hp != nil {
+		hp.DestroyAllLive()
 	}
 }
 

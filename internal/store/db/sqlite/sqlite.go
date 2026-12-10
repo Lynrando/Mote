@@ -16,6 +16,7 @@ import (
 )
 
 // BuildWriterDSN constructs the SQLite writer pool DSN with WAL, busy_timeout, NORMAL sync, FK ON,
+// recursive_triggers ON (so INSERT/UPDATE OR REPLACE fires external-content FTS5 DELETE triggers),
 // tuned cache/mmap/temp_store/wal_autocheckpoint pragmas, and _txlock=immediate.
 func BuildWriterDSN(dbPath string) string {
 	base := normalizeSQLitePath(dbPath)
@@ -24,6 +25,7 @@ func BuildWriterDSN(dbPath string) string {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "recursive_triggers(ON)")
 	q.Add("_pragma", "cache_size(-65536)")
 	q.Add("_pragma", "mmap_size(268435456)")
 	q.Add("_pragma", "temp_store(MEMORY)")
@@ -39,7 +41,7 @@ func BuildReaderDSN(dbPath string) string {
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "cache_size(-32768)")
+	q.Add("_pragma", "cache_size(-16384)")
 	q.Add("_pragma", "mmap_size(268435456)")
 	q.Add("_pragma", "temp_store(MEMORY)")
 	q.Add("_pragma", "query_only(ON)")
@@ -71,13 +73,6 @@ func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 	if err := writer.PingContext(ctx); err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("ping sqlite writer: %w", err)
-	}
-
-	// Ensure WAL mode is active before running migrations or opening the reader pool.
-	var journalMode string
-	if err := writer.QueryRowContext(ctx, "PRAGMA journal_mode=WAL;").Scan(&journalMode); err != nil {
-		_ = writer.Close()
-		return nil, fmt.Errorf("enable sqlite WAL: %w", err)
 	}
 
 	if err := db.RunMigrations(ctx, writer); err != nil {

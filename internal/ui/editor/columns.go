@@ -857,6 +857,14 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 	}
 
 	colsRow.Children(func() {
+		startEstY := e.frameEstY
+		if cb := colsRow.Bounds(); cb.H > 0 && (e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0) {
+			startEstY = cb.Y - e.outerContentOrigin.Y
+			if stackVert {
+				e.frameEstY = startEstY
+			}
+		}
+		maxEstY := startEstY
 		cumPct := 0.0
 		for i, col := range cols {
 			if col == nil {
@@ -927,7 +935,17 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 				}
 				e.renderingColList = cl
 				e.renderingColIdx = colIdx
+				if !stackVert {
+					e.frameEstY = startEstY
+				} else if cb := colBox.Bounds(); cb.H > 0 && (e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0) {
+					e.frameEstY = cb.Y - e.outerContentOrigin.Y
+				} else if colIdx > 0 {
+					e.frameEstY += 10
+				}
 				e.renderBlockListIn(c, col, &col.Children, props, depth+1)
+				if !stackVert && e.frameEstY > maxEstY {
+					maxEstY = e.frameEstY
+				}
 				e.renderingColList = prevCL
 				e.renderingColIdx = prevIdx
 				e.curPaperInnerW = prevInnerW
@@ -991,7 +1009,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 								flexPoolW:   flexPoolW,
 								startWidths: startW,
 								liveWidths:  slices.Clone(startW),
-								beforeDoc:   e.doc.Clone(),
+								beforeDoc:   e.snapshotBeforeArbitraryMutation(),
 							}
 							e.invalidate()
 							return true
@@ -1025,7 +1043,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 							e.colDrag = columnDragState{}
 							if !ev.Canceled && drag.mutated && len(drag.liveWidths) == len(cl.Children) {
 								if e.flushPendingEditsToHistory(false) {
-									drag.beforeDoc = e.doc.Clone()
+									drag.beforeDoc = e.snapshotBeforeArbitraryMutation()
 								}
 								persistColumnWidths(cl, drag.liveWidths)
 								if drag.beforeDoc != nil {
@@ -1041,6 +1059,9 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 					})
 				}
 			}
+		}
+		if !stackVert {
+			e.frameEstY = maxEstY
 		}
 	})
 }

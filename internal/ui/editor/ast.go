@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -18,14 +19,23 @@ import (
 )
 
 const (
-	maxHistorySteps = 200
-	coalesceWindow  = time.Second
+	maxHistorySteps        = 200
+	defaultMaxHistoryBytes = 32 << 20
+	coalesceWindow         = time.Second
 )
 
-var blockIDSeq atomic.Uint64
+var (
+	blockIDSeq                      atomic.Uint64
+	astGenSeq                       atomic.Uint64
+	decodeFullLosslessFallbackCount atomic.Int64
+)
 
 func nextBlockID() string {
 	return "blk_" + strconv.FormatUint(blockIDSeq.Add(1), 36)
+}
+
+func nextASTGen() uint64 {
+	return astGenSeq.Add(1)
 }
 
 // Mark represents a Tiptap/ProseMirror inline mark (bold, italic, strike, underline,
@@ -148,19 +158,24 @@ func inlineSlicesEqual(a, b []InlineNode) bool {
 // while unrecognized block types are preserved verbatim via RawJSON so round-tripping
 // never loses user data.
 type BlockNode struct {
-	ID       string
-	Type     string
-	Attrs    map[string]any
-	Inlines  []InlineNode
-	Children []*BlockNode
-	RawJSON  json.RawMessage
+	ID         string
+	Type       string
+	Attrs      map[string]any
+	Inlines    []InlineNode
+	Children   []*BlockNode
+	RawJSON    json.RawMessage
+	cachedJSON []byte `json:"-"` // unexported cached serialized ProseMirror JSON; cleared on copy/mutation
+	ownerGen   uint64 `json:"-"` // non-zero DocumentAST.gen exclusively owning this node for CoW writes
 }
 
 // DocumentAST is the root native AST corresponding to a Tiptap {"type":"doc",...} JSON document.
 type DocumentAST struct {
-	Attrs   map[string]any
-	Blocks  []*BlockNode
-	idIndex map[string]BlockLocation
+	Attrs    map[string]any
+	Blocks   []*BlockNode
+	idIndex  map[string]BlockLocation
+	gen      uint64 // non-zero unique generation for exclusive CoW ownership of matching BlockNodes
+	cowEpoch uint64 // identifies the contiguous structural topology shared across CoW snapshots
+	shared   bool   // true when any subtree may be structurally shared with another DocumentAST snapshot
 }
 
 // InvalidateIndex drops the lazy block-ID lookup map so the next FindBlock rebuilds it.
@@ -211,6 +226,393 @@ func (b *BlockNode) Clone() *BlockNode {
 		out.RawJSON = bytes.Clone(b.RawJSON)
 	}
 	return out
+}
+
+func (b *BlockNode) cloneShallowSnapshot(children []*BlockNode) *BlockNode {
+	if b == nil {
+		return nil
+	}
+	out := &BlockNode{
+		ID:         b.ID,
+		Type:       b.Type,
+		Attrs:      cloneAttrMap(b.Attrs),
+		Inlines:    cloneInlineSlice(b.Inlines),
+		Children:   children,
+		cachedJSON: b.cachedJSON,
+	}
+	if len(b.RawJSON) > 0 {
+		out.RawJSON = bytes.Clone(b.RawJSON)
+	}
+	return out
+}
+
+func (b *BlockNode) invalidateCachedJSON() {
+	if b != nil {
+		b.cachedJSON = nil
+	}
+}
+
+func invalidateBlockSubtreeCachedJSON(b *BlockNode) {
+	if b == nil || (len(b.cachedJSON) == 0 && len(b.Children) == 0) {
+		return
+	}
+	b.cachedJSON = nil
+	for _, ch := range b.Children {
+		invalidateBlockSubtreeCachedJSON(ch)
+	}
+}
+
+func (d *DocumentAST) invalidateAllCachedJSON() {
+	if d == nil {
+		return
+	}
+	for _, b := range d.Blocks {
+		invalidateBlockSubtreeCachedJSON(b)
+	}
+}
+
+func invalidateLocationCachedJSON(loc *BlockLocation) {
+	if loc == nil {
+		return
+	}
+	for _, anc := range loc.Ancestors {
+		if anc != nil {
+			anc.cachedJSON = nil
+		}
+	}
+	if loc.Block != nil {
+		loc.Block.cachedJSON = nil
+	}
+}
+
+func (d *DocumentAST) invalidateCachedJSONPath(blockID string) {
+	if d == nil || blockID == "" {
+		return
+	}
+	if loc, ok := d.FindBlock(blockID); ok {
+		invalidateLocationCachedJSON(loc)
+	}
+}
+
+func findLocationPath(d *DocumentAST, loc *BlockLocation) ([]*BlockNode, []int, bool) {
+	depth := len(loc.Ancestors)
+	nodes := make([]*BlockNode, depth+1)
+	indices := make([]int, depth+1)
+	cur := d.Blocks
+	for i, anc := range loc.Ancestors {
+		idx := -1
+		if d.idIndex != nil {
+			if aLoc, ok := d.idIndex[anc.ID]; ok && aLoc.Index >= 0 && aLoc.Index < len(cur) && cur[aLoc.Index] == anc {
+				idx = aLoc.Index
+			}
+		}
+		if idx < 0 {
+			idx = slices.Index(cur, anc)
+		}
+		if idx < 0 {
+			return nil, nil, false
+		}
+		nodes[i] = anc
+		indices[i] = idx
+		cur = anc.Children
+	}
+	if loc.Index < 0 || loc.Index >= len(cur) || cur[loc.Index] != loc.Block {
+		return nil, nil, false
+	}
+	nodes[depth] = loc.Block
+	indices[depth] = loc.Index
+	return nodes, indices, true
+}
+
+func pathAllOwned(nodes []*BlockNode, gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	for _, n := range nodes {
+		if n == nil || n.ownerGen != gen {
+			return false
+		}
+	}
+	return true
+}
+
+func buildSnapshotPath(pathNodes []*BlockNode, pathIndices []int) ([]*BlockNode, int64) {
+	depth := len(pathNodes) - 1
+	snapNodes := make([]*BlockNode, len(pathNodes))
+	var leafChildren []*BlockNode
+	if len(pathNodes[depth].Children) > 0 {
+		leafChildren = slices.Clone(pathNodes[depth].Children)
+	}
+	snapNodes[depth] = pathNodes[depth].cloneShallowSnapshot(leafChildren)
+	var ancestorBytes int64
+	for i := depth - 1; i >= 0; i-- {
+		ch := slices.Clone(pathNodes[i].Children)
+		ch[pathIndices[i+1]] = snapNodes[i+1]
+		snapNodes[i] = pathNodes[i].cloneShallowSnapshot(ch)
+		ancestorBytes += estimateBlockShallowBytes(snapNodes[i])
+	}
+	return snapNodes, ancestorBytes
+}
+
+func (h *HistoryStack) rewriteSharedPath(d *DocumentAST, pathNodes, snapNodes []*BlockNode, pathIndices []int) bool {
+	epoch := d.cowEpoch
+	rootLen := len(d.Blocks)
+	checkLen := func(entries []historyEntry) bool {
+		for i := range entries {
+			doc := entries[i].Doc
+			if doc == nil || !doc.shared || doc.cowEpoch != epoch {
+				continue
+			}
+			cur := doc.Blocks
+			if len(cur) != rootLen {
+				return false
+			}
+			for lvl := 0; lvl < len(pathIndices)-1; lvl++ {
+				idx := pathIndices[lvl]
+				if idx < 0 || idx >= len(cur) {
+					return false
+				}
+				if cur[idx] == pathNodes[lvl] {
+					break
+				}
+				if cur[idx] == nil || len(cur[idx].Children) != len(pathNodes[lvl].Children) {
+					return false
+				}
+				cur = cur[idx].Children
+			}
+		}
+		return true
+	}
+	if epoch == 0 || !checkLen(h.undo) || !checkLen(h.redo) {
+		return false
+	}
+	rewrite := func(entries []historyEntry) {
+		for i := range entries {
+			doc := entries[i].Doc
+			if doc == nil || !doc.shared || doc.cowEpoch != epoch {
+				continue
+			}
+			doc.idIndex = nil
+			cur := doc.Blocks
+			for lvl, idx := range pathIndices {
+				if idx < 0 || idx >= len(cur) {
+					break
+				}
+				if cur[idx] == pathNodes[lvl] {
+					cur[idx] = snapNodes[lvl]
+					break
+				}
+				if cur[idx] == nil {
+					break
+				}
+				cur = cur[idx].Children
+			}
+		}
+	}
+	rewrite(h.undo)
+	rewrite(h.redo)
+	return true
+}
+
+// cowSnapshotForBlockEdit creates a structurally shared pre-edit snapshot `before` for mutating
+// blockID in place while keeping live *BlockNode pointers and d.idIndex stable in d. Only the
+// modified node and its ancestor chain are copied (plus a shallow copy of d.Blocks), and any
+// active CoW snapshots in h sharing a node along that path are repointed to the immutable copy.
+func (h *HistoryStack) cowSnapshotForBlockEdit(d *DocumentAST, blockID string) (before *DocumentAST, target *BlockNode, pathOverhead int64) {
+	if d == nil || blockID == "" {
+		return nil, nil, 0
+	}
+	loc, ok := d.FindBlock(blockID)
+	if !ok || loc.Block == nil {
+		return nil, nil, 0
+	}
+	pathNodes, pathIndices, ok := findLocationPath(d, loc)
+	if !ok {
+		d.InvalidateIndex()
+		loc, ok = d.FindBlock(blockID)
+		if !ok || loc.Block == nil {
+			return nil, nil, 0
+		}
+		pathNodes, pathIndices, ok = findLocationPath(d, loc)
+		if !ok {
+			return nil, nil, 0
+		}
+	}
+	snapNodes, ancBytes := buildSnapshotPath(pathNodes, pathIndices)
+	if d.shared && !pathAllOwned(pathNodes, d.gen) {
+		if !h.rewriteSharedPath(d, pathNodes, snapNodes, pathIndices) {
+			before = h.detachFromLive(d)
+			invalidateLocationCachedJSON(loc)
+			return before, loc.Block, estimateDocumentBytes(before)
+		}
+	}
+	if d.cowEpoch == 0 {
+		d.cowEpoch = nextASTGen()
+	}
+	beforeBlocks := slices.Clone(d.Blocks)
+	beforeBlocks[pathIndices[0]] = snapNodes[0]
+	before = &DocumentAST{
+		Attrs:    cloneAttrMap(d.Attrs),
+		Blocks:   beforeBlocks,
+		gen:      0,
+		cowEpoch: d.cowEpoch,
+		shared:   true,
+	}
+	newGen := nextASTGen()
+	d.gen = newGen
+	d.shared = true
+	for _, n := range pathNodes {
+		n.ownerGen = newGen
+		n.cachedJSON = nil
+	}
+	pathOverhead = 64 + int64(len(beforeBlocks))*8 + ancBytes
+	return before, loc.Block, pathOverhead
+}
+
+// ensureBlockWritableInLive guarantees that mutating blockID in place on d cannot alias any
+// snapshot stored in h (without changing live *BlockNode pointers) and clears cachedJSON along
+// its ancestor path. Coalesced repeat edits on the exclusively owned path execute in O(depth)
+// with zero allocations.
+func (h *HistoryStack) ensureBlockWritableInLive(d *DocumentAST, blockID string) *BlockNode {
+	if d == nil || blockID == "" {
+		return nil
+	}
+	loc, ok := d.FindBlock(blockID)
+	if !ok || loc.Block == nil {
+		return nil
+	}
+	if !d.shared {
+		invalidateLocationCachedJSON(loc)
+		return loc.Block
+	}
+	pathNodes, pathIndices, ok := findLocationPath(d, loc)
+	if !ok {
+		d.InvalidateIndex()
+		loc, ok = d.FindBlock(blockID)
+		if !ok || loc.Block == nil {
+			return nil
+		}
+		pathNodes, pathIndices, ok = findLocationPath(d, loc)
+		if !ok {
+			_ = h.detachFromLive(d)
+			invalidateLocationCachedJSON(loc)
+			return loc.Block
+		}
+	}
+	if pathAllOwned(pathNodes, d.gen) {
+		for _, n := range pathNodes {
+			n.cachedJSON = nil
+		}
+		return loc.Block
+	}
+	snapNodes, _ := buildSnapshotPath(pathNodes, pathIndices)
+	if !h.rewriteSharedPath(d, pathNodes, snapNodes, pathIndices) {
+		_ = h.detachFromLive(d)
+		invalidateLocationCachedJSON(loc)
+		return loc.Block
+	}
+	if d.gen == 0 {
+		d.gen = nextASTGen()
+	}
+	for _, n := range pathNodes {
+		n.ownerGen = d.gen
+		n.cachedJSON = nil
+	}
+	return loc.Block
+}
+
+func estimateAttrValueBytes(v any) int64 {
+	switch tv := v.(type) {
+	case nil:
+		return 0
+	case string:
+		return 16 + int64(len(tv))
+	case map[string]any:
+		return estimateAttrMapBytes(tv)
+	case []any:
+		n := int64(24) + int64(len(tv))*16
+		for _, item := range tv {
+			n += estimateAttrValueBytes(item)
+		}
+		return n
+	case []int:
+		return 24 + int64(len(tv))*8
+	case []float64:
+		return 24 + int64(len(tv))*8
+	default:
+		return 16
+	}
+}
+
+func estimateAttrMapBytes(m map[string]any) int64 {
+	if len(m) == 0 {
+		return 0
+	}
+	n := int64(48)
+	for k, v := range m {
+		n += 32 + int64(len(k)) + estimateAttrValueBytes(v)
+	}
+	return n
+}
+
+func estimateBlockShallowBytes(b *BlockNode) int64 {
+	if b == nil {
+		return 0
+	}
+	n := int64(128) + int64(len(b.ID)+len(b.Type)+len(b.RawJSON)+len(b.cachedJSON))
+	n += int64(len(b.Children)) * 8
+	n += estimateAttrMapBytes(b.Attrs)
+	for i := range b.Inlines {
+		in := &b.Inlines[i]
+		n += 64 + int64(len(in.Type)+len(in.Text)+len(in.RawJSON)) + estimateAttrMapBytes(in.Attrs)
+		for j := range in.Marks {
+			m := &in.Marks[j]
+			n += 48 + int64(len(m.Type)+len(m.RawJSON)) + estimateAttrMapBytes(m.Attrs)
+		}
+	}
+	return n
+}
+
+func estimateDocumentBytes(doc *DocumentAST) int64 {
+	if doc == nil {
+		return 0
+	}
+	total := int64(64) + estimateAttrMapBytes(doc.Attrs) + int64(len(doc.Blocks))*8
+	if !doc.shared {
+		var walk func(nodes []*BlockNode)
+		walk = func(nodes []*BlockNode) {
+			for _, b := range nodes {
+				if b == nil {
+					continue
+				}
+				total += estimateBlockShallowBytes(b)
+				if len(b.Children) > 0 {
+					walk(b.Children)
+				}
+			}
+		}
+		walk(doc.Blocks)
+		return total
+	}
+	seen := make(map[*BlockNode]struct{}, len(doc.Blocks))
+	var walkShared func(nodes []*BlockNode)
+	walkShared = func(nodes []*BlockNode) {
+		for _, b := range nodes {
+			if b == nil {
+				continue
+			}
+			if _, ok := seen[b]; ok {
+				continue
+			}
+			seen[b] = struct{}{}
+			total += estimateBlockShallowBytes(b)
+			if len(b.Children) > 0 {
+				walkShared(b.Children)
+			}
+		}
+	}
+	walkShared(doc.Blocks)
+	return total
 }
 
 // CloneWithNewIDs returns a deep copy of the block with fresh runtime IDs and stripped
@@ -606,9 +1008,12 @@ func DecodeDocument(raw json.RawMessage) *DocumentAST {
 		Attrs:  root.Attrs,
 		Blocks: make([]*BlockNode, 0, len(root.Content)),
 	}
+	var rawIdx rawDocIndex
+	var pathBuf [16]int
 	for i := range root.Content {
-		blk, needRaw := convertPMBlockNode(&root.Content[i])
-		if needRaw {
+		path := append(pathBuf[:0], i)
+		blk, ok := convertPMBlockNode(&root.Content[i], trimmed, &rawIdx, path)
+		if !ok {
 			return decodeDocumentLosslessRaw(trimmed)
 		}
 		if blk != nil {
@@ -621,11 +1026,275 @@ func DecodeDocument(raw json.RawMessage) *DocumentAST {
 	return doc
 }
 
-func convertPMBlockNode(n *pmDocNode) (*BlockNode, bool) {
-	if !isKnownBlockType(n.Type) {
-		// Fall back to lossless raw decode to preserve verbatim RawJSON (extra top-level
-		// fields, explicit empty attrs/content, nested nulls, >53-bit ints, and null vs {}).
+// rawDocIndex lazily slices verbatim JSON elements from the original trimmed document buffer
+// only when convertPMBlockNode encounters an individual unknown block, inline node, or mark.
+type rawDocIndex struct {
+	topParsed  bool
+	topOK      bool
+	topContent [][]byte
+}
+
+func (r *rawDocIndex) blockRaw(root []byte, path []int) ([]byte, bool) {
+	if len(path) == 0 {
+		return nil, false
+	}
+	if !r.topParsed {
+		r.topParsed = true
+		arr, ok := findJSONObjectFieldRaw(root, "content")
+		if ok {
+			r.topContent, r.topOK = splitJSONArrayRaw(arr)
+		}
+	}
+	if !r.topOK || path[0] < 0 || path[0] >= len(r.topContent) {
+		return nil, false
+	}
+	cur := r.topContent[path[0]]
+	for _, idx := range path[1:] {
+		arr, ok := findJSONObjectFieldRaw(cur, "content")
+		if !ok {
+			return nil, false
+		}
+		elem, ok := findJSONArrayElemRaw(arr, idx)
+		if !ok {
+			return nil, false
+		}
+		cur = elem
+	}
+	return cur, true
+}
+
+func (r *rawDocIndex) inlineRaw(root []byte, blockPath []int, inlineIdx int) ([]byte, bool) {
+	blkRaw, ok := r.blockRaw(root, blockPath)
+	if !ok {
+		return nil, false
+	}
+	arr, ok := findJSONObjectFieldRaw(blkRaw, "content")
+	if !ok {
+		return nil, false
+	}
+	return findJSONArrayElemRaw(arr, inlineIdx)
+}
+
+func (r *rawDocIndex) markRaw(root []byte, blockPath []int, inlineIdx, markIdx int) ([]byte, bool) {
+	inRaw, ok := r.inlineRaw(root, blockPath, inlineIdx)
+	if !ok {
+		return nil, false
+	}
+	arr, ok := findJSONObjectFieldRaw(inRaw, "marks")
+	if !ok {
+		return nil, false
+	}
+	return findJSONArrayElemRaw(arr, markIdx)
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipJSONString(b []byte, i int) (int, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return 0, false
+	}
+	i++
+	for i < len(b) {
+		c := b[i]
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c == '"' {
+			return i + 1, true
+		}
+		i++
+	}
+	return 0, false
+}
+
+func skipJSONValue(b []byte, i int) (int, bool) {
+	i = skipJSONWS(b, i)
+	if i >= len(b) {
+		return 0, false
+	}
+	switch b[i] {
+	case '"':
+		return skipJSONString(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				next, ok := skipJSONString(b, i)
+				if !ok {
+					return 0, false
+				}
+				i = next
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		start := i
+		for i < len(b) {
+			switch b[i] {
+			case ' ', '\t', '\r', '\n', ',', ']', '}':
+				return i, i > start
+			}
+			i++
+		}
+		return i, i > start
+	}
+}
+
+// findJSONObjectFieldRaw returns the raw value sub-slice for wantKey inside a JSON object,
+// mirroring encoding/json precedence (exact match over case-insensitive match, last key wins).
+func findJSONObjectFieldRaw(obj []byte, wantKey string) ([]byte, bool) {
+	i := skipJSONWS(obj, 0)
+	if i >= len(obj) || obj[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONWS(obj, i+1)
+	if i < len(obj) && obj[i] == '}' {
+		return nil, false
+	}
+	var exactVal, foldVal []byte
+	var hasExact, hasFold bool
+	for i < len(obj) {
+		i = skipJSONWS(obj, i)
+		kStart := i
+		kEnd, ok := skipJSONString(obj, kStart)
+		if !ok {
+			return nil, false
+		}
+		i = skipJSONWS(obj, kEnd)
+		if i >= len(obj) || obj[i] != ':' {
+			return nil, false
+		}
+		vStart := skipJSONWS(obj, i+1)
+		vEnd, ok := skipJSONValue(obj, vStart)
+		if !ok {
+			return nil, false
+		}
+		rawKey := obj[kStart+1 : kEnd-1]
+		if bytes.IndexByte(rawKey, '\\') < 0 {
+			if string(rawKey) == wantKey {
+				exactVal, hasExact = obj[vStart:vEnd], true
+			} else if !hasExact && strings.EqualFold(string(rawKey), wantKey) {
+				foldVal, hasFold = obj[vStart:vEnd], true
+			}
+		} else {
+			var decoded string
+			if err := json.Unmarshal(obj[kStart:kEnd], &decoded); err == nil {
+				if decoded == wantKey {
+					exactVal, hasExact = obj[vStart:vEnd], true
+				} else if !hasExact && strings.EqualFold(decoded, wantKey) {
+					foldVal, hasFold = obj[vStart:vEnd], true
+				}
+			}
+		}
+		i = skipJSONWS(obj, vEnd)
+		if i >= len(obj) {
+			return nil, false
+		}
+		if obj[i] == '}' {
+			if hasExact {
+				return exactVal, true
+			}
+			return foldVal, hasFold
+		}
+		if obj[i] != ',' {
+			return nil, false
+		}
+		i++
+	}
+	return nil, false
+}
+
+func splitJSONArrayRaw(arr []byte) ([][]byte, bool) {
+	i := skipJSONWS(arr, 0)
+	if i >= len(arr) || arr[i] != '[' {
+		return nil, false
+	}
+	i = skipJSONWS(arr, i+1)
+	if i < len(arr) && arr[i] == ']' {
 		return nil, true
+	}
+	var out [][]byte
+	for i < len(arr) {
+		eStart := skipJSONWS(arr, i)
+		eEnd, ok := skipJSONValue(arr, eStart)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, arr[eStart:eEnd])
+		i = skipJSONWS(arr, eEnd)
+		if i >= len(arr) {
+			return nil, false
+		}
+		if arr[i] == ']' {
+			return out, true
+		}
+		if arr[i] != ',' {
+			return nil, false
+		}
+		i++
+	}
+	return nil, false
+}
+
+func findJSONArrayElemRaw(arr []byte, targetIdx int) ([]byte, bool) {
+	if targetIdx < 0 {
+		return nil, false
+	}
+	i := skipJSONWS(arr, 0)
+	if i >= len(arr) || arr[i] != '[' {
+		return nil, false
+	}
+	i = skipJSONWS(arr, i+1)
+	if i < len(arr) && arr[i] == ']' {
+		return nil, false
+	}
+	for idx := 0; i < len(arr); idx++ {
+		eStart := skipJSONWS(arr, i)
+		eEnd, ok := skipJSONValue(arr, eStart)
+		if !ok {
+			return nil, false
+		}
+		if idx == targetIdx {
+			return arr[eStart:eEnd], true
+		}
+		i = skipJSONWS(arr, eEnd)
+		if i >= len(arr) || arr[i] != ',' {
+			return nil, false
+		}
+		i++
+	}
+	return nil, false
+}
+
+func convertPMBlockNode(n *pmDocNode, root []byte, rawIdx *rawDocIndex, path []int) (*BlockNode, bool) {
+	if !isKnownBlockType(n.Type) {
+		// Fall back losslessly for just this block node without discarding the whole document.
+		rawElem, ok := rawIdx.blockRaw(root, path)
+		if !ok {
+			return nil, false
+		}
+		return decodeBlockNode(rawElem), true
 	}
 	blkID := ""
 	if n.Attrs != nil {
@@ -647,21 +1316,21 @@ func convertPMBlockNode(n *pmDocNode) (*BlockNode, bool) {
 		if len(n.Content) > 0 {
 			blk.Inlines = make([]InlineNode, len(n.Content))
 			for i := range n.Content {
-				in, needRaw := convertPMInlineNode(&n.Content[i])
-				if needRaw {
-					return nil, true
+				in, ok := convertPMInlineNode(&n.Content[i], root, rawIdx, path, i)
+				if !ok {
+					return nil, false
 				}
 				blk.Inlines[i] = in
 			}
 		}
-		return blk, false
+		return blk, true
 	}
 	if len(n.Content) > 0 {
 		blk.Children = make([]*BlockNode, 0, len(n.Content))
 		for i := range n.Content {
-			child, needRaw := convertPMBlockNode(&n.Content[i])
-			if needRaw {
-				return nil, true
+			child, ok := convertPMBlockNode(&n.Content[i], root, rawIdx, append(path, i))
+			if !ok {
+				return nil, false
 			}
 			if child != nil {
 				blk.Children = append(blk.Children, child)
@@ -676,13 +1345,16 @@ func convertPMBlockNode(n *pmDocNode) (*BlockNode, bool) {
 			blk.Children = []*BlockNode{NewParagraphBlock("")}
 		}
 	}
-	return blk, false
+	return blk, true
 }
 
-func convertPMInlineNode(n *pmDocNode) (InlineNode, bool) {
+func convertPMInlineNode(n *pmDocNode, root []byte, rawIdx *rawDocIndex, blockPath []int, inlineIdx int) (InlineNode, bool) {
 	if !isKnownInlineType(n.Type) {
-		// Fall back to lossless raw decode so unknown/missing-type inline nodes preserve verbatim RawJSON.
-		return InlineNode{}, true
+		rawElem, ok := rawIdx.inlineRaw(root, blockPath, inlineIdx)
+		if !ok {
+			return InlineNode{}, false
+		}
+		return decodeInlineNode(rawElem), true
 	}
 	in := InlineNode{
 		Type:  n.Type,
@@ -694,16 +1366,21 @@ func convertPMInlineNode(n *pmDocNode) (InlineNode, bool) {
 		for i := range n.Marks {
 			pm := &n.Marks[i]
 			if !isKnownMarkType(pm.Type) {
-				// Fall back to lossless raw decode so unknown/missing-type marks preserve verbatim RawJSON.
-				return InlineNode{}, true
+				rawMark, ok := rawIdx.markRaw(root, blockPath, inlineIdx, i)
+				if !ok {
+					return InlineNode{}, false
+				}
+				in.Marks[i] = decodeMark(rawMark)
+				continue
 			}
 			in.Marks[i] = Mark{Type: pm.Type, Attrs: pm.Attrs}
 		}
 	}
-	return in, false
+	return in, true
 }
 
 func decodeDocumentLosslessRaw(trimmed []byte) *DocumentAST {
+	decodeFullLosslessFallbackCount.Add(1)
 	var root rawPMNode
 	if err := json.Unmarshal(trimmed, &root); err != nil || root.Type != "doc" {
 		return NewEmptyDocumentAST()
@@ -861,11 +1538,19 @@ func decodeMark(raw json.RawMessage) Mark {
 // EncodeDocument serializes DocumentAST back to standard Tiptap ProseMirror JSON.
 // Unrecognized block/inline nodes and unknown attributes are emitted losslessly.
 func EncodeDocument(doc *DocumentAST) json.RawMessage {
+	return json.RawMessage(EncodeDocumentWithCap(doc, 0))
+}
+
+func encodeDocumentWithOptions(doc *DocumentAST, capHint int, useCache bool) []byte {
 	if doc == nil || len(doc.Blocks) == 0 {
-		return json.RawMessage(tiptap.EmptyDocBytes())
+		return tiptap.EmptyDocBytes()
+	}
+	defaultCap := len(doc.Blocks)*96 + 64
+	if capHint < defaultCap {
+		capHint = defaultCap
 	}
 	var buf bytes.Buffer
-	buf.Grow(len(doc.Blocks)*96 + 64)
+	buf.Grow(capHint)
 	buf.WriteString(`{"type":"doc"`)
 	if len(doc.Attrs) > 0 {
 		if ab, err := json.Marshal(doc.Attrs); err == nil {
@@ -879,22 +1564,28 @@ func EncodeDocument(doc *DocumentAST) json.RawMessage {
 		if written > 0 {
 			mark := buf.Len()
 			buf.WriteByte(',')
-			if !writeBlockNodeJSON(&buf, b) {
+			if !writeBlockNodeJSONWithCache(&buf, b, useCache) {
 				buf.Truncate(mark)
 				continue
 			}
 			written++
 		} else {
-			if writeBlockNodeJSON(&buf, b) {
+			if writeBlockNodeJSONWithCache(&buf, b, useCache) {
 				written++
 			}
 		}
 	}
 	if written == 0 {
-		return json.RawMessage(tiptap.EmptyDocBytes())
+		return tiptap.EmptyDocBytes()
 	}
 	buf.WriteString("]}")
-	return json.RawMessage(buf.Bytes())
+	return buf.Bytes()
+}
+
+// EncodeDocumentWithCap serializes DocumentAST back to standard Tiptap ProseMirror JSON,
+// pre-sizing the staging buffer to at least capHint bytes to avoid repeated doublings on large notes.
+func EncodeDocumentWithCap(doc *DocumentAST, capHint int) []byte {
+	return encodeDocumentWithOptions(doc, capHint, true)
 }
 
 func writeJSONString(buf *bytes.Buffer, s string) {
@@ -938,6 +1629,10 @@ func writeJSONString(buf *bytes.Buffer, s string) {
 }
 
 func writeBlockNodeJSON(buf *bytes.Buffer, b *BlockNode) bool {
+	return writeBlockNodeJSONWithCache(buf, b, true)
+}
+
+func writeBlockNodeJSONWithCache(buf *bytes.Buffer, b *BlockNode, useCache bool) bool {
 	if b == nil {
 		return false
 	}
@@ -945,6 +1640,11 @@ func writeBlockNodeJSON(buf *bytes.Buffer, b *BlockNode) bool {
 		buf.Write(b.RawJSON)
 		return true
 	}
+	if useCache && len(b.cachedJSON) > 0 {
+		buf.Write(b.cachedJSON)
+		return true
+	}
+	start := buf.Len()
 	buf.WriteString(`{"type":`)
 	writeJSONString(buf, b.Type)
 	if len(b.Attrs) > 0 {
@@ -987,13 +1687,13 @@ func writeBlockNodeJSON(buf *bytes.Buffer, b *BlockNode) bool {
 			if written > 0 {
 				mark := buf.Len()
 				buf.WriteByte(',')
-				if !writeBlockNodeJSON(buf, ch) {
+				if !writeBlockNodeJSONWithCache(buf, ch, useCache) {
 					buf.Truncate(mark)
 					continue
 				}
 				written++
 			} else {
-				if writeBlockNodeJSON(buf, ch) {
+				if writeBlockNodeJSONWithCache(buf, ch, useCache) {
 					written++
 				}
 			}
@@ -1005,6 +1705,9 @@ func writeBlockNodeJSON(buf *bytes.Buffer, b *BlockNode) bool {
 		}
 	}
 	buf.WriteByte('}')
+	if useCache && buf.Len() > start {
+		b.cachedJSON = bytes.Clone(buf.Bytes()[start:])
+	}
 	return true
 }
 
@@ -1068,6 +1771,61 @@ func normalizeValidSHA256(s string) string {
 	return strings.ToLower(s)
 }
 
+type boundedFIFOCache[K comparable, V any] struct {
+	mu    sync.RWMutex
+	cap   int
+	items map[K]V
+	order []K
+	head  int
+}
+
+func newBoundedFIFOCache[K comparable, V any](capacity int) *boundedFIFOCache[K, V] {
+	return &boundedFIFOCache[K, V]{
+		cap:   capacity,
+		items: make(map[K]V, min(capacity, 32)),
+	}
+}
+
+func (c *boundedFIFOCache[K, V]) Get(key K) (V, bool) {
+	c.mu.RLock()
+	val, ok := c.items[key]
+	c.mu.RUnlock()
+	return val, ok
+}
+
+func (c *boundedFIFOCache[K, V]) Set(key K, val V) {
+	c.mu.Lock()
+	if _, exists := c.items[key]; exists {
+		c.items[key] = val
+		c.mu.Unlock()
+		return
+	}
+	if len(c.order) >= c.cap {
+		delete(c.items, c.order[c.head])
+		c.order[c.head] = key
+		c.head++
+		if c.head == c.cap {
+			c.head = 0
+		}
+	} else {
+		c.order = append(c.order, key)
+	}
+	c.items[key] = val
+	c.mu.Unlock()
+}
+
+type htmlCacheKey struct {
+	sum    [32]byte
+	length int
+}
+
+func makeHTMLCacheKey(raw string) htmlCacheKey {
+	return htmlCacheKey{
+		sum:    sha256.Sum256([]byte(raw)),
+		length: len(raw),
+	}
+}
+
 type htmlProjectionEntry struct {
 	plain  string
 	hashes []string
@@ -1075,30 +1833,19 @@ type htmlProjectionEntry struct {
 
 const maxHTMLProjectionCacheEntries = 256
 
-var (
-	htmlProjectionCacheMu sync.RWMutex
-	htmlProjectionCache   = make(map[string]htmlProjectionEntry)
-)
+var htmlProjectionCache = newBoundedFIFOCache[htmlCacheKey, htmlProjectionEntry](maxHTMLProjectionCacheEntries)
 
 func cachedHTMLProjection(raw string) (string, []string) {
 	if raw == "" {
 		return "", nil
 	}
-	htmlProjectionCacheMu.RLock()
-	if ent, ok := htmlProjectionCache[raw]; ok {
-		htmlProjectionCacheMu.RUnlock()
+	key := makeHTMLCacheKey(raw)
+	if ent, ok := htmlProjectionCache.Get(key); ok {
 		return ent.plain, ent.hashes
 	}
-	htmlProjectionCacheMu.RUnlock()
-
 	plain := tiptap.ExtractHTMLPlainText(raw)
 	hashes := tiptap.ExtractHTMLAssetHashes(raw)
-	htmlProjectionCacheMu.Lock()
-	if len(htmlProjectionCache) >= maxHTMLProjectionCacheEntries {
-		clear(htmlProjectionCache)
-	}
-	htmlProjectionCache[raw] = htmlProjectionEntry{plain: plain, hashes: hashes}
-	htmlProjectionCacheMu.Unlock()
+	htmlProjectionCache.Set(key, htmlProjectionEntry{plain: plain, hashes: hashes})
 	return plain, hashes
 }
 
@@ -1261,7 +2008,11 @@ func astInlinesProjectionText(inlines []InlineNode) string {
 // ComputeEditorChange encodes doc and derives PlainText, Excerpt, CoverBlobHash, and BlobHashes
 // directly from DocumentAST (falling back to tiptap.ExtractProjection only when unknown raw nodes exist).
 func ComputeEditorChange(doc *DocumentAST) contracts.EditorChange {
-	raw := EncodeDocument(doc)
+	return computeEditorChangeWithCap(doc, 0)
+}
+
+func computeEditorChangeWithCap(doc *DocumentAST, capHint int) contracts.EditorChange {
+	raw := json.RawMessage(EncodeDocumentWithCap(doc, capHint))
 	if doc == nil || len(doc.Blocks) == 0 || astHasUnknownBlock(doc.Blocks) {
 		plain, excerpt, cover, blobs := tiptap.ExtractProjection(raw)
 		return contracts.EditorChange{
@@ -1395,6 +2146,7 @@ func (b *BlockNode) AttrBool(key string, fallback bool) bool {
 }
 
 func (b *BlockNode) SetAttr(key string, val any) {
+	b.cachedJSON = nil
 	b.ensureAttrs()[key] = val
 }
 
@@ -1452,6 +2204,7 @@ func (b *BlockNode) CodeText() string {
 }
 
 func (b *BlockNode) SetCodeText(code string) {
+	b.cachedJSON = nil
 	if code == "" {
 		b.Inlines = nil
 		return
@@ -1684,6 +2437,9 @@ func (d *DocumentAST) ExpandAncestorsOf(blockID string) bool {
 			changed = true
 		}
 	}
+	if changed {
+		invalidateLocationCachedJSON(loc)
+	}
 	return changed
 }
 
@@ -1694,11 +2450,13 @@ func (d *DocumentAST) InsertBlockAfter(targetID string, newBlk *BlockNode) {
 	}
 	defer d.InvalidateIndex()
 	if loc, ok := d.FindBlock(targetID); ok && loc.List != nil {
+		invalidateLocationCachedJSON(loc)
 		if loc.Block.Type == "toggleHeadingSummary" || loc.Block.Type == "toggleBlockSummary" {
 			if loc.Parent != nil {
 				_, body := loc.Parent.ToggleParts()
 				if body != nil {
 					loc.Parent.SetToggleOpen(true)
+					body.cachedJSON = nil
 					body.Children = append([]*BlockNode{newBlk}, body.Children...)
 					return
 				}
@@ -1717,6 +2475,7 @@ func (d *DocumentAST) ReplaceBlock(targetID string, replacements ...*BlockNode) 
 	if !ok || loc.List == nil {
 		return false
 	}
+	invalidateLocationCachedJSON(loc)
 	*loc.List = slices.Replace(*loc.List, loc.Index, loc.Index+1, replacements...)
 	if len(d.Blocks) == 0 {
 		d.Blocks = []*BlockNode{NewParagraphBlock("")}
@@ -1731,6 +2490,7 @@ func (d *DocumentAST) DeleteBlock(targetID string) (nextFocusID string, ok bool)
 	if !found || loc.List == nil {
 		return "", false
 	}
+	invalidateLocationCachedJSON(loc)
 	if loc.Block.Type == "toggleHeadingSummary" || loc.Block.Type == "toggleHeadingContent" ||
 		loc.Block.Type == "toggleBlockSummary" || loc.Block.Type == "toggleBlockContent" {
 		if loc.Parent != nil {
@@ -1797,6 +2557,7 @@ func (d *DocumentAST) MoveBlockByID(blockID string, delta int) bool {
 		return false
 	}
 	if MoveSiblingBlock(loc.List, loc.Index, loc.Index+delta) {
+		invalidateLocationCachedJSON(loc)
 		d.InvalidateIndex()
 		return true
 	}
@@ -1814,6 +2575,7 @@ func (d *DocumentAST) ReorderSiblingByID(srcID, dstID string) bool {
 		return false
 	}
 	if MoveSiblingBlock(srcLoc.List, srcLoc.Index, dstLoc.Index) {
+		invalidateLocationCachedJSON(srcLoc)
 		d.InvalidateIndex()
 		return true
 	}
@@ -1826,6 +2588,7 @@ func (d *DocumentAST) DuplicateBlock(blockID string) (string, bool) {
 	if !ok || loc.List == nil {
 		return "", false
 	}
+	invalidateLocationCachedJSON(loc)
 	dup := loc.Block.CloneWithNewIDs()
 	*loc.List = slices.Insert(*loc.List, loc.Index+1, dup)
 	d.InvalidateIndex()
@@ -2099,6 +2862,7 @@ func (d *DocumentAST) ConvertBlock(blockID, targetKind string) (newFocusID strin
 	if !canNestTargetKindInLocation(loc, targetKind) {
 		return "", false
 	}
+	invalidateLocationCachedJSON(loc)
 	persistedID := strings.TrimSpace(blk.AttrString("id"))
 	// Converting a listItem / taskItem (or the primary paragraph inside it) cleanly converts
 	// that single item and splits surrounding list items so ProseMirror list invariants hold.
@@ -2465,7 +3229,7 @@ func (d *DocumentAST) convertSingleListItem(item *BlockNode, targetKind string) 
 	return focusID, true
 }
 
-// --- Immutable 200-step Undo/Redo History Stack ---
+// --- Immutable 200-step CoW Undo/Redo History Stack (32 MiB soft budget) ---
 
 type historyEntry struct {
 	Doc             *DocumentAST
@@ -2475,13 +3239,226 @@ type historyEntry struct {
 	SelCaret        int
 	CoalesceKey     string
 	Timestamp       time.Time
+	EstBytes        int64
 }
 
-// HistoryStack stores up to 200 immutable DocumentAST snapshots with typing coalescing.
+// HistoryStack stores up to 200 immutable (optionally CoW-shared) DocumentAST snapshots
+// bounded by a soft memory budget (default 32 MiB) with amortized O(1) oldest-entry eviction.
 type HistoryStack struct {
-	undo     []historyEntry
-	redo     []historyEntry
-	coalesce bool
+	undo        []historyEntry
+	undoBase    []historyEntry
+	undoDropped int
+	undoBytes   int64
+	redo        []historyEntry
+	redoBase    []historyEntry
+	redoDropped int
+	redoBytes   int64
+	maxBytes    int64
+	coalesce    bool
+}
+
+func (h *HistoryStack) byteLimit() int64 {
+	if h.maxBytes > 0 {
+		return h.maxBytes
+	}
+	return defaultMaxHistoryBytes
+}
+
+func compactHistorySlice(stack, base *[]historyEntry, dropped *int) {
+	if *dropped <= 0 || len(*base) == 0 {
+		return
+	}
+	n := len(*stack)
+	copy(*base, *stack)
+	clearEnd := min(len(*base), n+*dropped)
+	if clearEnd > n {
+		clear((*base)[n:clearEnd])
+	}
+	*stack = (*base)[:n]
+	*dropped = 0
+}
+
+func appendHistorySlice(stack, base *[]historyEntry, dropped *int, stackBytes *int64, otherBytes int64, entry historyEntry, maxSteps int, maxBytes int64) {
+	if entry.EstBytes < 64 {
+		entry.EstBytes = 64
+	}
+	if entry.Doc != nil {
+		entry.Doc.gen = 0
+	}
+	if *dropped >= maxSteps/2 && len(*stack) == cap(*stack) {
+		compactHistorySlice(stack, base, dropped)
+	}
+	oldCap := cap(*stack)
+	*stack = append(*stack, entry)
+	if *dropped == 0 || cap(*stack) != oldCap {
+		*base = (*stack)[:cap(*stack)]
+		*dropped = 0
+	}
+	*stackBytes += entry.EstBytes
+	for len(*stack) > maxSteps || (len(*stack) > 1 && *stackBytes+otherBytes > maxBytes) {
+		*stackBytes -= (*stack)[0].EstBytes
+		if *stackBytes < 0 {
+			*stackBytes = 0
+		}
+		(*stack)[0] = historyEntry{}
+		*stack = (*stack)[1:]
+		*dropped++
+	}
+	if *dropped >= maxSteps {
+		compactHistorySlice(stack, base, dropped)
+	}
+}
+
+func popHistorySlice(stack, base *[]historyEntry, dropped *int, stackBytes *int64) (historyEntry, bool) {
+	n := len(*stack)
+	if n == 0 {
+		return historyEntry{}, false
+	}
+	entry := (*stack)[n-1]
+	(*stack)[n-1] = historyEntry{}
+	*stack = (*stack)[:n-1]
+	*stackBytes -= entry.EstBytes
+	if *stackBytes < 0 {
+		*stackBytes = 0
+	}
+	if len(*stack) == 0 && *dropped > 0 && len(*base) > 0 {
+		*stack = (*base)[:0]
+		*dropped = 0
+	}
+	return entry, true
+}
+
+func (h *HistoryStack) clearRedo() {
+	if len(h.redo) > 0 {
+		clear(h.redo)
+	}
+	if h.redoDropped > 0 && len(h.redoBase) > 0 {
+		h.redo = h.redoBase[:0]
+		h.redoDropped = 0
+	} else {
+		h.redo = h.redo[:0]
+	}
+	h.redoBytes = 0
+}
+
+// DropLastUndo discards the most recent undo entry while keeping memory accounting consistent.
+func (h *HistoryStack) DropLastUndo() bool {
+	_, ok := popHistorySlice(&h.undo, &h.undoBase, &h.undoDropped, &h.undoBytes)
+	return ok
+}
+
+// DropUndoWithCoalesceKey pops trailing undo entries matching coalesceKey.
+func (h *HistoryStack) DropUndoWithCoalesceKey(coalesceKey string) {
+	for len(h.undo) > 0 && h.undo[len(h.undo)-1].CoalesceKey == coalesceKey {
+		h.DropLastUndo()
+	}
+}
+
+// detachFromLive rewrites any CoW-shared references inside undo/redo pointing into live with
+// memoized detached copies (preserving structural sharing and cachedJSON across history entries)
+// and returns an isolated snapshot of live built from the same memo table.
+func (h *HistoryStack) detachFromLive(live *DocumentAST) *DocumentAST {
+	if live == nil {
+		return NewEmptyDocumentAST()
+	}
+	if !live.shared {
+		return live.Clone()
+	}
+	liveNodes := make(map[*BlockNode]struct{}, max(8, len(live.Blocks)))
+	var collectLive func(nodes []*BlockNode)
+	collectLive = func(nodes []*BlockNode) {
+		for _, b := range nodes {
+			if b == nil {
+				continue
+			}
+			liveNodes[b] = struct{}{}
+			if len(b.Children) > 0 {
+				collectLive(b.Children)
+			}
+		}
+	}
+	collectLive(live.Blocks)
+
+	memo := make(map[*BlockNode]*BlockNode, len(liveNodes))
+	visited := make(map[*BlockNode]struct{}, len(liveNodes))
+	var detachNode func(n *BlockNode) *BlockNode
+	detachNode = func(n *BlockNode) *BlockNode {
+		if n == nil {
+			return nil
+		}
+		if rep, ok := memo[n]; ok {
+			return rep
+		}
+		if _, isLive := liveNodes[n]; isLive {
+			cp := &BlockNode{
+				ID:         n.ID,
+				Type:       n.Type,
+				Attrs:      cloneAttrMap(n.Attrs),
+				Inlines:    cloneInlineSlice(n.Inlines),
+				cachedJSON: n.cachedJSON,
+			}
+			if len(n.RawJSON) > 0 {
+				cp.RawJSON = bytes.Clone(n.RawJSON)
+			}
+			memo[n] = cp
+			if len(n.Children) > 0 {
+				cp.Children = make([]*BlockNode, len(n.Children))
+				for i, ch := range n.Children {
+					cp.Children[i] = detachNode(ch)
+				}
+			}
+			return cp
+		}
+		if _, done := visited[n]; done {
+			return n
+		}
+		visited[n] = struct{}{}
+		for i, ch := range n.Children {
+			if rep := detachNode(ch); rep != ch {
+				n.Children[i] = rep
+			}
+		}
+		return n
+	}
+
+	rewriteStack := func(entries []historyEntry) {
+		for i := range entries {
+			doc := entries[i].Doc
+			if doc == nil || !doc.shared {
+				continue
+			}
+			if len(doc.Blocks) > 0 && len(live.Blocks) > 0 && &doc.Blocks[0] == &live.Blocks[0] {
+				doc.Blocks = slices.Clone(doc.Blocks)
+			}
+			replaced := false
+			for j, b := range doc.Blocks {
+				if rep := detachNode(b); rep != b {
+					doc.Blocks[j] = rep
+					replaced = true
+				}
+			}
+			if replaced || doc.idIndex != nil {
+				doc.idIndex = nil
+			}
+			doc.gen = 0
+		}
+	}
+	rewriteStack(h.undo)
+	rewriteStack(h.redo)
+
+	before := &DocumentAST{
+		Attrs:    cloneAttrMap(live.Attrs),
+		Blocks:   make([]*BlockNode, len(live.Blocks)),
+		cowEpoch: live.cowEpoch,
+		shared:   len(h.undo) > 0 || len(h.redo) > 0,
+	}
+	for i, b := range live.Blocks {
+		before.Blocks[i] = detachNode(b)
+	}
+	live.shared = false
+	live.gen = 0
+	live.cowEpoch = nextASTGen()
+	return before
 }
 
 // CanCoalesce reports whether a push with coalesceKey at now would coalesce into the
@@ -2506,8 +3483,7 @@ func (h *HistoryStack) TouchCoalesce(now time.Time) {
 		now = time.Now()
 	}
 	h.undo[len(h.undo)-1].Timestamp = now
-	clear(h.redo)
-	h.redo = h.redo[:0]
+	h.clearRedo()
 }
 
 // Push records the state *before* a mutation (cloning before defensively).
@@ -2518,6 +3494,11 @@ func (h *HistoryStack) Push(before *DocumentAST, focusID string, anchor, caret i
 // PushOwned records an already-cloned DocumentAST without cloning it a second time.
 func (h *HistoryStack) PushOwned(before *DocumentAST, focusID string, anchor, caret int, coalesceKey string, now time.Time) {
 	h.PushWithSelectionOwned(before, focusID, "", anchor, caret, coalesceKey, now)
+}
+
+// PushOwnedBytes records an already-isolated (or CoW-forked) snapshot using an explicit incremental byte estimate.
+func (h *HistoryStack) PushOwnedBytes(before *DocumentAST, focusID string, anchor, caret int, coalesceKey string, now time.Time, estBytes int64) {
+	h.PushWithSelectionOwnedBytes(before, focusID, "", anchor, caret, coalesceKey, now, estBytes)
 }
 
 // PushWithSelection records the state *before* a mutation, preserving either a focused
@@ -2538,6 +3519,14 @@ func (h *HistoryStack) PushWithSelectionOwned(before *DocumentAST, focusID, sele
 	if before == nil {
 		return
 	}
+	h.PushWithSelectionOwnedBytes(before, focusID, selectedID, anchor, caret, coalesceKey, now, estimateDocumentBytes(before))
+}
+
+// PushWithSelectionOwnedBytes records an owned (or CoW-forked) DocumentAST with its estimated incremental memory footprint.
+func (h *HistoryStack) PushWithSelectionOwnedBytes(before *DocumentAST, focusID, selectedID string, anchor, caret int, coalesceKey string, now time.Time, estBytes int64) {
+	if before == nil {
+		return
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -2545,7 +3534,8 @@ func (h *HistoryStack) PushWithSelectionOwned(before *DocumentAST, focusID, sele
 		h.TouchCoalesce(now)
 		return
 	}
-	h.undo = append(h.undo, historyEntry{
+	h.clearRedo()
+	appendHistorySlice(&h.undo, &h.undoBase, &h.undoDropped, &h.undoBytes, 0, historyEntry{
 		Doc:             before,
 		FocusBlockID:    focusID,
 		SelectedBlockID: selectedID,
@@ -2553,14 +3543,8 @@ func (h *HistoryStack) PushWithSelectionOwned(before *DocumentAST, focusID, sele
 		SelCaret:        caret,
 		CoalesceKey:     coalesceKey,
 		Timestamp:       now,
-	})
-	if len(h.undo) > maxHistorySteps {
-		copy(h.undo, h.undo[1:])
-		h.undo[len(h.undo)-1] = historyEntry{}
-		h.undo = h.undo[:maxHistorySteps]
-	}
-	clear(h.redo)
-	h.redo = h.redo[:0]
+		EstBytes:        estBytes,
+	}, maxHistorySteps, h.byteLimit())
 	h.coalesce = coalesceKey != ""
 }
 
@@ -2572,7 +3556,13 @@ func (h *HistoryStack) BreakCoalescing() {
 // Clear resets both undo and redo stacks.
 func (h *HistoryStack) Clear() {
 	h.undo = nil
+	h.undoBase = nil
+	h.undoDropped = 0
+	h.undoBytes = 0
 	h.redo = nil
+	h.redoBase = nil
+	h.redoDropped = 0
+	h.redoBytes = 0
 	h.coalesce = false
 }
 
@@ -2596,25 +3586,25 @@ func (h *HistoryStack) UndoWithSelection(current *DocumentAST, focusID, selected
 
 // UndoWithSelectionOwned pops the latest undo entry, taking ownership of current (no clone).
 func (h *HistoryStack) UndoWithSelectionOwned(current *DocumentAST, focusID, selectedID string, anchor, caret int) (historyEntry, bool) {
-	if len(h.undo) == 0 {
+	entry, ok := popHistorySlice(&h.undo, &h.undoBase, &h.undoDropped, &h.undoBytes)
+	if !ok {
 		return historyEntry{}, false
 	}
-	h.redo = append(h.redo, historyEntry{
+	redoEst := entry.EstBytes
+	if current != nil && !current.shared {
+		redoEst = estimateDocumentBytes(current)
+	}
+	if entry.Doc != nil && entry.Doc.shared {
+		entry.Doc.gen = 0
+	}
+	appendHistorySlice(&h.redo, &h.redoBase, &h.redoDropped, &h.redoBytes, h.undoBytes, historyEntry{
 		Doc:             current,
 		FocusBlockID:    focusID,
 		SelectedBlockID: selectedID,
 		SelAnchor:       anchor,
 		SelCaret:        caret,
-	})
-	if len(h.redo) > maxHistorySteps {
-		copy(h.redo, h.redo[1:])
-		h.redo[len(h.redo)-1] = historyEntry{}
-		h.redo = h.redo[:maxHistorySteps]
-	}
-	n := len(h.undo) - 1
-	entry := h.undo[n]
-	h.undo[n] = historyEntry{}
-	h.undo = h.undo[:n]
+		EstBytes:        redoEst,
+	}, maxHistorySteps, h.byteLimit())
 	h.coalesce = false
 	return entry, true
 }
@@ -2634,25 +3624,25 @@ func (h *HistoryStack) RedoWithSelection(current *DocumentAST, focusID, selected
 
 // RedoWithSelectionOwned pops the latest redo entry, taking ownership of current (no clone).
 func (h *HistoryStack) RedoWithSelectionOwned(current *DocumentAST, focusID, selectedID string, anchor, caret int) (historyEntry, bool) {
-	if len(h.redo) == 0 {
+	entry, ok := popHistorySlice(&h.redo, &h.redoBase, &h.redoDropped, &h.redoBytes)
+	if !ok {
 		return historyEntry{}, false
 	}
-	h.undo = append(h.undo, historyEntry{
+	undoEst := entry.EstBytes
+	if current != nil && !current.shared {
+		undoEst = estimateDocumentBytes(current)
+	}
+	if entry.Doc != nil && entry.Doc.shared {
+		entry.Doc.gen = 0
+	}
+	appendHistorySlice(&h.undo, &h.undoBase, &h.undoDropped, &h.undoBytes, h.redoBytes, historyEntry{
 		Doc:             current,
 		FocusBlockID:    focusID,
 		SelectedBlockID: selectedID,
 		SelAnchor:       anchor,
 		SelCaret:        caret,
-	})
-	if len(h.undo) > maxHistorySteps {
-		copy(h.undo, h.undo[1:])
-		h.undo[len(h.undo)-1] = historyEntry{}
-		h.undo = h.undo[:maxHistorySteps]
-	}
-	n := len(h.redo) - 1
-	entry := h.redo[n]
-	h.redo[n] = historyEntry{}
-	h.redo = h.redo[:n]
+		EstBytes:        undoEst,
+	}, maxHistorySteps, h.byteLimit())
 	h.coalesce = false
 	return entry, true
 }

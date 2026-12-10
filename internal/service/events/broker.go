@@ -31,7 +31,7 @@ func NewBroker() *Broker {
 
 // Subscribe registers a buffered event channel and returns an unsubscribe cleanup function.
 func (b *Broker) Subscribe() (<-chan model.ChangeEvent, func()) {
-	ch := make(chan model.ChangeEvent, 64)
+	ch := make(chan model.ChangeEvent, 256)
 	b.mu.Lock()
 	b.subs[ch] = struct{}{}
 	b.mu.Unlock()
@@ -48,19 +48,30 @@ func (b *Broker) Subscribe() (<-chan model.ChangeEvent, func()) {
 	return ch, unsub
 }
 
-// Publish non-blockingly delivers ev to all active subscribers.
+// Publish non-blockingly delivers ev to all active subscribers stamped with a monotonic sequence
+// number. If a subscriber's buffer is saturated, the oldest queued entry is evicted and replaced
+// with a workspace/resync sentinel so consumers reliably reconcile instead of silently dropping edits.
 func (b *Broker) Publish(ev model.ChangeEvent) {
 	if b == nil {
 		return
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	b.seq.Add(1)
+	seq := b.seq.Add(1)
+	ev.Seq = seq
+	resync := model.ChangeEvent{Entity: "workspace", Action: "resync", Seq: seq}
 	for ch := range b.subs {
 		select {
 		case ch <- ev:
 		default:
-			// Slow consumer: drop oldest / skip to avoid blocking writers.
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- resync:
+			default:
+			}
 		}
 	}
 }

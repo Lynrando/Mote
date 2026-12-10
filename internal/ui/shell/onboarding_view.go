@@ -251,7 +251,7 @@ func (a *App) ReplayOnboarding() {
 	onboardingStateMu.Unlock()
 
 	if a.route == RouteSettings {
-		a.route = routeForTarget(a.st.History().Current())
+		a.setRoute(routeForTarget(a.st.History().Current()))
 	}
 	a.st.Invalidate()
 }
@@ -461,9 +461,9 @@ func (a *App) finishOnboarding(navigateHome bool) {
 	if navigateHome || seededDemo {
 		a.selectedFolderID = ""
 		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
-		a.route = RouteHome
+		a.setRoute(RouteHome)
 	} else {
-		a.route = routeForTarget(a.st.History().Current())
+		a.setRoute(routeForTarget(a.st.History().Current()))
 	}
 	a.st.Invalidate()
 }
@@ -476,8 +476,9 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 	st := a.onboardingUI()
 
 	onboardingStateMu.Lock()
-	if !a.onboardingReplay && !a.onboardingDismissed && !st.autoLatched && isFirstRunEmptyWorkspace(snap, prefs) {
-		// Latch auto-triggered onboarding so importing notes on Step 2 doesn't dismiss mid-flow.
+	if !a.onboardingReplay && !a.onboardingDismissed && !st.autoLatched && !snap.Loading && isFirstRunEmptyWorkspace(snap, prefs) {
+		// Latch auto-triggered onboarding so importing notes on Step 2 doesn't dismiss mid-flow,
+		// without latching prematurely while an initial workspace snapshot is still loading.
 		st.autoLatched = true
 		st.step = 0
 		st.needsStepFocus = true
@@ -2424,7 +2425,7 @@ func renderOnboardingPrimaryPill(c *ui.Context, key, label string, autoFocus, di
 	}
 	scale := targetScale
 	if !c.Preferences().ReduceMotion && !c.Instant() {
-		scale = btn.AnimateTo("btn-scale", targetScale, design.AnimCardLift)
+		scale = btn.AnimateTo("btn-scale", targetScale, design.AnimPanel)
 	}
 	if scale != 1 {
 		btn.Scale(scale, scale).TransformOrigin(0.5, 0.5)

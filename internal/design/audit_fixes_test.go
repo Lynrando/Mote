@@ -302,11 +302,11 @@ func TestAuditA32A33MotionRadiusAndDestructiveDialogGuard(t *testing.T) {
 	if tr := TransitionDrawerRight(); tr.Width {
 		t.Fatal("TransitionDrawerRight().Width must be false so AnimLayout solely drives width")
 	}
-	if got := TransitionPopoverDirectional(false).Enter.Scale; got != 0.94 {
-		t.Fatalf("TransitionPopoverDirectional(false).Enter.Scale = %v, want 0.94", got)
+	if tr := TransitionPopoverDirectional(false); tr.Enter.Scale != 0 || tr.Exit.Scale != 0 || tr.Enter.Y >= 0 {
+		t.Fatalf("TransitionPopoverDirectional(false) = (enter=%+v exit=%+v), want pure downward translate with Scale=0", tr.Enter, tr.Exit)
 	}
-	if got := TransitionPopoverDirectional(true).Enter.Scale; got != 0.94 {
-		t.Fatalf("TransitionPopoverDirectional(true).Enter.Scale = %v, want 0.94", got)
+	if tr := TransitionPopoverDirectional(true); tr.Enter.Scale != 0 || tr.Exit.Scale != 0 || tr.Enter.Y <= 0 {
+		t.Fatalf("TransitionPopoverDirectional(true) = (enter=%+v exit=%+v), want pure upward translate with Scale=0", tr.Enter, tr.Exit)
 	}
 	if SurfaceRadiusToast != 24 {
 		t.Fatalf("SurfaceRadiusToast = %v, want 24", SurfaceRadiusToast)

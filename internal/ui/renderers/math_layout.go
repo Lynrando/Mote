@@ -3,7 +3,6 @@ package renderers
 import (
 	"math"
 	"strings"
-	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -72,46 +71,29 @@ func (b *MathBox) Height() float32 {
 	return b.Ascent + b.Descent
 }
 
-type mathLayoutCacheKey struct {
-	latex    string
-	fontSize float32
-	display  bool
-}
-
 type mathLayoutCacheEntry struct {
 	box    *MathBox
 	parsed MathParseResult
 }
 
-var (
-	mathLayoutCacheMu sync.RWMutex
-	mathLayoutCache   = make(map[mathLayoutCacheKey]mathLayoutCacheEntry, 64)
-)
-
 const mathLayoutCacheCap = 512
 
-// LayoutMathCached caches LayoutMath results keyed by (latex, fontSize, display) so repeated
-// inline and display formula renders avoid reparsing and reshaping glyphs every frame.
+var mathLayoutCache = newLRUCache[mathCacheKey, mathLayoutCacheEntry](mathLayoutCacheCap)
+
+// LayoutMathCached caches LayoutMath results keyed by (latex, 0.5pt-quantized fontSize, display)
+// in a bounded LRU cache so repeated inline and display formula renders avoid reparsing and
+// reshaping glyphs every frame without holding the cache mutex across LayoutMath.
 func LayoutMathCached(latex string, fontSize float32, display bool) (*MathBox, MathParseResult) {
 	if fontSize <= 0 {
 		fontSize = 16
 	}
-	key := mathLayoutCacheKey{latex: latex, fontSize: fontSize, display: display}
-	mathLayoutCacheMu.RLock()
-	if ent, ok := mathLayoutCache[key]; ok {
-		mathLayoutCacheMu.RUnlock()
-		return ent.box, ent.parsed
-	}
-	mathLayoutCacheMu.RUnlock()
-
-	box, parsed := LayoutMath(latex, fontSize, display)
-	mathLayoutCacheMu.Lock()
-	if len(mathLayoutCache) >= mathLayoutCacheCap {
-		clear(mathLayoutCache)
-	}
-	mathLayoutCache[key] = mathLayoutCacheEntry{box: box, parsed: parsed}
-	mathLayoutCacheMu.Unlock()
-	return box, parsed
+	qSize := quantizeHalf(fontSize)
+	key := mathCacheKey{latex: latex, fontSize: qSize, display: display}
+	ent, _ := mathLayoutCache.GetOrInsert(key, func() mathLayoutCacheEntry {
+		box, parsed := LayoutMath(latex, float32(qSize)*0.5, display)
+		return mathLayoutCacheEntry{box: box, parsed: parsed}
+	})
+	return ent.box, ent.parsed
 }
 
 // LayoutMath parses and lays out a LaTeX formula into a 2D baseline-aligned MathBox.

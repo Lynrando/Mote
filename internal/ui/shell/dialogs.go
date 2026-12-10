@@ -366,7 +366,10 @@ type moveFolderOption struct {
 }
 
 func collectMoveDialogFolders(snap state.WorkspaceSnapshot) []moveFolderOption {
-	tree := buildWorkspaceTree(snap.Folders, nil, nil)
+	return collectMoveDialogFoldersFromTree(buildWorkspaceTree(snap.Folders, nil, nil))
+}
+
+func collectMoveDialogFoldersFromTree(tree workspaceTree) []moveFolderOption {
 	var out []moveFolderOption
 	var walk func(nodes []*folderTreeNode, depth int)
 	walk = func(nodes []*folderTreeNode, depth int) {
@@ -390,6 +393,7 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 	if !a.moveDlgOpen || a.moveDlgID == "" {
 		return
 	}
+	idx := a.workspaceIdx(snap)
 	var currentFolderID string
 	var excludedFolderIDs map[string]bool
 	switch a.moveDlgKind {
@@ -405,7 +409,7 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		if f, ok := a.st.FindFolder(a.moveDlgID); ok && f.ParentID != nil {
 			currentFolderID = *f.ParentID
 		}
-		excludedFolderIDs = folderSelfAndDescendants(snap.Folders, a.moveDlgID)
+		excludedFolderIDs = idx.getFolderDescendants(a.moveDlgID)
 	default:
 		if _, active := a.currentActiveNote(); active != nil && active.ID == a.moveDlgID && active.FolderID != nil {
 			currentFolderID = *active.FolderID
@@ -444,7 +448,7 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 		}
 	}
 
-	folders := collectMoveDialogFolders(snap)
+	folders := collectMoveDialogFoldersFromTree(idx.tree)
 	isCurrentRoot := currentFolderID == ""
 
 	type moveRowSpec struct {

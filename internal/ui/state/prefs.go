@@ -641,6 +641,45 @@ func hasSyncedUIPrefsDiff(prev, next UIPrefs) bool {
 		!slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs)
 }
 
+// uiPrefsEqual reports whether two UIPrefs snapshots contain identical field values (zero allocations).
+func uiPrefsEqual(a, b UIPrefs) bool {
+	return a.ThemeMode == b.ThemeMode &&
+		a.SurfaceMaterial == b.SurfaceMaterial &&
+		a.Typography == b.Typography &&
+		a.PaperWidth == b.PaperWidth &&
+		a.SidebarWidth == b.SidebarWidth &&
+		a.SidebarCollapsed == b.SidebarCollapsed &&
+		a.SidebarHoverDefaultV1 == b.SidebarHoverDefaultV1 &&
+		a.Language == b.Language &&
+		a.StartupOpen == b.StartupOpen &&
+		a.BackspaceToTitle == b.BackspaceToTitle &&
+		a.QuickCreateDefault == b.QuickCreateDefault &&
+		a.LastCreatedKind == b.LastCreatedKind &&
+		a.HomeViewMode == b.HomeViewMode &&
+		a.HomeSortMode == b.HomeSortMode &&
+		a.OnboardingCompleted == b.OnboardingCompleted &&
+		a.DemoSeeded == b.DemoSeeded &&
+		a.OpaqueWindow == b.OpaqueWindow &&
+		a.UIFontScale == b.UIFontScale &&
+		a.PageWidth == b.PageWidth &&
+		a.LastCodeLanguage == b.LastCodeLanguage &&
+		a.CollectionDetailsOpen == b.CollectionDetailsOpen &&
+		a.HomeNoteID == b.HomeNoteID &&
+		slices.Equal(a.RecentNoteIDs, b.RecentNoteIDs) &&
+		slices.Equal(a.ManualOrder, b.ManualOrder) &&
+		slices.Equal(a.ExpandedFolderIDs, b.ExpandedFolderIDs) &&
+		maps.Equal(a.NotePageWidths, b.NotePageWidths)
+}
+
+// uiPrefsAppearanceChanged reports whether visual theme, typography, font scale, or translucency changed.
+func uiPrefsAppearanceChanged(a, b UIPrefs) bool {
+	return a.ThemeMode != b.ThemeMode ||
+		a.SurfaceMaterial != b.SurfaceMaterial ||
+		a.Typography != b.Typography ||
+		a.OpaqueWindow != b.OpaqueWindow ||
+		a.UIFontScale != b.UIFontScale
+}
+
 func hasNonRecentSyncedUIPrefsDiff(prev, next UIPrefs) bool {
 	return prev.HomeNoteID != next.HomeNoteID ||
 		prev.HomeViewMode != next.HomeViewMode ||

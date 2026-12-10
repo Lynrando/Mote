@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,8 +16,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/store/db"
 )
 
 const (
@@ -246,32 +251,14 @@ func decodeVerifiedChunk(raw []byte, fileName, vaultID, deviceID string, kr *vau
 	return ops, fullHex, nil
 }
 
-// encodeEncryptedSnapshot gzip-compresses SnapshotDoc JSON and encrypts it into a .motesnap frame.
-func encodeEncryptedSnapshot(snap SnapshotDoc, kr *vaultKeyring) (fileName string, frame []byte, fullHex string, err error) {
-	if kr == nil {
-		return "", nil, "", ErrSyncLocked
-	}
-	rawJSON, err := json.Marshal(snap)
-	if err != nil {
-		return "", nil, "", fmt.Errorf("marshal snapshot: %w", err)
-	}
-	var gzBuf bytes.Buffer
-	gz := gzip.NewWriter(&gzBuf)
-	if _, err := gz.Write(rawJSON); err != nil {
-		_ = gz.Close()
-		return "", nil, "", err
-	}
-	if err := gz.Close(); err != nil {
-		return "", nil, "", err
-	}
-
-	safeHLC := sanitizeFilenameToken(snap.SnapshotHLC)
+func sealEncryptedSnapshotGzip(vaultID, snapshotHLC string, gzBytes []byte, kr *vaultKeyring) (fileName string, frame []byte, fullHex string, err error) {
+	safeHLC := sanitizeFilenameToken(snapshotHLC)
 	nonce := make([]byte, chacha20poly1305.NonceSizeX)
 	if _, err := rand.Read(nonce); err != nil {
 		return "", nil, "", fmt.Errorf("generate snapshot nonce: %w", err)
 	}
-	aad := snapshotAAD(snap.VaultID, safeHLC)
-	ct := kr.snapAEAD.Seal(nil, nonce, gzBuf.Bytes(), aad)
+	aad := snapshotAAD(vaultID, safeHLC)
+	ct := kr.snapAEAD.Seal(nil, nonce, gzBytes, aad)
 
 	frame = make([]byte, 0, frameHeaderSize+len(ct))
 	frame = append(frame, snapshotFrameMagic...)
@@ -283,6 +270,265 @@ func encodeEncryptedSnapshot(snap SnapshotDoc, kr *vaultKeyring) (fileName strin
 	fullHex = hex.EncodeToString(sum[:])
 	fileName = fmt.Sprintf("snap_%s_%s%s", safeHLC, fullHex[:8], SnapshotFileExt)
 	return fileName, frame, fullHex, nil
+}
+
+// encodeEncryptedSnapshot gzip-compresses SnapshotDoc JSON and encrypts it into a .motesnap frame.
+func encodeEncryptedSnapshot(snap SnapshotDoc, kr *vaultKeyring) (fileName string, frame []byte, fullHex string, err error) {
+	if kr == nil {
+		return "", nil, "", ErrSyncLocked
+	}
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
+	if err := json.NewEncoder(gz).Encode(snap); err != nil {
+		_ = gz.Close()
+		return "", nil, "", fmt.Errorf("marshal snapshot: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return "", nil, "", err
+	}
+	return sealEncryptedSnapshotGzip(snap.VaultID, snap.SnapshotHLC, gzBuf.Bytes(), kr)
+}
+
+type snapshotJSONWriter struct {
+	w         io.Writer
+	wroteAny  bool
+}
+
+func (sw *snapshotJSONWriter) writeKey(name string) error {
+	if sw.wroteAny {
+		if _, err := sw.w.Write([]byte{','}); err != nil {
+			return err
+		}
+	}
+	sw.wroteAny = true
+	_, err := io.WriteString(sw.w, `"`+name+`":`)
+	return err
+}
+
+func (sw *snapshotJSONWriter) writeValue(name string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if err := sw.writeKey(name); err != nil {
+		return err
+	}
+	_, err = sw.w.Write(raw)
+	return err
+}
+
+func (sw *snapshotJSONWriter) writeStreamArray(name string, stream func(emit func(any) error) error) error {
+	opened := false
+	err := stream(func(item any) error {
+		raw, mErr := json.Marshal(item)
+		if mErr != nil {
+			return mErr
+		}
+		if !opened {
+			if kErr := sw.writeKey(name); kErr != nil {
+				return kErr
+			}
+			if _, wErr := sw.w.Write([]byte{'['}); wErr != nil {
+				return wErr
+			}
+			opened = true
+		} else {
+			if _, wErr := sw.w.Write([]byte{','}); wErr != nil {
+				return wErr
+			}
+		}
+		_, wErr := sw.w.Write(raw)
+		return wErr
+	})
+	if err != nil {
+		return err
+	}
+	if opened {
+		_, err = sw.w.Write([]byte{']'})
+	}
+	return err
+}
+
+// encodeEncryptedSnapshotFromStore streams canonical SQLite state straight into the gzipped
+// SnapshotDoc JSON payload, fetching notes in bounded batches and note_revisions one note at a
+// time so compaction never materializes all vault revisions or a full uncompressed JSON copy in RAM.
+func encodeEncryptedSnapshotFromStore(ctx context.Context, store *db.SQLStore, vaultID, deviceID string, kr *vaultKeyring) (fileName string, frame []byte, fullHex string, snapHLC string, watermarks map[string]int64, err error) {
+	if kr == nil {
+		return "", nil, "", "", nil, ErrSyncLocked
+	}
+	var gzBuf bytes.Buffer
+	gz := gzip.NewWriter(&gzBuf)
+	nowMs := time.Now().UnixMilli()
+	snapHLC = store.NextHLC(nowMs)
+
+	streamErr := store.WithReadTx(ctx, func(rctx context.Context) error {
+		watermarks, err = computeSnapshotDeviceWatermarks(rctx, store, deviceID)
+		if err != nil {
+			return err
+		}
+		if _, err := gz.Write([]byte{'{'}); err != nil {
+			return err
+		}
+		sw := &snapshotJSONWriter{w: gz}
+		if err := sw.writeValue("schema_version", ManifestSchemaVersion); err != nil {
+			return err
+		}
+		if err := sw.writeValue("vault_id", vaultID); err != nil {
+			return err
+		}
+		if err := sw.writeValue("snapshot_hlc", snapHLC); err != nil {
+			return err
+		}
+		if err := sw.writeValue("created_by", deviceID); err != nil {
+			return err
+		}
+		if err := sw.writeValue("created_at", nowMs); err != nil {
+			return err
+		}
+		if len(watermarks) > 0 {
+			if err := sw.writeValue("device_watermarks", watermarks); err != nil {
+				return err
+			}
+		}
+		if folders, err := store.ListFolders(rctx); err != nil {
+			return err
+		} else if len(folders) > 0 {
+			if err := sw.writeValue("folders", folders); err != nil {
+				return err
+			}
+		}
+		if dbs, err := store.ListDatabases(rctx); err != nil {
+			return err
+		} else if len(dbs) > 0 {
+			if err := sw.writeValue("databases", dbs); err != nil {
+				return err
+			}
+		}
+		if props, err := store.ListPropertyDefs(rctx); err != nil {
+			return err
+		} else if len(props) > 0 {
+			if err := sw.writeValue("property_defs", props); err != nil {
+				return err
+			}
+		}
+		if views, err := store.ListViews(rctx); err != nil {
+			return err
+		} else if len(views) > 0 {
+			if err := sw.writeValue("views", views); err != nil {
+				return err
+			}
+		}
+		var noteIDs []string
+		if err := sw.writeStreamArray("notes", func(emit func(any) error) error {
+			var wErr error
+			noteIDs, wErr = walkNotesBatched(rctx, store, entityNoteBatchSize, func(n model.Note) error {
+				if len(bytes.TrimSpace(n.ContentJSON)) > 0 {
+					n.PlainText = ""
+				}
+				return emit(n)
+			})
+			return wErr
+		}); err != nil {
+			return err
+		}
+		if err := sw.writeStreamArray("note_revisions", func(emit func(any) error) error {
+			return walkNoteRevisionsByNote(rctx, store, noteIDs, func(rev model.NoteRevision) error {
+				if len(bytes.TrimSpace(rev.ContentJSON)) > 0 {
+					rev.PlainText = ""
+				}
+				return emit(rev)
+			})
+		}); err != nil {
+			return err
+		}
+		noteIDs = nil
+		if npvs, err := store.ListNotePropertyValues(rctx); err != nil {
+			return err
+		} else if len(npvs) > 0 {
+			if err := sw.writeValue("note_prop_values", npvs); err != nil {
+				return err
+			}
+		}
+		if blobs, err := store.ListBlobs(rctx); err != nil {
+			return err
+		} else if len(blobs) > 0 {
+			if err := sw.writeValue("blobs", blobs); err != nil {
+				return err
+			}
+		}
+		if templates, err := store.ListTemplates(rctx); err != nil {
+			return err
+		} else if len(templates) > 0 {
+			if err := sw.writeValue("templates", templates); err != nil {
+				return err
+			}
+		}
+		if boards, err := store.ListWhiteboards(rctx, true, true); err != nil {
+			return err
+		} else if len(boards) > 0 {
+			for i := range boards {
+				boards[i].ElementCount = 0
+				boards[i].AttachedNoteIDs = nil
+				boards[i].Hidden = false
+				boards[i].EffectiveHidden = false
+			}
+			if err := sw.writeValue("whiteboards", boards); err != nil {
+				return err
+			}
+		}
+		if threads, err := store.ListCommentThreads(rctx, true); err != nil {
+			return err
+		} else if len(threads) > 0 {
+			messages := extractCommentMessages(threads)
+			for i := range threads {
+				threads[i].ShortID = ""
+				threads[i].Resolved = false
+			}
+			if err := sw.writeValue("comment_threads", threads); err != nil {
+				return err
+			}
+			if len(messages) > 0 {
+				if err := sw.writeValue("comment_messages", messages); err != nil {
+					return err
+				}
+			}
+		}
+		if prefs, err := store.ListWorkspacePrefs(rctx); err != nil {
+			return err
+		} else if len(prefs) > 0 {
+			if err := sw.writeValue("workspace_prefs", prefs); err != nil {
+				return err
+			}
+		}
+		if heads, err := store.ListAllSyncEntityHeads(rctx); err != nil {
+			return err
+		} else if len(heads) > 0 {
+			if err := sw.writeValue("entity_heads", heads); err != nil {
+				return err
+			}
+		}
+		if tombstones, err := store.ListAllSyncTombstones(rctx); err != nil {
+			return err
+		} else if len(tombstones) > 0 {
+			if err := sw.writeValue("tombstones", tombstones); err != nil {
+				return err
+			}
+		}
+		_, err = gz.Write([]byte{'}'})
+		return err
+	})
+	if streamErr != nil {
+		_ = gz.Close()
+		return "", nil, "", "", nil, fmt.Errorf("marshal snapshot: %w", streamErr)
+	}
+	if err := gz.Close(); err != nil {
+		return "", nil, "", "", nil, err
+	}
+	fileName, frame, fullHex, err = sealEncryptedSnapshotGzip(vaultID, snapHLC, gzBuf.Bytes(), kr)
+	if err != nil {
+		return "", nil, "", "", nil, err
+	}
+	return fileName, frame, fullHex, snapHLC, watermarks, nil
 }
 
 // decodeVerifiedSnapshot verifies checksum, AEAD authentication, and vault binding for a .motesnap file.
@@ -323,17 +569,20 @@ func decodeVerifiedSnapshot(raw []byte, fileName, expectedVaultID string, kr *va
 	}
 	defer gz.Close()
 
-	plain, err := io.ReadAll(gz)
-	if err != nil {
+	var snap SnapshotDoc
+	dec := json.NewDecoder(gz)
+	if err := dec.Decode(&snap); err != nil {
+		return nil, "", fmt.Errorf("unmarshal snapshot: %w", err)
+	}
+	var trailing struct{}
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, "", fmt.Errorf("unmarshal snapshot: unexpected trailing data")
+	}
+	if _, err := io.Copy(io.Discard, gz); err != nil {
 		return nil, "", fmt.Errorf("decompress snapshot: %w", err)
 	}
 	if err := gz.Close(); err != nil {
 		return nil, "", fmt.Errorf("verify snapshot gzip trailer: %w", err)
-	}
-
-	var snap SnapshotDoc
-	if err := json.Unmarshal(plain, &snap); err != nil {
-		return nil, "", fmt.Errorf("unmarshal snapshot: %w", err)
 	}
 	if snap.SchemaVersion != ManifestSchemaVersion {
 		return nil, "", fmt.Errorf("unsupported snapshot schema version %d", snap.SchemaVersion)

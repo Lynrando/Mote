@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
@@ -20,7 +21,7 @@ import (
 const (
 	outboxBatchSize             = 500
 	lastSyncedAtPersistInterval = 5 * time.Minute
-	blobCacheReverifyInterval   = 5 * time.Minute
+	blobCacheReverifyInterval   = 30 * time.Minute
 	maxRetainedSnapshots        = 3
 )
 
@@ -38,42 +39,52 @@ type Manager struct {
 	kdfParams         Argon2Params
 	presetCred        UnlockCredential
 	customTransport   Transport
-	debounceDelay     time.Duration
-	pollInterval      time.Duration
-	snapshotThreshold int
+	debounceDelay        time.Duration
+	pollInterval         time.Duration
+	initialPollDelay     time.Duration
+	startupProbeTimeout  time.Duration
+	snapshotThreshold    int
 	onRemoteApplied      func(SyncReport)
 	onRemoteNotesApplied func(context.Context)
 	onStatusChange       func(SyncStatus)
 
-	ignored ignoredFileLogger
+	ignored             ignoredFileLogger
+	localSyncWriteEpoch atomic.Uint64
 
 	syncMu sync.Mutex // serializes SyncNow / flush / pull / reconfigure / lock / unlock passes
 
 	// Caches strictly guarded by syncMu.
-	layoutEnsuredFor      string
-	cachedManifestTr      Transport
-	cachedManifestStat    manifestStat
-	cachedManifest        *Manifest
-	persistedVaultID      string
-	persistedSyncDir      string
-	persistedLastSyncedAt int64
-	metaCacheLoaded       bool
-	syncedBlobs           map[string]struct{}
-	syncedBlobsVerifiedAt time.Time
-	syncedBlobsVaultID    string
-	blobsPendingSync      bool
+	layoutEnsuredFor       string
+	cachedManifestTr       Transport
+	cachedManifestStat     manifestStat
+	cachedManifest         *Manifest
+	persistedVaultID       string
+	persistedSyncDir       string
+	persistedLastSyncedAt  int64
+	metaCacheLoaded        bool
+	syncedBlobs            map[string]struct{}
+	syncedBlobsVerifiedAt  time.Time
+	syncedBlobsVaultID     string
+	blobsPendingSync       bool
+	blobsDirty             bool
+	blobSyncLastLocalEpoch uint64
+	cachedBlobDirTr        Transport
+	cachedBlobDirStat      blobDirStat
+	cachedBlobDirKnown     bool
 
-	mu        sync.RWMutex
-	syncDir   string
-	transport Transport
-	enabled   bool
-	keyring   *vaultKeyring // non-nil iff unlocked with verified key_commitment
-	status    SyncStatus
-	stopCh    chan struct{}
-	wakeCh    chan struct{}
-	started   bool
-	closed    bool
-	workerWG  sync.WaitGroup
+	mu                sync.RWMutex
+	syncDir           string
+	transport         Transport
+	enabled           bool
+	keyring           *vaultKeyring // non-nil iff unlocked with verified key_commitment
+	status            SyncStatus
+	lockStateResolved bool
+	probeCancel       context.CancelFunc
+	stopCh            chan struct{}
+	wakeCh            chan struct{}
+	started           bool
+	closed            bool
+	workerWG          sync.WaitGroup
 }
 
 // inspectVault is the single authoritative read-only inspector for manifest validity and local key commitment.
@@ -172,6 +183,14 @@ func New(opts Options) (*Manager, error) {
 	if poll <= 0 {
 		poll = defaultPollInterval
 	}
+	initialPollDelay := opts.InitialPollDelay
+	if initialPollDelay < 0 {
+		initialPollDelay = 0
+	}
+	probeTimeout := opts.StartupProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = defaultStartupProbeTimeout
+	}
 	snapThresh := opts.SnapshotThreshold
 	if snapThresh <= 0 {
 		snapThresh = defaultSnapshotThreshold
@@ -207,12 +226,15 @@ func New(opts Options) (*Manager, error) {
 		kdfParams:         kdf,
 		presetCred:        AutoCredential(presetSecret),
 		customTransport:   opts.Transport,
-		debounceDelay:     debounce,
-		pollInterval:      poll,
-		snapshotThreshold: snapThresh,
-		onRemoteApplied:   opts.OnRemoteApplied,
-		onStatusChange:    opts.OnStatusChange,
-		syncDir:           syncDir,
+		debounceDelay:       debounce,
+		pollInterval:        poll,
+		initialPollDelay:    initialPollDelay,
+		startupProbeTimeout: probeTimeout,
+		snapshotThreshold:   snapThresh,
+		onRemoteApplied:     opts.OnRemoteApplied,
+		onStatusChange:      opts.OnStatusChange,
+		blobsDirty:          true,
+		syncDir:             syncDir,
 		transport:         tr,
 		enabled:           enabled,
 		wakeCh:            make(chan struct{}, 1),
@@ -235,30 +257,111 @@ func New(opts Options) (*Manager, error) {
 				m.status.LastSyncedAt = ts
 			}
 		}
-		m.probeStartupLockState(context.Background())
+		if opts.DeferStartupProbe {
+			// Avoid stalling desktop launch on slow cloud-drive mounts; probe asynchronously with a bounded timeout.
+			m.status.State = StateIdle
+			m.status.Locked = false
+			probeCtx, probeCancel := context.WithCancel(context.Background())
+			m.probeCancel = probeCancel
+			m.workerWG.Add(1)
+			go m.runDeferredStartupProbe(probeCtx, tr, m.presetCred)
+		} else {
+			m.probeStartupLockState(context.Background())
+		}
 		_ = opts.Store.EnableSyncCapture(context.Background(), devID)
 	} else {
+		m.lockStateResolved = true
 		opts.Store.DisableSyncCapture()
 	}
 	opts.Store.SetOnLocalSyncWrite(m.notifyLocalWrite)
 	return m, nil
 }
 
-func (m *Manager) probeStartupLockState(ctx context.Context) {
-	insp := inspectVault(ctx, m.transport, m.dataDir, m.presetCred)
+func (m *Manager) markLockStateResolvedLocked() {
+	m.lockStateResolved = true
+	if m.probeCancel != nil {
+		m.probeCancel()
+		m.probeCancel = nil
+	}
+}
+
+func (m *Manager) inspectVaultBounded(ctx context.Context, tr Transport, dataDir string, preset UnlockCredential) VaultInspection {
+	timeout := m.startupProbeTimeout
+	if timeout <= 0 {
+		timeout = defaultStartupProbeTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var (
+		mu        sync.Mutex
+		abandoned bool
+	)
+	ch := make(chan VaultInspection, 1)
+	go func() {
+		insp := inspectVault(probeCtx, tr, dataDir, preset)
+		mu.Lock()
+		drop := abandoned
+		mu.Unlock()
+		if drop {
+			if insp.Keyring != nil {
+				insp.Keyring.zeroize()
+			}
+			return
+		}
+		ch <- insp
+	}()
+
+	select {
+	case insp := <-ch:
+		return insp
+	case <-probeCtx.Done():
+		mu.Lock()
+		abandoned = true
+		mu.Unlock()
+		select {
+		case insp := <-ch:
+			if insp.Keyring != nil {
+				insp.Keyring.zeroize()
+			}
+		default:
+		}
+		return VaultInspection{
+			State: VaultInvalid,
+			Err:   fmt.Errorf("probe sync folder lock state timed out: %w", probeCtx.Err()),
+		}
+	}
+}
+
+func (m *Manager) applyStartupInspectionLocked(insp VaultInspection) bool {
+	prevState := m.status.State
+	prevLocked := m.status.Locked
+	prevVault := m.status.VaultID
+	prevErr := m.status.LastError
+	m.lockStateResolved = true
+
 	switch insp.State {
 	case VaultUnlocked:
+		if m.keyring != nil {
+			m.keyring.zeroize()
+		}
 		m.keyring = insp.Keyring
 		m.status.VaultID = insp.VaultID
 		m.status.Locked = false
 		m.status.LastError = ""
 		m.status.State = StateIdle
 	case VaultLocked:
+		if insp.Keyring != nil {
+			insp.Keyring.zeroize()
+		}
 		m.status.VaultID = insp.VaultID
 		m.status.Locked = true
 		m.status.LastError = ""
 		m.status.State = StateLocked
 	case VaultEmpty:
+		if insp.Keyring != nil {
+			insp.Keyring.zeroize()
+		}
 		if !m.presetCred.IsEmpty() {
 			m.status.Locked = false
 			m.status.State = StateIdle
@@ -267,29 +370,86 @@ func (m *Manager) probeStartupLockState(ctx context.Context) {
 			m.status.State = StateLocked
 		}
 	case VaultInvalid:
+		if insp.Keyring != nil {
+			insp.Keyring.zeroize()
+		}
 		m.status.Locked = false
 		m.status.State = StateError
 		if insp.Err != nil {
 			m.status.LastError = insp.Err.Error()
 		}
 	}
+	return m.status.State != prevState || m.status.Locked != prevLocked || m.status.VaultID != prevVault || m.status.LastError != prevErr
+}
+
+func (m *Manager) probeStartupLockState(ctx context.Context) {
+	insp := m.inspectVaultBounded(ctx, m.transport, m.dataDir, m.presetCred)
+	m.applyStartupInspectionLocked(insp)
+}
+
+func (m *Manager) runDeferredStartupProbe(ctx context.Context, tr Transport, preset UnlockCredential) {
+	defer m.workerWG.Done()
+	insp := m.inspectVaultBounded(ctx, tr, m.dataDir, preset)
+	if ctx.Err() != nil {
+		if insp.Keyring != nil {
+			insp.Keyring.zeroize()
+		}
+		return
+	}
+	m.syncMu.Lock()
+	m.mu.Lock()
+	if m.closed || !m.enabled || m.transport != tr || m.lockStateResolved || m.keyring != nil {
+		if insp.Keyring != nil {
+			insp.Keyring.zeroize()
+		}
+		m.mu.Unlock()
+		m.syncMu.Unlock()
+		return
+	}
+	changed := m.applyStartupInspectionLocked(insp)
+	stSnap := m.status
+	onStatus := m.onStatusChange
+	m.mu.Unlock()
+	m.syncMu.Unlock()
+	if changed && onStatus != nil {
+		onStatus(stSnap)
+	}
 }
 
 // OpenForDataDir loads <dataDir>/sync.json (honoring MOTE_SYNC_DIR and MOTE_SYNC_PASSPHRASE)
 // and constructs a Manager bound to store.
 func OpenForDataDir(store *db.SQLStore, dataDir string, onRemoteApplied func(SyncReport)) (*Manager, error) {
+	return OpenForDataDirWithOptions(store, dataDir, Options{
+		OnRemoteApplied: onRemoteApplied,
+	})
+}
+
+// OpenForDataDirWithOptions loads <dataDir>/sync.json (honoring MOTE_SYNC_DIR and MOTE_SYNC_PASSPHRASE)
+// and merges the caller's optional timing/probe settings into the constructed Manager.
+func OpenForDataDirWithOptions(store *db.SQLStore, dataDir string, opts Options) (*Manager, error) {
 	syncCfg := config.LoadSyncConfig(dataDir)
 	syncDir := ""
 	if syncCfg.Enabled {
 		syncDir = syncCfg.SyncDir
 	}
-	return New(Options{
-		Store:           store,
-		DataDir:         dataDir,
-		SyncDir:         syncDir,
-		Passphrase:      os.Getenv(config.EnvSyncPassphrase),
-		OnRemoteApplied: onRemoteApplied,
-	})
+	opts.Store = store
+	opts.DataDir = dataDir
+	opts.SyncDir = syncDir
+	if opts.Passphrase == "" {
+		opts.Passphrase = os.Getenv(config.EnvSyncPassphrase)
+	}
+	return New(opts)
+}
+
+// SetInitialPollDelay configures the optional delay before Start's first background pollTick fires.
+// A non-positive duration restores the default immediate initial poll. Call before Start.
+func (m *Manager) SetInitialPollDelay(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	m.mu.Lock()
+	m.initialPollDelay = d
+	m.mu.Unlock()
 }
 
 // StatusFromConfig builds a read-only SyncStatus snapshot from <dataDir>/sync.json when no
@@ -567,16 +727,21 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
+	probeCancel := m.probeCancel
+	m.probeCancel = nil
 	stopCh := m.stopCh
 	wasStarted := m.started
 	enabled := m.enabled
 	m.mu.Unlock()
 
 	m.store.SetOnLocalSyncWrite(nil)
+	if probeCancel != nil {
+		probeCancel()
+	}
 	if wasStarted && stopCh != nil {
 		close(stopCh)
-		m.workerWG.Wait()
 	}
+	m.workerWG.Wait()
 	if enabled {
 		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -708,6 +873,7 @@ func (m *Manager) ReconfigureWithCredential(ctx context.Context, rawSyncDir stri
 	m.transport = tr
 	m.enabled = true
 	m.keyring = kr
+	m.markLockStateResolvedLocked()
 	m.status.Enabled = true
 	m.status.Encrypted = true
 	m.status.Locked = false
@@ -784,6 +950,7 @@ func (m *Manager) Unlock(ctx context.Context, cred UnlockCredential) (*SyncRepor
 		m.keyring.zeroize()
 	}
 	m.keyring = kr
+	m.markLockStateResolvedLocked()
 	m.status.VaultID = manifest.VaultID
 	m.status.Locked = false
 	m.status.LastError = ""
@@ -830,6 +997,7 @@ func (m *Manager) Lock(ctx context.Context) error {
 		m.keyring = nil
 	}
 	m.presetCred = UnlockCredential{}
+	m.markLockStateResolvedLocked()
 	m.status.Locked = true
 	m.status.LastError = ""
 	m.status.State = StateLocked
@@ -896,6 +1064,7 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	m.syncDir = ""
 	m.transport = nil
 	m.enabled = false
+	m.markLockStateResolvedLocked()
 	if m.keyring != nil {
 		m.keyring.zeroize()
 		m.keyring = nil
@@ -926,6 +1095,10 @@ func (m *Manager) invalidateBlobCacheLocked() {
 	m.syncedBlobs = nil
 	m.syncedBlobsVerifiedAt = time.Time{}
 	m.syncedBlobsVaultID = ""
+	m.blobsDirty = true
+	m.cachedBlobDirTr = nil
+	m.cachedBlobDirStat = blobDirStat{}
+	m.cachedBlobDirKnown = false
 }
 
 // InvalidateBlobCache clears the in-memory verified-blob cache so the next sync pass
@@ -1003,14 +1176,43 @@ func (m *Manager) ensureMetaCacheLocked(ctx context.Context) {
 	m.metaCacheLoaded = true
 }
 
-func (m *Manager) syncBlobsLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, pushOnly bool, onTransfer func()) (pushed, pulled, malformed int, err error) {
+func (m *Manager) syncBlobsLocked(ctx context.Context, tr Transport, vaultID string, kr *vaultKeyring, pushOnly, isBackgroundPoll bool, onTransfer func()) (pushed, pulled, malformed int, err error) {
 	now := time.Now()
-	if m.syncedBlobs == nil || m.syncedBlobsVaultID != vaultID || (!pushOnly && now.Sub(m.syncedBlobsVerifiedAt) >= blobCacheReverifyInterval) {
+	curLocalEpoch := m.localSyncWriteEpoch.Load()
+	sameVault := m.syncedBlobs != nil && m.syncedBlobsVaultID == vaultID
+
+	var (
+		curDirStat   blobDirStat
+		hasDirStat   bool
+		dirUnchanged = true
+	)
+	if statter, ok := tr.(blobDirStatter); ok {
+		if st, sErr := statter.statBlobDir(); sErr == nil {
+			curDirStat = st
+			hasDirStat = true
+			dirUnchanged = m.cachedBlobDirKnown && m.cachedBlobDirTr == tr && m.cachedBlobDirStat == st
+		} else {
+			dirUnchanged = false
+		}
+	}
+
+	reverifyDue := !pushOnly && sameVault && now.Sub(m.syncedBlobsVerifiedAt) >= blobCacheReverifyInterval
+	if isBackgroundPoll && !pushOnly && sameVault && !reverifyDue &&
+		!m.blobsPendingSync && !m.blobsDirty &&
+		curLocalEpoch == m.blobSyncLastLocalEpoch && dirUnchanged {
+		return 0, 0, 0, nil
+	}
+
+	if !sameVault {
 		m.syncedBlobs = make(map[string]struct{})
 		m.syncedBlobsVaultID = vaultID
 		m.syncedBlobsVerifiedAt = now
+	} else if reverifyDue {
+		clear(m.syncedBlobs)
+		m.syncedBlobsVerifiedAt = now
 	}
-	pushed, pulled, malformed, err = syncBlobsWithCache(ctx, m.store, m.dataDir, tr, vaultID, kr, blobSyncOptions{
+	var missing int
+	pushed, pulled, malformed, missing, err = syncBlobsWithCache(ctx, m.store, m.dataDir, tr, vaultID, kr, blobSyncOptions{
 		verified:   m.syncedBlobs,
 		pushOnly:   pushOnly,
 		onTransfer: onTransfer,
@@ -1020,10 +1222,27 @@ func (m *Manager) syncBlobsLocked(ctx context.Context, tr Transport, vaultID str
 		if !isTransientCloudIOError(err) && !errors.Is(err, context.Canceled) {
 			m.invalidateBlobCacheLocked()
 		}
-	} else if malformed > 0 {
+	} else if malformed > 0 || (!pushOnly && missing > 0) {
 		m.blobsPendingSync = true
 	} else {
 		m.blobsPendingSync = false
+		if !pushOnly {
+			m.blobsDirty = false
+			m.blobSyncLastLocalEpoch = curLocalEpoch
+			if pushed > 0 {
+				if statter, ok := tr.(blobDirStatter); ok {
+					if st, sErr := statter.statBlobDir(); sErr == nil {
+						curDirStat = st
+						hasDirStat = true
+					}
+				}
+			}
+			if hasDirStat {
+				m.cachedBlobDirTr = tr
+				m.cachedBlobDirStat = curDirStat
+				m.cachedBlobDirKnown = true
+			}
+		}
 	}
 	return pushed, pulled, malformed, err
 }
@@ -1165,6 +1384,7 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 			m.keyring.zeroize()
 		}
 		m.keyring = insp.Keyring
+		m.markLockStateResolvedLocked()
 		m.status.VaultID = insp.VaultID
 		m.status.Locked = false
 		m.mu.Unlock()
@@ -1189,6 +1409,7 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 			m.keyring.zeroize()
 		}
 		m.keyring = kr
+		m.markLockStateResolvedLocked()
 		m.status.VaultID = manifest.VaultID
 		m.status.Locked = false
 		m.mu.Unlock()
@@ -1255,7 +1476,7 @@ func (m *Manager) FlushOutbox(ctx context.Context) (*SyncReport, error) {
 		m.recordErrorLocked(err)
 		return rep, err
 	}
-	pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, nil)
+	pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, false, nil)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordErrorLocked(err)
@@ -1295,7 +1516,7 @@ func (m *Manager) flushLocalDebounceLocked(ctx context.Context) bool {
 
 	m.ensureMetaCacheLocked(ctx)
 	if m.persistedVaultID == "" {
-		_, applied, sErr := m.syncPassLocked(ctx)
+		_, applied, sErr := m.syncPassLocked(ctx, true)
 		return sErr == nil && applied
 	}
 
@@ -1314,19 +1535,19 @@ func (m *Manager) flushLocalDebounceLocked(ctx context.Context) bool {
 	}
 
 	if m.persistedVaultID != manifest.VaultID || (syncDir != "" && m.persistedSyncDir != syncDir) {
-		_, applied, sErr := m.syncPassLocked(ctx)
+		_, applied, sErr := m.syncPassLocked(ctx, true)
 		return sErr == nil && applied
 	}
 	if discRaw, _ := m.store.GetSyncMeta(ctx, db.SyncMetaDisconnectedAt); discRaw != "" {
-		_, applied, sErr := m.syncPassLocked(ctx)
+		_, applied, sErr := m.syncPassLocked(ctx, true)
 		return sErr == nil && applied
 	}
 	if forceAll, _ := m.store.GetSyncMeta(ctx, db.SyncMetaForceSeedAll); forceAll == "1" {
-		_, applied, sErr := m.syncPassLocked(ctx)
+		_, applied, sErr := m.syncPassLocked(ctx, true)
 		return sErr == nil && applied
 	}
 	if seeded, _ := m.store.GetSyncMeta(ctx, db.SyncMetaBaselineSeeded); seeded != "1" {
-		_, applied, sErr := m.syncPassLocked(ctx)
+		_, applied, sErr := m.syncPassLocked(ctx, true)
 		return sErr == nil && applied
 	}
 
@@ -1348,13 +1569,15 @@ func (m *Manager) flushLocalDebounceLocked(ctx context.Context) bool {
 		m.recordErrorLocked(err)
 		return false
 	}
-	pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, enterSyncing)
-	rep.SkippedMalformed += malformedBlobs
-	if err != nil {
-		m.recordErrorLocked(err)
-		return false
+	if m.blobsPendingSync || m.blobsDirty || m.syncedBlobs == nil || m.syncedBlobsVaultID != manifest.VaultID {
+		pushedBlobs, _, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, true, true, enterSyncing)
+		rep.SkippedMalformed += malformedBlobs
+		if err != nil {
+			m.recordErrorLocked(err)
+			return false
+		}
+		rep.BlobsPushed = pushedBlobs
 	}
-	rep.BlobsPushed = pushedBlobs
 
 	hadWork := rep.PushedOps > 0 || rep.PushedChunks > 0 || rep.BlobsPushed > 0
 	remPending, _ := m.store.CountSyncOutbox(ctx)
@@ -1389,8 +1612,16 @@ func (m *Manager) flushLocalDebounceLocked(ctx context.Context) bool {
 
 // SyncNow executes a complete serialized E2EE synchronization pass.
 func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
+	return m.runSync(ctx, false)
+}
+
+func (m *Manager) syncPoll(ctx context.Context) (*SyncReport, error) {
+	return m.runSync(ctx, true)
+}
+
+func (m *Manager) runSync(ctx context.Context, isBackgroundPoll bool) (*SyncReport, error) {
 	m.syncMu.Lock()
-	rep, remoteNotesApplied, err := m.syncPassLocked(ctx)
+	rep, remoteNotesApplied, err := m.syncPassLocked(ctx, isBackgroundPoll)
 	m.syncMu.Unlock()
 	if err == nil && remoteNotesApplied {
 		m.invokeOnRemoteNotesApplied(ctx)
@@ -1398,7 +1629,7 @@ func (m *Manager) SyncNow(ctx context.Context) (*SyncReport, error) {
 	return rep, err
 }
 
-func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, bool, error) {
+func (m *Manager) syncPassLocked(ctx context.Context, isBackgroundPoll bool) (*SyncReport, bool, error) {
 	m.mu.RLock()
 	enabled := m.enabled
 	syncDir := m.syncDir
@@ -1486,7 +1717,11 @@ func (m *Manager) syncPassLocked(ctx context.Context) (*SyncReport, bool, error)
 		return rep, false, err
 	}
 
-	pushedBlobs, pulledBlobs, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, false, enterSyncing)
+	if pullRes.blobChanged || rep.BaselineSeeded > 0 {
+		m.blobsDirty = true
+	}
+
+	pushedBlobs, pulledBlobs, malformedBlobs, err := m.syncBlobsLocked(ctx, tr, manifest.VaultID, kr, false, isBackgroundPoll, enterSyncing)
 	rep.SkippedMalformed += malformedBlobs
 	if err != nil {
 		m.recordErrorLocked(err)
@@ -1618,6 +1853,7 @@ func (m *Manager) SetOnStatusChange(fn func(SyncStatus)) {
 }
 
 func (m *Manager) notifyLocalWrite() {
+	m.localSyncWriteEpoch.Add(1)
 	m.mu.RLock()
 	enabled := m.enabled
 	closed := m.closed
@@ -1656,7 +1892,7 @@ func (m *Manager) pollTick(ctx context.Context) {
 			if insp.Keyring != nil {
 				insp.Keyring.zeroize()
 			}
-			_, _ = m.SyncNow(ctx)
+			_, _ = m.syncPoll(ctx)
 		case VaultLocked:
 			if insp.VaultID != "" {
 				m.mu.RLock()
@@ -1673,14 +1909,32 @@ func (m *Manager) pollTick(ctx context.Context) {
 		}
 		return
 	}
-	_, _ = m.SyncNow(ctx)
+	_, _ = m.syncPoll(ctx)
 }
 
 func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 	defer m.workerWG.Done()
 
-	pollTicker := time.NewTicker(m.pollInterval)
-	defer pollTicker.Stop()
+	var (
+		pollTicker       *time.Ticker
+		pollC            <-chan time.Time
+		initialPollTimer *time.Timer
+		initialPollC     <-chan time.Time
+	)
+	startPollTicker := func() {
+		if pollTicker == nil {
+			pollTicker = time.NewTicker(m.pollInterval)
+			pollC = pollTicker.C
+		}
+	}
+	defer func() {
+		if initialPollTimer != nil {
+			initialPollTimer.Stop()
+		}
+		if pollTicker != nil {
+			pollTicker.Stop()
+		}
+	}()
 
 	var debounceTimer *time.Timer
 	var debounceC <-chan time.Time
@@ -1699,7 +1953,16 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 	}
 	defer stopDebounce()
 
-	m.pollTick(ctx)
+	m.mu.RLock()
+	initialDelay := m.initialPollDelay
+	m.mu.RUnlock()
+	if initialDelay > 0 {
+		initialPollTimer = time.NewTimer(initialDelay)
+		initialPollC = initialPollTimer.C
+	} else {
+		m.pollTick(ctx)
+		startPollTicker()
+	}
 
 	for {
 		select {
@@ -1707,6 +1970,11 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 			return
 		case <-stopCh:
 			return
+		case <-initialPollC:
+			initialPollTimer = nil
+			initialPollC = nil
+			m.pollTick(ctx)
+			startPollTicker()
 		case <-m.wakeCh:
 			if !m.Enabled() || m.Locked() {
 				continue
@@ -1729,7 +1997,7 @@ func (m *Manager) runLoop(ctx context.Context, stopCh <-chan struct{}) {
 			if m.Enabled() && !m.Locked() {
 				m.flushLocalDebounce(ctx)
 			}
-		case <-pollTicker.C:
+		case <-pollC:
 			m.pollTick(ctx)
 		}
 	}
@@ -1760,6 +2028,7 @@ func (m *Manager) setLockedState(vaultID string) {
 		m.status.VaultID = vaultID
 	}
 	m.status.Encrypted = true
+	m.markLockStateResolvedLocked()
 	m.status.Locked = true
 	m.status.State = StateLocked
 	m.status.LastError = ""
@@ -1793,6 +2062,7 @@ type pullResult struct {
 	lastSnapHLC        string
 	lastSnapWatermarks map[string]int64
 	remoteNotesApplied bool
+	blobChanged        bool
 	commentsReconciled int
 }
 
@@ -1854,7 +2124,10 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 				rep.SkippedMalformed++
 				continue
 			}
+			snapHasNotes := len(snap.Notes) > 0
 			ops, cErr := snapshotToOpRecords(snap)
+			snap.Notes = nil
+			snap.NoteRevisions = nil
 			if cErr != nil {
 				rep.SkippedMalformed++
 				continue
@@ -1903,8 +2176,11 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 			rep.ConflictsSaved += stats.conflicts
 			rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
 			conflictedNoteIDs = appendUniqueStrings(conflictedNoteIDs, stats.conflictNoteIDs)
-			if stats.appliedNoteUpserts > 0 || len(snap.Notes) > 0 {
+			if stats.appliedNoteUpserts > 0 || snapHasNotes {
 				res.remoteNotesApplied = true
+			}
+			if stats.blobChanged {
+				res.blobChanged = true
 			}
 			break
 		}
@@ -2040,6 +2316,9 @@ func (m *Manager) pullRemoteLocked(ctx context.Context, tr Transport, vaultID st
 		if stats.appliedNoteUpserts > 0 {
 			res.remoteNotesApplied = true
 		}
+		if stats.blobChanged {
+			res.blobChanged = true
+		}
 	}
 	flushSubsumed()
 
@@ -2124,24 +2403,18 @@ func walkLocalEntities(ctx context.Context, store *db.SQLStore, fn func(entType 
 			return err
 		}
 	}
-	notes, err := store.ListNotes(ctx)
+	noteIDs, err := walkNotesBatched(ctx, store, entityNoteBatchSize, func(n model.Note) error {
+		return fn(db.SyncEntityNote, n.ID, n.UpdatedAt, n)
+	})
 	if err != nil {
 		return err
 	}
-	for _, n := range notes {
-		if err := fn(db.SyncEntityNote, n.ID, n.UpdatedAt, n); err != nil {
-			return err
-		}
-	}
-	revs, err := store.ListAllNoteRevisions(ctx)
-	if err != nil {
+	if err := walkNoteRevisionsByNote(ctx, store, noteIDs, func(rev model.NoteRevision) error {
+		return fn(db.SyncEntityNoteRevision, rev.ID, rev.CreatedAt, rev)
+	}); err != nil {
 		return err
 	}
-	for _, rev := range revs {
-		if err := fn(db.SyncEntityNoteRevision, rev.ID, rev.CreatedAt, rev); err != nil {
-			return err
-		}
-	}
+	noteIDs = nil
 	npvs, err := store.ListNotePropertyValues(ctx)
 	if err != nil {
 		return err
@@ -2392,12 +2665,16 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 
 		maxHLC := ops[len(ops)-1].HLC
 		pushedBlobUpsert := false
+		pushedBlobChange := false
 		for _, op := range ops {
 			if db.CompareHLC(op.HLC, maxHLC) > 0 {
 				maxHLC = op.HLC
 			}
-			if op.EntityType == db.SyncEntityBlob && op.OpType == db.SyncOpUpsert {
-				pushedBlobUpsert = true
+			if op.EntityType == db.SyncEntityBlob {
+				pushedBlobChange = true
+				if op.OpType == db.SyncOpUpsert {
+					pushedBlobUpsert = true
+				}
 			}
 		}
 
@@ -2422,6 +2699,9 @@ func (m *Manager) pushOutboxLocked(ctx context.Context, tr Transport, vaultID st
 		}
 		if err := m.store.DeleteSyncOutboxUpTo(ctx, maxSeq); err != nil {
 			return err
+		}
+		if pushedBlobChange {
+			m.blobsDirty = true
 		}
 		if pushedBlobUpsert {
 			m.blobsPendingSync = true
@@ -2500,25 +2780,21 @@ func (m *Manager) maybeCompactSnapshotLocked(ctx context.Context, tr Transport, 
 	if onWork != nil {
 		onWork()
 	}
-	snap, err := buildSnapshotDoc(ctx, m.store, vaultID, m.deviceID)
-	if err != nil {
-		return
-	}
-	fileName, frame, shaHex, err := encodeEncryptedSnapshot(*snap, kr)
+	fileName, frame, shaHex, snapHLC, snapWatermarks, err := encodeEncryptedSnapshotFromStore(ctx, m.store, vaultID, m.deviceID, kr)
 	if err != nil {
 		return
 	}
 	if err := tr.WriteSnapshot(ctx, fileName, frame); err != nil {
 		return
 	}
-	mergedWM := mergeSnapshotWatermarks(lastSnapWatermarks, snap.DeviceWatermarks)
+	mergedWM := mergeSnapshotWatermarks(lastSnapWatermarks, snapWatermarks)
 	mergedWMRaw, _ := encodeSnapshotWatermarks(mergedWM)
 	if err := m.store.WithSyncReplayTx(ctx, func(tx db.Tx) error {
 		syncTx := tx.(db.TxSyncOps)
 		if err := syncTx.MarkSyncFileApplied(ctx, "_snapshots", fileName, shaHex, time.Now().UnixMilli()); err != nil {
 			return err
 		}
-		if err := syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snap.SnapshotHLC); err != nil {
+		if err := syncTx.SetSyncMeta(ctx, db.SyncMetaLastSnapshotHLC, snapHLC); err != nil {
 			return err
 		}
 		if mergedWMRaw != "" {

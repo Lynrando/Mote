@@ -147,6 +147,7 @@ type blockRichState struct {
 	estVer             uint64
 	estExact           bool
 	settleRequested    bool
+	lastUsedFrame      uint64
 
 	// Per-block cached shaped layouts for inline comments, note links, todo strike, and selection anchor.
 	commentLayoutValid    bool
@@ -1204,22 +1205,41 @@ func DetectMarkdownBlockShortcut(line string) MarkdownShortcutResult {
 // ConvertInlineMathShortcut scans inlines for completed $latex$ spans (avoiding $$ and pure currency $100)
 // and converts them into inlineMath InlineNodes.
 func ConvertInlineMathShortcut(inlines []InlineNode) ([]InlineNode, bool) {
+	hasDollar := false
+	for _, in := range inlines {
+		if in.Type == "text" && strings.IndexByte(in.Text, '$') >= 0 && !hasCodeMark(in.Marks) {
+			hasDollar = true
+			break
+		}
+	}
+	if !hasDollar {
+		return inlines, false
+	}
 	changed := false
 	var out []InlineNode
-	for _, in := range inlines {
-		if in.Type != "text" || !strings.Contains(in.Text, "$") || hasCodeMark(in.Marks) {
-			out = append(out, in)
+	for idx, in := range inlines {
+		if in.Type != "text" || strings.IndexByte(in.Text, '$') < 0 || hasCodeMark(in.Marks) {
+			if changed {
+				out = append(out, in)
+			}
 			continue
 		}
 		parts, did := splitInlineMathText(in.Text, in.Marks)
 		if did {
-			changed = true
+			if !changed {
+				changed = true
+				out = make([]InlineNode, 0, len(inlines)+len(parts))
+				out = append(out, inlines[:idx]...)
+			}
 			out = append(out, parts...)
-		} else {
+		} else if changed {
 			out = append(out, in)
 		}
 	}
-	return out, changed
+	if !changed {
+		return inlines, false
+	}
+	return out, true
 }
 
 func hasCodeMark(marks []Mark) bool {
@@ -1503,12 +1523,51 @@ func findFirstInlineMarkdownMatch(s string, marks []Mark) (inlineDelimMatch, boo
 // *italic*, `code`, ~~strike~~) outside existing code marks, strips the delimiters, applies the mark,
 // computes the adjusted caret offset right after the formatted text, and returns baseMarks so typing
 // attributes after the closing delimiter do not inherit the closed mark.
+func hasInlineMDTriggerByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '`', '*', '_', '~':
+			return true
+		}
+	}
+	return false
+}
+
+func byteBeforeRuneOffsetIs(s string, rLen, runeOffset int, target byte) bool {
+	if runeOffset <= 0 || runeOffset > rLen {
+		return false
+	}
+	if rLen == len(s) {
+		return s[runeOffset-1] == target
+	}
+	byteIdx := 0
+	for r := 0; r < runeOffset-1 && byteIdx < len(s); r++ {
+		if s[byteIdx] < utf8.RuneSelf {
+			byteIdx++
+		} else {
+			_, sz := utf8.DecodeRuneInString(s[byteIdx:])
+			byteIdx += sz
+		}
+	}
+	return byteIdx < len(s) && s[byteIdx] == target
+}
+
 func ConvertInlineMarkdownShortcut(inlines []InlineNode, caret int) (out []InlineNode, newCaret int, baseMarks []Mark, changed bool) {
 	newCaret = caret
+	hasTrigger := false
+	for _, in := range inlines {
+		if in.Type == "text" && hasInlineMDTriggerByte(in.Text) && !hasCodeMark(in.Marks) {
+			hasTrigger = true
+			break
+		}
+	}
+	if !hasTrigger {
+		return inlines, caret, nil, false
+	}
 	runeBase := 0
 	for idx, in := range inlines {
 		rLen := inlineRichRuneLen(in)
-		if in.Type != "text" || hasCodeMark(in.Marks) {
+		if in.Type != "text" || !hasInlineMDTriggerByte(in.Text) || hasCodeMark(in.Marks) {
 			runeBase += rLen
 			continue
 		}
@@ -1576,6 +1635,19 @@ func ConvertInlineMarkdownShortcut(inlines []InlineNode, caret int) (out []Inlin
 // formatted link InlineNode, returning baseMarks so subsequent typing stays unlinked.
 func ConvertInlineLinkShortcut(inlines []InlineNode, caret int) (out []InlineNode, newCaret int, baseMarks []Mark, changed bool) {
 	newCaret = caret
+	if caret < 6 {
+		return inlines, caret, nil, false
+	}
+	hasCloseParen := false
+	for _, in := range inlines {
+		if in.Type == "text" && len(in.Text) >= 6 && strings.IndexByte(in.Text, ')') >= 0 && !hasCodeMark(in.Marks) && !hasLinkMark(in.Marks) {
+			hasCloseParen = true
+			break
+		}
+	}
+	if !hasCloseParen {
+		return inlines, caret, nil, false
+	}
 	runeBase := 0
 	for idx, in := range inlines {
 		rLen := inlineRichRuneLen(in)
@@ -1588,10 +1660,12 @@ func ConvertInlineLinkShortcut(inlines []InlineNode, caret int) (out []InlineNod
 			continue
 		}
 		localCaret := caret - runeBase
+		if localCaret < 6 || !byteBeforeRuneOffsetIs(in.Text, rLen, localCaret, ')') {
+			return inlines, caret, nil, false
+		}
 		runes := []rune(in.Text)
-		if localCaret < 6 || localCaret > len(runes) || runes[localCaret-1] != ')' {
-			runeBase += rLen
-			continue
+		if localCaret > len(runes) || runes[localCaret-1] != ')' {
+			return inlines, caret, nil, false
 		}
 		// Scan backwards from localCaret-1 for matching "](" and then "[".
 		midIdx := -1

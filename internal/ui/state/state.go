@@ -2,10 +2,12 @@ package state
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -25,11 +27,58 @@ import (
 
 const (
 	refreshCoalesceWindow    = 40 * time.Millisecond
+	invalidateCoalesceWindow = 12 * time.Millisecond
+	maxCoalescedNoteTargets  = 16
 	defaultPrefsSaveDebounce = 250 * time.Millisecond
 	// Batch read-only RecentNoteIDs DB writes over 5s so rapid document browsing doesn't
 	// contend on the SQLite writer lock or trigger background sync on every click.
 	recentNotePrefsDBDebounce = 5 * time.Second
 )
+
+// InvalidateScope classifies the target window set or topic for a UI redraw request.
+type InvalidateScope uint8
+
+const (
+	InvalidateAll InvalidateScope = iota
+	InvalidateMain
+	InvalidateQuickNote
+	InvalidateNote
+	InvalidateAppearance
+	InvalidateBitmap
+)
+
+type invalidateEntry struct {
+	scope    InvalidateScope
+	targetID string
+}
+
+type hiddenMergedCache struct {
+	once   sync.Once
+	merged WorkspaceSnapshot
+}
+
+type snapshotIndex struct {
+	noteIdx         map[string]int
+	folderIdx       map[string]int
+	wbIdx           map[string]int
+	dbIdx           map[string]int
+	hiddenNoteIdx   map[string]int
+	hiddenFolderIdx map[string]int
+	hiddenWBIdx     map[string]int
+	hiddenDBIdx     map[string]int
+	tplIdx          map[string]int
+}
+
+type refreshFlight struct {
+	noteOps         *noteops.Service
+	broker          *events.Broker
+	settingsStore   *config.DesktopSettingsStore
+	desktopSettings config.DesktopSettings
+	incHidden       bool
+	startSeq        uint64
+	done            chan struct{}
+	err             error
+}
 
 // DragNotePayload is the typed in-window drag payload for dragging notes across
 // the sidebar, folders, document cards, and whiteboards via ui.Drag / ui.Drop.
@@ -115,30 +164,36 @@ type WorkspaceSnapshot struct {
 	WorkspacePrefs map[string]model.WorkspacePref
 
 	// Snapshot metadata
-	Version   uint64
-	Loading   bool
-	LastError string
+	Version        uint64
+	NotesVer       uint64
+	FoldersVer     uint64
+	WhiteboardsVer uint64
+	DatabasesVer   uint64
+	PropsVer       uint64
+	PropsVerByDB   map[string]uint64 // copy-on-write immutable map; never mutate after publishing
+	SchemaVerByDB  map[string]uint64 // copy-on-write immutable map covering property defs, views, templates per dbID
+	TagsVer        uint64
+	SettingsVer    uint64
+	Loading        bool
+	LastError      string
+
+	hiddenMerged *hiddenMergedCache
 }
 
-// HiddenTrashCount returns the total number of soft-deleted effectively-hidden items.
-func (snap WorkspaceSnapshot) HiddenTrashCount() int {
-	return len(snap.DeletedHiddenNotes) + len(snap.DeletedHiddenWhiteboards) + len(snap.DeletedHiddenFolders) + len(snap.DeletedHiddenDatabases)
-}
-
-// HiddenCount returns the total number of top-level & nested effectively-hidden active items.
-func (snap WorkspaceSnapshot) HiddenCount() int {
-	return len(snap.HiddenNotes) + len(snap.HiddenFolders) + len(snap.HiddenWhiteboards) + len(snap.HiddenDatabases)
-}
-
-// WithHiddenIncluded returns a shallow snapshot view combining visible and hidden active items
-// (marked with IncludesHidden=true) solely for rendering unlocked editors/canvases/collections
-// inside the Hidden Space view.
-func (snap WorkspaceSnapshot) WithHiddenIncluded() WorkspaceSnapshot {
-	if snap.IncludesHidden {
-		return snap
+func newHiddenMergedCache(snap *WorkspaceSnapshot) *hiddenMergedCache {
+	if snap == nil || snap.IncludesHidden {
+		return nil
 	}
+	if len(snap.HiddenNotes) == 0 && len(snap.HiddenFolders) == 0 && len(snap.HiddenWhiteboards) == 0 && len(snap.HiddenDatabases) == 0 {
+		return nil
+	}
+	return &hiddenMergedCache{}
+}
+
+func mergeHiddenSnapshot(snap WorkspaceSnapshot) WorkspaceSnapshot {
 	out := snap
 	out.IncludesHidden = true
+	out.hiddenMerged = nil
 	if len(snap.HiddenNotes) > 0 {
 		notes := make([]noteops.NoteSummary, 0, len(snap.Notes)+len(snap.HiddenNotes))
 		notes = append(notes, snap.Notes...)
@@ -169,6 +224,39 @@ func (snap WorkspaceSnapshot) WithHiddenIncluded() WorkspaceSnapshot {
 	return out
 }
 
+// HiddenTrashCount returns the total number of soft-deleted effectively-hidden items.
+func (snap WorkspaceSnapshot) HiddenTrashCount() int {
+	return len(snap.DeletedHiddenNotes) + len(snap.DeletedHiddenWhiteboards) + len(snap.DeletedHiddenFolders) + len(snap.DeletedHiddenDatabases)
+}
+
+// HiddenCount returns the total number of top-level & nested effectively-hidden active items.
+func (snap WorkspaceSnapshot) HiddenCount() int {
+	return len(snap.HiddenNotes) + len(snap.HiddenFolders) + len(snap.HiddenWhiteboards) + len(snap.HiddenDatabases)
+}
+
+// WithHiddenIncluded returns a shallow snapshot view combining visible and hidden active items
+// (marked with IncludesHidden=true) solely for rendering unlocked editors/canvases/collections
+// inside the Hidden Space view. Results are lazily memoized per published snapshot.
+func (snap WorkspaceSnapshot) WithHiddenIncluded() WorkspaceSnapshot {
+	if snap.IncludesHidden {
+		return snap
+	}
+	if len(snap.HiddenNotes) == 0 && len(snap.HiddenFolders) == 0 && len(snap.HiddenWhiteboards) == 0 && len(snap.HiddenDatabases) == 0 {
+		snap.IncludesHidden = true
+		if len(snap.AllBacklinkCounts) > 0 {
+			snap.BacklinkCounts = snap.AllBacklinkCounts
+		}
+		return snap
+	}
+	if cache := snap.hiddenMerged; cache != nil {
+		cache.once.Do(func() {
+			cache.merged = mergeHiddenSnapshot(snap)
+		})
+		return cache.merged
+	}
+	return mergeHiddenSnapshot(snap)
+}
+
 // Deps bundles the local in-process services backing AppState.
 type Deps struct {
 	DataDir        string
@@ -194,31 +282,47 @@ type AppState struct {
 	externalSSEURL string
 	logger         *slog.Logger
 
-	mu                  sync.RWMutex
-	snapshot            WorkspaceSnapshot
-	noteIdx             map[string]int
-	folderIdx           map[string]int
-	wbIdx               map[string]int
-	dbIdx               map[string]int
-	hiddenNoteIdx       map[string]int
-	hiddenFolderIdx     map[string]int
-	hiddenWBIdx         map[string]int
-	hiddenDBIdx         map[string]int
-	tplIdx              map[string]int
-	prefs               UIPrefs
-	invalidateListeners  map[uint64]func()
-	nextListenerID       uint64
-	refreshListeners     map[uint64]func(WorkspaceSnapshot)
-	nextRefreshID        uint64
-	changeListeners      map[uint64]func(model.ChangeEvent)
-	nextChangeID         uint64
-	onPrefsSaveError     func(error)
-	lastRefreshBrokerSeq uint64
+	mu                        sync.RWMutex
+	snapshot                  WorkspaceSnapshot
+	noteIdx                   map[string]int
+	folderIdx                 map[string]int
+	wbIdx                     map[string]int
+	dbIdx                     map[string]int
+	hiddenNoteIdx             map[string]int
+	hiddenFolderIdx           map[string]int
+	hiddenWBIdx               map[string]int
+	hiddenDBIdx               map[string]int
+	tplIdx                    map[string]int
+	prefs                     UIPrefs
+	prefsVer                  atomic.Uint64
+	invalidateListeners       map[uint64]func()
+	scopedInvalidateListeners map[uint64]func(InvalidateScope, string)
+	nextListenerID            uint64
+	refreshListeners          map[uint64]func(WorkspaceSnapshot)
+	nextRefreshID             uint64
+	changeListeners           map[uint64]func(model.ChangeEvent)
+	nextChangeID              uint64
+	onPrefsSaveError          func(error)
+	lastRefreshBrokerSeq      uint64
+	inFlight                  *refreshFlight
+	beforeGetWorkspace        func(startSeq uint64) // optional white-box test hook invoked outside locks
+
+	invCoalesceMu       sync.Mutex // leaf lock; never acquire s.mu or invoke listeners while held
+	invCoalesceTimer    *time.Timer
+	invCoalesceArmed    bool
+	invCoalesceClosed   bool
+	invPendingAll       bool
+	invPendingBitmapIdx int
+	invPendingNoteWild  bool
+	invPendingNoteCount int
+	invPending          []invalidateEntry
+	invPendingSet       map[invalidateEntry]struct{}
 
 	history        *NavHistory
 	bitmapCache    *BitmapCache
 	bitmapReadyGen atomic.Uint64
 
+	prefsMutateMu            sync.Mutex // serializes UpdatePrefs read-modify-write off s.mu; lock order: prefsMutateMu -> mu -> prefsMu
 	prefsMu                  sync.Mutex // lock order: lifecycleMu -> mu -> prefsMu; prefsWriteMu -> prefsMu
 	prefsWriteMu             sync.Mutex // serializes SaveUIPrefs disk and workspace_prefs writes so out-of-order writes never clobber newer prefs
 	prefsWG                  sync.WaitGroup
@@ -250,6 +354,7 @@ type AppState struct {
 	closed      bool
 	cancel      context.CancelFunc
 	refreshCh   chan struct{}
+	forceResync atomic.Bool
 	wg          sync.WaitGroup
 }
 
@@ -275,45 +380,56 @@ func New(deps Deps) *AppState {
 		externalSSEURL: strings.TrimSpace(deps.ExternalSSEURL),
 		logger:         logger,
 		snapshot: WorkspaceSnapshot{
-			Notes:              []noteops.NoteSummary{},
-			Folders:            []noteops.FolderInfo{},
-			Whiteboards:        []model.WhiteboardSummary{},
-			Templates:          []model.Template{},
-			NoteTemplates:      []model.Template{},
-			Databases:          []model.Database{},
-			Properties:         []model.PropertyDefinition{},
-			PropertyValues:     []model.NotePropertyValue{},
-			Views:              []model.View{},
-			Tags:               []noteops.TagInfo{},
-			BacklinkCounts:     map[string]int{},
-			AllBacklinkCounts:  map[string]int{},
-			CommentCounts:      map[string]int{},
-			HiddenNotes:        []noteops.NoteSummary{},
-			HiddenFolders:      []noteops.FolderInfo{},
-			HiddenWhiteboards:  []model.WhiteboardSummary{},
-			HiddenDatabases:    []model.Database{},
-			DeletedNotes:       []noteops.NoteSummary{},
-			DeletedFolders:     []noteops.FolderInfo{},
-			DeletedWhiteboards: []model.WhiteboardSummary{},
-			DeletedDatabases:   []model.Database{},
-			DesktopSettings:    desktopSettings,
-			WorkspacePrefs:     map[string]model.WorkspacePref{},
+			Notes:                    []noteops.NoteSummary{},
+			Folders:                  []noteops.FolderInfo{},
+			Whiteboards:              []model.WhiteboardSummary{},
+			Templates:                []model.Template{},
+			NoteTemplates:            []model.Template{},
+			Databases:                []model.Database{},
+			Properties:               []model.PropertyDefinition{},
+			PropertyValues:           []model.NotePropertyValue{},
+			Views:                    []model.View{},
+			Tags:                     []noteops.TagInfo{},
+			BacklinkCounts:           map[string]int{},
+			AllBacklinkCounts:        map[string]int{},
+			CommentCounts:            map[string]int{},
+			HiddenNotes:              []noteops.NoteSummary{},
+			HiddenFolders:            []noteops.FolderInfo{},
+			HiddenWhiteboards:        []model.WhiteboardSummary{},
+			HiddenDatabases:          []model.Database{},
+			DeletedNotes:             []noteops.NoteSummary{},
+			DeletedFolders:           []noteops.FolderInfo{},
+			DeletedWhiteboards:       []model.WhiteboardSummary{},
+			DeletedDatabases:         []model.Database{},
+			DeletedHiddenNotes:       []noteops.NoteSummary{},
+			DeletedHiddenFolders:     []noteops.FolderInfo{},
+			DeletedHiddenWhiteboards: []model.WhiteboardSummary{},
+			DeletedHiddenDatabases:   []model.Database{},
+			DesktopSettings:          desktopSettings,
+			WorkspacePrefs:           map[string]model.WorkspacePref{},
+			PropsVerByDB:             map[string]uint64{},
+			SchemaVerByDB:            map[string]uint64{},
 		},
-		prefs:               loadedPrefs,
-		prefsActiveOps:      deps.NoteOps,
-		lastSyncedUIPrefs:   loadedPrefs.Clone(),
-		lastLocalShowHidden: desktopSettings.ShowHiddenInSidebar,
-		invalidateListeners: make(map[uint64]func()),
-		refreshListeners:    make(map[uint64]func(WorkspaceSnapshot)),
-		changeListeners:     make(map[uint64]func(model.ChangeEvent)),
-		refreshCh:           make(chan struct{}, 1),
+		prefs:                     loadedPrefs,
+		prefsActiveOps:            deps.NoteOps,
+		lastSyncedUIPrefs:         loadedPrefs.Clone(),
+		lastLocalShowHidden:       desktopSettings.ShowHiddenInSidebar,
+		invalidateListeners:       make(map[uint64]func()),
+		scopedInvalidateListeners: make(map[uint64]func(InvalidateScope, string)),
+		invPendingBitmapIdx:       -1,
+		invPendingSet:             make(map[invalidateEntry]struct{}),
+		refreshListeners:          make(map[uint64]func(WorkspaceSnapshot)),
+		changeListeners:           make(map[uint64]func(model.ChangeEvent)),
+		refreshCh:                 make(chan struct{}, 1),
 	}
 
 	if deps.OnInvalidate != nil {
 		s.AddInvalidateListener(deps.OnInvalidate)
 	}
 	s.history = NewNavHistory(NavTarget{Kind: NavHome}, s.IsNavTargetValid)
-	s.bitmapCache = NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.onBitmapReady)
+	bc := NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, nil)
+	bc.onReady = s.onBitmapReady
+	s.bitmapCache = bc
 	return s
 }
 
@@ -385,9 +501,9 @@ func (s *AppState) BitmapGen() uint64 {
 	return s.bitmapReadyGen.Load()
 }
 
-func (s *AppState) onBitmapReady() {
+func (s *AppState) onBitmapReady(sha string) {
 	s.bitmapReadyGen.Add(1)
-	s.Invalidate()
+	s.InvalidateCoalesced(InvalidateBitmap, sha)
 }
 
 // SnapshotVersion returns the monotonically increasing version of the current WorkspaceSnapshot in O(1).
@@ -398,47 +514,590 @@ func (s *AppState) SnapshotVersion() uint64 {
 	return v
 }
 
-func (s *AppState) rebuildIndexLocked() {
-	sn := &s.snapshot
-	s.noteIdx = make(map[string]int, len(sn.Notes))
+// PrefsVersion returns the monotonically increasing revision of UIPrefs (incremented whenever UIPrefs change).
+func (s *AppState) PrefsVersion() uint64 {
+	return s.prefsVer.Load()
+}
+
+// IncludesHidden reports whether the published base WorkspaceSnapshot currently includes hidden items.
+func (s *AppState) IncludesHidden() bool {
+	s.mu.RLock()
+	inc := s.snapshot.IncludesHidden
+	s.mu.RUnlock()
+	return inc
+}
+
+func (s *AppState) lastRefreshSeq() uint64 {
+	s.mu.RLock()
+	seq := s.lastRefreshBrokerSeq
+	s.mu.RUnlock()
+	return seq
+}
+
+func buildSnapshotIndex(sn *WorkspaceSnapshot) snapshotIndex {
+	idx := snapshotIndex{
+		noteIdx:         make(map[string]int, len(sn.Notes)),
+		folderIdx:       make(map[string]int, len(sn.Folders)),
+		wbIdx:           make(map[string]int, len(sn.Whiteboards)),
+		dbIdx:           make(map[string]int, len(sn.Databases)),
+		hiddenNoteIdx:   make(map[string]int, len(sn.HiddenNotes)),
+		hiddenFolderIdx: make(map[string]int, len(sn.HiddenFolders)),
+		hiddenWBIdx:     make(map[string]int, len(sn.HiddenWhiteboards)),
+		hiddenDBIdx:     make(map[string]int, len(sn.HiddenDatabases)),
+		tplIdx:          make(map[string]int, len(sn.Templates)),
+	}
 	for i, n := range sn.Notes {
-		s.noteIdx[n.ID] = i
+		idx.noteIdx[n.ID] = i
 	}
-	s.folderIdx = make(map[string]int, len(sn.Folders))
 	for i, f := range sn.Folders {
-		s.folderIdx[f.ID] = i
+		idx.folderIdx[f.ID] = i
 	}
-	s.wbIdx = make(map[string]int, len(sn.Whiteboards))
 	for i, wb := range sn.Whiteboards {
-		s.wbIdx[wb.ID] = i
+		idx.wbIdx[wb.ID] = i
 	}
-	s.dbIdx = make(map[string]int, len(sn.Databases))
 	for i, db := range sn.Databases {
 		if db.DeletedAt == nil {
-			s.dbIdx[db.ID] = i
+			idx.dbIdx[db.ID] = i
 		}
 	}
-	s.hiddenNoteIdx = make(map[string]int, len(sn.HiddenNotes))
 	for i, n := range sn.HiddenNotes {
-		s.hiddenNoteIdx[n.ID] = i
+		idx.hiddenNoteIdx[n.ID] = i
 	}
-	s.hiddenFolderIdx = make(map[string]int, len(sn.HiddenFolders))
 	for i, f := range sn.HiddenFolders {
-		s.hiddenFolderIdx[f.ID] = i
+		idx.hiddenFolderIdx[f.ID] = i
 	}
-	s.hiddenWBIdx = make(map[string]int, len(sn.HiddenWhiteboards))
 	for i, wb := range sn.HiddenWhiteboards {
-		s.hiddenWBIdx[wb.ID] = i
+		idx.hiddenWBIdx[wb.ID] = i
 	}
-	s.hiddenDBIdx = make(map[string]int, len(sn.HiddenDatabases))
 	for i, db := range sn.HiddenDatabases {
 		if db.DeletedAt == nil {
-			s.hiddenDBIdx[db.ID] = i
+			idx.hiddenDBIdx[db.ID] = i
 		}
 	}
-	s.tplIdx = make(map[string]int, len(sn.Templates))
 	for i, tpl := range sn.Templates {
-		s.tplIdx[tpl.ID] = i
+		idx.tplIdx[tpl.ID] = i
+	}
+	return idx
+}
+
+func (s *AppState) applyIndexLocked(idx snapshotIndex) {
+	s.noteIdx = idx.noteIdx
+	s.folderIdx = idx.folderIdx
+	s.wbIdx = idx.wbIdx
+	s.dbIdx = idx.dbIdx
+	s.hiddenNoteIdx = idx.hiddenNoteIdx
+	s.hiddenFolderIdx = idx.hiddenFolderIdx
+	s.hiddenWBIdx = idx.hiddenWBIdx
+	s.hiddenDBIdx = idx.hiddenDBIdx
+	s.tplIdx = idx.tplIdx
+}
+
+func ptrEqual[T comparable](a, b *T) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func trimPtr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+func noteSummaryEqual(a, b noteops.NoteSummary) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.Title == b.Title &&
+		a.Excerpt == b.Excerpt &&
+		a.ShortID == b.ShortID &&
+		a.FolderPath == b.FolderPath &&
+		a.DatabaseName == b.DatabaseName &&
+		a.CoverBlobHash == b.CoverBlobHash &&
+		a.Pinned == b.Pinned &&
+		a.CreatedAt == b.CreatedAt &&
+		a.Hidden == b.Hidden &&
+		a.EffectiveHidden == b.EffectiveHidden &&
+		ptrEqual(a.FolderID, b.FolderID) &&
+		ptrEqual(a.DatabaseID, b.DatabaseID) &&
+		ptrEqual(a.HiddenAt, b.HiddenAt) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt) &&
+		slices.Equal(a.Tags, b.Tags)
+}
+
+func folderInfoEqual(a, b noteops.FolderInfo) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.Name == b.Name &&
+		a.Icon == b.Icon &&
+		a.SortOrder == b.SortOrder &&
+		a.Path == b.Path &&
+		a.Depth == b.Depth &&
+		a.NoteCount == b.NoteCount &&
+		a.CreatedAt == b.CreatedAt &&
+		a.Hidden == b.Hidden &&
+		a.EffectiveHidden == b.EffectiveHidden &&
+		ptrEqual(a.ParentID, b.ParentID) &&
+		ptrEqual(a.HiddenAt, b.HiddenAt) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt)
+}
+
+func whiteboardSummaryEqual(a, b model.WhiteboardSummary) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.Title == b.Title &&
+		a.ThumbnailSVG == b.ThumbnailSVG &&
+		a.Pinned == b.Pinned &&
+		a.IsEmbedded == b.IsEmbedded &&
+		a.ElementCount == b.ElementCount &&
+		a.CreatedAt == b.CreatedAt &&
+		a.Hidden == b.Hidden &&
+		a.EffectiveHidden == b.EffectiveHidden &&
+		ptrEqual(a.FolderID, b.FolderID) &&
+		ptrEqual(a.HiddenAt, b.HiddenAt) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt) &&
+		slices.Equal(a.AttachedNoteIDs, b.AttachedNoteIDs)
+}
+
+func databaseEqual(a, b model.Database) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.Name == b.Name &&
+		a.Icon == b.Icon &&
+		a.Description == b.Description &&
+		a.SystemPropsJSON == b.SystemPropsJSON &&
+		a.SortOrder == b.SortOrder &&
+		a.CreatedAt == b.CreatedAt &&
+		ptrEqual(a.FolderID, b.FolderID) &&
+		ptrEqual(a.HiddenAt, b.HiddenAt) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt)
+}
+
+func propertyDefEqual(a, b model.PropertyDefinition) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.Name == b.Name &&
+		a.Type == b.Type &&
+		a.ConfigJSON == b.ConfigJSON &&
+		a.SortOrder == b.SortOrder &&
+		a.CreatedAt == b.CreatedAt &&
+		ptrEqual(a.DatabaseID, b.DatabaseID) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt)
+}
+
+func notePropertyValueEqual(a, b model.NotePropertyValue) bool {
+	return a.NoteID == b.NoteID &&
+		a.PropertyID == b.PropertyID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.ValueType == b.ValueType &&
+		a.ValueJSON == b.ValueJSON &&
+		ptrEqual(a.DeletedAt, b.DeletedAt)
+}
+
+func viewEqual(a, b model.View) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.Name == b.Name &&
+		a.ViewType == b.ViewType &&
+		a.FilterJSON == b.FilterJSON &&
+		a.SortJSON == b.SortJSON &&
+		a.VisiblePropsJSON == b.VisiblePropsJSON &&
+		a.SortOrder == b.SortOrder &&
+		a.CreatedAt == b.CreatedAt &&
+		ptrEqual(a.DatabaseID, b.DatabaseID) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt)
+}
+
+func templateEqual(a, b model.Template) bool {
+	return a.ID == b.ID &&
+		a.UpdatedAt == b.UpdatedAt &&
+		a.IsDefault == b.IsDefault &&
+		a.Name == b.Name &&
+		a.Icon == b.Icon &&
+		a.Description == b.Description &&
+		a.Scope == b.Scope &&
+		a.TitlePattern == b.TitlePattern &&
+		a.SortOrder == b.SortOrder &&
+		a.CreatedAt == b.CreatedAt &&
+		ptrEqual(a.DatabaseID, b.DatabaseID) &&
+		ptrEqual(a.DeletedAt, b.DeletedAt) &&
+		bytes.Equal(a.ContentJSON, b.ContentJSON) &&
+		slices.Equal(a.Tags, b.Tags) &&
+		maps.Equal(a.Properties, b.Properties)
+}
+
+func collectSnapshotDBIDs(sn *WorkspaceSnapshot) map[string]struct{} {
+	ids := make(map[string]struct{}, len(sn.Databases)+len(sn.HiddenDatabases))
+	for _, db := range sn.Databases {
+		if db.ID != "" {
+			ids[db.ID] = struct{}{}
+		}
+	}
+	for _, db := range sn.HiddenDatabases {
+		if db.ID != "" {
+			ids[db.ID] = struct{}{}
+		}
+	}
+	for _, p := range sn.Properties {
+		if id := trimPtr(p.DatabaseID); id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+	for _, v := range sn.Views {
+		if id := trimPtr(v.DatabaseID); id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+	for _, t := range sn.Templates {
+		if id := trimPtr(t.DatabaseID); id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+	for _, t := range sn.NoteTemplates {
+		if id := trimPtr(t.DatabaseID); id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids
+}
+
+func buildNoteDBMap(sn *WorkspaceSnapshot) map[string]string {
+	total := len(sn.Notes) + len(sn.HiddenNotes) + len(sn.DeletedNotes) + len(sn.DeletedHiddenNotes)
+	out := make(map[string]string, total)
+	add := func(list []noteops.NoteSummary) {
+		for _, n := range list {
+			if id := trimPtr(n.DatabaseID); id != "" {
+				out[n.ID] = id
+			}
+		}
+	}
+	add(sn.Notes)
+	add(sn.HiddenNotes)
+	add(sn.DeletedNotes)
+	add(sn.DeletedHiddenNotes)
+	return out
+}
+
+func buildPropDBMap(props []model.PropertyDefinition) map[string]string {
+	out := make(map[string]string, len(props))
+	for _, p := range props {
+		if id := trimPtr(p.DatabaseID); id != "" {
+			out[p.ID] = id
+		}
+	}
+	return out
+}
+
+func diffPropsVerByDB(prev, next *WorkspaceSnapshot, ver uint64) map[string]uint64 {
+	type pvKey struct{ noteID, propID string }
+	prevNoteDB := buildNoteDBMap(prev)
+	nextNoteDB := buildNoteDBMap(next)
+	prevPropDB := buildPropDBMap(prev.Properties)
+	nextPropDB := buildPropDBMap(next.Properties)
+
+	resolvePrev := func(pv model.NotePropertyValue) string {
+		if db := prevNoteDB[pv.NoteID]; db != "" {
+			return db
+		}
+		if db := nextNoteDB[pv.NoteID]; db != "" {
+			return db
+		}
+		if db := prevPropDB[pv.PropertyID]; db != "" {
+			return db
+		}
+		return nextPropDB[pv.PropertyID]
+	}
+	resolveNext := func(pv model.NotePropertyValue) string {
+		if db := nextNoteDB[pv.NoteID]; db != "" {
+			return db
+		}
+		if db := prevNoteDB[pv.NoteID]; db != "" {
+			return db
+		}
+		if db := nextPropDB[pv.PropertyID]; db != "" {
+			return db
+		}
+		return prevPropDB[pv.PropertyID]
+	}
+
+	prevIdx := make(map[pvKey]int, len(prev.PropertyValues))
+	for i, pv := range prev.PropertyValues {
+		prevIdx[pvKey{pv.NoteID, pv.PropertyID}] = i
+	}
+	matched := make([]bool, len(prev.PropertyValues))
+	dirty := make(map[string]struct{})
+	mark := func(dbID string) {
+		if dbID != "" {
+			dirty[dbID] = struct{}{}
+		}
+	}
+
+	for _, npv := range next.PropertyValues {
+		k := pvKey{npv.NoteID, npv.PropertyID}
+		if pi, ok := prevIdx[k]; ok {
+			matched[pi] = true
+			pdb := resolvePrev(prev.PropertyValues[pi])
+			ndb := resolveNext(npv)
+			if pdb != ndb || !notePropertyValueEqual(prev.PropertyValues[pi], npv) {
+				mark(pdb)
+				mark(ndb)
+			}
+		} else {
+			mark(resolveNext(npv))
+		}
+	}
+	for pi, ppv := range prev.PropertyValues {
+		if !matched[pi] {
+			mark(resolvePrev(ppv))
+		}
+	}
+	if len(dirty) == 0 {
+		limit := min(len(prev.PropertyValues), len(next.PropertyValues))
+		for i := 0; i < limit; i++ {
+			if !notePropertyValueEqual(prev.PropertyValues[i], next.PropertyValues[i]) {
+				mark(resolvePrev(prev.PropertyValues[i]))
+				mark(resolveNext(next.PropertyValues[i]))
+			}
+		}
+	}
+	if len(dirty) == 0 {
+		return prev.PropsVerByDB
+	}
+	out := maps.Clone(prev.PropsVerByDB)
+	if out == nil {
+		out = make(map[string]uint64, len(dirty))
+	}
+	for dbID := range dirty {
+		out[dbID] = ver
+	}
+	return out
+}
+
+func collectDirtySchemaDBs[T any](
+	prev, next []T,
+	getID func(T) string,
+	getDB func(T) string,
+	eq func(T, T) bool,
+	globalBumpsAll bool,
+	dirty map[string]struct{},
+) bool {
+	prevIdx := make(map[string]int, len(prev))
+	for i, item := range prev {
+		prevIdx[getID(item)] = i
+	}
+	matched := make([]bool, len(prev))
+	bumpAll := false
+	beforeLen := len(dirty)
+	mark := func(dbID string) {
+		if dbID == "" && globalBumpsAll {
+			bumpAll = true
+		}
+		dirty[dbID] = struct{}{}
+	}
+
+	for _, item := range next {
+		if pi, ok := prevIdx[getID(item)]; ok {
+			matched[pi] = true
+			if !eq(prev[pi], item) {
+				pdb := getDB(prev[pi])
+				ndb := getDB(item)
+				mark(ndb)
+				if pdb != ndb {
+					mark(pdb)
+				}
+			}
+		} else {
+			mark(getDB(item))
+		}
+	}
+	for pi, item := range prev {
+		if !matched[pi] {
+			mark(getDB(item))
+		}
+	}
+	if !bumpAll && len(dirty) == beforeLen {
+		limit := min(len(prev), len(next))
+		for i := 0; i < limit; i++ {
+			if !eq(prev[i], next[i]) {
+				mark(getDB(prev[i]))
+				mark(getDB(next[i]))
+			}
+		}
+	}
+	return bumpAll
+}
+
+func diffSchemaVerByDB(prev, next *WorkspaceSnapshot, propsSame, viewsSame, tplsSame, noteTplsSame bool, ver uint64) map[string]uint64 {
+	dirty := make(map[string]struct{})
+	bumpAll := false
+	if !propsSame {
+		if collectDirtySchemaDBs(
+			prev.Properties, next.Properties,
+			func(p model.PropertyDefinition) string { return p.ID },
+			func(p model.PropertyDefinition) string { return trimPtr(p.DatabaseID) },
+			propertyDefEqual,
+			true,
+			dirty,
+		) {
+			bumpAll = true
+		}
+	}
+	if !viewsSame {
+		if collectDirtySchemaDBs(
+			prev.Views, next.Views,
+			func(v model.View) string { return v.ID },
+			func(v model.View) string { return trimPtr(v.DatabaseID) },
+			viewEqual,
+			true,
+			dirty,
+		) {
+			bumpAll = true
+		}
+	}
+	if !tplsSame {
+		collectDirtySchemaDBs(
+			prev.Templates, next.Templates,
+			func(t model.Template) string { return t.ID },
+			func(t model.Template) string { return trimPtr(t.DatabaseID) },
+			templateEqual,
+			false,
+			dirty,
+		)
+	}
+	if !noteTplsSame {
+		collectDirtySchemaDBs(
+			prev.NoteTemplates, next.NoteTemplates,
+			func(t model.Template) string { return t.ID },
+			func(t model.Template) string { return trimPtr(t.DatabaseID) },
+			templateEqual,
+			false,
+			dirty,
+		)
+	}
+	if bumpAll {
+		dbIDs := collectSnapshotDBIDs(next)
+		out := make(map[string]uint64, len(prev.SchemaVerByDB)+len(dbIDs)+1)
+		for dbID := range prev.SchemaVerByDB {
+			out[dbID] = ver
+		}
+		for dbID := range dbIDs {
+			out[dbID] = ver
+		}
+		out[""] = ver
+		return out
+	}
+	if len(dirty) == 0 {
+		return prev.SchemaVerByDB
+	}
+	out := maps.Clone(prev.SchemaVerByDB)
+	if out == nil {
+		out = make(map[string]uint64, len(dirty))
+	}
+	for dbID := range dirty {
+		out[dbID] = ver
+	}
+	return out
+}
+
+// assignDomainVersions populates next's monotonic per-domain version counters relative to prev.
+// Unchanged domains reuse prev's exact counter values and immutable per-DB map references with
+// zero heap allocations. Callers should run this outside s.mu whenever preparing a snapshot.
+func assignDomainVersions(prev, next *WorkspaceSnapshot, forceAll bool) {
+	ver := next.Version
+	if prev == nil || prev.Version == 0 || forceAll || prev.IncludesHidden != next.IncludesHidden {
+		next.NotesVer = ver
+		next.FoldersVer = ver
+		next.WhiteboardsVer = ver
+		next.DatabasesVer = ver
+		next.PropsVer = ver
+		next.TagsVer = ver
+		next.SettingsVer = ver
+		dbIDs := collectSnapshotDBIDs(next)
+		propsByDB := make(map[string]uint64, len(dbIDs))
+		schemaByDB := make(map[string]uint64, len(dbIDs))
+		for dbID := range dbIDs {
+			propsByDB[dbID] = ver
+			schemaByDB[dbID] = ver
+		}
+		next.PropsVerByDB = propsByDB
+		next.SchemaVerByDB = schemaByDB
+		return
+	}
+
+	if slices.EqualFunc(prev.Notes, next.Notes, noteSummaryEqual) &&
+		slices.EqualFunc(prev.HiddenNotes, next.HiddenNotes, noteSummaryEqual) &&
+		slices.EqualFunc(prev.DeletedNotes, next.DeletedNotes, noteSummaryEqual) &&
+		slices.EqualFunc(prev.DeletedHiddenNotes, next.DeletedHiddenNotes, noteSummaryEqual) &&
+		maps.Equal(prev.BacklinkCounts, next.BacklinkCounts) &&
+		maps.Equal(prev.AllBacklinkCounts, next.AllBacklinkCounts) &&
+		maps.Equal(prev.CommentCounts, next.CommentCounts) {
+		next.NotesVer = prev.NotesVer
+	} else {
+		next.NotesVer = ver
+	}
+
+	if slices.EqualFunc(prev.Folders, next.Folders, folderInfoEqual) &&
+		slices.EqualFunc(prev.HiddenFolders, next.HiddenFolders, folderInfoEqual) &&
+		slices.EqualFunc(prev.DeletedFolders, next.DeletedFolders, folderInfoEqual) &&
+		slices.EqualFunc(prev.DeletedHiddenFolders, next.DeletedHiddenFolders, folderInfoEqual) {
+		next.FoldersVer = prev.FoldersVer
+	} else {
+		next.FoldersVer = ver
+	}
+
+	if slices.EqualFunc(prev.Whiteboards, next.Whiteboards, whiteboardSummaryEqual) &&
+		slices.EqualFunc(prev.HiddenWhiteboards, next.HiddenWhiteboards, whiteboardSummaryEqual) &&
+		slices.EqualFunc(prev.DeletedWhiteboards, next.DeletedWhiteboards, whiteboardSummaryEqual) &&
+		slices.EqualFunc(prev.DeletedHiddenWhiteboards, next.DeletedHiddenWhiteboards, whiteboardSummaryEqual) {
+		next.WhiteboardsVer = prev.WhiteboardsVer
+	} else {
+		next.WhiteboardsVer = ver
+	}
+
+	primaryDBSame := (prev.Database == nil) == (next.Database == nil) &&
+		(prev.Database == nil || databaseEqual(*prev.Database, *next.Database))
+	if primaryDBSame &&
+		slices.EqualFunc(prev.Databases, next.Databases, databaseEqual) &&
+		slices.EqualFunc(prev.HiddenDatabases, next.HiddenDatabases, databaseEqual) &&
+		slices.EqualFunc(prev.DeletedDatabases, next.DeletedDatabases, databaseEqual) &&
+		slices.EqualFunc(prev.DeletedHiddenDatabases, next.DeletedHiddenDatabases, databaseEqual) {
+		next.DatabasesVer = prev.DatabasesVer
+	} else {
+		next.DatabasesVer = ver
+	}
+
+	if slices.Equal(prev.Tags, next.Tags) {
+		next.TagsVer = prev.TagsVer
+	} else {
+		next.TagsVer = ver
+	}
+
+	if prev.DesktopSettings == next.DesktopSettings && maps.Equal(prev.WorkspacePrefs, next.WorkspacePrefs) {
+		next.SettingsVer = prev.SettingsVer
+	} else {
+		next.SettingsVer = ver
+	}
+
+	if slices.EqualFunc(prev.PropertyValues, next.PropertyValues, notePropertyValueEqual) {
+		next.PropsVer = prev.PropsVer
+		next.PropsVerByDB = prev.PropsVerByDB
+	} else {
+		next.PropsVer = ver
+		next.PropsVerByDB = diffPropsVerByDB(prev, next, ver)
+	}
+
+	propsSame := slices.EqualFunc(prev.Properties, next.Properties, propertyDefEqual)
+	viewsSame := slices.EqualFunc(prev.Views, next.Views, viewEqual)
+	tplsSame := slices.EqualFunc(prev.Templates, next.Templates, templateEqual)
+	noteTplsSame := slices.EqualFunc(prev.NoteTemplates, next.NoteTemplates, templateEqual)
+	if propsSame && viewsSame && tplsSame && noteTplsSame {
+		next.SchemaVerByDB = prev.SchemaVerByDB
+	} else {
+		next.SchemaVerByDB = diffSchemaVerByDB(prev, next, propsSame, viewsSame, tplsSame, noteTplsSame, ver)
 	}
 }
 
@@ -478,7 +1137,38 @@ func (s *AppState) Rebind(deps Deps) error {
 	nextDir := strings.TrimSpace(deps.DataDir)
 	nextPrefs := LoadUIPrefs(nextDir)
 	nextHistory := NewNavHistory(NavTarget{Kind: NavHome}, s.IsNavTargetValid)
-	nextBitmapCache := NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, s.onBitmapReady)
+	nextBitmapCache := NewBitmapCache(deps.BlobService, defaultBitmapCacheEntries, nil)
+	nextBitmapCache.onReady = s.onBitmapReady
+	nextSnap := WorkspaceSnapshot{
+		Notes:                    []noteops.NoteSummary{},
+		Folders:                  []noteops.FolderInfo{},
+		Whiteboards:              []model.WhiteboardSummary{},
+		Templates:                []model.Template{},
+		NoteTemplates:            []model.Template{},
+		Databases:                []model.Database{},
+		Properties:               []model.PropertyDefinition{},
+		PropertyValues:           []model.NotePropertyValue{},
+		Views:                    []model.View{},
+		Tags:                     []noteops.TagInfo{},
+		BacklinkCounts:           map[string]int{},
+		AllBacklinkCounts:        map[string]int{},
+		CommentCounts:            map[string]int{},
+		HiddenNotes:              []noteops.NoteSummary{},
+		HiddenFolders:            []noteops.FolderInfo{},
+		HiddenWhiteboards:        []model.WhiteboardSummary{},
+		HiddenDatabases:          []model.Database{},
+		DeletedNotes:             []noteops.NoteSummary{},
+		DeletedFolders:           []noteops.FolderInfo{},
+		DeletedWhiteboards:       []model.WhiteboardSummary{},
+		DeletedDatabases:         []model.Database{},
+		DeletedHiddenNotes:       []noteops.NoteSummary{},
+		DeletedHiddenFolders:     []noteops.FolderInfo{},
+		DeletedHiddenWhiteboards: []model.WhiteboardSummary{},
+		DeletedHiddenDatabases:   []model.Database{},
+		DesktopSettings:          desktopSettings,
+		WorkspacePrefs:           map[string]model.WorkspacePref{},
+	}
+	nextIdx := buildSnapshotIndex(&nextSnap)
 
 	var stalePrefsDir string
 	var stalePrefsVal UIPrefs
@@ -494,6 +1184,8 @@ func (s *AppState) Rebind(deps Deps) error {
 	s.blobSvc = deps.BlobService
 	s.broker = deps.Broker
 	s.lastRefreshBrokerSeq = 0
+	s.inFlight = nil
+	s.forceResync.Store(false)
 	if deps.Settings != nil {
 		s.settings = deps.Settings
 	}
@@ -501,32 +1193,12 @@ func (s *AppState) Rebind(deps Deps) error {
 	if deps.Logger != nil {
 		s.logger = deps.Logger
 	}
-	nextVer := s.snapshot.Version + 1
-	s.snapshot = WorkspaceSnapshot{
-		Notes:              []noteops.NoteSummary{},
-		Folders:            []noteops.FolderInfo{},
-		Whiteboards:        []model.WhiteboardSummary{},
-		Templates:          []model.Template{},
-		NoteTemplates:      []model.Template{},
-		Databases:          []model.Database{},
-		Properties:         []model.PropertyDefinition{},
-		PropertyValues:     []model.NotePropertyValue{},
-		Views:              []model.View{},
-		Tags:               []noteops.TagInfo{},
-		BacklinkCounts:     map[string]int{},
-		AllBacklinkCounts:  map[string]int{},
-		CommentCounts:      map[string]int{},
-		HiddenNotes:        []noteops.NoteSummary{},
-		HiddenFolders:      []noteops.FolderInfo{},
-		HiddenWhiteboards:  []model.WhiteboardSummary{},
-		HiddenDatabases:    []model.Database{},
-		DeletedNotes:       []noteops.NoteSummary{},
-		DeletedFolders:     []noteops.FolderInfo{},
-		DeletedWhiteboards: []model.WhiteboardSummary{},
-		DeletedDatabases:   []model.Database{},
-		DesktopSettings:    desktopSettings,
-		WorkspacePrefs:     map[string]model.WorkspacePref{},
-		Version:            nextVer,
+	prevSnap := s.snapshot
+	nextSnap.Version = prevSnap.Version + 1
+	assignDomainVersions(&prevSnap, &nextSnap, true)
+	s.snapshot = nextSnap
+	if !uiPrefsEqual(s.prefs, nextPrefs) {
+		s.prefsVer.Add(1)
 	}
 	s.prefs = nextPrefs
 	s.history = nextHistory
@@ -562,7 +1234,7 @@ func (s *AppState) Rebind(deps Deps) error {
 	s.hasLastKnownDBShowHidden = false
 	s.lastKnownDBShowHidden = ""
 	s.prefsMu.Unlock()
-	s.rebuildIndexLocked()
+	s.applyIndexLocked(nextIdx)
 	s.mu.Unlock()
 
 	if stalePrefsDir != "" || (stalePrefsPushDB && stalePrefsOps != nil) {
@@ -613,16 +1285,193 @@ func (s *AppState) AddInvalidateListener(fn func()) func() {
 	}
 }
 
-// Invalidate notifies all registered MyGo windows to redraw. Safe from any goroutine.
+// AddScopedInvalidateListener registers a window/topic-scoped repaint callback and returns an
+// unsubscribe function. Callbacks always run outside internal locks.
+func (s *AppState) AddScopedInvalidateListener(fn func(scope InvalidateScope, targetID string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.nextListenerID++
+	id := s.nextListenerID
+	s.scopedInvalidateListeners[id] = fn
+	s.mu.Unlock()
+
+	return func() {
+		s.mu.Lock()
+		delete(s.scopedInvalidateListeners, id)
+		s.mu.Unlock()
+	}
+}
+
+// Invalidate notifies all registered MyGo windows to redraw (dispatched as InvalidateAll).
+// Safe from any goroutine.
 func (s *AppState) Invalidate() {
+	s.InvalidateScoped(InvalidateAll, "")
+}
+
+// InvalidateScoped notifies scoped listeners with (scope, targetID) and fires each legacy
+// AddInvalidateListener callback once. Safe from any goroutine.
+func (s *AppState) InvalidateScoped(scope InvalidateScope, targetID string) {
+	s.dispatchScopes(invalidateEntry{scope: scope, targetID: targetID})
+}
+
+// InvalidateCoalesced merges rapid redraw bursts over a 12ms leading-edge window into a single
+// scoped delivery pass (firing each legacy AddInvalidateListener callback at most once per burst).
+func (s *AppState) InvalidateCoalesced(scope InvalidateScope, targetID string) {
+	s.invCoalesceMu.Lock()
+	if s.invCoalesceClosed {
+		s.invCoalesceMu.Unlock()
+		return
+	}
+	if s.invPendingSet == nil {
+		s.invPendingSet = make(map[invalidateEntry]struct{})
+		s.invPendingBitmapIdx = -1
+	}
+	switch scope {
+	case InvalidateAll:
+		if !s.invPendingAll {
+			s.invPendingAll = true
+			kept := s.invPending[:0]
+			s.invPendingBitmapIdx = -1
+			s.invPendingNoteWild = false
+			s.invPendingNoteCount = 0
+			for _, e := range s.invPending {
+				if e.scope == InvalidateAppearance || e.scope == InvalidateBitmap {
+					if e.scope == InvalidateBitmap {
+						s.invPendingBitmapIdx = len(kept)
+					}
+					kept = append(kept, e)
+				} else {
+					delete(s.invPendingSet, e)
+				}
+			}
+			allEntry := invalidateEntry{scope: InvalidateAll}
+			kept = append(kept, allEntry)
+			s.invPending = kept
+			s.invPendingSet[allEntry] = struct{}{}
+		}
+	case InvalidateBitmap:
+		if s.invPendingBitmapIdx >= 0 {
+			if s.invPending[s.invPendingBitmapIdx].targetID != targetID {
+				delete(s.invPendingSet, s.invPending[s.invPendingBitmapIdx])
+				wild := invalidateEntry{scope: InvalidateBitmap}
+				s.invPending[s.invPendingBitmapIdx] = wild
+				s.invPendingSet[wild] = struct{}{}
+			}
+		} else {
+			entry := invalidateEntry{scope: InvalidateBitmap, targetID: targetID}
+			s.invPendingBitmapIdx = len(s.invPending)
+			s.invPending = append(s.invPending, entry)
+			s.invPendingSet[entry] = struct{}{}
+		}
+	case InvalidateNote:
+		if s.invPendingAll || s.invPendingNoteWild {
+			break
+		}
+		entry := invalidateEntry{scope: InvalidateNote, targetID: targetID}
+		if targetID == "" {
+			s.collapsePendingNotesLocked()
+			break
+		}
+		if _, exists := s.invPendingSet[entry]; !exists {
+			if s.invPendingNoteCount >= maxCoalescedNoteTargets {
+				s.collapsePendingNotesLocked()
+				break
+			}
+			s.invPendingSet[entry] = struct{}{}
+			s.invPending = append(s.invPending, entry)
+			s.invPendingNoteCount++
+		}
+	default:
+		if s.invPendingAll && (scope == InvalidateMain || scope == InvalidateQuickNote) {
+			break
+		}
+		entry := invalidateEntry{scope: scope, targetID: targetID}
+		if _, exists := s.invPendingSet[entry]; !exists {
+			s.invPendingSet[entry] = struct{}{}
+			s.invPending = append(s.invPending, entry)
+		}
+	}
+	if !s.invCoalesceArmed {
+		s.invCoalesceArmed = true
+		if s.invCoalesceTimer == nil {
+			s.invCoalesceTimer = time.AfterFunc(invalidateCoalesceWindow, s.flushCoalescedInvalidations)
+		} else {
+			s.invCoalesceTimer.Reset(invalidateCoalesceWindow)
+		}
+	}
+	s.invCoalesceMu.Unlock()
+}
+
+func (s *AppState) collapsePendingNotesLocked() {
+	s.invPendingNoteWild = true
+	s.invPendingNoteCount = 0
+	kept := s.invPending[:0]
+	s.invPendingBitmapIdx = -1
+	for _, e := range s.invPending {
+		if e.scope == InvalidateNote {
+			delete(s.invPendingSet, e)
+			continue
+		}
+		if e.scope == InvalidateBitmap {
+			s.invPendingBitmapIdx = len(kept)
+		}
+		kept = append(kept, e)
+	}
+	wild := invalidateEntry{scope: InvalidateNote}
+	kept = append(kept, wild)
+	s.invPending = kept
+	s.invPendingSet[wild] = struct{}{}
+}
+
+func (s *AppState) flushCoalescedInvalidations() {
+	s.invCoalesceMu.Lock()
+	if s.invCoalesceClosed || (!s.invCoalesceArmed && len(s.invPending) == 0) {
+		s.invCoalesceArmed = false
+		s.invCoalesceMu.Unlock()
+		return
+	}
+	entries := s.invPending
+	s.invPending = nil
+	clear(s.invPendingSet)
+	s.invPendingAll = false
+	s.invPendingBitmapIdx = -1
+	s.invPendingNoteWild = false
+	s.invPendingNoteCount = 0
+	s.invCoalesceArmed = false
+	s.invCoalesceMu.Unlock()
+
+	s.dispatchScopes(entries...)
+}
+
+func (s *AppState) dispatchScopes(entries ...invalidateEntry) {
+	if len(entries) == 0 {
+		return
+	}
 	s.mu.RLock()
-	listeners := make([]func(), 0, len(s.invalidateListeners))
-	for _, fn := range s.invalidateListeners {
-		listeners = append(listeners, fn)
+	var legacy []func()
+	if len(s.invalidateListeners) > 0 {
+		legacy = make([]func(), 0, len(s.invalidateListeners))
+		for _, fn := range s.invalidateListeners {
+			legacy = append(legacy, fn)
+		}
+	}
+	var scoped []func(InvalidateScope, string)
+	if len(s.scopedInvalidateListeners) > 0 {
+		scoped = make([]func(InvalidateScope, string), 0, len(s.scopedInvalidateListeners))
+		for _, fn := range s.scopedInvalidateListeners {
+			scoped = append(scoped, fn)
+		}
 	}
 	s.mu.RUnlock()
 
-	for _, fn := range listeners {
+	for _, fn := range scoped {
+		for _, entry := range entries {
+			fn(entry.scope, entry.targetID)
+		}
+	}
+	for _, fn := range legacy {
 		fn()
 	}
 }
@@ -770,7 +1619,8 @@ func (s *AppState) Start(parent context.Context) {
 					if ev.Entity == "workspace" && ev.ID == "prefs" && ev.Action == "upsert" && s.consumeSelfPrefPublish() {
 						continue
 					}
-					s.RefreshAsync()
+					force := ev.Entity == "workspace" && (ev.Action == "sync" || ev.Action == "resync")
+					s.scheduleBrokerRefresh(force)
 				}
 			}
 		}()
@@ -810,6 +1660,21 @@ func (s *AppState) Close() {
 	s.closed = true
 	cancel := s.cancel
 	s.lifecycleMu.Unlock()
+
+	s.invCoalesceMu.Lock()
+	s.invCoalesceClosed = true
+	s.invCoalesceArmed = false
+	if s.invCoalesceTimer != nil {
+		s.invCoalesceTimer.Stop()
+		s.invCoalesceTimer = nil
+	}
+	s.invPending = nil
+	clear(s.invPendingSet)
+	s.invPendingAll = false
+	s.invPendingBitmapIdx = -1
+	s.invPendingNoteWild = false
+	s.invPendingNoteCount = 0
+	s.invCoalesceMu.Unlock()
 
 	if cancel != nil {
 		cancel()
@@ -887,7 +1752,18 @@ func (s *AppState) refreshLoop(ctx context.Context) {
 		default:
 		}
 
-		if err := s.Refresh(ctx); err != nil && ctx.Err() == nil {
+		forced := s.forceResync.Swap(false)
+		s.mu.RLock()
+		broker := s.broker
+		extSSEURL := s.externalSSEURL
+		lastSeq := s.lastRefreshBrokerSeq
+		snapVer := s.snapshot.Version
+		s.mu.RUnlock()
+		if !forced && snapVer > 0 && broker != nil && extSSEURL == "" && broker.Seq() <= lastSeq {
+			continue
+		}
+
+		if err := s.refresh(ctx, forced); err != nil && ctx.Err() == nil {
 			s.log().Warn("native workspace refresh failed", "error", err)
 		}
 	}
@@ -947,24 +1823,41 @@ func (s *AppState) consumeExternalSSEOnce(ctx context.Context, client *http.Clie
 				s.ClearBitmapFailures()
 			}
 			s.notifyChange(ev)
-			s.RefreshAsync()
+			if ev.Entity == "workspace" && ev.ID == "prefs" && ev.Action == "upsert" && s.consumeSelfPrefPublish() {
+				continue
+			}
+			s.ForceRefreshAsync()
 		}
 	}
 	return scanner.Err()
 }
 
 // RefreshAsync schedules a non-blocking coalesced workspace refresh.
-// If Start() has not been called, it launches a one-off background refresh goroutine.
+// Explicit calls force a reload even when the local broker sequence matches the last committed snapshot.
+// If Start() has not been called, it launches a tracked background refresh goroutine.
 func (s *AppState) RefreshAsync() {
+	s.ForceRefreshAsync()
+}
+
+// ForceRefreshAsync marks the next coalesced workspace refresh as mandatory (bypassing broker
+// sequence deduplication) and schedules it without blocking.
+func (s *AppState) ForceRefreshAsync() {
+	s.scheduleBrokerRefresh(true)
+}
+
+func (s *AppState) scheduleBrokerRefresh(force bool) {
+	if force {
+		s.forceResync.Store(true)
+	}
 	s.lifecycleMu.Lock()
 	started := s.started
 	closed := s.closed
-	s.lifecycleMu.Unlock()
-
 	if closed {
+		s.lifecycleMu.Unlock()
 		return
 	}
 	if started {
+		s.lifecycleMu.Unlock()
 		select {
 		case s.refreshCh <- struct{}{}:
 		default:
@@ -972,64 +1865,205 @@ func (s *AppState) RefreshAsync() {
 		}
 		return
 	}
+	s.wg.Add(1)
+	s.lifecycleMu.Unlock()
 	go func() {
-		_ = s.Refresh(context.Background())
+		defer s.wg.Done()
+		_ = s.refresh(context.Background(), force)
 	}()
 }
 
+func (s *AppState) scheduleBrokerRefreshIfStarted(force bool) {
+	if force {
+		s.forceResync.Store(true)
+	}
+	s.lifecycleMu.Lock()
+	started := s.started && !s.closed
+	s.lifecycleMu.Unlock()
+	if started {
+		select {
+		case s.refreshCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *AppState) drainRefreshChIfCaughtUp(broker *events.Broker, extSSEURL string, startSeq uint64) {
+	if broker == nil || extSSEURL != "" || s.forceResync.Load() || startSeq < broker.Seq() {
+		return
+	}
+	select {
+	case <-s.refreshCh:
+	default:
+	}
+}
+
 // Refresh synchronously reloads the complete workspace snapshot from noteops.Service and
-// DesktopSettingsStore, updates memory atomically under the lock, and calls Invalidate().
+// DesktopSettingsStore, coalescing compatible concurrent in-flight loads, building lookup
+// indexes off-lock, discarding stale sequence reloads, committing atomically, and calling Invalidate().
 func (s *AppState) Refresh(ctx context.Context) error {
+	return s.refresh(ctx, false)
+}
+
+func (s *AppState) refresh(ctx context.Context, bypassSeqFence bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	s.mu.RLock()
-	settingsStore := s.settings
-	noteOps := s.noteOps
-	broker := s.broker
-	s.mu.RUnlock()
+	for {
+		s.mu.RLock()
+		settingsStore := s.settings
+		noteOps := s.noteOps
+		broker := s.broker
+		extSSEURL := s.externalSSEURL
+		incHidden := s.snapshot.IncludesHidden
+		beforeHook := s.beforeGetWorkspace
+		s.mu.RUnlock()
 
-	s.prefsMu.Lock()
-	startPrefsGen := s.prefsSyncGen
-	s.prefsMu.Unlock()
+		s.prefsMu.Lock()
+		startPrefsGen := s.prefsSyncGen
+		s.prefsMu.Unlock()
 
-	// Capture broker seq BEFORE GetWorkspace so any event published concurrently during startup
-	// between Refresh() and Start()'s broker.Subscribe() forces a catch-up refresh.
-	startBrokerSeq := broker.Seq()
+		// Capture broker seq BEFORE GetWorkspace so any event published concurrently during startup
+		// between Refresh() and Start()'s broker.Subscribe() forces a catch-up refresh.
+		startBrokerSeq := broker.Seq()
 
-	desktopSettings := config.DefaultDesktopSettings()
-	if settingsStore != nil {
-		desktopSettings = settingsStore.Get()
-	}
-
-	if noteOps == nil {
-		s.mu.Lock()
-		s.snapshot.DesktopSettings = desktopSettings
-		s.snapshot.Version++
-		s.snapshot.Loading = false
-		s.snapshot.LastError = ""
-		if s.broker == broker {
-			s.lastRefreshBrokerSeq = startBrokerSeq
+		desktopSettings := config.DefaultDesktopSettings()
+		if settingsStore != nil {
+			desktopSettings = settingsStore.Get()
 		}
-		committed := s.snapshot
-		s.mu.Unlock()
-		s.notifyRefresh(committed)
-		s.Invalidate()
-		return nil
-	}
 
-	s.mu.Lock()
-	s.snapshot.Loading = true
-	s.mu.Unlock()
+		if noteOps == nil {
+			s.mu.Lock()
+			if s.noteOps != nil || s.broker != broker {
+				s.mu.Unlock()
+				return nil
+			}
+			if s.broker != nil && s.externalSSEURL == "" && startBrokerSeq < s.lastRefreshBrokerSeq && !bypassSeqFence {
+				s.mu.Unlock()
+				return nil
+			}
+			prev := s.snapshot
+			next := prev
+			next.DesktopSettings = desktopSettings
+			next.Version = prev.Version + 1
+			next.Loading = s.inFlight != nil
+			next.LastError = ""
+			assignDomainVersions(&prev, &next, false)
+			next.hiddenMerged = newHiddenMergedCache(&next)
+			s.snapshot = next
+			if s.broker == broker && startBrokerSeq > s.lastRefreshBrokerSeq {
+				s.lastRefreshBrokerSeq = startBrokerSeq
+			}
+			committed := s.snapshot
+			s.mu.Unlock()
+			s.drainRefreshChIfCaughtUp(broker, extSSEURL, startBrokerSeq)
+			s.notifyRefresh(committed)
+			s.Invalidate()
+			return nil
+		}
+
+		s.mu.Lock()
+		if s.noteOps != noteOps || s.broker != broker || s.externalSSEURL != extSSEURL {
+			s.mu.Unlock()
+			continue
+		}
+		if !bypassSeqFence && extSSEURL == "" && s.inFlight != nil {
+			f := s.inFlight
+			if f.noteOps == noteOps &&
+				f.broker == broker &&
+				f.settingsStore == settingsStore &&
+				f.desktopSettings == desktopSettings &&
+				f.incHidden == incHidden &&
+				f.startSeq >= startBrokerSeq {
+				s.mu.Unlock()
+				select {
+				case <-f.done:
+					if f.err != nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+						continue
+					}
+					return f.err
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+		flight := &refreshFlight{
+			noteOps:         noteOps,
+			broker:          broker,
+			settingsStore:   settingsStore,
+			desktopSettings: desktopSettings,
+			incHidden:       incHidden,
+			startSeq:        startBrokerSeq,
+			done:            make(chan struct{}),
+		}
+		s.inFlight = flight
+		if !s.snapshot.Loading {
+			s.snapshot.Loading = true
+			s.snapshot.hiddenMerged = newHiddenMergedCache(&s.snapshot)
+		}
+		s.mu.Unlock()
+
+		return s.runRefreshFlight(ctx, flight, startPrefsGen, bypassSeqFence, beforeHook)
+	}
+}
+
+func (s *AppState) runRefreshFlight(
+	ctx context.Context,
+	flight *refreshFlight,
+	startPrefsGen uint64,
+	bypassSeqFence bool,
+	beforeHook func(startSeq uint64),
+) (retErr error) {
+	defer func() {
+		s.mu.Lock()
+		if s.inFlight == flight {
+			s.inFlight = nil
+			if s.snapshot.Loading {
+				s.snapshot.Loading = false
+				s.snapshot.hiddenMerged = newHiddenMergedCache(&s.snapshot)
+			}
+		}
+		s.mu.Unlock()
+		flight.err = retErr
+		close(flight.done)
+	}()
+
+	settingsStore := flight.settingsStore
+	noteOps := flight.noteOps
+	broker := flight.broker
+	startBrokerSeq := flight.startSeq
+	desktopSettings := flight.desktopSettings
+
+	if beforeHook != nil {
+		beforeHook(startBrokerSeq)
+	}
 
 	ws, err := noteOps.GetWorkspace(ctx)
 	if err != nil {
+		notify := false
 		s.mu.Lock()
-		s.snapshot.Loading = false
-		s.snapshot.LastError = err.Error()
+		isCurrent := s.inFlight == flight
+		if isCurrent {
+			s.inFlight = nil
+		}
+		stale := s.noteOps != noteOps || s.broker != broker ||
+			(s.broker != nil && s.externalSSEURL == "" && startBrokerSeq < s.lastRefreshBrokerSeq && !bypassSeqFence)
+		if !stale {
+			if isCurrent {
+				s.snapshot.Loading = false
+			}
+			s.snapshot.LastError = err.Error()
+			s.snapshot.hiddenMerged = newHiddenMergedCache(&s.snapshot)
+			notify = true
+		} else if isCurrent && s.snapshot.Loading {
+			s.snapshot.Loading = false
+			s.snapshot.hiddenMerged = newHiddenMergedCache(&s.snapshot)
+		}
 		s.mu.Unlock()
-		s.Invalidate()
+		if notify {
+			s.Invalidate()
+		}
 		return err
 	}
 
@@ -1331,12 +2365,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		}
 	}
 
-	var seedUpserts []model.WorkspacePref
-	launchSeed := false
-
-	s.mu.Lock()
-	nextVer := s.snapshot.Version + 1
-	s.snapshot = WorkspaceSnapshot{
+	next := WorkspaceSnapshot{
 		Notes:                    activeNotes,
 		Folders:                  activeFolders,
 		Whiteboards:              activeBoards,
@@ -1365,11 +2394,41 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		DeletedHiddenDatabases:   deletedHiddenDBs,
 		DesktopSettings:          desktopSettings,
 		WorkspacePrefs:           wsPrefs,
-		Version:                  nextVer,
-		Loading:                  false,
-		LastError:                "",
 	}
-	if s.broker == broker {
+
+	// Build all lookup indexes and initial domain version diffs strictly outside s.mu.
+	nextIdx := buildSnapshotIndex(&next)
+	baseSnap := s.Snapshot()
+	next.Version = baseSnap.Version + 1
+	assignDomainVersions(&baseSnap, &next, false)
+	next.hiddenMerged = newHiddenMergedCache(&next)
+
+	var seedUpserts []model.WorkspacePref
+	launchSeed := false
+
+	s.mu.Lock()
+	isCurrent := s.inFlight == flight
+	if isCurrent {
+		s.inFlight = nil
+	}
+	stale := s.noteOps != noteOps || s.broker != broker ||
+		(s.broker != nil && s.externalSSEURL == "" && startBrokerSeq < s.lastRefreshBrokerSeq && !bypassSeqFence)
+	if stale {
+		if isCurrent && s.snapshot.Loading {
+			s.snapshot.Loading = false
+			s.snapshot.hiddenMerged = newHiddenMergedCache(&s.snapshot)
+		}
+		s.mu.Unlock()
+		return nil
+	}
+	if s.snapshot.Version != baseSnap.Version {
+		next.Version = s.snapshot.Version + 1
+		assignDomainVersions(&s.snapshot, &next, false)
+	}
+	next.Loading = s.inFlight != nil && s.inFlight != flight
+	next.LastError = ""
+	s.snapshot = next
+	if s.broker == broker && startBrokerSeq > s.lastRefreshBrokerSeq {
 		s.lastRefreshBrokerSeq = startBrokerSeq
 	}
 	if s.noteOps == noteOps {
@@ -1403,6 +2462,7 @@ func (s *AppState) Refresh(ctx context.Context) error {
 				}
 				if prefsChanged {
 					s.prefs = nextPrefs
+					s.prefsVer.Add(1)
 					s.lastSyncedUIPrefs = nextPrefs.Clone()
 					s.schedulePrefsMirrorLocked(s.dataDir, nextPrefs)
 				}
@@ -1429,14 +2489,16 @@ func (s *AppState) Refresh(ctx context.Context) error {
 		}
 		s.prefsMu.Unlock()
 	}
-	s.rebuildIndexLocked()
+	s.applyIndexLocked(nextIdx)
 	committed := s.snapshot
+	extSSEURL := s.externalSSEURL
 	s.mu.Unlock()
 
 	if launchSeed {
 		go s.seedWorkspacePrefs(noteOps, seedUpserts)
 	}
 
+	s.drainRefreshChIfCaughtUp(broker, extSSEURL, startBrokerSeq)
 	s.notifyRefresh(committed)
 	s.Invalidate()
 	return nil
@@ -1507,65 +2569,95 @@ func (s *AppState) updatePrefs(mutate func(*UIPrefs), invalidate bool) error {
 	if mutate == nil {
 		return nil
 	}
-	s.mu.Lock()
-	prev := s.prefs
-	next := prev.Clone()
-	mutate(&next)
-	next = next.Normalize()
-	s.prefs = next
-	dataDir := s.dataDir
-	noteOps := s.noteOps
+	var (
+		changed           bool
+		appearanceChanged bool
+		mustSync          bool
+		shouldQueue       bool
+	)
+	s.prefsMutateMu.Lock()
+	for {
+		s.mu.RLock()
+		prev := s.prefs
+		baseVer := s.prefsVer.Load()
+		s.mu.RUnlock()
 
-	nonRecentSyncedChanged := hasNonRecentSyncedUIPrefsDiff(prev, next)
-	recentOnlySyncedChanged := !nonRecentSyncedChanged && !slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs)
-	syncedChanged := nonRecentSyncedChanged || recentOnlySyncedChanged
-	mustSync := (!prev.OnboardingCompleted && next.OnboardingCompleted) ||
-		(!prev.DemoSeeded && next.DemoSeeded)
+		// Clone, mutate, and normalize once off s.mu so frame readers never block.
+		// Normalize allocates fresh slice/map containers, so next is already isolated for prefsVal.
+		next := prev.Clone()
+		mutate(&next)
+		next = next.Normalize()
 
-	shouldQueue := dataDir != "" || (noteOps != nil && syncedChanged)
-	if shouldQueue {
-		// Store an isolated snapshot so later mutation of slices returned by Prefs() cannot race.
-		snapshot := next.Clone()
-		s.prefsMu.Lock()
-		s.prefsSeq++
-		s.prefsPending = true
-		if syncedChanged {
-			wasPushDB := s.prefsPushDB
-			hadDeferredOnly := wasPushDB && !s.prefsDBNotBefore.IsZero()
-			s.prefsPushDB = true
-			s.prefsSyncGen++
-			if nonRecentSyncedChanged {
-				s.prefsDBNotBefore = time.Time{}
-				if s.prefsDBTimer != nil {
-					s.prefsDBTimer.Stop()
-					s.prefsDBTimer = nil
+		changed = !uiPrefsEqual(prev, next)
+		appearanceChanged = changed && uiPrefsAppearanceChanged(prev, next)
+		nonRecentSyncedChanged := changed && hasNonRecentSyncedUIPrefsDiff(prev, next)
+		recentOnlySyncedChanged := changed && !nonRecentSyncedChanged && !slices.Equal(prev.RecentNoteIDs, next.RecentNoteIDs)
+		syncedChanged := nonRecentSyncedChanged || recentOnlySyncedChanged
+		mustSync = (!prev.OnboardingCompleted && next.OnboardingCompleted) ||
+			(!prev.DemoSeeded && next.DemoSeeded)
+
+		s.mu.Lock()
+		if s.prefsVer.Load() != baseVer {
+			s.mu.Unlock()
+			continue
+		}
+		if !changed {
+			s.mu.Unlock()
+			break
+		}
+		s.prefs = next
+		s.prefsVer.Add(1)
+		dataDir := s.dataDir
+		noteOps := s.noteOps
+		shouldQueue = dataDir != "" || (noteOps != nil && syncedChanged)
+		if shouldQueue {
+			s.prefsMu.Lock()
+			s.prefsSeq++
+			s.prefsPending = true
+			if syncedChanged {
+				wasPushDB := s.prefsPushDB
+				hadDeferredOnly := wasPushDB && !s.prefsDBNotBefore.IsZero()
+				s.prefsPushDB = true
+				s.prefsSyncGen++
+				if nonRecentSyncedChanged {
+					s.prefsDBNotBefore = time.Time{}
+					if s.prefsDBTimer != nil {
+						s.prefsDBTimer.Stop()
+						s.prefsDBTimer = nil
+					}
+				} else if !wasPushDB || hadDeferredOnly {
+					s.prefsDBNotBefore = time.Now().Add(recentNotePrefsDBDebounce)
 				}
-			} else if !wasPushDB || hadDeferredOnly {
-				s.prefsDBNotBefore = time.Now().Add(recentNotePrefsDBDebounce)
 			}
-		}
-		s.prefsDir = dataDir
-		s.prefsOps = noteOps
-		s.prefsVal = snapshot
-		if s.prefsClosed {
-			mustSync = true
-		} else if !mustSync {
-			if s.prefsTimer == nil {
-				s.prefsTimer = time.AfterFunc(defaultPrefsSaveDebounce, s.flushPrefsBackground)
-			} else {
-				s.prefsTimer.Reset(defaultPrefsSaveDebounce)
+			s.prefsDir = dataDir
+			s.prefsOps = noteOps
+			s.prefsVal = next
+			if s.prefsClosed {
+				mustSync = true
+			} else if !mustSync {
+				if s.prefsTimer == nil {
+					s.prefsTimer = time.AfterFunc(defaultPrefsSaveDebounce, s.flushPrefsBackground)
+				} else {
+					s.prefsTimer.Reset(defaultPrefsSaveDebounce)
+				}
 			}
+			s.prefsMu.Unlock()
 		}
-		s.prefsMu.Unlock()
+		s.mu.Unlock()
+		break
 	}
-	s.mu.Unlock()
+	s.prefsMutateMu.Unlock()
 
 	var err error
 	if mustSync && shouldQueue {
 		err = s.FlushPrefs()
 	}
-	if invalidate {
-		s.Invalidate()
+	if invalidate && changed {
+		if appearanceChanged {
+			s.InvalidateScoped(InvalidateAppearance, "")
+		} else {
+			s.InvalidateScoped(InvalidateAll, "")
+		}
 	}
 	return err
 }
@@ -2091,58 +3183,282 @@ func (s *AppState) FindFolder(id string) (noteops.FolderInfo, bool) {
 	return noteops.FolderInfo{}, false
 }
 
+// PatchNoteSummary updates an existing active visible note (matching summary.ID) in a copy-on-write
+// cloned Notes slice built outside s.mu, preserving slice order. It increments Version and NotesVer
+// (plus TagsVer only when summary.Tags differs) while leaving unrelated domain version counters and
+// per-DB maps untouched. When brokerSeq is strictly contiguous (brokerSeq == lastRefreshBrokerSeq+1),
+// lastRefreshBrokerSeq advances so refreshLoop skips a redundant full workspace reload.
+func (s *AppState) PatchNoteSummary(summary noteops.NoteSummary, brokerSeq uint64) {
+	if summary.ID == "" {
+		return
+	}
+	if summary.Tags != nil {
+		summary.Tags = slices.Clone(summary.Tags)
+	}
+	for {
+		s.mu.RLock()
+		baseVer := s.snapshot.Version
+		idx, ok := s.noteIdx[summary.ID]
+		if !ok || idx < 0 || idx >= len(s.snapshot.Notes) {
+			s.mu.RUnlock()
+			return
+		}
+		prevNotes := s.snapshot.Notes
+		s.mu.RUnlock()
+
+		tagsChanged := !slices.Equal(prevNotes[idx].Tags, summary.Tags)
+		nextNotes := make([]noteops.NoteSummary, len(prevNotes))
+		copy(nextNotes, prevNotes)
+		nextNotes[idx] = summary
+
+		s.mu.Lock()
+		if s.snapshot.Version != baseVer {
+			s.mu.Unlock()
+			continue
+		}
+		next := s.snapshot
+		nextVer := next.Version + 1
+		next.Notes = nextNotes
+		next.Version = nextVer
+		next.NotesVer = nextVer
+		if tagsChanged {
+			next.TagsVer = nextVer
+		}
+		next.hiddenMerged = newHiddenMergedCache(&next)
+		s.snapshot = next
+		if brokerSeq > 0 && brokerSeq == s.lastRefreshBrokerSeq+1 {
+			s.lastRefreshBrokerSeq = brokerSeq
+		}
+		s.mu.Unlock()
+		break
+	}
+	s.dispatchScopes(
+		invalidateEntry{scope: InvalidateMain, targetID: summary.ID},
+		invalidateEntry{scope: InvalidateQuickNote, targetID: summary.ID},
+		invalidateEntry{scope: InvalidateNote, targetID: summary.ID},
+	)
+}
+
+// RemoveNoteLocal removes an active visible note matching noteID from a copy-on-write cloned Notes
+// slice with a freshly built noteIdx prepared outside s.mu. Only Version and NotesVer (plus TagsVer
+// when the removed note carried tags) increment. When brokerSeq == lastRefreshBrokerSeq+1, the
+// refresh watermark advances to suppress a redundant full reload.
+func (s *AppState) RemoveNoteLocal(noteID string, brokerSeq uint64) {
+	if noteID == "" {
+		return
+	}
+	for {
+		s.mu.RLock()
+		baseVer := s.snapshot.Version
+		idx, ok := s.noteIdx[noteID]
+		if !ok || idx < 0 || idx >= len(s.snapshot.Notes) {
+			s.mu.RUnlock()
+			return
+		}
+		prevNotes := s.snapshot.Notes
+		s.mu.RUnlock()
+
+		hadTags := len(prevNotes[idx].Tags) > 0
+		nextNotes := make([]noteops.NoteSummary, 0, len(prevNotes)-1)
+		nextNotes = append(nextNotes, prevNotes[:idx]...)
+		nextNotes = append(nextNotes, prevNotes[idx+1:]...)
+
+		nextNoteIdx := make(map[string]int, len(nextNotes))
+		for i, n := range nextNotes {
+			nextNoteIdx[n.ID] = i
+		}
+
+		s.mu.Lock()
+		if s.snapshot.Version != baseVer {
+			s.mu.Unlock()
+			continue
+		}
+		next := s.snapshot
+		nextVer := next.Version + 1
+		next.Notes = nextNotes
+		next.Version = nextVer
+		next.NotesVer = nextVer
+		if hadTags {
+			next.TagsVer = nextVer
+		}
+		next.hiddenMerged = newHiddenMergedCache(&next)
+		s.snapshot = next
+		s.noteIdx = nextNoteIdx
+		if brokerSeq > 0 && brokerSeq == s.lastRefreshBrokerSeq+1 {
+			s.lastRefreshBrokerSeq = brokerSeq
+		}
+		s.mu.Unlock()
+		break
+	}
+	s.dispatchScopes(
+		invalidateEntry{scope: InvalidateMain, targetID: noteID},
+		invalidateEntry{scope: InvalidateQuickNote, targetID: noteID},
+		invalidateEntry{scope: InvalidateNote, targetID: noteID},
+	)
+}
+
 // PatchNotePropertyValues applies one or more persisted NotePropertyValue updates directly into
-// the in-memory WorkspaceSnapshot (bumping Version and calling Invalidate immediately) so single-cell
-// and batch Collection edits render with zero full-workspace SQLite round-trips on the UI thread,
-// while queueing a coalesced background RefreshAsync when the AppState loop is active.
+// the in-memory WorkspaceSnapshot (bumping Version, PropsVer, and affected PropsVerByDB entries)
+// using copy-on-write containers built outside s.mu, so single-cell and batch Collection edits
+// render with zero full-workspace SQLite round-trips on the UI thread, while queueing a coalesced
+// background RefreshAsync when the AppState loop is active.
 func (s *AppState) PatchNotePropertyValues(pvs ...model.NotePropertyValue) {
+	s.patchNotePropertyValues(pvs, 0, true)
+}
+
+// PatchNotePropertyValuesSeq behaves like PatchNotePropertyValues while avoiding an unconditional
+// follow-up full RefreshAsync: if brokerSeq is strictly contiguous (brokerSeq == lastRefreshBrokerSeq+1),
+// the broker sequence watermark advances so refreshLoop skips the redundant reload; otherwise a
+// non-forced broker catch-up refresh is scheduled only when AppState is running.
+func (s *AppState) PatchNotePropertyValuesSeq(pvs []model.NotePropertyValue, brokerSeq uint64) {
+	s.patchNotePropertyValues(pvs, brokerSeq, false)
+}
+
+func (s *AppState) patchNotePropertyValues(pvs []model.NotePropertyValue, brokerSeq uint64, forceRefresh bool) {
 	if len(pvs) == 0 {
 		return
 	}
-	s.mu.Lock()
-	next := make([]model.NotePropertyValue, len(s.snapshot.PropertyValues), len(s.snapshot.PropertyValues)+len(pvs))
-	copy(next, s.snapshot.PropertyValues)
-	if len(pvs) > 4 {
-		type pvKey struct{ noteID, propID string }
-		idxMap := make(map[pvKey]int, len(next))
-		for i, cur := range next {
-			idxMap[pvKey{cur.NoteID, cur.PropertyID}] = i
-		}
-		for _, pv := range pvs {
-			k := pvKey{pv.NoteID, pv.PropertyID}
-			if idx, ok := idxMap[k]; ok {
-				next[idx] = pv
-			} else {
-				idxMap[k] = len(next)
-				next = append(next, pv)
+	advanced := false
+	for {
+		s.mu.RLock()
+		baseSnap := s.snapshot
+		noteIdx := s.noteIdx
+		hiddenNoteIdx := s.hiddenNoteIdx
+		s.mu.RUnlock()
+
+		nextPVs := make([]model.NotePropertyValue, len(baseSnap.PropertyValues), len(baseSnap.PropertyValues)+len(pvs))
+		copy(nextPVs, baseSnap.PropertyValues)
+		if len(pvs) > 4 {
+			type pvKey struct{ noteID, propID string }
+			idxMap := make(map[pvKey]int, len(nextPVs))
+			for i, cur := range nextPVs {
+				idxMap[pvKey{cur.NoteID, cur.PropertyID}] = i
 			}
-		}
-	} else {
-		for _, pv := range pvs {
-			replaced := false
-			for i := range next {
-				if next[i].NoteID == pv.NoteID && next[i].PropertyID == pv.PropertyID {
-					next[i] = pv
-					replaced = true
-					break
+			for _, pv := range pvs {
+				k := pvKey{pv.NoteID, pv.PropertyID}
+				if idx, ok := idxMap[k]; ok {
+					nextPVs[idx] = pv
+				} else {
+					idxMap[k] = len(nextPVs)
+					nextPVs = append(nextPVs, pv)
 				}
 			}
-			if !replaced {
-				next = append(next, pv)
+		} else {
+			for _, pv := range pvs {
+				replaced := false
+				for i := range nextPVs {
+					if nextPVs[i].NoteID == pv.NoteID && nextPVs[i].PropertyID == pv.PropertyID {
+						nextPVs[i] = pv
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					nextPVs = append(nextPVs, pv)
+				}
 			}
 		}
-	}
-	s.snapshot.PropertyValues = next
-	s.snapshot.Version++
-	s.mu.Unlock()
 
-	s.Invalidate()
-	s.lifecycleMu.Lock()
-	started := s.started && !s.closed
-	s.lifecycleMu.Unlock()
-	if started {
-		s.RefreshAsync()
+		var propDB map[string]string
+		var dirtyDBs map[string]struct{}
+		tagsTouched := false
+		for _, pv := range pvs {
+			if pv.PropertyID == model.SysPropTagsID {
+				tagsTouched = true
+			}
+			var dbID string
+			if idx, ok := noteIdx[pv.NoteID]; ok && idx < len(baseSnap.Notes) {
+				dbID = trimPtr(baseSnap.Notes[idx].DatabaseID)
+			} else if idx, ok := hiddenNoteIdx[pv.NoteID]; ok && idx < len(baseSnap.HiddenNotes) {
+				dbID = trimPtr(baseSnap.HiddenNotes[idx].DatabaseID)
+			} else {
+				if propDB == nil {
+					propDB = buildPropDBMap(baseSnap.Properties)
+				}
+				dbID = propDB[pv.PropertyID]
+			}
+			if dbID != "" {
+				if dirtyDBs == nil {
+					dirtyDBs = make(map[string]struct{}, 2)
+				}
+				dirtyDBs[dbID] = struct{}{}
+			}
+		}
+
+		nextVer := baseSnap.Version + 1
+		nextPropsByDB := baseSnap.PropsVerByDB
+		if len(dirtyDBs) > 0 {
+			nextPropsByDB = maps.Clone(baseSnap.PropsVerByDB)
+			if nextPropsByDB == nil {
+				nextPropsByDB = make(map[string]uint64, len(dirtyDBs))
+			}
+			for dbID := range dirtyDBs {
+				nextPropsByDB[dbID] = nextVer
+			}
+		}
+
+		s.mu.Lock()
+		if s.snapshot.Version != baseSnap.Version {
+			s.mu.Unlock()
+			continue
+		}
+		next := s.snapshot
+		next.PropertyValues = nextPVs
+		next.Version = nextVer
+		next.PropsVer = nextVer
+		next.PropsVerByDB = nextPropsByDB
+		if tagsTouched {
+			next.TagsVer = nextVer
+		}
+		next.hiddenMerged = newHiddenMergedCache(&next)
+		s.snapshot = next
+		if brokerSeq > 0 && brokerSeq == s.lastRefreshBrokerSeq+1 {
+			s.lastRefreshBrokerSeq = brokerSeq
+			advanced = true
+		}
+		s.mu.Unlock()
+		break
 	}
+
+	s.dispatchNotePropertyInvalidation(pvs)
+	if forceRefresh {
+		s.refreshAsyncIfStarted()
+	} else if !advanced {
+		s.scheduleBrokerRefreshIfStarted(false)
+	}
+}
+
+func (s *AppState) dispatchNotePropertyInvalidation(pvs []model.NotePropertyValue) {
+	if len(pvs) == 1 && pvs[0].NoteID != "" {
+		id := pvs[0].NoteID
+		s.dispatchScopes(
+			invalidateEntry{scope: InvalidateMain, targetID: id},
+			invalidateEntry{scope: InvalidateQuickNote, targetID: id},
+			invalidateEntry{scope: InvalidateNote, targetID: id},
+		)
+		return
+	}
+	seen := make(map[string]struct{}, min(len(pvs), 8))
+	entries := make([]invalidateEntry, 0, min(len(pvs), 8)+2)
+	entries = append(entries,
+		invalidateEntry{scope: InvalidateMain},
+		invalidateEntry{scope: InvalidateQuickNote},
+	)
+	for _, pv := range pvs {
+		if pv.NoteID == "" {
+			continue
+		}
+		if _, dup := seen[pv.NoteID]; dup {
+			continue
+		}
+		if len(seen) >= 8 {
+			s.InvalidateScoped(InvalidateAll, "")
+			return
+		}
+		seen[pv.NoteID] = struct{}{}
+		entries = append(entries, invalidateEntry{scope: InvalidateNote, targetID: pv.NoteID})
+	}
+	s.dispatchScopes(entries...)
 }
 
 // FindWhiteboard looks up an active whiteboard summary by ID in O(1).

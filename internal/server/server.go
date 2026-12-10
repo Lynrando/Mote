@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
@@ -47,6 +48,9 @@ type Server struct {
 
 	sseKeepaliveInterval time.Duration
 	handler              http.Handler
+
+	serverInfoReadyOnce sync.Once
+	serverInfoReadyCh   chan struct{}
 }
 
 // New constructs a configured local Server using Go 1.22+ standard net/http ServeMux.
@@ -84,6 +88,7 @@ func New(deps Dependencies) *Server {
 		logger:               deps.Logger,
 		version:              deps.Version,
 		sseKeepaliveInterval: 25 * time.Second,
+		serverInfoReadyCh:    make(chan struct{}),
 	}
 	s.handler = s.buildHandler()
 	return s
@@ -281,8 +286,23 @@ func (s *Server) NewHTTPServer(addr string) *http.Server {
 	}
 }
 
+// ServerInfoReady returns a channel that is closed immediately once ServeListener finishes
+// attempting to write <data_dir>/server.json.
+func (s *Server) ServerInfoReady() <-chan struct{} {
+	return s.serverInfoReadyCh
+}
+
+func (s *Server) markServerInfoReady() {
+	s.serverInfoReadyOnce.Do(func() {
+		if s.serverInfoReadyCh != nil {
+			close(s.serverInfoReadyCh)
+		}
+	})
+}
+
 // ServeListener serves on an already-bound net.Listener until ctx is cancelled, then shuts down gracefully.
 func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
+	defer s.markServerInfoReady()
 	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" {
 		baseURL := config.BaseURLForAddr(ln.Addr().String())
 		pid := os.Getpid()
@@ -292,6 +312,7 @@ func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
 			defer config.RemoveServerInfo(s.cfg.DataDir, pid)
 		}
 	}
+	s.markServerInfoReady()
 
 	httpSrv := s.NewHTTPServer(ln.Addr().String())
 	errCh := make(chan error, 1)
