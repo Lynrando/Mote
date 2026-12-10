@@ -11,14 +11,15 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestCollectionOpenRecordDoesNotReorderListAndPeekAutoCloses(t *testing.T) {
@@ -312,14 +313,14 @@ func TestRetinaV12FiveFixesVisualAudit(t *testing.T) {
 	tt := newRetinaTester(false)
 	saveRetinaPNG(t, outDir, "v12_01_onboarding_step1_light_glass.png", tt.Image())
 
-	if err := tt.Click("Next ↵"); err != nil {
+	if err := tt.Click("Next " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("Click Next ↵: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
 	saveRetinaPNG(t, outDir, "v12_02_onboarding_step2_light_glass.png", tt.Image())
 
-	if err := tt.Click("Get started ↵"); err != nil {
+	if err := tt.Click("Get started " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("Click Get started ↵: %v", err)
 	}
 	tt.Frame()

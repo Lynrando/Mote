@@ -623,8 +623,8 @@ func TestOnboardingHotkeyUIAndSettingsTransientScoping(t *testing.T) {
 
 	tt.Key(ui.Shift, ui.KeyA)
 	tt.Frame()
-	if !tt.HasText("Include at least one modifier key (⌥, ⌘, or ⌃)") {
-		t.Fatalf("expected Shift+A modifier error in onboarding recorder; texts=%v", tt.Texts())
+	if !tt.HasText(onboardingModifierHint()) {
+		t.Fatalf("expected Shift+A modifier error %q in onboarding recorder; texts=%v", onboardingModifierHint(), tt.Texts())
 	}
 
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyH)

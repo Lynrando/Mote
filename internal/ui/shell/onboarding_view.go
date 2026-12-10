@@ -51,6 +51,13 @@ var onboardingHotkeyConflicts = []string{
 	"CmdOrCtrl+Shift+M",
 }
 
+func onboardingModifierHint() string {
+	if design.FormatShortcut("⌘") == "⌘" {
+		return "Include at least one modifier key (⌥, ⌘, or ⌃)"
+	}
+	return "Include at least one modifier key (Ctrl, Alt, or Super)"
+}
+
 // validateRecordedQuickNoteHotkey validates a chord captured by the Settings or Onboarding
 // Quick Note hotkey recorder. Returns (acc, errMsg, ok). When ok is false and errMsg is empty,
 // the pressed key has no accelerator token and should be silently ignored.
@@ -63,11 +70,7 @@ func validateRecordedQuickNoteHotkey(mods ui.Modifiers, key ui.Key) (string, str
 		return "", "", false
 	}
 	if mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 {
-		return "", fmt.Sprintf("Include at least one modifier key (%s, %s, or %s)",
-			design.FormatShortcut("⌥"),
-			design.FormatShortcut("⌘"),
-			design.FormatShortcut("⌃"),
-		), false
+		return "", onboardingModifierHint(), false
 	}
 	acc := formatUIModsAndKeyAccelerator(mods, keyTok)
 	if slices.Contains(onboardingHotkeyConflicts, acc) && acc != config.DefaultQuickNoteHotkey {

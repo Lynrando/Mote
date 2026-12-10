@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/state"
@@ -120,7 +121,7 @@ func TestSidebarWorkspaceUnifiedNavAndSearchTooltipBelow(t *testing.T) {
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 
-	tipRect, ok := tt.Find("Quick search (⌘K)")
+	tipRect, ok := tt.Find("Quick search (" + design.FormatShortcut("⌘K") + ")")
 	if !ok {
 		t.Fatalf("expected Quick search tooltip visible after hover delay; texts=%v", tt.Texts())
 	}

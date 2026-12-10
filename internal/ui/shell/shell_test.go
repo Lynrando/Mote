@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -832,19 +833,19 @@ func TestOnboardingHookAndReplay(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("Next ↵") {
+	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("Next "+design.FormatShortcut("↵")) {
 		t.Fatalf("expected fresh empty workspace to show onboarding Step 1, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Next ↵"); err != nil {
+	if err := tt.Click("Next " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("click Next ↵ failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Bring your existing notes") || !tt.HasText("Get started ↵") {
+	if !tt.HasText("Bring your existing notes") || !tt.HasText("Get started "+design.FormatShortcut("↵")) {
 		t.Fatalf("expected onboarding Step 2 after Next ↵, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Get started ↵"); err != nil {
+	if err := tt.Click("Get started " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("click Get started ↵ failed: %v", err)
 	}
 	tt.Frame()
@@ -855,7 +856,7 @@ func TestOnboardingHookAndReplay(t *testing.T) {
 	// ReplayOnboarding triggers onboarding again at Step 1
 	app.ReplayOnboarding()
 	tt.Frame()
-	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("Next ↵") {
+	if !app.shouldShowOnboarding() || !tt.HasText("Mote") || !tt.HasText("Next "+design.FormatShortcut("↵")) {
 		t.Fatalf("expected ReplayOnboarding to display onboarding Step 1, texts=%v", tt.Texts())
 	}
 }
@@ -949,6 +950,7 @@ func TestCollapsedSidebarTopbarTrafficLightClearance(t *testing.T) {
 	tt := ui.NewTesterWith(fx.app.MainView, 1240, 820, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
+	tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
 	tt.Frame()
 	tt.Frame()
 
