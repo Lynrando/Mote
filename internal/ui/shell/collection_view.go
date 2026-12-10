@@ -5672,12 +5672,16 @@ func (a *App) renderCollectionTableForBlock(
 		measuredHViewportW = cs.tableViewportW[db.ID]
 		if pinnedHeader {
 			tableOuter = ui.Column(c).Key("col-table-wrap-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
-			if bw := tableOuter.Bounds().W; bw > 56 {
-				availW = bw - 56
+			if !a.sidebarResizing {
+				if bw := tableOuter.Bounds().W; bw > 56 {
+					availW = bw - 56
+				}
 			}
 		} else {
 			tableOuter = ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
-			availW = tableOuter.Bounds().W
+			if !a.sidebarResizing {
+				availW = tableOuter.Bounds().W
+			}
 		}
 	} else if blockID != "" && embedViewportW > 0 {
 		measuredHViewportW = embedViewportW
@@ -5712,23 +5716,13 @@ func (a *App) renderCollectionTableForBlock(
 		}
 	}
 	if availW <= 0 {
-		winW, _ := c.Size()
-		if winW <= 0 {
-			winW = 1280
-		}
-		shellPad := float32(30)
-		if prefs.SidebarCollapsed || a.focusMode {
-			shellPad = 20
-		}
-		sbW := float32(0)
-		if !prefs.SidebarCollapsed && !a.focusMode {
-			sbW = a.sidebarWidth
-		}
-		scrollPad := float32(56)
+		scrollPad := float32(0)
 		if isEmbedded {
 			scrollPad = 120
+		} else if pinnedHeader {
+			scrollPad = 56
 		}
-		availW = max(320, winW-shellPad-sbW-scrollPad)
+		availW = max(320, a.homeAvailableWidth(c, prefs)-scrollPad)
 	}
 	targetTableW := max(minTableW, availW)
 

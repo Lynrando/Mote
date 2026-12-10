@@ -2233,12 +2233,9 @@ func (a *App) renderNoteView(
 				Shrink(1).
 				MinHeight(0)
 			estViewportW := editorWrap.Bounds().W
-			if estViewportW <= 0 {
+			if estViewportW <= 0 || a.sidebarResizing {
 				if winW, _ := c.Size(); winW > 0 {
-					estViewportW = winW
-					if !prefs.SidebarCollapsed && !a.focusMode {
-						estViewportW -= a.sidebarWidth + 30
-					}
+					estViewportW = a.homeAvailableWidth(c, prefs)
 					if isRecord && isRightLayout && a.colState().rightDetailsOpen {
 						estViewportW -= 260
 					}

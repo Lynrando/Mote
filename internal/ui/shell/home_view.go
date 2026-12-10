@@ -836,14 +836,7 @@ func (a *App) handleHomeKeyboardNav(c *ui.Context, items []homeGalleryItem, view
 }
 
 func (a *App) computeHomeGridMetrics(c *ui.Context, prefs state.UIPrefs) (cols int, cardW, cardH float32) {
-	winW, _ := c.Size()
-	if winW <= 0 {
-		winW = 1280
-	}
-	availW := winW
-	if !prefs.SidebarCollapsed && !a.focusMode {
-		availW -= a.sidebarWidth
-	}
+	availW := a.homeAvailableWidth(c, prefs)
 	contentW := availW - 64 // 32pt left + 32pt right horizontal padding
 	if contentW > 1120 {
 		contentW = 1120

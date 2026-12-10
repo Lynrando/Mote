@@ -2738,7 +2738,11 @@ func (a *App) MainView(c *ui.Context) {
 	a.drainDueNoteAutosave()
 
 	winW, _ := c.Size()
-	if !a.sidebarResizing {
+	if a.sidebarResizing {
+		// Keep every split pane, margin rail, and positioned element locked 1:1 to the pointer
+		// while dragging the divider (mygo snaps AnimateTo channels synchronously on instant frames).
+		c.DisableAnimations()
+	} else {
 		if prefs.SidebarWidth != a.sidebarPrefSynced && prefs.SidebarWidth > 0 {
 			a.sidebarPrefSynced = prefs.SidebarWidth
 			a.sidebarWidth = clampSidebarWidthForWindow(prefs.SidebarWidth, winW)
@@ -2832,28 +2836,61 @@ func (a *App) MainView(c *ui.Context) {
 	// Apple Liquid Glass (macOS 26 Tahoe): continuous edge-to-edge Oklab prism-aurora stage
 	// spanning the entire window so every floating glass capsule, card, folder pocket, and
 	// sidebar lens refracts real luminous color & tonal gradients with zero boxy outer wall.
-	useVibrant := c.Vibrancy() && design.UseLiquidGlass(c)
+	useGlass := design.UseLiquidGlass(c)
+	useVibrant := c.Vibrancy() && useGlass
 	alphaMul := float32(1.0)
 	if useVibrant {
 		alphaMul = 0.80
 	}
-	shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
-		design.PaintGlassMeshBackdrop(p, r, alphaMul)
-	})
+	workspaceBg := design.ColorSurfaceIslandCanvas()
+	effectiveBg := workspaceBg
+	stageVeil := ui.Transparent
+	switch a.route {
+	case RouteNote, RouteCollection:
+		if useGlass {
+			effectiveBg = workspaceBg
+		} else {
+			effectiveBg = design.ColorSurfaceCanvas()
+		}
+		stageVeil = effectiveBg
+	case RouteWhiteboard:
+		effectiveBg = theme.BgBody()
+		stageVeil = effectiveBg
+	default:
+		if !useGlass {
+			effectiveBg = design.ColorSurfaceWindowBackdrop()
+			stageVeil = effectiveBg
+		}
+	}
+	if useGlass {
+		shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
+			design.PaintGlassMeshBackdrop(p, r, alphaMul)
+		})
+	}
 
 	wbModalOccludes := a.wbModalOpen && a.wbModalHandle != nil
 	dockedSidebarRendered := false
 	if !wbModalOccludes {
 		shellRow.Children(func() {
+			// Paint the route's stage veil continuously across the full window (behind both the
+			// floating rounded sidebar island and calm-workspace) so no sharp vertical seam or
+			// exposed aurora triangles appear behind the sidebar's 24pt top/bottom-right corners.
+			ui.Box(c).Key("calm-stage-veil").
+				Absolute().Fill().
+				PassThrough().
+				Background(stageVeil).
+				Transition(design.WithMotion(c, design.TransitionColors()))
+
 			// Left pane: freestanding floating 24pt Liquid Glass sidebar lens hovering inset 10pt
-			// above the continuous edge-to-edge aurora canvas, resizing in exact 1:1 lockstep on toggle.
-			sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0)
+			// above the continuous edge-to-edge stage, elevated above calm-workspace so its soft
+			// rightward ambient drop shadow is never sheared vertically at the divider seam.
+			sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0).ZIndex(5)
 			sbTarget := float32(0)
 			if showSidebar {
 				sbTarget = 1
 			}
 			sbP := sbTarget
-			if !a.sidebarResizing && !c.Preferences().ReduceMotion && !c.Instant() {
+			if !c.Preferences().ReduceMotion {
 				sbP = max(0, min(1, sbHost.AnimateTo("sb-open", sbTarget, design.AnimLayout)))
 			}
 			if !showSidebar && sbP <= 0.001 {
@@ -2873,32 +2910,15 @@ func (a *App) MainView(c *ui.Context) {
 				})
 			}
 
-			// Right pane: seamless edge-to-edge stage on browse/settings views so floating Liquid Glass
-			// cards and folders sit directly over the living aurora; gentle translucent frosted veil
-			// on Note & Collection views to preserve effortless long-form legibility.
-			workspaceBg := design.ColorSurfaceIslandCanvas()
-			useGlass := design.UseLiquidGlass(c)
-			effectiveBg := workspaceBg
+			// Right pane: transparent stage sharing calm-stage-veil seamlessly underneath the
+			// docked sidebar's rounded corners and ambient shadow.
 			workspace := ui.Box(c).Key("calm-workspace").
 				Grow(1).
 				Shrink(1).
 				MinWidth(0).
 				FillHeight().
-				Transition(design.WithMotion(c, design.TransitionColors()))
-			if a.route == RouteNote || a.route == RouteCollection {
-				if useGlass {
-					effectiveBg = workspaceBg
-				} else {
-					effectiveBg = design.ColorSurfaceCanvas()
-				}
-				workspace.Background(effectiveBg)
-			} else if useGlass {
-				effectiveBg = workspaceBg
-				workspace.Background(ui.Transparent)
-			} else {
-				effectiveBg = design.ColorSurfaceWindowBackdrop()
-				workspace.Background(effectiveBg)
-			}
+				ZIndex(1).
+				Background(ui.Transparent)
 
 			workspace.Children(func() {
 				// Keep mote-topbar first in semantic/a11y tree order while ZIndex(4) floats it above

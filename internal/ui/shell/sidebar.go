@@ -666,8 +666,8 @@ func (a *App) renderSidebarTagsNavRow(
 				SingleLine().
 				Shrink(0).
 				Font(theme.UIFamily()).
-				FontSize(11).
-				TextColor(theme.SidebarSection())
+				FontSize(design.TextXS).
+				TextColor(design.ColorMutedForeground())
 		}
 	})
 }
@@ -1063,16 +1063,48 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 		})
 }
 
+func (a *App) beginSidebarResize(frameResizerX, localX float32) {
+	a.sidebarResizing = true
+	a.sidebarResizeStartX = frameResizerX + localX
+	a.sidebarResizeStartW = a.sidebarWidth
+}
+
+func (a *App) updateSidebarResize(frameResizerX, localX, winW float32) {
+	if !a.sidebarResizing {
+		return
+	}
+	delta := (frameResizerX + localX) - a.sidebarResizeStartX
+	next := clampSidebarWidthForWindow(float32(math.Round(float64(a.sidebarResizeStartW+delta))), winW)
+	if next != a.sidebarWidth {
+		a.sidebarWidth = next
+	}
+}
+
+func (a *App) endSidebarResize(winW float32) bool {
+	if !a.sidebarResizing {
+		return false
+	}
+	a.sidebarResizing = false
+	finalW := clampSidebarWidthForWindow(a.sidebarWidth, winW)
+	a.sidebarWidth = finalW
+	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.SidebarWidth = finalW
+	})
+	a.sidebarPrefSynced = a.st.Prefs().SidebarWidth
+	return true
+}
+
 func (a *App) renderSidebarResizer(c *ui.Context) {
 	winW, _ := c.Size()
 	resizerLeft := a.sidebarWidth + 3
+	frameResizerX := resizerLeft
 	handle := ui.Box(c).Key("sb-resizer").
 		Absolute().
 		Top(10).
 		Bottom(10).
 		Left(resizerLeft).
 		Width(14).
-		ZIndex(5).
+		ZIndex(6).
 		Cursor(ui.CursorResizeEW).
 		HandleInput(func(ev ui.InputEvent) bool {
 			switch ev.Kind {
@@ -1080,32 +1112,16 @@ func (a *App) renderSidebarResizer(c *ui.Context) {
 				if ev.Button != 0 {
 					return false
 				}
-				a.sidebarResizing = true
-				a.sidebarResizeStartX = ev.X
-				a.sidebarResizeStartW = a.sidebarWidth
+				a.beginSidebarResize(frameResizerX, ev.X)
 				return true
 			case ui.InputPointerMove:
 				if !a.sidebarResizing {
 					return false
 				}
-				delta := ev.X - a.sidebarResizeStartX
-				next := clampSidebarWidthForWindow(a.sidebarWidth+delta, winW)
-				if next != a.sidebarWidth {
-					a.sidebarWidth = next
-				}
+				a.updateSidebarResize(frameResizerX, ev.X, winW)
 				return true
 			case ui.InputPointerUp:
-				if !a.sidebarResizing {
-					return false
-				}
-				a.sidebarResizing = false
-				finalW := clampSidebarWidthForWindow(a.sidebarWidth, winW)
-				a.sidebarWidth = finalW
-				_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
-					p.SidebarWidth = finalW
-				})
-				a.sidebarPrefSynced = a.st.Prefs().SidebarWidth
-				return true
+				return a.endSidebarResize(winW)
 			}
 			return false
 		})
@@ -1114,9 +1130,9 @@ func (a *App) renderSidebarResizer(c *ui.Context) {
 	handle.Children(func() {
 		bar := ui.Box(c).
 			Absolute().
-			Top(0).
-			Bottom(0).
-			Left(5).
+			Top(design.SurfaceRadiusDrawer).
+			Bottom(design.SurfaceRadiusDrawer).
+			Left(6).
 			Width(2).
 			Radius(1)
 		if lit {
@@ -1923,8 +1939,13 @@ func (a *App) renderSidebarFolderRow(
 							// Fixed 24pt right rail: count at rest (cleared on hover so title never shifts 0.0pt).
 							ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
 								if !hovered && !menuOpen && filteredCnt > 0 {
-									ui.Box(c).Key("sb-fcnt-slot-" + f.ID).
-										Absolute().Fill().Center().
+									// Offset right padding by 3pt (plus cDrop's 1pt border + 4pt row pad + 0.8pt rim = 8.8pt)
+									// so folder counts align flush with the Tags and Collection count column.
+									ui.Row(c).Key("sb-fcnt-slot-" + f.ID).
+										Absolute().Top(0).Bottom(0).Right(0).
+										Padding(0, 3, 0, 0).
+										AlignItems(ui.Center).
+										Justify(ui.End).
 										Transition(design.WithMotion(c, design.TransitionOpacity())).
 										Children(func() {
 											ui.Text(c, fmt.Sprintf("%d", filteredCnt)).
@@ -2357,8 +2378,11 @@ func (a *App) renderSidebarCollectionRow(
 						})
 				} else {
 					cnt := idx.colRowCounts[db.ID]
-					ui.Box(c).Key("sb-ccnt-slot-" + db.ID).
-						Absolute().Fill().Center().
+					ui.Row(c).Key("sb-ccnt-slot-" + db.ID).
+						Absolute().Top(0).Bottom(0).Right(0).
+						Padding(0, 4, 0, 0).
+						AlignItems(ui.Center).
+						Justify(ui.End).
 						Transition(design.WithMotion(c, design.TransitionOpacity())).
 						Children(func() {
 							ui.Text(c, fmt.Sprintf("%d", cnt)).

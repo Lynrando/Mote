@@ -1717,7 +1717,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			marginThreads := e.frameVisibleThreads
 			marginComposerActive := e.commentPop.mode == commentPopCompose && e.commentPop.scope != model.CommentScopePage
 			scW := sc.Bounds().W
-			if scW <= 0 {
+			preferPropW := !props.Compact && !props.SidePeek && props.ViewportWidth > 0 && (scW <= 0 || c.Instant())
+			if preferPropW {
+				scW = props.ViewportWidth
+			} else if scW <= 0 {
 				if props.ViewportWidth > 0 {
 					scW = props.ViewportWidth
 				} else if winW, _ := c.Size(); winW > 0 {
@@ -1783,6 +1786,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				estOuterW := float32(0)
 				if useMarginRail {
 					estOuterW = paperOuterW
+				} else if preferPropW {
+					estOuterW = props.ViewportWidth - outerPadL - outerPadR
 				} else if sb := sc.Bounds(); sb.W > 0 {
 					estOuterW = sb.W - outerPadL - outerPadR
 				} else if props.ViewportWidth > 0 {
@@ -2001,7 +2006,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			outer := ui.Column(c).Key("editor-outer").FillWidth().AlignItems(ui.Stretch).MinHeight(minOuterH)
 			animPadL := outerPadL
 			animPadR := outerPadR
-			if !c.Preferences().ReduceMotion && !c.Instant() {
+			if !c.Preferences().ReduceMotion {
 				animPadL = max(0, outer.AnimateTo("pad-l", outerPadL, design.AnimLayout))
 				animPadR = max(0, outer.AnimateTo("pad-r", outerPadR, design.AnimLayout))
 			}
@@ -2041,7 +2046,18 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 								padEnd = EditorTopHandleGutterWidth
 							}
 							paperEl = renderPaperBlock(padEnd, paperOuterW, true)
-							if pb := paperEl.Bounds(); pb.W > 0 {
+							if preferPropW {
+								innerSpreadW := max(0, scW-animPadL-animPadR)
+								colW := innerSpreadW
+								if !fullBleed {
+									colW = min(innerSpreadW, paperOuterW)
+								}
+								spreadW := colW
+								if useMarginRail {
+									spreadW = colW + marginCardW - railOverlapLeft
+								}
+								e.framePaperLeftX = animPadL + max(0, (innerSpreadW-spreadW)/2)
+							} else if pb := paperEl.Bounds(); pb.W > 0 {
 								e.framePaperLeftX = pb.X - e.rootBounds.X
 							}
 							blankTailEl = ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH).Cursor(ui.CursorText)
@@ -2073,7 +2089,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 							railTarget = 1
 						}
 						railP := railTarget
-						if !c.Preferences().ReduceMotion && !c.Instant() {
+						if !c.Preferences().ReduceMotion {
 							railP = max(0, min(1, railHost.AnimateTo("rail-open", railTarget, design.AnimLayout)))
 						}
 						if !useMarginRail && railP <= 0.001 {

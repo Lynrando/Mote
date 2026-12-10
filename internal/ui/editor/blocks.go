@@ -2579,7 +2579,8 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 				blockH = max(minH, st.estH+extraH)
 			} else {
 				var estH float32
-				if nearViewport {
+				useExact := nearViewport && !c.Instant()
+				if useExact {
 					estH = e.estimateRichBlockFirstFrameHeight(st.doc.Text(), opts, rtTheme, availW, minH)
 				} else {
 					estH = estimateRichBlockFastHeight(st.doc.Text(), opts.Font, availW, minH)
@@ -2588,7 +2589,7 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 				st.estW = availW
 				st.estFontSize = fontSize
 				st.estVer = docVer
-				st.estExact = nearViewport
+				st.estExact = useExact
 				blockH = max(minH, estH+extraH)
 			}
 			ed.Height(blockH)
