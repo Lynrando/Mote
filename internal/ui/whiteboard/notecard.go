@@ -3,6 +3,7 @@ package whiteboard
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -288,6 +289,10 @@ func (cv *Canvas) detachNoteCard(elID string) {
 	cv.scene.Elements = kept
 	delete(cv.selected, elID)
 	cv.markDirty()
+	cv.notifyToastUndo("Removed note from canvas", "Undo", func() {
+		cv.Undo()
+		cv.invalidate()
+	})
 }
 
 // ensureNoteJSONLoaded lazily invokes deps.FetchNoteJSON(noteID) on a background goroutine
@@ -413,10 +418,11 @@ func (cv *Canvas) hasDirtyExpandedNotes() bool {
 	return false
 }
 
-// flushExpandedNotes synchronously flushes any pending debounced edits from expanded note cards.
-func (cv *Canvas) flushExpandedNotes() {
+// flushExpandedNotes synchronously flushes any pending debounced edits from expanded note cards,
+// aggregating and returning any persistence failures so FlushSave can report them without false success.
+func (cv *Canvas) flushExpandedNotes() error {
 	if cv.deps.SaveNoteJSON == nil {
-		return
+		return nil
 	}
 	type job struct {
 		id   string
@@ -436,9 +442,10 @@ func (cv *Canvas) flushExpandedNotes() {
 	saveFn := cv.deps.SaveNoteJSON
 	cv.mu.Unlock()
 
+	var errs []error
 	for _, j := range jobs {
 		if err := saveFn(j.id, j.data); err != nil {
-			cv.reportError("Failed to save note", err)
+			errs = append(errs, err)
 			continue
 		}
 		cv.mu.Lock()
@@ -447,6 +454,7 @@ func (cv *Canvas) flushExpandedNotes() {
 		}
 		cv.mu.Unlock()
 	}
+	return errors.Join(errs...)
 }
 
 // renderExpandedNoteCards renders interactive Mote native overlays for every expanded noteCard
@@ -534,6 +542,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			card.IgnoreInput(true)
 		}
 		cardHovered := card.Hovered()
+		cardRect := card.Bounds()
 
 		card.Children(func() {
 			design.InRaised(func() {
@@ -563,8 +572,12 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						iconDrag.Cursor(ui.CursorGrab)
 					}
 					if !passThroughToCanvas {
+						var iconOffset Point
+						if ir := iconDrag.Bounds(); ir.W > 0 && cardRect.W > 0 {
+							iconOffset = Point{X: float64(ir.X - cardRect.X), Y: float64(ir.Y - cardRect.Y)}
+						}
 						iconDrag.HandleInput(func(ev ui.InputEvent) bool {
-							return cv.handleExpandedCardHeaderInput(elID, ev, readOnly)
+							return cv.handleExpandedCardHeaderInput(elID, ev, iconOffset, readOnly)
 						})
 					}
 					iconDrag.Children(func() {
@@ -658,8 +671,12 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						dragZone.Cursor(ui.CursorGrab)
 					}
 					if !passThroughToCanvas {
+						var dragOffset Point
+						if dr := dragZone.Bounds(); dr.W > 0 && cardRect.W > 0 {
+							dragOffset = Point{X: float64(dr.X - cardRect.X), Y: float64(dr.Y - cardRect.Y)}
+						}
 						dragZone.HandleInput(func(ev ui.InputEvent) bool {
-							return cv.handleExpandedCardHeaderInput(elID, ev, readOnly)
+							return cv.handleExpandedCardHeaderInput(elID, ev, dragOffset, readOnly)
 						})
 					}
 					dragZone.Children(func() {
@@ -728,10 +745,32 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						return
 					}
 					if entry.errMsg != "" {
-						ui.Text(c, "Failed to load note: "+entry.errMsg).
-							Font(theme.UIFamily()).
-							FontSize(12.5).
-							TextColor(design.ColorDestructive())
+						ui.Column(c).Key("nc-load-error-"+elID).
+							FillWidth().
+							Padding(12, 8).
+							Gap(8).
+							AlignItems(ui.Start).
+							Children(func() {
+								ui.Text(c, "Failed to load note: "+entry.errMsg).
+									Font(theme.UIFamily()).
+									FontSize(12.5).
+									TextColor(design.ColorDestructive())
+								design.OutlineButton("nc-load-retry-" + elID).
+									Size(design.ButtonXs).
+									Label("Retry").
+									OnClick(func() {
+										cv.mu.Lock()
+										if cur, ok := cv.expandedNotes[noteID]; ok && cur != nil {
+											cur.loaded = false
+											cur.loading = false
+											cur.errMsg = ""
+										}
+										cv.mu.Unlock()
+										cv.ensureNoteJSONLoaded(noteID)
+										cv.invalidate()
+									}).
+									Render(c)
+							})
 						return
 					}
 					if cv.deps.RenderEmbeddedNoteEditor != nil {
@@ -832,16 +871,23 @@ func (cv *Canvas) commitNoteCardTitleEdit(elID, noteID string) {
 	}
 }
 
-func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, readOnly bool) bool {
+func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, zoneOffset Point, readOnly bool) bool {
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		if ev.Button == 1 {
 			idx := cv.findElementIndex(elID)
 			if idx >= 0 {
 				el := cv.scene.Elements[idx]
-				scr := WorldToScreen(Point{X: el.X, Y: el.Y}, cv.scene.Viewport)
+				vp := cv.displayVP
+				if vp.Zoom <= 0 {
+					vp = cv.scene.Viewport
+				}
+				scr := WorldToScreen(Point{X: el.X, Y: el.Y}, vp)
 				cv.selected = map[string]bool{elID: true}
-				cv.openContextMenu(Point{X: scr.X + float64(ev.X), Y: scr.Y + float64(ev.Y)}, elID)
+				cv.openContextMenu(Point{
+					X: scr.X + zoneOffset.X + float64(ev.X),
+					Y: scr.Y + zoneOffset.Y + float64(ev.Y),
+				}, elID)
 			}
 			return true
 		}

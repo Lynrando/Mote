@@ -24,13 +24,13 @@ func TestBuildSandboxedHTMLDocumentFragmentAndFullDoc(t *testing.T) {
 	if lightTok.Bg != "#ffffff" {
 		t.Fatalf("Glass light --mote-bg = %q, want #ffffff", lightTok.Bg)
 	}
-	if darkGlassTok.Bg != "#161a24" {
-		t.Fatalf("Glass dark --mote-bg = %q, want #161a24", darkGlassTok.Bg)
+	if darkGlassTok.Bg != "#151a26" {
+		t.Fatalf("Glass dark --mote-bg = %q, want #151a26", darkGlassTok.Bg)
 	}
-	theme.SetSurface(theme.SurfaceMinimal)
-	darkMinTok := CurrentHTMLThemeTokens(true)
-	if darkMinTok.Bg != "#19191b" {
-		t.Fatalf("Minimal dark --mote-bg = %q, want #19191b", darkMinTok.Bg)
+	theme.SetSurface("minimal")
+	darkNormTok := CurrentHTMLThemeTokens(true)
+	if darkNormTok.Bg != "#151a26" {
+		t.Fatalf("normalized minimal dark --mote-bg = %q, want #151a26", darkNormTok.Bg)
 	}
 	theme.SetSurface(theme.SurfaceGlass)
 	darkTok := darkGlassTok
@@ -47,7 +47,7 @@ func TestBuildSandboxedHTMLDocumentFragmentAndFullDoc(t *testing.T) {
 		t.Fatalf("expected distinct light/dark --mote-link tokens, got light=%q dark=%q", lightTok.Link, darkTok.Link)
 	}
 	fallbackCSS := BuildHTMLThemeCSS(HTMLThemeTokens{Dark: true})
-	if !strings.Contains(fallbackCSS, "--mote-bg: #161a24;") || !strings.Contains(fallbackCSS, "a { color: var(--mote-link, var(--mote-accent)); }") {
+	if !strings.Contains(fallbackCSS, "--mote-bg: #151a26;") || !strings.Contains(fallbackCSS, "a { color: var(--mote-link, var(--mote-accent)); }") {
 		t.Fatalf("fallback dark CSS did not resolve surface canvas bg / link rule:\n%s", fallbackCSS)
 	}
 
@@ -578,10 +578,10 @@ func TestHTMLBlockPoolScheduleSnapshotSkipsFreshSnapshot(t *testing.T) {
 	if sl.captureTimer != nil {
 		t.Fatal("expected cached Glass snapshot to skip capture")
 	}
-	sl.surface = theme.SurfaceMinimal
+	sl.surface = theme.SurfacePreset("legacy")
 	pool.scheduleSnapshotLocked(sl)
 	if sl.captureTimer == nil {
-		t.Fatal("expected switching Glass -> Minimal without Minimal snapshot to schedule capture")
+		t.Fatal("expected switching surface without cached snapshot to schedule capture")
 	}
 	stopTimer()
 }
@@ -598,10 +598,8 @@ func TestHTMLThemePageBgAndLowSpecificityCanvasReset(t *testing.T) {
 		wantPageBg string
 		wantCard   string
 	}{
-		{"glass-light", theme.SurfaceGlass, false, "#ffffff", "#fafcfe", "#ffffff"},
-		{"glass-dark", theme.SurfaceGlass, true, "#161a24", "#141822", "#202636"},
-		{"minimal-light", theme.SurfaceMinimal, false, "#ffffff", "#ffffff", "#ffffff"},
-		{"minimal-dark", theme.SurfaceMinimal, true, "#19191b", "#19191b", "#1f1f22"},
+		{"glass-light", theme.SurfaceGlass, false, "#ffffff", "#f1f7fd", "rgba(255, 255, 255, 0.922)"},
+		{"glass-dark", theme.SurfaceGlass, true, "#151a26", "#0c1221", "rgba(30, 38, 56, 0.859)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -632,7 +630,7 @@ func TestHTMLThemePageBgAndLowSpecificityCanvasReset(t *testing.T) {
 	// Partial token callers (with Fg set, PageBg omitted) still resolve PageBg cleanly.
 	theme.SetSurface(theme.SurfaceGlass)
 	partialCSS := BuildHTMLThemeCSS(HTMLThemeTokens{Dark: false, Fg: "#111111"})
-	if !strings.Contains(partialCSS, "--mote-page-bg: #fafcfe;") {
+	if !strings.Contains(partialCSS, "--mote-page-bg: #f1f7fd;") {
 		t.Fatalf("expected partial token CSS to resolve Glass light --mote-page-bg, got:\n%s", partialCSS)
 	}
 }
@@ -876,13 +874,13 @@ func TestHTMLBlockPoolSnapshotClearsTimerOnEarlySkip(t *testing.T) {
 
 	// Nil wv simulates an already-released slot firing after timer triggers: captureTimer must be cleared.
 	sl := &htmlLiveSlot{
-		slotKey:     "main:n1:b1",
-		htmlHash:    sum,
-		widthBucket: 736,
-		gen:         1,
-		lastFrame:   1,
-		measured:    false,
-		captureSeq:  7,
+		slotKey:      "main:n1:b1",
+		htmlHash:     sum,
+		widthBucket:  736,
+		gen:          1,
+		lastFrame:    1,
+		measured:     false,
+		captureSeq:   7,
 		captureTimer: time.AfterFunc(time.Hour, func() {}),
 	}
 	defer sl.captureTimer.Stop()

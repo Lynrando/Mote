@@ -71,14 +71,14 @@ type folderSpringFx struct {
 
 func newFolderSpringFx() *folderSpringFx {
 	return &folderSpringFx{
-		open:  newSpringScalar(0, 260, 26),
-		mouth: newSpringScalar(0, 300, 28),
+		open:  newSpringScalar(0, 320, 20),
+		mouth: newSpringScalar(0, 360, 22),
 		papers: [folderPaperSlots]springScalar{
-			newSpringScalar(0, 320, 27), // front paper leads crisply
-			newSpringScalar(0, 230, 23), // middle paper trails slightly
-			newSpringScalar(0, 170, 20), // rear paper fans softly behind
+			newSpringScalar(0, 380, 21), // front paper springs crisply forward
+			newSpringScalar(0, 285, 19), // middle paper trails fluidly
+			newSpringScalar(0, 215, 17), // rear paper fans softly behind
 		},
-		dip: newSpringScalar(0, 520, 24),
+		dip: newSpringScalar(0, 580, 20),
 	}
 }
 
@@ -405,169 +405,86 @@ type folderGlassTone struct {
 	accent                       ui.Color
 }
 
-// folderToneForID returns a deterministic, calm frosted-glass / architectural-paper
-// tone for a folder ID (zero configuration required, stable across sessions).
-func folderToneForID(folderID string, dark, glass bool) folderGlassTone {
+// folderToneForID returns a deterministic, translucent Apple Liquid Glass pastel tone
+// for a folder ID (zero configuration required, stable across sessions).
+func folderToneForID(folderID string, dark bool) folderGlassTone {
 	idx := int(folderPaperSeed(folderID) % 6)
 	if dark {
-		if glass {
-			switch idx {
-			case 1: // Sage Mist
-				return folderGlassTone{
-					backFrom: theme.Hex(0x1f3d35), backTo: theme.Hex(0x18302a), backStroke: design.Alpha(theme.Hex(0x86efac), 0.18),
-					frontTop: design.Alpha(theme.Hex(0x24463d), 0.84), frontMid: design.Alpha(theme.Hex(0x1d3a33), 0.93), frontBot: design.Alpha(theme.Hex(0x18312b), 0.97),
-					accent: theme.Hex(0x6ee7b7),
-				}
-			case 2: // Lavender Mist
-				return folderGlassTone{
-					backFrom: theme.Hex(0x322b52), backTo: theme.Hex(0x272142), backStroke: design.Alpha(theme.Hex(0xc4b5fd), 0.20),
-					frontTop: design.Alpha(theme.Hex(0x3a325e), 0.84), frontMid: design.Alpha(theme.Hex(0x302950), 0.93), frontBot: design.Alpha(theme.Hex(0x282244), 0.97),
-					accent: theme.Hex(0xc4b5fd),
-				}
-			case 3: // Warm Sand
-				return folderGlassTone{
-					backFrom: theme.Hex(0x453524), backTo: theme.Hex(0x36291c), backStroke: design.Alpha(theme.Hex(0xfcd34d), 0.18),
-					frontTop: design.Alpha(theme.Hex(0x4f3d2a), 0.84), frontMid: design.Alpha(theme.Hex(0x423323), 0.93), frontBot: design.Alpha(theme.Hex(0x382b1d), 0.97),
-					accent: theme.Hex(0xfbbf24),
-				}
-			case 4: // Rose Quartz
-				return folderGlassTone{
-					backFrom: theme.Hex(0x482934), backTo: theme.Hex(0x381f28), backStroke: design.Alpha(theme.Hex(0xf9a8d4), 0.18),
-					frontTop: design.Alpha(theme.Hex(0x52303c), 0.84), frontMid: design.Alpha(theme.Hex(0x442732), 0.93), frontBot: design.Alpha(theme.Hex(0x3a212b), 0.97),
-					accent: theme.Hex(0xf472b6),
-				}
-			case 5: // Cool Slate Teal
-				return folderGlassTone{
-					backFrom: theme.Hex(0x213a42), backTo: theme.Hex(0x1a2e35), backStroke: design.Alpha(theme.Hex(0x67e8f9), 0.18),
-					frontTop: design.Alpha(theme.Hex(0x26434c), 0.84), frontMid: design.Alpha(theme.Hex(0x1f3840), 0.93), frontBot: design.Alpha(theme.Hex(0x1a3037), 0.97),
-					accent: theme.Hex(0x67e8f9),
-				}
-			default: // Ice Blue
-				return folderGlassTone{
-					backFrom: theme.Hex(0x25385c), backTo: theme.Hex(0x1d2c48), backStroke: design.Alpha(theme.Hex(0x93c5fd), 0.20),
-					frontTop: design.Alpha(theme.Hex(0x293f68), 0.84), frontMid: design.Alpha(theme.Hex(0x223456), 0.93), frontBot: design.Alpha(theme.Hex(0x1d2d4a), 0.97),
-					accent: theme.Hex(0x93c5fd),
-				}
-			}
-		}
-		// Dark Minimal: subtle architectural tinted charcoal
 		switch idx {
-		case 1:
+		case 1: // Emerald Sea Glass
 			return folderGlassTone{
-				backFrom: theme.Hex(0x242e2b), backTo: theme.Hex(0x1f2825), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
-				frontTop: design.Alpha(theme.Hex(0x26312d), 0.93), frontMid: design.Alpha(theme.Hex(0x222b28), 0.97), frontBot: design.Alpha(theme.Hex(0x1f2724), 0.99),
+				backFrom: design.Alpha(theme.Hex(0x194d40), 0.72), backTo: design.Alpha(theme.Hex(0x10332b), 0.56), backStroke: design.Alpha(theme.Hex(0x99f6e4), 0.36),
+				frontTop: design.Alpha(theme.Hex(0x2cd4aa), 0.24), frontMid: design.Alpha(theme.Hex(0x1b6654), 0.40), frontBot: design.Alpha(theme.Hex(0x103c32), 0.58),
 				accent: theme.Hex(0x6ee7b7),
 			}
-		case 2:
+		case 2: // Amethyst Prism Glass
 			return folderGlassTone{
-				backFrom: theme.Hex(0x2c2936), backTo: theme.Hex(0x25232e), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
-				frontTop: design.Alpha(theme.Hex(0x2e2b38), 0.93), frontMid: design.Alpha(theme.Hex(0x282631), 0.97), frontBot: design.Alpha(theme.Hex(0x24222c), 0.99),
+				backFrom: design.Alpha(theme.Hex(0x3b2f70), 0.72), backTo: design.Alpha(theme.Hex(0x241c4a), 0.56), backStroke: design.Alpha(theme.Hex(0xddd6fe), 0.38),
+				frontTop: design.Alpha(theme.Hex(0x9f85ff), 0.24), frontMid: design.Alpha(theme.Hex(0x4c3d8f), 0.40), frontBot: design.Alpha(theme.Hex(0x2a2157), 0.58),
 				accent: theme.Hex(0xc4b5fd),
 			}
-		case 3:
+		case 3: // Amber Copper Glass (warm translucent copper-amber, calibrated for cool dark backdrop)
 			return folderGlassTone{
-				backFrom: theme.Hex(0x322c25), backTo: theme.Hex(0x2a2520), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
-				frontTop: design.Alpha(theme.Hex(0x342e27), 0.93), frontMid: design.Alpha(theme.Hex(0x2e2822), 0.97), frontBot: design.Alpha(theme.Hex(0x29241f), 0.99),
-				accent: theme.Hex(0xfbbf24),
+				backFrom: design.Alpha(theme.Hex(0x6b3a1e), 0.74), backTo: design.Alpha(theme.Hex(0x452312), 0.58), backStroke: design.Alpha(theme.Hex(0xfed7aa), 0.34),
+				frontTop: design.Alpha(theme.Hex(0xf59e56), 0.24), frontMid: design.Alpha(theme.Hex(0x7c4322), 0.42), frontBot: design.Alpha(theme.Hex(0x4a2614), 0.60),
+				accent: theme.Hex(0xf5a962),
 			}
-		case 4:
+		case 4: // Rose Quartz Glass
 			return folderGlassTone{
-				backFrom: theme.Hex(0x33282c), backTo: theme.Hex(0x2b2225), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
-				frontTop: design.Alpha(theme.Hex(0x352a2e), 0.93), frontMid: design.Alpha(theme.Hex(0x2e2528), 0.97), frontBot: design.Alpha(theme.Hex(0x2a2124), 0.99),
+				backFrom: design.Alpha(theme.Hex(0x612a3f), 0.72), backTo: design.Alpha(theme.Hex(0x3e1a28), 0.56), backStroke: design.Alpha(theme.Hex(0xfbcfe8), 0.36),
+				frontTop: design.Alpha(theme.Hex(0xf472b6), 0.24), frontMid: design.Alpha(theme.Hex(0x75334c), 0.40), frontBot: design.Alpha(theme.Hex(0x441d2c), 0.58),
 				accent: theme.Hex(0xf472b6),
 			}
-		case 5:
+		case 5: // Glacier Cyan Glass
 			return folderGlassTone{
-				backFrom: theme.Hex(0x242d31), backTo: theme.Hex(0x1f272a), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
-				frontTop: design.Alpha(theme.Hex(0x263034), 0.93), frontMid: design.Alpha(theme.Hex(0x222a2e), 0.97), frontBot: design.Alpha(theme.Hex(0x1f262a), 0.99),
+				backFrom: design.Alpha(theme.Hex(0x184757), 0.72), backTo: design.Alpha(theme.Hex(0x0f2f3b), 0.56), backStroke: design.Alpha(theme.Hex(0xa5f3fc), 0.38),
+				frontTop: design.Alpha(theme.Hex(0x38bdf8), 0.25), frontMid: design.Alpha(theme.Hex(0x1c5970), 0.40), frontBot: design.Alpha(theme.Hex(0x103645), 0.58),
 				accent: theme.Hex(0x67e8f9),
 			}
-		default:
+		default: // Sapphire Ice Glass
 			return folderGlassTone{
-				backFrom: theme.Hex(0x262c36), backTo: theme.Hex(0x21262f), backStroke: design.Alpha(theme.Hex(theme.N00), 0.09),
-				frontTop: design.Alpha(theme.Hex(0x282e39), 0.93), frontMid: design.Alpha(theme.Hex(0x232932), 0.97), frontBot: design.Alpha(theme.Hex(0x20252d), 0.99),
+				backFrom: design.Alpha(theme.Hex(0x1f3e78), 0.72), backTo: design.Alpha(theme.Hex(0x142952), 0.56), backStroke: design.Alpha(theme.Hex(0xbfdbfe), 0.40),
+				frontTop: design.Alpha(theme.Hex(0x60a5fa), 0.26), frontMid: design.Alpha(theme.Hex(0x264c91), 0.40), frontBot: design.Alpha(theme.Hex(0x162f5e), 0.58),
 				accent: theme.Hex(0x93c5fd),
 			}
 		}
 	}
 
-	if glass {
-		switch idx {
-		case 1: // Sage Mist
-			return folderGlassTone{
-				backFrom: theme.Hex(0xcbe6db), backTo: theme.Hex(0xd8eee5), backStroke: theme.RGBF(65, 145, 115, 0.16),
-				frontTop: design.Alpha(theme.Hex(0xe9f6f0), 0.86), frontMid: design.Alpha(theme.Hex(0xddefe8), 0.94), frontBot: design.Alpha(theme.Hex(0xd3e9df), 0.97),
-				accent: theme.Hex(0x10b981),
-			}
-		case 2: // Lavender Mist
-			return folderGlassTone{
-				backFrom: theme.Hex(0xdad5f5), backTo: theme.Hex(0xe4e0f9), backStroke: theme.RGBF(110, 95, 195, 0.16),
-				frontTop: design.Alpha(theme.Hex(0xf1effc), 0.86), frontMid: design.Alpha(theme.Hex(0xe8e4fa), 0.94), frontBot: design.Alpha(theme.Hex(0xe0dbf7), 0.97),
-				accent: theme.Hex(0x7c3aed),
-			}
-		case 3: // Warm Sand
-			return folderGlassTone{
-				backFrom: theme.Hex(0xf1dfc9), backTo: theme.Hex(0xf6e8d7), backStroke: theme.RGBF(180, 125, 65, 0.16),
-				frontTop: design.Alpha(theme.Hex(0xfcf4ea), 0.86), frontMid: design.Alpha(theme.Hex(0xf8ecdc), 0.94), frontBot: design.Alpha(theme.Hex(0xf3e3cf), 0.97),
-				accent: theme.Hex(0xd97706),
-			}
-		case 4: // Rose Quartz
-			return folderGlassTone{
-				backFrom: theme.Hex(0xf0d5dc), backTo: theme.Hex(0xf5e0e6), backStroke: theme.RGBF(185, 95, 120, 0.16),
-				frontTop: design.Alpha(theme.Hex(0xfcf0f3), 0.86), frontMid: design.Alpha(theme.Hex(0xf7e4e9), 0.94), frontBot: design.Alpha(theme.Hex(0xf2dae0), 0.97),
-				accent: theme.Hex(0xe11d48),
-			}
-		case 5: // Cool Slate Teal
-			return folderGlassTone{
-				backFrom: theme.Hex(0xcbe2e8), backTo: theme.Hex(0xd9ebef), backStroke: theme.RGBF(65, 138, 155, 0.16),
-				frontTop: design.Alpha(theme.Hex(0xebf5f7), 0.86), frontMid: design.Alpha(theme.Hex(0xe0eef2), 0.94), frontBot: design.Alpha(theme.Hex(0xd6e7ec), 0.97),
-				accent: theme.Hex(0x0891b2),
-			}
-		default: // Ice Blue
-			return folderGlassTone{
-				backFrom: theme.Hex(0xcde0f6), backTo: theme.Hex(0xdae7f8), backStroke: theme.RGBF(85, 130, 195, 0.16),
-				frontTop: design.Alpha(theme.Hex(0xeaf2fc), 0.86), frontMid: design.Alpha(theme.Hex(0xe0ecfa), 0.94), frontBot: design.Alpha(theme.Hex(0xd8e7f8), 0.97),
-				accent: theme.Hex(0x2563eb),
-			}
-		}
-	}
-
-	// Light Minimal: whisper-soft architectural tinted paper
 	switch idx {
-	case 1:
+	case 1: // Mint Sea Glass
 		return folderGlassTone{
-			backFrom: theme.Hex(0xe4ece8), backTo: theme.Hex(0xedf3f0), backStroke: theme.CA(theme.N1000, 0.07),
-			frontTop: design.Alpha(theme.Hex(0xfafcfb), 0.96), frontMid: design.Alpha(theme.Hex(0xf3f7f5), 0.98), frontBot: design.Alpha(theme.Hex(0xecf2ef), 0.99),
+			backFrom: design.Alpha(theme.Hex(0x88dec0), 0.58), backTo: design.Alpha(theme.Hex(0xb8f0dc), 0.44), backStroke: theme.RGBF(255, 255, 255, 0.86),
+			frontTop: design.Alpha(theme.Hex(0xd8fbf0), 0.24), frontMid: design.Alpha(theme.Hex(0xa8ebd4), 0.38), frontBot: design.Alpha(theme.Hex(0x86dfc2), 0.54),
 			accent: theme.Hex(0x059669),
 		}
-	case 2:
+	case 2: // Iris Lavender Glass
 		return folderGlassTone{
-			backFrom: theme.Hex(0xe9e7f2), backTo: theme.Hex(0xf1eff7), backStroke: theme.CA(theme.N1000, 0.07),
-			frontTop: design.Alpha(theme.Hex(0xfbfafe), 0.96), frontMid: design.Alpha(theme.Hex(0xf5f4fa), 0.98), frontBot: design.Alpha(theme.Hex(0xefedf6), 0.99),
+			backFrom: design.Alpha(theme.Hex(0xb2a6f8), 0.58), backTo: design.Alpha(theme.Hex(0xd0c8fc), 0.44), backStroke: theme.RGBF(255, 255, 255, 0.86),
+			frontTop: design.Alpha(theme.Hex(0xedeaff), 0.24), frontMid: design.Alpha(theme.Hex(0xccc2fc), 0.38), frontBot: design.Alpha(theme.Hex(0xb4a6fa), 0.54),
 			accent: theme.Hex(0x7c3aed),
 		}
-	case 3:
+	case 3: // Sunlit Peach-Amber Glass
 		return folderGlassTone{
-			backFrom: theme.Hex(0xf0e9df), backTo: theme.Hex(0xf6f1e9), backStroke: theme.CA(theme.N1000, 0.07),
-			frontTop: design.Alpha(theme.Hex(0xfdfbf8), 0.96), frontMid: design.Alpha(theme.Hex(0xf8f4ee), 0.98), frontBot: design.Alpha(theme.Hex(0xf3ede4), 0.99),
+			backFrom: design.Alpha(theme.Hex(0xf2c288), 0.58), backTo: design.Alpha(theme.Hex(0xf8dab4), 0.44), backStroke: theme.RGBF(255, 255, 255, 0.86),
+			frontTop: design.Alpha(theme.Hex(0xfff3e2), 0.24), frontMid: design.Alpha(theme.Hex(0xfad9b0), 0.38), frontBot: design.Alpha(theme.Hex(0xf2c48c), 0.54),
 			accent: theme.Hex(0xd97706),
 		}
-	case 4:
+	case 4: // Blossom Rose Glass
 		return folderGlassTone{
-			backFrom: theme.Hex(0xf0e5e8), backTo: theme.Hex(0xf6eef0), backStroke: theme.CA(theme.N1000, 0.07),
-			frontTop: design.Alpha(theme.Hex(0xfdfafb), 0.96), frontMid: design.Alpha(theme.Hex(0xf8f2f4), 0.98), frontBot: design.Alpha(theme.Hex(0xf3eaed), 0.99),
+			backFrom: design.Alpha(theme.Hex(0xf0a8bf), 0.58), backTo: design.Alpha(theme.Hex(0xf7c8d7), 0.44), backStroke: theme.RGBF(255, 255, 255, 0.86),
+			frontTop: design.Alpha(theme.Hex(0xffeaf1), 0.24), frontMid: design.Alpha(theme.Hex(0xf9c6d6), 0.38), frontBot: design.Alpha(theme.Hex(0xf0a8c0), 0.54),
 			accent: theme.Hex(0xe11d48),
 		}
-	case 5:
+	case 5: // Glacier Aqua Glass
 		return folderGlassTone{
-			backFrom: theme.Hex(0xe4ecee), backTo: theme.Hex(0xedf3f5), backStroke: theme.CA(theme.N1000, 0.07),
-			frontTop: design.Alpha(theme.Hex(0xfafcfd), 0.96), frontMid: design.Alpha(theme.Hex(0xf3f7f8), 0.98), frontBot: design.Alpha(theme.Hex(0xecf2f4), 0.99),
-			accent: theme.Hex(0x0891b2),
+			backFrom: design.Alpha(theme.Hex(0x82d2e8), 0.58), backTo: design.Alpha(theme.Hex(0xb4e7f4), 0.44), backStroke: theme.RGBF(255, 255, 255, 0.86),
+			frontTop: design.Alpha(theme.Hex(0xe0f8ff), 0.24), frontMid: design.Alpha(theme.Hex(0xa8e2f2), 0.38), frontBot: design.Alpha(theme.Hex(0x82cfe6), 0.54),
+			accent: theme.Hex(0x0284c7),
 		}
-	default:
+	default: // Cerulean Sky Glass
 		return folderGlassTone{
-			backFrom: theme.Hex(0xe5ebf3), backTo: theme.Hex(0xeef2f8), backStroke: theme.CA(theme.N1000, 0.07),
-			frontTop: design.Alpha(theme.Hex(0xfafbfd), 0.96), frontMid: design.Alpha(theme.Hex(0xf3f6fa), 0.98), frontBot: design.Alpha(theme.Hex(0xedf1f7), 0.99),
+			backFrom: design.Alpha(theme.Hex(0x8cbef8), 0.58), backTo: design.Alpha(theme.Hex(0xbad9fc), 0.44), backStroke: theme.RGBF(255, 255, 255, 0.88),
+			frontTop: design.Alpha(theme.Hex(0xe4f1ff), 0.24), frontMid: design.Alpha(theme.Hex(0xb4d6fc), 0.38), frontBot: design.Alpha(theme.Hex(0x8ebff8), 0.54),
 			accent: theme.Hex(0x2563eb),
 		}
 	}
@@ -614,12 +531,26 @@ func paintFolderBackAndPapers(
 	}
 }
 
+func blendFolderOpaqueStop(fg, base ui.Color, outAlpha float32) ui.Color {
+	a := clampF32(float32(fg.A)/255.0, 0, 1)
+	mix := func(fc, bc uint8) uint8 {
+		v := float32(fc)*a + float32(bc)*(1-a)
+		return uint8(clampF32(v+0.5, 0, 255))
+	}
+	return ui.Color{
+		R: mix(fg.R, base.R),
+		G: mix(fg.G, base.G),
+		B: mix(fg.B, base.B),
+		A: uint8(clampF32(outAlpha*255.0+0.5, 0, 255)),
+	}
+}
+
 func paintFolderFrostedFront(
 	p *ui.Painter,
 	r ui.Rect,
 	pose folderCardPose,
 	tone folderGlassTone,
-	dark, dropOver, selected bool,
+	dark, opaque, dropOver, selected bool,
 ) {
 	h := pose.h + pose.lift
 	yl := pose.yl + pose.lift
@@ -643,47 +574,88 @@ func paintFolderFrostedFront(
 	}
 	p.Shadow(shadowRect, 18, 0, 8+5*liftAmt, 22+8*liftAmt, -2, theme.RGBF(0, 0, 0, shadowAlpha))
 
+	// Crystal-clear curved optical refraction + silky frost blur clipped to the sculpted front
+	// pocket so peeking miniature note pages and diagrams remain visibly diffused & refracted inside.
+	pocketTop := min(yl, yr)
+	pocketRect := ui.Rect{
+		X: r.X - max(0, -inset),
+		Y: r.Y + pocketTop,
+		W: pose.w + 2*max(0, -inset),
+		H: max(8, h-pocketTop),
+	}
+	frontTop, frontMid, frontBot := tone.frontTop, tone.frontMid, tone.frontBot
+	if opaque {
+		// Solid same-hue fallback when OpaqueWindow or OS ReduceTransparency suppresses backdrop blur,
+		// preventing the front pocket from turning into a thin film over peeking document text.
+		base := theme.Hex(0xf2f6fc)
+		if dark {
+			base = theme.Hex(0x161f33)
+		}
+		frontTop = blendFolderOpaqueStop(tone.frontTop, base, 0.93)
+		frontMid = blendFolderOpaqueStop(tone.frontMid, base, 0.95)
+		frontBot = blendFolderOpaqueStop(tone.frontBot, base, 0.98)
+	} else {
+		glassTint := theme.RGBF(255, 255, 255, 0.14)
+		if dark {
+			glassTint = theme.RGBF(14, 22, 42, 0.18)
+		}
+		p.ClipPath(frontPath, func() {
+			design.PaintLiquidGlassPocket(p, pocketRect, design.SurfaceRadiusCard(), 3.6, glassTint)
+		})
+	}
+
 	p.FillPathGradient(frontPath, ui.LinearGradient{
-		Angle: 180,
+		Angle: 174,
+		Oklab: true,
 		Stops: []ui.GradientStop{
-			{Color: tone.frontTop, At: 0.0},
-			{Color: tone.frontMid, At: 0.44},
-			{Color: tone.frontBot, At: 1.0},
+			{Color: frontTop, At: 0.0},
+			{Color: frontMid, At: 0.48},
+			{Color: frontBot, At: 1.0},
 		},
 	})
 
-	// Subtle cool glass sheen overlay separating the pocket from white sheets behind it.
+	// Multi-stop diagonal glossy acrylic-glass flare simulating sunlit studio dome reflection.
 	if dark {
 		p.FillPathGradient(frontPath, ui.LinearGradient{
-			From:  theme.RGBF(255, 255, 255, 0.055),
-			To:    theme.RGBF(0, 0, 0, 0.08),
-			Angle: 180,
+			Angle: 132,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(238, 248, 255, 0.24), At: 0.0},
+				{Color: theme.RGBF(180, 222, 255, 0.07), At: 0.34},
+				{Color: ui.Transparent, At: 0.56},
+				{Color: theme.RGBF(214, 204, 255, 0.11), At: 1.0},
+			},
 		})
 	} else {
 		p.FillPathGradient(frontPath, ui.LinearGradient{
-			From:  theme.RGBF(255, 255, 255, 0.24),
-			To:    theme.CA(theme.N1000, 0.032),
-			Angle: 180,
+			Angle: 132,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(255, 255, 255, 0.62), At: 0.0},
+				{Color: theme.RGBF(255, 255, 255, 0.20), At: 0.34},
+				{Color: theme.RGBF(255, 255, 255, 0.03), At: 0.56},
+				{Color: theme.RGBF(255, 255, 255, 0.34), At: 1.0},
+			},
 		})
 	}
 
-	// Specular top rim highlight catching more light as the flap leans open on hover.
+	// Thick beveled liquid meniscus crest along the upper curved pocket lip.
 	openClamped := clampF32(pose.open, 0, 1)
-	rimAlpha := float32(0.84) + 0.16*openClamped
 	if dark {
-		rimAlpha = 0.16 + 0.08*openClamped
+		p.StrokePath(lipPath, 2.6, design.Alpha(tone.accent, 0.18+0.12*openClamped))
+		p.StrokePath(lipPath, 1.35, theme.RGBF(242, 249, 255, 0.46+0.20*openClamped))
+	} else {
+		p.StrokePath(lipPath, 3.2, theme.RGBF(255, 255, 255, 0.44+0.18*openClamped))
+		p.StrokePath(lipPath, 1.75, theme.RGBF(255, 255, 255, 0.96))
 	}
-	p.StrokePath(lipPath, 1.35, theme.RGBF(255, 255, 255, rimAlpha))
 
-	// Hairline border around the pocket (or primary accent on drag-over / batch selection).
-	borderCol := theme.CA(theme.N1000, 0.085)
-	var borderW float32 = 0.75
+	// Crisp luminous Fresnel glass rim around the entire front pocket.
+	borderCol := theme.RGBF(255, 255, 255, 0.84)
+	var borderW float32 = 1.05
 	if dark {
-		borderCol = design.Alpha(theme.Hex(theme.N00), 0.11)
+		borderCol = design.Alpha(theme.Hex(0xe8f2ff), 0.30)
 	}
 	if dropOver || selected {
 		borderCol = design.ColorBrandAccent()
-		borderW = 1.5
+		borderW = 1.75
 	}
 	p.StrokePath(frontPath, borderW, borderCol)
 }
@@ -781,12 +753,18 @@ func (a *App) renderFolderCard(
 					fx.wasDown = pressed
 
 					hot := hovered || menuOpen
-					moving := fx.step(c.Now(), hot, dropOver, c.Preferences().ReduceMotion)
+					kbFocused := hs.kbNavActive && hs.kbFocusKey == itemKey
+					if kbFocused && hs.kbScrollToFocus {
+						design.ScrollMenuRowIntoView(c, card, true)
+						hs.kbScrollToFocus = false
+					}
+					opaqueFront := theme.OpaqueWindow() || c.Preferences().ReduceTransparency
+					moving := fx.step(c.Now(), hot, dropOver, c.Preferences().ReduceMotion || c.Instant())
 					if moving {
 						c.AnimationFrame()
 					}
 
-					tone := folderToneForID(f.ID, dark, theme.IsGlassSurface())
+					tone := folderToneForID(f.ID, dark)
 
 					// Direct collections in this folder (pre-indexed & lazily sorted by UpdatedAt desc).
 					folderCols := idx.getFolderColsByUpdated(f.ID)
@@ -858,7 +836,7 @@ func (a *App) renderFolderCard(
 							ZIndex(3).
 							IgnoreInput(true).
 							Draw(func(p *ui.Painter, r ui.Rect) {
-								paintFolderFrostedFront(p, r, pose, tone, dark, dropOver, selected)
+								paintFolderFrostedFront(p, r, pose, tone, dark, opaqueFront, dropOver, selected || kbFocused)
 							})
 
 						// Layer 4: Bottom-left bold folder name + muted item count + subtle content-type icons, plus hover "…" button.
@@ -1077,7 +1055,7 @@ func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIn
 				if sub == nil {
 					continue
 				}
-				subTone := folderToneForID(sub.Info.ID, theme.Dark(), theme.IsGlassSurface())
+				subTone := folderToneForID(sub.Info.ID, theme.Dark())
 				cnt := idx.folderTotalItems[sub.Info.ID]
 				cntText := fmt.Sprintf("%d", cnt)
 				if cnt == 0 && len(sub.Children) > 0 {
@@ -1138,9 +1116,24 @@ func (a *App) renderFolderFrontPaperContent(c *ui.Context, doc state.DocItem, pa
 						TextColor(design.ColorForeground())
 				})
 				if thumbSVG != nil {
-					ui.Box(c).FillWidth().Height(max(36, paper.h*0.42)).Center().Children(func() {
-						ui.Image(c, thumbSVG).Fill().Fit(ui.Contain)
-					})
+					plateBg := theme.RGBF(241, 245, 252, 0.94)
+					plateBorder := theme.RGBF(15, 23, 42, 0.14)
+					if theme.Dark() {
+						plateBg = theme.RGBF(255, 255, 255, 0.09)
+						plateBorder = theme.RGBF(226, 232, 240, 0.20)
+					}
+					ui.Box(c).
+						FillWidth().
+						Height(max(44, paper.h*0.48)).
+						Padding(4).
+						Radius(6).
+						Background(plateBg).
+						Border(0.75, plateBorder).
+						Clip().
+						Center().
+						Children(func() {
+							ui.Image(c, thumbSVG).Fill().Fit(ui.Contain)
+						})
 				}
 			})
 			return

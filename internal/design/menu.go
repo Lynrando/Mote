@@ -1,6 +1,8 @@
 package design
 
 import (
+	"sync"
+
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -128,6 +130,122 @@ func InPolygon(p ui.Point, poly []ui.Point) bool {
 	return inside
 }
 
+// ---- MenuNav ----
+
+// MenuNav configures optional modal keyboard navigation for a Popover menu:
+// .Modal() focus scoping, ↑/↓ wrapping traversal over Count items, Enter activation,
+// Esc dismissal (consumed only when OnClose is non-nil), optional →/← submenu callbacks,
+// and automatic ScrollIntoView on keyboard-selected MenuItem rows.
+type MenuNav struct {
+	Count        int
+	Index        int
+	OnIndex      func(next int)
+	OnSelect     func(idx int)
+	OnClose      func()
+	OnSubmenu    func(idx int)
+	OnParentMenu func()
+	KeepFocus    bool // skip AutoFocus() when an embedded input retains keyboard focus
+	ScrollAnim   bool // animate ScrollIntoView with AnimSmoothScroll when motion is enabled
+}
+
+type menuNavLocal struct {
+	scrollPending bool
+	scrollAnim    bool
+}
+
+var activeMenuNavs sync.Map // *ui.Context -> []*menuNavLocal
+
+func withMenuNavState(c *ui.Context, st *menuNavLocal, fn func()) {
+	var stack []*menuNavLocal
+	if prev, ok := activeMenuNavs.Load(c); ok {
+		stack = prev.([]*menuNavLocal)
+	}
+	activeMenuNavs.Store(c, append(stack, st))
+	defer func() {
+		if len(stack) == 0 {
+			activeMenuNavs.Delete(c)
+		} else {
+			activeMenuNavs.Store(c, stack)
+		}
+	}()
+	fn()
+}
+
+func currentMenuNavState(c *ui.Context) *menuNavLocal {
+	if c == nil {
+		return nil
+	}
+	v, ok := activeMenuNavs.Load(c)
+	if !ok {
+		return nil
+	}
+	stack := v.([]*menuNavLocal)
+	if len(stack) == 0 {
+		return nil
+	}
+	return stack[len(stack)-1]
+}
+
+func bindMenuNav(c *ui.Context, scope ui.Element, nav MenuNav) *menuNavLocal {
+	st := ui.Local(scope, "design-menu-nav", func() menuNavLocal { return menuNavLocal{} })
+	if nav.Count > 0 && nav.OnIndex != nil {
+		c.OnWindowShortcut(0, ui.KeyDown, func() {
+			next := nav.Index + 1
+			if nav.Index < 0 || next >= nav.Count {
+				next = 0
+			}
+			st.scrollPending = true
+			st.scrollAnim = nav.ScrollAnim
+			nav.OnIndex(next)
+		})
+		c.OnWindowShortcut(0, ui.KeyUp, func() {
+			prev := nav.Index - 1
+			if prev < 0 || prev >= nav.Count {
+				prev = nav.Count - 1
+			}
+			st.scrollPending = true
+			st.scrollAnim = nav.ScrollAnim
+			nav.OnIndex(prev)
+		})
+	}
+	if nav.Count > 0 && nav.Index >= 0 && nav.Index < nav.Count && nav.OnSelect != nil {
+		idx := nav.Index
+		c.OnWindowShortcut(0, ui.KeyEnter, func() { nav.OnSelect(idx) })
+	}
+	if nav.OnClose != nil {
+		c.OnWindowShortcut(0, ui.KeyEscape, nav.OnClose)
+	}
+	if nav.Count > 0 && nav.Index >= 0 && nav.Index < nav.Count && nav.OnSubmenu != nil {
+		idx := nav.Index
+		c.OnWindowShortcut(0, ui.KeyRight, func() { nav.OnSubmenu(idx) })
+	}
+	if nav.OnParentMenu != nil {
+		c.OnWindowShortcut(0, ui.KeyLeft, nav.OnParentMenu)
+	}
+	return st
+}
+
+// ApplyMenuNav marks scope as a focusable modal overlay (auto-focusing unless nav.KeepFocus is true)
+// and binds scoped ↑/↓/Enter/Esc and optional →/← keyboard shortcuts.
+// Call ApplyMenuNav from inside scope.Children(...) so shortcuts attach within scope's .Modal() boundary.
+func ApplyMenuNav(c *ui.Context, scope ui.Element, nav MenuNav) {
+	scope.Modal().Focusable().FocusRing(false)
+	if !nav.KeepFocus {
+		scope.AutoFocus()
+	}
+	bindMenuNav(c, scope, nav)
+}
+
+// ScrollMenuRowIntoView reveals a keyboard-selected menu row within its enclosing scroll container
+// using ScrollNearest, omitting smooth animation when ReduceMotion or Instant is active.
+func ScrollMenuRowIntoView(c *ui.Context, el ui.Element, animate bool) ui.Element {
+	opts := ui.ScrollIntoViewOptions{Block: ui.ScrollNearest}
+	if animate && c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
+		opts.Animation = &AnimSmoothScroll
+	}
+	return el.ScrollIntoView(opts)
+}
+
 // ---- Popover ----
 
 // Popover is a fluent builder for Mote's floating popover / dropdown menu shell.
@@ -141,6 +259,7 @@ type Popover struct {
 	maxWidth       float32
 	customTrans    *ui.ElementTransition
 	onClickOutside func()
+	nav            *MenuNav
 }
 
 // NewPopover starts a floating Popover container builder.
@@ -148,14 +267,15 @@ func NewPopover(id string) *Popover {
 	return &Popover{id: id}
 }
 
-func (p *Popover) Menu() *Popover                              { p.menu = true; return p }
-func (p *Popover) Padded() *Popover                            { p.padded = true; return p }
-func (p *Popover) Fit(maxH float32) *Popover                   { p.fitMaxH = maxH; return p }
-func (p *Popover) Width(w float32) *Popover                    { p.width = w; return p }
-func (p *Popover) MinWidth(w float32) *Popover                 { p.minWidth = w; return p }
-func (p *Popover) MaxWidth(w float32) *Popover                 { p.maxWidth = w; return p }
-func (p *Popover) Transition(t ui.ElementTransition) *Popover  { p.customTrans = &t; return p }
-func (p *Popover) OnClickOutside(fn func()) *Popover           { p.onClickOutside = fn; return p }
+func (p *Popover) Menu() *Popover                             { p.menu = true; return p }
+func (p *Popover) MenuNav(nav MenuNav) *Popover               { p.nav = &nav; return p }
+func (p *Popover) Padded() *Popover                           { p.padded = true; return p }
+func (p *Popover) Fit(maxH float32) *Popover                  { p.fitMaxH = maxH; return p }
+func (p *Popover) Width(w float32) *Popover                   { p.width = w; return p }
+func (p *Popover) MinWidth(w float32) *Popover                { p.minWidth = w; return p }
+func (p *Popover) MaxWidth(w float32) *Popover                { p.maxWidth = w; return p }
+func (p *Popover) Transition(t ui.ElementTransition) *Popover { p.customTrans = &t; return p }
+func (p *Popover) OnClickOutside(fn func()) *Popover          { p.onClickOutside = fn; return p }
 
 // Render builds the Popover surface (ColorPopover, SurfaceRadiusPopover, ShadowPopover) and
 // runs fn inside InRaised.
@@ -177,14 +297,12 @@ func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 	if p.customTrans != nil {
 		trans = *p.customTrans
 	}
-	el.Background(ColorPopover()).
-		Radius(SurfaceRadiusPopover()).
-		Font(theme.UIFamily()).
+	el.Font(theme.UIFamily()).
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
 		Transition(WithMotion(c, trans))
-	ApplyShadows(el, ShadowPopover())
+	ApplyLiquidGlass(c, el, GlassPopover, SurfaceRadiusPopover())
 
 	if p.menu {
 		el.MinWidth(MenuMinW).Padding(MenuPad, 0)
@@ -202,9 +320,26 @@ func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 		el.MaxWidth(p.maxWidth)
 	}
 
-	if fn != nil {
+	if p.nav != nil {
+		el.Modal().Focusable().FocusRing(false)
+		if !p.nav.KeepFocus {
+			el.AutoFocus()
+		}
+	}
+
+	if fn != nil || p.nav != nil {
 		el.Children(func() {
 			InRaised(func() {
+				if p.nav != nil {
+					st := bindMenuNav(c, el, *p.nav)
+					defer func() { st.scrollPending = false }()
+					withMenuNavState(c, st, func() {
+						if fn != nil {
+							fn(c)
+						}
+					})
+					return
+				}
 				fn(c)
 			})
 		})
@@ -247,23 +382,23 @@ func NewMenuItem(id string) *MenuItem {
 	return &MenuItem{id: id}
 }
 
-func (m *MenuItem) Icon(name string) *MenuItem             { m.icon = name; return m }
+func (m *MenuItem) Icon(name string) *MenuItem               { m.icon = name; return m }
 func (m *MenuItem) Leading(fn func(c *ui.Context)) *MenuItem { m.leadingFn = fn; return m }
-func (m *MenuItem) Label(s string) *MenuItem               { m.label = s; return m }
-func (m *MenuItem) Description(s string) *MenuItem         { m.description = s; return m }
-func (m *MenuItem) Shortcut(s string) *MenuItem            { m.shortcut = s; return m }
-func (m *MenuItem) Checked(on bool) *MenuItem              { m.hasCheckSlot = true; m.checked = on; return m }
-func (m *MenuItem) HasCheckSlot() *MenuItem                { m.hasCheckSlot = true; return m }
-func (m *MenuItem) Switch(on bool) *MenuItem               { m.hasSwitch = true; m.switchOn = on; return m }
-func (m *MenuItem) Submenu(on bool) *MenuItem              { m.submenu = on; return m }
-func (m *MenuItem) Inset() *MenuItem                       { m.inset = true; return m }
-func (m *MenuItem) Selected(on bool) *MenuItem             { m.selected = on; return m }
-func (m *MenuItem) Open(on bool) *MenuItem                 { m.open = on; return m }
-func (m *MenuItem) Destructive(on bool) *MenuItem          { m.destructive = on; return m }
-func (m *MenuItem) Disabled(on bool) *MenuItem             { m.disabled = on; return m }
-func (m *MenuItem) KeepFocus() *MenuItem                   { m.keepFocus = true; return m }
-func (m *MenuItem) OnClick(fn func()) *MenuItem            { m.onClick = fn; return m }
-func (m *MenuItem) Extra(fn func(c *ui.Context)) *MenuItem { m.extraFn = fn; return m }
+func (m *MenuItem) Label(s string) *MenuItem                 { m.label = s; return m }
+func (m *MenuItem) Description(s string) *MenuItem           { m.description = s; return m }
+func (m *MenuItem) Shortcut(s string) *MenuItem              { m.shortcut = s; return m }
+func (m *MenuItem) Checked(on bool) *MenuItem                { m.hasCheckSlot = true; m.checked = on; return m }
+func (m *MenuItem) HasCheckSlot() *MenuItem                  { m.hasCheckSlot = true; return m }
+func (m *MenuItem) Switch(on bool) *MenuItem                 { m.hasSwitch = true; m.switchOn = on; return m }
+func (m *MenuItem) Submenu(on bool) *MenuItem                { m.submenu = on; return m }
+func (m *MenuItem) Inset() *MenuItem                         { m.inset = true; return m }
+func (m *MenuItem) Selected(on bool) *MenuItem               { m.selected = on; return m }
+func (m *MenuItem) Open(on bool) *MenuItem                   { m.open = on; return m }
+func (m *MenuItem) Destructive(on bool) *MenuItem            { m.destructive = on; return m }
+func (m *MenuItem) Disabled(on bool) *MenuItem               { m.disabled = on; return m }
+func (m *MenuItem) KeepFocus() *MenuItem                     { m.keepFocus = true; return m }
+func (m *MenuItem) OnClick(fn func()) *MenuItem              { m.onClick = fn; return m }
+func (m *MenuItem) Extra(fn func(c *ui.Context)) *MenuItem   { m.extraFn = fn; return m }
 
 // Render builds the MenuItem row element.
 func (m *MenuItem) Render(c *ui.Context) ui.Element {
@@ -324,8 +459,16 @@ func (m *MenuItem) Render(c *ui.Context) ui.Element {
 	if lit {
 		if m.destructive {
 			el.Background(ColorDestructiveSoft())
+		} else if m.open || m.selected {
+			el.Background(ColorWashActive())
 		} else {
-			el.Background(ColorAccent())
+			el.Background(ColorWashHover())
+		}
+	}
+	if m.selected {
+		if st := currentMenuNavState(c); st != nil && st.scrollPending {
+			st.scrollPending = false
+			ScrollMenuRowIntoView(c, el, st.scrollAnim)
 		}
 	}
 	el.TextColor(fg)

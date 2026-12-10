@@ -172,10 +172,7 @@ func (b *Button) cornerRadius() float32 {
 		return b.customRadiusVal
 	}
 	if b.accent {
-		if theme.IsGlassSurface() {
-			return RadiusPill
-		}
-		return SurfaceRadiusControl()
+		return RadiusPill
 	}
 	r := GeoOf().ButtonR
 	limit := float32(10)
@@ -310,13 +307,14 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 			} else {
 				el.Background(ColorBrandAccent())
 			}
-			if theme.IsGlassSurface() {
-				ApplyShadows(el, ShadowXs())
-			}
+			ApplyButtonGlassSheen(el, true)
+			ApplyShadows(el, ShadowGlassPill())
 		} else if hovered {
 			el.Background(ColorPrimaryHover())
+			ApplyButtonGlassSheen(el, false)
 		} else {
 			el.Background(ColorPrimary())
+			ApplyButtonGlassSheen(el, false)
 		}
 	case ButtonOutline:
 		borderCol := ColorBorder()

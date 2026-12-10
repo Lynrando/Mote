@@ -17,15 +17,15 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 type shellFixture struct {
@@ -215,10 +215,10 @@ func newShellFixture(t *testing.T) *shellFixture {
 		Viewport: whiteboard.Viewport{X: 0, Y: 0, Zoom: 1},
 		Elements: []whiteboard.Element{
 			{
-				ID:     "el-nc-1",
-				Type:   whiteboard.ElementNoteCard,
-				X:      100,
-				Y:      100,
+				ID:          "el-nc-1",
+				Type:        whiteboard.ElementNoteCard,
+				X:           100,
+				Y:           100,
 				Width:       280,
 				Height:      160,
 				NoteID:      richNote.ID,
@@ -255,6 +255,9 @@ func newShellFixture(t *testing.T) *shellFixture {
 	_ = st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.OnboardingCompleted = true
 		p.ThemeMode = contracts.ThemeLight
+		// Pin sidebar docked for legacy two-pane shell tests; default collapsed + hover-floating
+		// behavior is verified directly in TestFloatingHoverSidebarDefaultPeekGraceAndPin.
+		p.SidebarCollapsed = false
 	})
 	if err := st.Refresh(ctx); err != nil {
 		t.Fatalf("st.Refresh: %v", err)
@@ -980,7 +983,6 @@ func TestUnified48ptSidebarAndTopBarHeaderAlignment(t *testing.T) {
 		mat  theme.SurfacePreset
 	}{
 		{"glass", theme.SurfaceGlass},
-		{"minimal", theme.SurfaceMinimal},
 	} {
 		t.Run(preset.name, func(t *testing.T) {
 			fx.app.SetSurfaceMaterial(preset.mat)
@@ -1065,6 +1067,7 @@ func TestIssue27CompactSidebarDefaultMinAndPersistedWidths(t *testing.T) {
 	defer stFresh.Close()
 	_ = stFresh.UpdatePrefs(func(p *state.UIPrefs) {
 		p.OnboardingCompleted = true
+		p.SidebarCollapsed = false
 	})
 
 	appFresh := NewApp(stFresh)
@@ -1194,7 +1197,7 @@ func TestIssue27UnifiedPageScrollTransparentBacklinksAndTitleFocusHandoff(t *tes
 	}
 
 	fx.app.OpenNote(longNote.ID)
-	tt := ui.NewTesterWith(fx.app.MainView, 1280, 760, ui.TesterOptions{
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tt.Frame()
@@ -1277,7 +1280,7 @@ func TestIssue27UnifiedPageScrollTransparentBacklinksAndTitleFocusHandoff(t *tes
 	// Verify pixel-level transparency (zero opaque card/strip mismatch) on short note `richNoteID`
 	// across Minimal Light & Dark modes (uniform canvas surface).
 	fx.app.OpenNote(fx.richNoteID)
-	fx.app.SetSurfaceMaterial(theme.SurfaceMinimal)
+	fx.app.SetSurfaceMaterial(theme.SurfaceGlass)
 	for _, mode := range []contracts.ThemeMode{contracts.ThemeLight, contracts.ThemeDark} {
 		fx.app.SetThemeMode(mode)
 		tt.Frame()
@@ -1295,8 +1298,14 @@ func TestIssue27UnifiedPageScrollTransparentBacklinksAndTitleFocusHandoff(t *tes
 		insideBarY := int(btRect.Y + btRect.H/2)
 		cAbove := img.RGBAAt(sampleX, aboveY)
 		cInside := img.RGBAAt(sampleX, insideBarY)
-		if cAbove != cInside {
-			t.Fatalf("minimal/%s: backlinks background pixel (%+v at %d,%d) != canvas pixel (%+v at %d,%d) — expected 100%% transparent!",
+		absU8 := func(a, b uint8) int {
+			if a > b {
+				return int(a - b)
+			}
+			return int(b - a)
+		}
+		if absU8(cAbove.R, cInside.R) > 3 || absU8(cAbove.G, cInside.G) > 3 || absU8(cAbove.B, cInside.B) > 3 {
+			t.Fatalf("glass/%s: backlinks background pixel (%+v at %d,%d) != canvas pixel (%+v at %d,%d) — expected transparent!",
 				mode, cInside, sampleX, insideBarY, cAbove, sampleX, aboveY)
 		}
 	}

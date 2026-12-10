@@ -37,14 +37,14 @@ func ToolbarLayout(widths []float32) (offsets []float32, totalW float32) {
 }
 
 // ghostFills returns (hoverFill, activeFill) for Ghost buttons and Toggles.
-// On a dark raised surface (Popover, Card, Dialog, Toolbar), fills step up to
-// ColorAccentHover (white 6%) and ColorAccent (#404040) so controls remain legible.
+// Inside raised Liquid Glass surfaces (Popover, Card, Dialog, Toolbar), translucent
+// ColorWashHover / ColorWashActive preserve backdrop refraction in both Light and Dark modes
+// while maintaining crisp legibility against ColorForeground.
 func ghostFills(isToggle bool) (hover, on ui.Color) {
-	dark := theme.Dark()
-	if dark && IsRaised() {
-		return ColorAccentHover(), ColorAccent()
+	if IsRaised() {
+		return ColorWashHover(), ColorWashActive()
 	}
-	if dark && !isToggle {
+	if theme.Dark() && !isToggle {
 		return ColorMutedHalf(), ColorMuted()
 	}
 	return ColorMuted(), ColorMuted()
@@ -332,15 +332,13 @@ func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element
 		trans = *tb.customTrans
 	}
 	el.Padding(ToolbarPad).
-		Radius(SurfaceRadiusPopover()).
-		Background(ColorPopover()).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
 		Shrink(0).
 		Transition(WithMotion(c, trans))
-	ApplyShadows(el, ShadowPopover())
+	ApplyLiquidGlass(c, el, GlassPopover, SurfaceRadiusPopover())
 
 	el.Children(func() {
 		InRaised(func() {

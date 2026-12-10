@@ -56,6 +56,8 @@ type ExternalMDHooks struct {
 	RegisterCloseGuard func(fn func() bool)
 	// RegisterCloseCleanup registers the session's teardown callback (invoked once on window close / shutdown).
 	RegisterCloseCleanup func(fn func())
+	// RegisterFocusHook registers a callback invoked whenever the standalone Markdown window receives focus.
+	RegisterFocusHook func(fn func())
 	// Invalidate requests a repaint of this standalone Markdown window.
 	Invalidate func()
 	// RenderHTMLBlock renders an htmlBlock inside this standalone window's sandboxed WebView pool.
@@ -337,10 +339,10 @@ func BuildExternalMDWindowOptions(filePath string, x, y int, content mygo.Conten
 		Y:                    y,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 16, Y: 18},
-		Vibrancy:             mygo.VibrancySidebar,
-		CornerRadius:         16,
+		Vibrancy:             mygo.VibrancyGlass,
+		CornerRadius:         20,
 		AlwaysOnTop:          false,
-		BackgroundColor:      "light-dark(#ffffff, #1c1c1c)",
+		BackgroundColor:      "light-dark(#f5f9ff, #141a28)",
 		StateKey:             ExternalMDStateKey(canon),
 	}
 }
@@ -464,8 +466,10 @@ type externalMDWindowEntry struct {
 	htmlPool         *HTMLBlockPool
 	closeGuardFn     func() bool
 	cleanupFn        func()
+	focusFn          func()
 	unsubInv         func()
 	unsubVis         func()
+	unsubFocus       func()
 	visible          atomic.Bool
 	staleWhileHidden atomic.Bool
 	hasAppearance    bool
@@ -612,9 +616,13 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		if w != nil && !w.IsDestroyed() {
 			existing.visible.Store(true)
 			existing.staleWhileHidden.Store(false)
+			focusFn := existing.focusFn
 			m.mu.Unlock()
 			w.Show()
 			w.Focus()
+			if focusFn != nil {
+				focusFn()
+			}
 			w.Invalidate()
 			return true
 		}
@@ -767,6 +775,28 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		}
 	}
 
+	if fh, ok := w.(windowFocusHook); ok {
+		unsubFocus := fh.OnFocus(func() {
+			m.mu.Lock()
+			fn := entry.focusFn
+			cleaned := entry.cleanedUp
+			m.mu.Unlock()
+			if !cleaned && fn != nil {
+				fn()
+			}
+		})
+		m.mu.Lock()
+		if entry.cleanedUp {
+			m.mu.Unlock()
+			if unsubFocus != nil {
+				unsubFocus()
+			}
+		} else {
+			entry.unsubFocus = unsubFocus
+			m.mu.Unlock()
+		}
+	}
+
 	if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 		m.cfg.Logger.Debug("failed to set external markdown window icon", "path", absPath, "error", err)
 	}
@@ -893,6 +923,13 @@ func (m *ExternalMDWindowManager) buildHooksForEntry(entry *externalMDWindowEntr
 			m.mu.Lock()
 			if !entry.cleanedUp {
 				entry.cleanupFn = fn
+			}
+			m.mu.Unlock()
+		},
+		RegisterFocusHook: func(fn func()) {
+			m.mu.Lock()
+			if !entry.cleanedUp {
+				entry.focusFn = fn
 			}
 			m.mu.Unlock()
 		},
@@ -1101,10 +1138,13 @@ func (m *ExternalMDWindowManager) cleanupEntry(entry *externalMDWindowEntry) {
 	entry.cleanedUp = true
 	entry.visible.Store(false)
 	entry.closeGuardFn = nil
+	entry.focusFn = nil
 	unsub := entry.unsubInv
 	entry.unsubInv = nil
 	unsubVis := entry.unsubVis
 	entry.unsubVis = nil
+	unsubFocus := entry.unsubFocus
+	entry.unsubFocus = nil
 	cleanup := entry.cleanupFn
 	entry.cleanupFn = nil
 	hp := entry.htmlPool
@@ -1113,6 +1153,9 @@ func (m *ExternalMDWindowManager) cleanupEntry(entry *externalMDWindowEntry) {
 
 	if hp != nil {
 		hp.Close()
+	}
+	if unsubFocus != nil {
+		unsubFocus()
 	}
 	if unsubVis != nil {
 		unsubVis()

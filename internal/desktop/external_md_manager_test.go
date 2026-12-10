@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -329,8 +330,8 @@ func TestExternalMDWindowManagerMultiOpenCascadeDedupeAndOptions(t *testing.T) {
 		if o.TrafficLightPosition == nil || o.TrafficLightPosition.X != 16 || o.TrafficLightPosition.Y != 18 {
 			t.Errorf("window %d TrafficLightPosition = %+v, want {16 18}", i, o.TrafficLightPosition)
 		}
-		if o.Vibrancy != mygo.VibrancySidebar || o.CornerRadius != 16 {
-			t.Errorf("window %d vibrancy/radius = (%q, %d), want (sidebar, 16)", i, o.Vibrancy, o.CornerRadius)
+		if o.Vibrancy != mygo.VibrancyGlass || o.CornerRadius != 20 {
+			t.Errorf("window %d vibrancy/radius = (%q, %d), want (glass, 20)", i, o.Vibrancy, o.CornerRadius)
 		}
 		if o.AlwaysOnTop {
 			t.Errorf("window %d AlwaysOnTop = true, want false (regular standalone document window)", i)
@@ -796,11 +797,6 @@ func TestExternalMDWindowManagerSkipsHiddenAndFiltersSharedInvalidation(t *testi
 		prefs.ThemeMode = state.ThemeDark
 		prefsMu.Unlock()
 	})
-	assertTriggers("SurfaceMaterial minimal", func() {
-		prefsMu.Lock()
-		prefs.SurfaceMaterial = state.SurfaceMaterialMinimal
-		prefsMu.Unlock()
-	})
 	assertTriggers("UIFontScale large", func() {
 		prefsMu.Lock()
 		prefs.UIFontScale = state.UIFontScaleLarge
@@ -914,5 +910,64 @@ func TestExternalMDWindowManagerSkipsHiddenAndFiltersSharedInvalidation(t *testi
 	pw.Show()
 	if got := pw.invalidateCount(); got != 2 {
 		t.Fatalf("nil ReadAppearance Show after hidden broadcast invCount = %d, want 2", got)
+	}
+}
+
+func TestExternalMDWindowManagerFocusHook(t *testing.T) {
+	dir := t.TempDir()
+	mdFile := filepath.Join(dir, "note.md")
+	if err := os.WriteFile(mdFile, []byte("# Hello\n"), 0o644); err != nil {
+		t.Fatalf("write md: %v", err)
+	}
+
+	var focusCalls atomic.Int32
+	driver := &fakeExtMDDriver{workArea: mygo.Rectangle{Width: 1440, Height: 900}}
+	mgr := desktop.NewExternalMDWindowManager(desktop.ExternalMDWindowManagerConfig{
+		Driver: driver,
+		BuildView: func(_ string, h desktop.ExternalMDHooks) func(c *ui.Context) {
+			if h.RegisterFocusHook != nil {
+				h.RegisterFocusHook(func() {
+					focusCalls.Add(1)
+				})
+			}
+			return func(*ui.Context) {}
+		},
+	})
+	defer mgr.Shutdown()
+
+	if !mgr.OpenFile(mdFile) {
+		t.Fatal("expected OpenFile to succeed")
+	}
+	w := driver.created[0]
+	before := focusCalls.Load()
+
+	// Simulated OS focus transition fires the registered focus hook.
+	w.mu.Lock()
+	cbs := append([]func(){}, w.onFocusFns...)
+	w.mu.Unlock()
+	for _, fn := range cbs {
+		fn()
+	}
+	if got := focusCalls.Load(); got != before+1 {
+		t.Fatalf("focusCalls after OS focus = %d, want %d", got, before+1)
+	}
+
+	// Re-opening the same file path triggers focus check immediately.
+	beforeReopen := focusCalls.Load()
+	if !mgr.OpenFile(mdFile) {
+		t.Fatal("expected duplicate OpenFile to focus existing window")
+	}
+	if got := focusCalls.Load(); got <= beforeReopen {
+		t.Fatalf("expected duplicate OpenFile to invoke focus hook (before=%d, after=%d)", beforeReopen, got)
+	}
+
+	// After closing, stale focus callbacks must be unsubscribed / ignored.
+	w.Close()
+	afterClose := focusCalls.Load()
+	for _, fn := range cbs {
+		fn()
+	}
+	if got := focusCalls.Load(); got != afterClose {
+		t.Fatalf("focusCalls incremented after close: got %d, want %d", got, afterClose)
 	}
 }

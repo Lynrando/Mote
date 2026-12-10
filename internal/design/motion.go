@@ -6,38 +6,56 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Canonical calm-motion timing tiers across Mote.
-// Durations are intentionally restrained and zero-overshoot ("不要喧宾夺主")
-// so interactions feel fluid and physical without ever slowing down reading or writing.
+// Canonical Apple Liquid Glass motion timing tiers across Mote.
+// Tuned after macOS Tahoe / SwiftUI springs: lively, continuous, and velocity-preserving
+// on interruption, while collapsing instantaneously under ReduceMotion / Instant.
 const (
-	MotionMicro         = 100 * time.Millisecond
-	MotionCardHover     = 120 * time.Millisecond
-	MotionRouteFade     = 55 * time.Millisecond
-	MotionOverlayIn     = 140 * time.Millisecond
-	MotionOverlayOut    = 100 * time.Millisecond
-	MotionDisclosure    = 200 * time.Millisecond
-	MotionDisclosureOut = 170 * time.Millisecond
-	MotionPanelIn       = 200 * time.Millisecond
-	MotionPanelOut      = 150 * time.Millisecond
-	MotionSmoothScroll  = 180 * time.Millisecond
+	MotionMicro         = 130 * time.Millisecond
+	MotionCardHover     = 180 * time.Millisecond
+	MotionRouteFade     = 90 * time.Millisecond
+	MotionOverlayIn     = 220 * time.Millisecond
+	MotionOverlayOut    = 130 * time.Millisecond
+	MotionDisclosure    = 260 * time.Millisecond
+	MotionDisclosureOut = 190 * time.Millisecond
+	MotionPanelIn       = 300 * time.Millisecond
+	MotionPanelOut      = 190 * time.Millisecond
+	MotionSmoothScroll  = 220 * time.Millisecond
 )
 
 var (
-	// AnimMicro eases micro-control properties over 100ms with zero bounce.
+	// AnimMicro eases micro-control properties briskly with fluid deceleration.
 	AnimMicro = ui.Animation{Duration: MotionMicro, Ease: ui.EaseOut}
 
-	// AnimDisclosure eases inline disclosures and chevron rotations smoothly over 200ms.
-	AnimDisclosure = ui.Animation{Duration: MotionDisclosure, Ease: ui.EaseOut}
+	// AnimDisclosure drives chevron rotations and optical accents with a soft organic spring.
+	AnimDisclosure = ui.Animation{Spring: ui.SpringOptions{Duration: MotionDisclosure, Bounce: 0.06}}
 
-	// AnimDisclosureOut eases closing disclosures smoothly over 170ms.
+	// AnimDisclosureLayout drives real vertical disclosure heights with a critically damped
+	// spring (zero overshoot) so sibling layout settles cleanly without flickering ClipY.
+	AnimDisclosureLayout = ui.Animation{Spring: ui.SpringOptions{Duration: MotionDisclosure, Bounce: 0}}
+
+	// AnimDisclosureOut settles closing disclosures swiftly without distracting bounce.
 	AnimDisclosureOut = ui.Animation{Duration: MotionDisclosureOut, Ease: ui.EaseOut}
 
-	// AnimIndicator glides active segmented pills and tab underlines with a critically damped spring.
-	AnimIndicator = ui.Animation{Spring: ui.SpringOptions{Duration: 160 * time.Millisecond, Bounce: 0}}
+	// AnimIndicator glides active segmented glass bubbles with fluid, rubbery macOS Tahoe bounce.
+	AnimIndicator = ui.Animation{Spring: ui.SpringOptions{Duration: 290 * time.Millisecond, Bounce: 0.24}}
 
-	// AnimPanel drives structural panels (sidebar collapse, drawers, side-peek width, batch bars)
-	// with a critically damped spring that preserves velocity if reversed mid-flight.
-	AnimPanel = ui.Animation{Spring: ui.SpringOptions{Duration: MotionPanelIn, Bounce: 0}}
+	// AnimCardLift lifts hovered Liquid Glass cards with tactile spring buoyancy.
+	AnimCardLift = ui.Animation{Spring: ui.SpringOptions{Duration: 270 * time.Millisecond, Bounce: 0.18}}
+
+	// AnimPopover springs floating glass menus, submenus, and toolbars open like expanding lenses.
+	AnimPopover = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.18}}
+
+	// AnimDialog expands elevated modal Liquid Glass sheets with plush optical settle.
+	AnimDialog = ui.Animation{Spring: ui.SpringOptions{Duration: 290 * time.Millisecond, Bounce: 0.12}}
+
+	// AnimPanel drives floating hover sidebar cards, glass drawers, and Side-Peek motion
+	// with a fluid velocity-preserving spring and gentle tactile overshoot.
+	AnimPanel = ui.Animation{Spring: ui.SpringOptions{Duration: MotionPanelIn, Bounce: 0.11}}
+
+	// AnimLayout drives pre-layout split-pane widths, heights, and padding (docked sidebar,
+	// topbar inset/slots, Side-Peek width, drawer margin padding, batch-mode insets) using a
+	// critically damped spring (Bounce: 0) so boxes never overshoot negative or flicker clipping.
+	AnimLayout = ui.Animation{Spring: ui.SpringOptions{Duration: MotionPanelIn, Bounce: 0}}
 
 	// AnimSmoothScroll glides programmatic scroll-to-block / TOC / comment jumps.
 	AnimSmoothScroll = ui.Animation{Duration: MotionSmoothScroll, Ease: ui.EaseOut}
@@ -107,11 +125,11 @@ func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
 	}
 	p := target
 	if c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
-		anim := AnimDisclosure
+		anim := AnimDisclosureLayout
 		if !open {
 			anim = AnimDisclosureOut
 		}
-		p = host.AnimateTo("disclosure", target, anim)
+		p = max(0, min(1, host.AnimateTo("disclosure", target, anim)))
 	}
 	if !open && p <= 0.001 {
 		host.Height(0)
@@ -154,7 +172,7 @@ func HorizontalDisclosure(c *ui.Context, key string, open bool, width float32, f
 	}
 	p := target
 	if c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
-		p = host.AnimateTo("hdisclosure", target, AnimPanel)
+		p = max(0, min(1, host.AnimateTo("hdisclosure", target, AnimLayout)))
 	}
 	if !open && p <= 0.001 {
 		host.Width(0)
@@ -178,10 +196,10 @@ func HorizontalDisclosure(c *ui.Context, key string, open bool, width float32, f
 }
 
 // TransitionPanelCollapse expands and collapses docked side-panel disclosures in lockstep
-// with AnimPanel (e.g. Side-Peek Details toggle) so adjacent panes never wobble.
+// with AnimLayout (e.g. Side-Peek Details toggle) so adjacent panes never wobble.
 func TransitionPanelCollapse() ui.ElementTransition {
 	return ui.ElementTransition{
-		Animation: &AnimPanel,
+		Animation: &AnimLayout,
 		Colors:    true,
 		Enter:     &ui.Motion{Collapse: true, Opacity: 0},
 		Exit:      &ui.Motion{Collapse: true, Opacity: 0},
@@ -189,59 +207,60 @@ func TransitionPanelCollapse() ui.ElementTransition {
 }
 
 // TransitionCardHover smoothly transitions resting-to-hovered card border, fill, and elevation shadow.
+// Pair with AnimateTo(..., AnimCardLift) when applying Translate/Scale lift transforms.
 func TransitionCardHover() ui.ElementTransition {
 	return ui.ElementTransition{
-		Duration: MotionCardHover,
-		Ease:     ui.EaseOut,
-		Colors:   true,
-		Shadows:  true,
+		Animation: &AnimCardLift,
+		Colors:    true,
+		Shadows:   true,
 	}
 }
 
 // TransitionPopover animates anchored menus and popovers with subtle directional micro-offset,
-// 0.97 -> 1.0 scale, and a crisp non-blocking out-of-flow exit ghost.
+// 0.94 -> 1.0 scale, and a crisp non-blocking out-of-flow exit ghost.
 // Position and Size are intentionally omitted so live typing / anchor tracking stays 0ms locked.
 func TransitionPopover() ui.ElementTransition {
 	return TransitionPopoverDirectional(false)
 }
 
 // TransitionPopoverDirectional animates anchored popovers placed either below (above == false,
-// sliding gently down from Y:-4) or above their anchor (above == true, sliding gently up from Y:+4).
+// sliding gently down from Y:-8) or above their anchor (above == true, sliding gently up from Y:+8),
+// scaling smoothly from 0.94 -> 1.0 on enter and exiting to 0.95.
 func TransitionPopoverDirectional(above bool) ui.ElementTransition {
-	enterY := float32(-4)
-	exitY := float32(-3)
+	enterY := float32(-8)
+	exitY := float32(-5)
 	if above {
-		enterY = 4
-		exitY = 3
+		enterY = 8
+		exitY = 5
 	}
 	return ui.ElementTransition{
-		Duration:     MotionOverlayIn,
+		Animation:    &AnimPopover,
 		ExitDuration: MotionOverlayOut,
-		Ease:         ui.EaseOut,
+		ExitEase:     ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: enterY, Scale: 0.97, Opacity: 0},
-		Exit:         &ui.Motion{Y: exitY, Scale: 0.98, Opacity: 0},
+		Enter:        &ui.Motion{Y: enterY, Scale: 0.94, Opacity: 0},
+		Exit:         &ui.Motion{Y: exitY, Scale: 0.95, Opacity: 0},
 	}
 }
 
-// TransitionFloatingToolbar animates floating selection / canvas toolbars.
+// TransitionFloatingToolbar animates floating selection / canvas Liquid Glass toolbars.
 func TransitionFloatingToolbar() ui.ElementTransition {
 	return ui.ElementTransition{
-		Duration:     130 * time.Millisecond,
-		ExitDuration: 95 * time.Millisecond,
-		Ease:         ui.EaseOut,
+		Animation:    &AnimPopover,
+		ExitDuration: 120 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: 4, Scale: 0.97, Opacity: 0, Flip: true},
-		Exit:         &ui.Motion{Y: 3, Scale: 0.98, Opacity: 0, Flip: true},
+		Enter:        &ui.Motion{Y: 8, Scale: 0.90, Opacity: 0, Flip: true},
+		Exit:         &ui.Motion{Y: 5, Scale: 0.95, Opacity: 0, Flip: true},
 	}
 }
 
-// TransitionScrim fades modal backdrops in and out smoothly without blocking clicks once dismissed.
+// TransitionScrim fades modal blurred backdrops in and out smoothly without blocking clicks once dismissed.
 func TransitionScrim() ui.ElementTransition {
 	return ui.ElementTransition{
-		Duration:     MotionOverlayIn,
+		Duration:     180 * time.Millisecond,
 		ExitDuration: MotionOverlayOut,
 		Ease:         ui.EaseOut,
 		Colors:       true,
@@ -250,16 +269,16 @@ func TransitionScrim() ui.ElementTransition {
 	}
 }
 
-// TransitionDialogCard settles modal dialog cards from a subtle 0.97 scale and 6pt vertical offset.
+// TransitionDialogCard expands modal Liquid Glass sheets smoothly with cushioned spring physics.
 func TransitionDialogCard() ui.ElementTransition {
 	return ui.ElementTransition{
-		Duration:     150 * time.Millisecond,
-		ExitDuration: 110 * time.Millisecond,
-		Ease:         ui.EaseOut,
+		Animation:    &AnimDialog,
+		ExitDuration: 135 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: 6, Scale: 0.97, Opacity: 0},
-		Exit:         &ui.Motion{Y: 4, Scale: 0.98, Opacity: 0},
+		Enter:        &ui.Motion{Y: 14, Scale: 0.92, Opacity: 0},
+		Exit:         &ui.Motion{Y: 8, Scale: 0.96, Opacity: 0},
 	}
 }
 
@@ -277,15 +296,14 @@ func TransitionCollapse() ui.ElementTransition {
 }
 
 // TransitionDrawerRight slides right-docked drawers (Comments, Version History, Side-Peek)
-// horizontally from the trailing edge and smoothly animates width + X position in lockstep
-// (e.g. Side-Peek Details toggle) so the trailing edge stays flush at Right(10).
+// horizontally from the trailing edge (XPercent: 100). Both Position and Width are intentionally
+// omitted so right-anchored split drawer width expansions (e.g. Side-Peek Details toggle) are
+// driven solely by AnimLayout with the trailing edge staying locked flush (zero dual-spring drift).
 func TransitionDrawerRight() ui.ElementTransition {
 	return ui.ElementTransition{
 		Animation:    &AnimPanel,
 		ExitDuration: MotionPanelOut,
 		ExitEase:     ui.EaseOut,
-		Position:     true,
-		Width:        true,
 		Colors:       true,
 		Shadows:      true,
 		Enter:        &ui.Motion{XPercent: 100, Opacity: 0},

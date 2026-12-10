@@ -10,14 +10,14 @@ import (
 
 // MermaidNodeLayout holds positioned geometry for a single rendered node.
 type MermaidNodeLayout struct {
-	Node        *MermaidNode
-	X, Y, W, H  float32
-	Rank        int
-	Order       int
-	Lines       []string
-	HeaderH     float32 // Class/State header compartment height
-	FieldsH     float32 // Class fields compartment height
-	MethodsH    float32 // Class methods compartment height
+	Node       *MermaidNode
+	X, Y, W, H float32
+	Rank       int
+	Order      int
+	Lines      []string
+	HeaderH    float32 // Class/State header compartment height
+	FieldsH    float32 // Class fields compartment height
+	MethodsH   float32 // Class methods compartment height
 }
 
 // Center returns the geometric center of the node box.
@@ -57,14 +57,14 @@ type SeqParticipantLayout struct {
 
 // SeqItemLayout holds positioned geometry for a sequence message or note.
 type SeqItemLayout struct {
-	Item       SequenceItem
-	Y          float32
-	FromX      float32
-	ToX        float32
-	IsSelf     bool
-	SelfLoopH  float32
-	NoteRect   ui.Rect
-	NoteLines  []string
+	Item      SequenceItem
+	Y         float32
+	FromX     float32
+	ToX       float32
+	IsSelf    bool
+	SelfLoopH float32
+	NoteRect  ui.Rect
+	NoteLines []string
 }
 
 // SeqBlockLayout holds positioned frame geometry for loop/alt/opt blocks.
@@ -128,7 +128,7 @@ func LayoutMermaidDiagram(diag *MermaidDiagram) *MermaidLayout {
 
 func mermaidLabelFont(size float32, weight int) ui.Font {
 	return ui.Font{
-		Family: "system-ui, -apple-system, PingFang SC, sans-serif",
+		Family: "system-ui, -apple-system, PingFang SC, Segoe UI, Microsoft YaHei UI, Noto Sans CJK SC, sans-serif",
 		Size:   size,
 		Weight: weight,
 	}

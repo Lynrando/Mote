@@ -199,8 +199,10 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 		opAttr = fmt.Sprintf(` opacity="%.2f"`, op)
 	}
 
-	const fontFamily = `-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif`
+	const fontFamily = `-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Helvetica Neue", sans-serif`
 	inkHex := ColorToHex(pal.Text)
+	shapeTextHex := ColorToHex(pal.ResolveShapeTextColor(el.FillColor, fillCol))
+	standaloneTextHex := ColorToHex(pal.ResolveTextColor(el.StrokeColor))
 	mutedHex := ColorToHex(pal.TextMuted)
 	subtleHex := ColorToHex(pal.TextSubtle)
 
@@ -241,7 +243,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			el.X, el.Y, el.Width, el.Height, cr, fill, stroke, sw, dashAttr)
 		if strings.TrimSpace(el.Text) != "" {
 			fs := elementFontSize(el, 14)
-			writeCenteredMultilineSVGText(b, el.Text, el.X+el.Width/2, el.Y+el.Height/2, el.Width-20, fs, inkHex, fontFamily)
+			writeCenteredMultilineSVGText(b, el.Text, el.X+el.Width/2, el.Y+el.Height/2, el.Width-20, fs, shapeTextHex, fontFamily)
 		}
 		b.WriteString(`</g>`)
 
@@ -255,7 +257,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			cx, cy, rx, ry, fill, stroke, sw, dashAttr)
 		if strings.TrimSpace(el.Text) != "" {
 			fs := elementFontSize(el, 14)
-			writeCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.72, fs, inkHex, fontFamily)
+			writeCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.72, fs, shapeTextHex, fontFamily)
 		}
 		b.WriteString(`</g>`)
 
@@ -269,7 +271,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			pts, fill, stroke, sw, dashAttr)
 		if strings.TrimSpace(el.Text) != "" {
 			fs := elementFontSize(el, 14)
-			writeCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.58, fs, inkHex, fontFamily)
+			writeCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.58, fs, shapeTextHex, fontFamily)
 		}
 		b.WriteString(`</g>`)
 
@@ -293,7 +295,7 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 		}
 		fs := elementFontSize(el, 16)
 		fmt.Fprintf(b, `<g%s>`, opAttr)
-		writeTopLeftMultilineSVGText(b, el.Text, el.X+4, el.Y+4, math.Max(40, el.Width-8), math.Max(fs*1.5, el.Height), fs, stroke, fontFamily)
+		writeTopLeftMultilineSVGText(b, el.Text, el.X+4, el.Y+4, math.Max(40, el.Width-8), math.Max(fs*1.5, el.Height), fs, standaloneTextHex, fontFamily)
 		b.WriteString(`</g>`)
 
 	case ElementPen:

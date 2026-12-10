@@ -265,9 +265,9 @@ func TestGlassDarkAndMinimalSurfaceTokens(t *testing.T) {
 	if bh := theme.BlockHover(); bh.R != 0x00 || bh.G != 0x7a || bh.B != 0xff || bh.A == 0 || bh.A == 255 {
 		t.Errorf("Glass light BlockHover() = %v, want translucent #007aff", bh)
 	}
-	theme.SetSurface(theme.SurfaceMinimal)
-	if got := theme.Caret(); got != theme.Hex(0x18181b) {
-		t.Errorf("Minimal light Caret() = %v, want #18181b", got)
+	theme.SetSurface("minimal")
+	if got := theme.Surface(); got != theme.SurfaceGlass {
+		t.Errorf("legacy minimal surface must normalize to SurfaceGlass, got %v", got)
 	}
 	if qb := theme.QuoteBar(); qb.A > 130 {
 		t.Errorf("QuoteBar alpha = %d, expected softened ~45%% (<=130)", qb.A)
@@ -309,17 +309,10 @@ func TestGlassDarkAndMinimalSurfaceTokens(t *testing.T) {
 			}
 		}
 
-		// Flip to Minimal Dark: no stale cache, neutral charcoal restored.
-		theme.SetSurface(theme.SurfaceMinimal)
-		minCodeBg := theme.CodeBg()
-		if minCodeBg == glassCodeBg {
-			t.Errorf("Minimal dark CodeBg (%v) must differ from Glass dark CodeBg (%v)", minCodeBg, glassCodeBg)
-		}
-		if absDiff(minCodeBg.R, minCodeBg.B) > 1 {
-			t.Errorf("Minimal dark CodeBg (%v) should be neutral charcoal", minCodeBg)
-		}
-		if got := theme.Caret(); got != theme.Hex(0xf1f1f3) {
-			t.Errorf("Minimal dark Caret() = %v, want #f1f1f3", got)
+		// Legacy "minimal" keeps Apple Glass Dark slate palette without change.
+		theme.SetSurface("minimal")
+		if got := theme.CodeBg(); got != glassCodeBg {
+			t.Errorf("normalized dark CodeBg (%v) must stay Glass dark CodeBg (%v)", got, glassCodeBg)
 		}
 	})
 }

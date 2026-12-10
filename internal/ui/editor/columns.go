@@ -294,14 +294,31 @@ func RemoveColumn(doc *DocumentAST, colListID string, colIdx int) bool {
 		targetIdx = 1
 	}
 	target := cl.Children[targetIdx]
+	var moved []*BlockNode
 	for _, ch := range removed.Children {
 		if ch != nil && !(ch.Type == "paragraph" && len(ch.Inlines) == 0) {
-			target.Children = append(target.Children, ch)
+			moved = append(moved, ch)
+		}
+	}
+	if len(moved) > 0 {
+		if colIdx == 0 {
+			if isColumnVisuallyEmpty(target) {
+				target.Children = moved
+			} else {
+				target.Children = append(moved, target.Children...)
+			}
+		} else {
+			if isColumnVisuallyEmpty(target) {
+				target.Children = moved
+			} else {
+				target.Children = append(target.Children, moved...)
+			}
 		}
 	}
 	cl.Children = slices.Delete(cl.Children, colIdx, colIdx+1)
 	cl.SetAttr("columns", len(cl.Children))
-	EqualizeColumnWidths(cl)
+	// Proportionally re-normalize remaining column widths to 100% rather than flattening custom splits.
+	persistColumnWidths(cl, ColumnWidths(cl))
 	return true
 }
 
@@ -423,7 +440,21 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 		oldColID = oldParent.ID
 	}
 
-	srcIsListItem := srcLoc.Block.Type == "listItem" || srcLoc.Block.Type == "taskItem"
+	origSrc := srcLoc.Block
+	origSrcIdx := srcLoc.Index
+	if origSrcIdx < 0 || origSrcIdx >= len(*srcLoc.List) {
+		return false
+	}
+	removeSrc := func() {
+		*srcLoc.List = slices.Delete(*srcLoc.List, origSrcIdx, origSrcIdx+1)
+		d.InvalidateIndex()
+	}
+	restoreSrc := func() {
+		*srcLoc.List = slices.Insert(*srcLoc.List, origSrcIdx, origSrc)
+		d.InvalidateIndex()
+	}
+
+	srcIsListItem := origSrc.Type == "listItem" || origSrc.Type == "taskItem"
 	dstIsListItem := dstLoc.Block.Type == "listItem" || dstLoc.Block.Type == "taskItem"
 
 	// 0a. Both source and target are list items: reorder within the same list or move across lists.
@@ -439,10 +470,11 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 				return false
 			}
 		}
-		movedItem := srcLoc.Block
-		*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+		movedItem := origSrc
+		removeSrc()
 		dstAfter, okAfter := d.FindBlock(dstID)
 		if !okAfter || dstAfter.List == nil {
+			restoreSrc()
 			return false
 		}
 		if dstAfter.Parent != nil {
@@ -468,11 +500,12 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 
 	// 0b. Non-list block dropped onto a listItem: join list if paragraph on vertical drop, else target parent list.
 	if !srcIsListItem && dstIsListItem {
-		if srcLoc.Block.Type == "paragraph" && (side == dropBefore || side == dropAfter) && dstLoc.Parent != nil {
-			movedP := srcLoc.Block
-			*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+		if origSrc.Type == "paragraph" && (side == dropBefore || side == dropAfter) && dstLoc.Parent != nil {
+			movedP := origSrc
+			removeSrc()
 			dstAfter, okAfter := d.FindBlock(dstID)
 			if !okAfter || dstAfter.List == nil || dstAfter.Parent == nil {
+				restoreSrc()
 				return false
 			}
 			itemType := "listItem"
@@ -522,12 +555,23 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 
 	// 1. Side-by-side column creation / joining
 	if side == dropColumnLeft || side == dropColumnRight {
+		// Prevent nesting a columnList inside another columnList.
+		if origSrc.Type == "columnList" {
+			if side == dropColumnLeft {
+				side = dropBefore
+			} else {
+				side = dropAfter
+			}
+		}
+	}
+	if side == dropColumnLeft || side == dropColumnRight {
 		// 1a. Target is a top-level non-columnList block -> wrap into new 2-column columnList.
 		if dstLoc.Parent == nil && dstLoc.Block.Type != "columnList" {
-			moved := wrapMovedBlock(srcLoc.Block)
-			*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+			moved := wrapMovedBlock(origSrc)
+			removeSrc()
 			dstAfter, okAfter := d.FindBlock(dstID)
 			if !okAfter || dstAfter.List == nil {
+				restoreSrc()
 				return false
 			}
 			target := dstAfter.Block
@@ -555,18 +599,20 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 		if dstCl, dstCol, _, inCol := EnclosingColumn(dstLoc); inCol {
 			sameCLSingleSrc := oldParent != nil && oldParent.Type == "column" &&
 				len(oldParent.Children) == 1 && slices.Contains(dstCl.Children, oldParent)
-			if len(dstCl.Children) < maxColumns || sameCLSingleSrc {
-				moved := wrapMovedBlock(srcLoc.Block)
-				*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+			if (len(dstCl.Children) < maxColumns || sameCLSingleSrc) && slices.Index(dstCl.Children, dstCol) >= 0 {
+				origCLChildren := slices.Clone(dstCl.Children)
+				moved := wrapMovedBlock(origSrc)
+				removeSrc()
 				if oldColID != "" && sameCLSingleSrc {
 					// Free the emptied slot in dstCl first so InsertColumnWithBlocksAt stays <= maxColumns.
 					if emptyIdx := slices.IndexFunc(dstCl.Children, func(c *BlockNode) bool { return c.ID == oldColID && len(c.Children) == 0 }); emptyIdx >= 0 {
 						dstCl.Children = slices.Delete(dstCl.Children, emptyIdx, emptyIdx+1)
 					}
-					oldColID = ""
 				}
 				curColIdx := slices.Index(dstCl.Children, dstCol)
 				if curColIdx < 0 {
+					dstCl.Children = origCLChildren
+					restoreSrc()
 					return false
 				}
 				insertIdx := curColIdx
@@ -574,11 +620,13 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 					insertIdx = curColIdx + 1
 				}
 				if _, okIns := InsertColumnWithBlocksAt(dstCl, insertIdx, []*BlockNode{moved}); !okIns {
+					dstCl.Children = origCLChildren
+					restoreSrc()
 					return false
 				}
-				if oldColID != "" {
+				if oldColID != "" && !sameCLSingleSrc {
 					d.CleanupColumnAfterRemoval(oldColID)
-				} else {
+				} else if !sameCLSingleSrc {
 					d.cleanupNonColumnParent(oldParent)
 				}
 				if len(d.Blocks) == 0 {
@@ -608,11 +656,17 @@ func (d *DocumentAST) MoveBlockToTarget(srcID, dstID string, side blockDropSide)
 			return false
 		}
 	}
-	moved := wrapMovedBlock(srcLoc.Block)
-	*srcLoc.List = slices.Delete(*srcLoc.List, srcLoc.Index, srcLoc.Index+1)
+	if origSrc.Type == "columnList" {
+		if _, _, _, inCol := EnclosingColumn(dstLoc); inCol {
+			return false
+		}
+	}
+	moved := wrapMovedBlock(origSrc)
+	removeSrc()
 
 	dstAfter, okAfter := d.FindBlock(dstID)
 	if !okAfter || dstAfter.List == nil {
+		restoreSrc()
 		return false
 	}
 	insertIdx := dstAfter.Index
@@ -770,13 +824,26 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 		widths = ColumnWidths(cl)
 	}
 
-	colsRow := ui.Row(c).
-		Key("col-list-" + cl.ID).
-		Label("Columns").
-		FillWidth().
-		AlignItems(ui.Stretch)
-	colsRowHovered := !props.ReadOnly && colsRow.Hovered()
-	emptyGuideCol := design.Alpha(design.ColorBorder(), 0.7)
+	stackVert := e.curPaperInnerW > 0 && e.curPaperInnerW < 540
+	var colsRow ui.Element
+	if stackVert {
+		colsRow = ui.Column(c).
+			Key("col-list-" + cl.ID).
+			Label("Columns").
+			FillWidth().
+			Gap(10).
+			AlignItems(ui.Stretch)
+	} else {
+		colsRow = ui.Row(c).
+			Key("col-list-" + cl.ID).
+			Label("Columns").
+			FillWidth().
+			AlignItems(ui.Stretch)
+	}
+	colsRowHovered := !props.ReadOnly && (colsRow.Hovered() || e.draggingBlockID != "")
+	restEmptyGuideCol := design.Alpha(design.ColorBorder(), 0.34)
+	emptyGuideCol := design.Alpha(design.ColorBorder(), 0.72)
+	hoverColGuideCol := design.Alpha(design.ColorBorder(), 0.38)
 
 	totalDivW := float32(max(0, len(cols)-1)) * columnDividerWidth
 	flexPoolW := colsRow.Bounds().W - totalDivW
@@ -801,16 +868,31 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 			colBox := ui.Column(c).
 				Key("col-" + col.ID).
 				Label(fmt.Sprintf("Column %d", colIdx+1)).
-				Grow(wPct).
-				Shrink(1).
-				Basis(0).
 				MinWidth(0)
+			if stackVert {
+				colBox.FillWidth()
+			} else {
+				colBox.Grow(wPct).Shrink(1).Basis(0)
+			}
+			colHovered := !props.ReadOnly && colBox.Hovered()
 			isEmptyCol := isColumnVisuallyEmpty(col)
-			if colsRowHovered && isEmptyCol {
-				guideCol := emptyGuideCol
+			var guideCol ui.Color
+			if !props.ReadOnly {
+				if isEmptyCol {
+					if colsRowHovered || colHovered {
+						guideCol = emptyGuideCol
+					} else {
+						guideCol = restEmptyGuideCol
+					}
+				} else if colHovered && e.draggingBlockID != "" {
+					guideCol = hoverColGuideCol
+				}
+			}
+			if guideCol.A > 0 {
+				drawCol := guideCol
 				guidePadL := float32(0)
 				if !props.Compact {
-					if colIdx == 0 {
+					if colIdx == 0 || stackVert {
 						guidePadL = EditorTopHandleGutterWidth
 					} else {
 						guidePadL = columnInnerGutterW
@@ -821,7 +903,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 					if w <= 12 || r.H <= 8 {
 						return
 					}
-					pt.StrokeDashed(ui.Rect{X: r.X + guidePadL, Y: r.Y + 1, W: w, H: r.H - 2}, guideCol, 6, 1)
+					pt.StrokeDashed(ui.Rect{X: r.X + guidePadL, Y: r.Y + 1, W: w, H: r.H - 2}, drawCol, 6, 1)
 				})
 			}
 			colBox.Children(func() {
@@ -852,7 +934,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 			})
 			cumPct += widths[colIdx]
 
-			if colIdx < len(cols)-1 {
+			if !stackVert && colIdx < len(cols)-1 {
 				divIdx := colIdx
 				divRelX := float32(cumPct/100.0)*flexPoolW + float32(divIdx)*columnDividerWidth
 				isActiveDrag := draggingThis && e.colDrag.dividerIdx == divIdx
@@ -899,6 +981,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 								})
 								return true
 							}
+							e.flushPendingEditsToHistory(false)
 							startW := slices.Clone(ColumnWidths(cl))
 							e.colDrag = columnDragState{
 								active:      true,
@@ -941,9 +1024,13 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 							drag := e.colDrag
 							e.colDrag = columnDragState{}
 							if !ev.Canceled && drag.mutated && len(drag.liveWidths) == len(cl.Children) {
+								if e.flushPendingEditsToHistory(false) {
+									drag.beforeDoc = e.doc.Clone()
+								}
 								persistColumnWidths(cl, drag.liveWidths)
 								if drag.beforeDoc != nil {
 									e.history.PushOwned(drag.beforeDoc, e.focusedBlockID, 0, 0, "", e.now())
+									e.history.BreakCoalescing()
 								}
 								e.emitChange(props)
 							}

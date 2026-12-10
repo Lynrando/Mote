@@ -14,17 +14,17 @@ import (
 )
 
 type fakePinnedWindow struct {
-	mu          sync.Mutex
-	opts        mygo.WindowOptions
-	title       string
-	alwaysOnTop bool
-	hidden      bool
-	destroyed   bool
-	showCount   int
-	focusCount  int
-	invCount    int
-	closeCount  int
-	iconBytes   []byte
+	mu           sync.Mutex
+	opts         mygo.WindowOptions
+	title        string
+	alwaysOnTop  bool
+	hidden       bool
+	destroyed    bool
+	showCount    int
+	focusCount   int
+	invCount     int
+	closeCount   int
+	iconBytes    []byte
 	titleCalls   []string
 	onCloseFns   []func(e *mygo.CloseEvent)
 	onClosedFns  []func()
@@ -337,8 +337,8 @@ func TestPinnedWindowManagerMultiOpenCascadeDedupeAndOptions(t *testing.T) {
 		if o.TrafficLightPosition == nil || o.TrafficLightPosition.X != 16 || o.TrafficLightPosition.Y != 18 {
 			t.Errorf("window %d TrafficLightPosition = %+v, want {16 18}", i, o.TrafficLightPosition)
 		}
-		if o.Vibrancy != mygo.VibrancySidebar || o.CornerRadius != 16 || !o.AlwaysOnTop {
-			t.Errorf("window %d vibrancy/radius/top = (%q, %d, %v), want (sidebar, 16, true)",
+		if o.Vibrancy != mygo.VibrancyGlass || o.CornerRadius != 20 || !o.AlwaysOnTop {
+			t.Errorf("window %d vibrancy/radius/top = (%q, %d, %v), want (glass, 20, true)",
 				i, o.Vibrancy, o.CornerRadius, o.AlwaysOnTop)
 		}
 		if len(tc.win.iconBytes) == 0 {
@@ -568,17 +568,17 @@ type minimalPinnedWindow struct {
 	invCount    int
 }
 
-func (w *minimalPinnedWindow) Show()                                       {}
-func (w *minimalPinnedWindow) Focus()                                      {}
-func (w *minimalPinnedWindow) Close()                                      { w.destroyed = true }
-func (w *minimalPinnedWindow) Invalidate()                                 { w.invCount++ }
-func (w *minimalPinnedWindow) IsDestroyed() bool                           { return w.destroyed }
-func (w *minimalPinnedWindow) SetAlwaysOnTop(v bool)                       { w.alwaysOnTop = v }
-func (w *minimalPinnedWindow) IsAlwaysOnTop() bool                         { return w.alwaysOnTop }
-func (w *minimalPinnedWindow) SetTitle(string)                             {}
-func (w *minimalPinnedWindow) SetIcon([]byte) error                        { return nil }
-func (w *minimalPinnedWindow) OnClose(func(*mygo.CloseEvent)) func()       { return func() {} }
-func (w *minimalPinnedWindow) OnClosed(func()) func()                      { return func() {} }
+func (w *minimalPinnedWindow) Show()                                 {}
+func (w *minimalPinnedWindow) Focus()                                {}
+func (w *minimalPinnedWindow) Close()                                { w.destroyed = true }
+func (w *minimalPinnedWindow) Invalidate()                           { w.invCount++ }
+func (w *minimalPinnedWindow) IsDestroyed() bool                     { return w.destroyed }
+func (w *minimalPinnedWindow) SetAlwaysOnTop(v bool)                 { w.alwaysOnTop = v }
+func (w *minimalPinnedWindow) IsAlwaysOnTop() bool                   { return w.alwaysOnTop }
+func (w *minimalPinnedWindow) SetTitle(string)                       {}
+func (w *minimalPinnedWindow) SetIcon([]byte) error                  { return nil }
+func (w *minimalPinnedWindow) OnClose(func(*mygo.CloseEvent)) func() { return func() {} }
+func (w *minimalPinnedWindow) OnClosed(func()) func()                { return func() {} }
 
 func TestPinnedWindowManagerSkipsInvalidateWhenHidden(t *testing.T) {
 	driver := &fakePinnedDriver{}

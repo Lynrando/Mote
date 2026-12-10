@@ -5,21 +5,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Card renders a raised page card (ColorCard bg, CardR=16, ShadowFrame edge)
-// and executes fn inside InRaised so nested dark Ghost buttons and Toggles
-// automatically step up in contrast.
+// Card renders a raised Liquid Glass page card (GlassCard, SurfaceRadiusCard = 22pt, with clean
+// opaque cool-tinted fallback when UseLiquidGlass(c) is false) and executes fn inside InRaised so
+// nested Ghost buttons, Toggles, Badges, and Kbd keycaps step up cleanly in contrast.
 func Card(c *ui.Context, id string, fn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
 	el := ui.Column(c)
 	if id != "" {
 		el.Key(id)
 	}
-	el.Background(ColorCard()).
-		Radius(SurfaceRadiusCard()).
-		Font(theme.UIFamily()).
+	el.Font(theme.UIFamily()).
 		FontSize(g.Text).
 		TextColor(ColorForeground())
-	ApplyShadows(el, ShadowFrame())
+	ApplyLiquidGlass(c, el, GlassCard, SurfaceRadiusCard())
 
 	if fn != nil {
 		el.Children(func() {

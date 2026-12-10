@@ -1198,12 +1198,15 @@ func TestHeadlessGPULightAndDarkRenderingAndInteractions(t *testing.T) {
 	if _, ok := tt.Access("Expand card"); !ok {
 		t.Fatalf("expected NoteCard contextual selection mini-bar with 'Expand card' icon button; access=%+v", tt.AccessAll())
 	}
-	if _, ok := tt.Access("Open note"); !ok {
-		t.Fatalf("expected NoteCard contextual selection mini-bar with 'Open note' icon button; access=%+v", tt.AccessAll())
+	if _, dup := tt.Access("Open note"); dup {
+		t.Fatalf("expected compact NoteCard selection mini-bar to omit duplicate 'Open note' icon button")
 	}
+	cv.openContextMenu(Point{X: 800, Y: 400}, "note_compact_1")
+	tt.Frame()
 	if err := tt.Click("Open note"); err != nil {
-		t.Fatalf("click Open note in NoteCard selection mini-bar failed: %v", err)
+		t.Fatalf("click Open note in NoteCard context menu failed: %v", err)
 	}
+	tt.Frame()
 	mu.Lock()
 	gotOpened := append([]string(nil), openedNotes...)
 	mu.Unlock()
@@ -2328,8 +2331,11 @@ func TestStage5ExpandedNoteCardTopSelectionHandlesResizeAndQuickConnect(t *testi
 	tt.Frame()
 
 	nc := cv.scene.Elements[0]
-	wantW := SnapToGrid(NoteCardExpandedDefaultWidth+72, cv.gridSnap)
-	wantH := SnapToGrid(NoteCardExpandedDefaultHeight+62, cv.gridSnap)
+	wantW := SnapToGrid(100+NoteCardExpandedDefaultWidth+72, cv.gridSnap) - 100
+	wantH := SnapToGrid(100+NoteCardExpandedDefaultHeight+62, cv.gridSnap) - 100
+	if math.Abs(nc.X-100) > 0.5 || math.Abs(nc.Y-100) > 0.5 {
+		t.Fatalf("expected SE resize to keep NW anchor at (100,100), got (%.1f,%.1f)", nc.X, nc.Y)
+	}
 	if math.Abs(nc.Width-wantW) > 1.5 || math.Abs(nc.Height-wantH) > 1.5 {
 		t.Fatalf("expected expanded NoteCard resized to %.1fx%.1f, got %.1fx%.1f", wantW, wantH, nc.Width, nc.Height)
 	}

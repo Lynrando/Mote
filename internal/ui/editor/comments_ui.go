@@ -72,11 +72,19 @@ func (e *BlockEditor) isOpenCommentThread(threadID string, props contracts.Block
 		return e.frameOpenCommentSet[tid]
 	}
 	if props.OpenCommentThreads != nil {
-		return props.OpenCommentThreads[tid]
+		if !props.OpenCommentThreads[tid] {
+			return false
+		}
+		for _, th := range e.effectiveCommentThreads(props) {
+			if th.ID == tid {
+				return th.DeletedAt == nil && !th.Resolved
+			}
+		}
+		return true
 	}
 	for _, th := range e.effectiveCommentThreads(props) {
 		if th.ID == tid {
-			return th.DeletedAt == nil
+			return th.DeletedAt == nil && !th.Resolved
 		}
 	}
 	return false
@@ -284,8 +292,26 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 		(threadsLen > 0 && e.commentIndexThreadsLen == 0)
 
 	e.frameActiveCommentID = activeID
-	if props.OpenCommentThreads != nil {
+	if props.OpenCommentThreads != nil && threadsLen == 0 {
 		e.frameOpenCommentSet = props.OpenCommentThreads
+	} else if props.OpenCommentThreads != nil {
+		if e.frameOpenCommentOwned == nil {
+			e.frameOpenCommentOwned = make(map[string]bool, len(props.OpenCommentThreads))
+		} else {
+			clear(e.frameOpenCommentOwned)
+		}
+		suppressed := make(map[string]bool)
+		for _, th := range threads {
+			if th.DeletedAt != nil || th.Resolved {
+				suppressed[th.ID] = true
+			}
+		}
+		for id, open := range props.OpenCommentThreads {
+			if open && !suppressed[id] {
+				e.frameOpenCommentOwned[id] = true
+			}
+		}
+		e.frameOpenCommentSet = e.frameOpenCommentOwned
 	} else if threadsLen == 0 {
 		e.frameOpenCommentSet = nil
 	} else {
@@ -295,7 +321,7 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 			clear(e.frameOpenCommentOwned)
 		}
 		for _, th := range threads {
-			if th.DeletedAt == nil {
+			if th.DeletedAt == nil && !th.Resolved {
 				e.frameOpenCommentOwned[th.ID] = true
 			}
 		}
@@ -383,7 +409,7 @@ func (e *BlockEditor) isCommentThreadAnchoredInDoc(th model.CommentThread) bool 
 }
 
 func (e *BlockEditor) isVisibleCommentThread(th model.CommentThread, props contracts.BlockEditorProps) bool {
-	if th.DeletedAt != nil {
+	if th.DeletedAt != nil || th.Resolved {
 		return false
 	}
 	if !e.isCommentThreadAnchoredInDoc(th) {
@@ -419,7 +445,7 @@ func (e *BlockEditor) findCommentThread(threadID string, props contracts.BlockEd
 		return model.CommentThread{}, false
 	}
 	for _, th := range e.effectiveCommentThreads(props) {
-		if th.ID == tid && th.DeletedAt == nil {
+		if th.ID == tid && th.DeletedAt == nil && !th.Resolved {
 			return th, true
 		}
 	}
@@ -1181,6 +1207,53 @@ func findBlockIDContainingCommentMark(blocks []*BlockNode, threadID string) stri
 	return ""
 }
 
+func (e *BlockEditor) isBlockInsideCollapsedAncestor(blkID string) bool {
+	if e.doc == nil || blkID == "" {
+		return false
+	}
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok {
+		return false
+	}
+	for _, anc := range loc.Ancestors {
+		if anc != nil && (anc.Type == "toggleHeading" || anc.Type == "toggleBlock") && !anc.IsToggleOpen() {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *BlockEditor) rewriteInlineCommentThreadID(blkID, oldID, newID string, props contracts.BlockEditorProps) {
+	if e.doc == nil || blkID == "" || oldID == "" || newID == "" || oldID == newID {
+		return
+	}
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok || loc.Block == nil {
+		return
+	}
+	blk := loc.Block
+	changed := false
+	for i := range blk.Inlines {
+		for j := range blk.Inlines[i].Marks {
+			m := &blk.Inlines[i].Marks[j]
+			if m.Type == "comment" && strings.TrimSpace(attrStr(m.Attrs, "threadId")) == oldID {
+				if m.Attrs == nil {
+					m.Attrs = map[string]any{}
+				}
+				m.Attrs["threadId"] = newID
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	if isRichTextBlock(blk.Type) {
+		e.rebuildRichStateFromAST(blk, -1)
+	}
+	e.emitChangeWithFlags(props, false, true)
+}
+
 func (e *BlockEditor) anchorRectForCommentThread(th model.CommentThread) (ui.Rect, bool) {
 	if e.commentSpanRects != nil {
 		if r, ok := e.commentSpanRects[th.ID]; ok && (r.W > 0 || r.H > 0) {
@@ -1304,13 +1377,22 @@ func (e *BlockEditor) renderPaperRightGutterCommentPills(c *ui.Context, paperEl 
 	var groups []*gutterGroup
 	for _, th := range threads {
 		blkID := e.findBlockIDForCommentThread(th)
+		if blkID != "" && e.isBlockInsideCollapsedAncestor(blkID) {
+			continue
+		}
+		r, hasR := e.anchorRectForCommentThread(th)
+		if !hasR {
+			// Skip threads whose anchor block is virtualized out, offscreen, or inside a collapsed toggle
+			// instead of stacking all unmeasured pills at relY = 4.
+			continue
+		}
 		if blkID == "" {
 			blkID = th.ID
 		}
 		g, ok := groupByBlock[blkID]
 		if !ok {
 			relY := float32(4)
-			if r, hasR := e.anchorRectForCommentThread(th); hasR && paperBounds.H > 0 {
+			if paperBounds.H > 0 {
 				relY = max(0, r.Y-paperBounds.Y)
 			}
 			g = &gutterGroup{blkID: blkID, relY: relY}
@@ -1319,16 +1401,29 @@ func (e *BlockEditor) renderPaperRightGutterCommentPills(c *ui.Context, paperEl 
 		}
 		g.threads = append(g.threads, th)
 	}
+	if len(groups) == 0 {
+		return
+	}
 	sort.SliceStable(groups, func(i, j int) bool {
 		return groups[i].relY < groups[j].relY
 	})
 
-	// Place strictly in paper's outer right gutter (never overlapping Callout/Blockquote/Column/Prose text!).
+	// Place strictly in paper's outer right gutter (never overlapping Callout/Blockquote/Column/Prose text),
+	// and clamp away from any floating right host drawer (Comments / History).
 	rightOff := float32(6)
 	if props.SidePeek {
 		rightOff = -36
 	} else if props.ReadOnly {
 		rightOff = -38
+	}
+	if rightOff < 0 && props.RightOverlayWidth > 0 && paperBounds.W > 0 {
+		if winW, _ := c.Size(); winW > 0 {
+			availRight := winW - props.RightOverlayWidth - design.MenuEdge
+			pillRight := paperBounds.X + paperBounds.W - rightOff
+			if pillRight > availRight {
+				rightOff += pillRight - availRight
+			}
+		}
 	}
 
 	activeID := e.activeCommentThreadID(props)
@@ -1731,13 +1826,15 @@ func (e *BlockEditor) renderCommentMarginRail(
 	activeID := e.activeCommentThreadID(props)
 	items := make([]marginItem, 0, len(threads)+1)
 	for _, th := range threads {
+		if blkID := e.findBlockIDForCommentThread(th); blkID != "" && e.isBlockInsideCollapsedAncestor(blkID) {
+			continue
+		}
 		r, hasAnchor := e.anchorRectForCommentThread(th)
 		isActivelyFocusedInCard := e.commentPop.marginFocusedThreadID == th.ID ||
 			e.isEditingMessageInThread(th)
-		if !hasAnchor && e.topLevelVirtActiveThisFrame && !isActivelyFocusedInCard {
-			// Skip off-screen comment cards whose anchor block is virtualized out of view
-			// (including selected-but-unfocused threads scrolled off-screen, collapsed toggles,
-			// or not-yet-measured blocks) instead of jumping them to Y=16.
+		if !hasAnchor && (e.topLevelVirtActiveThisFrame || hasSpread) && !isActivelyFocusedInCard {
+			// Skip off-screen comment cards whose anchor block is virtualized out of view,
+			// inside a collapsed toggle, or not mounted this frame instead of piling them at Y=16.
 			continue
 		}
 		natY := float32(16)
@@ -1856,11 +1953,9 @@ func (e *BlockEditor) renderCommentMarginRail(
 					Left(0).
 					Top(topY).
 					Width(cardW).
-					Radius(12).
-					Background(design.ColorPopover()).
-					Border(1, design.ColorCommentAmberStroke()).
 					Transition(design.WithMotion(c, design.TransitionPopover()))
-				design.ApplyShadows(card, design.ShadowCardRest())
+				design.ApplyLiquidGlass(c, card, design.GlassPopover, design.SurfaceRadiusPopover())
+				card.Shadow(0, 0, 0, 1, design.ColorCommentAmberStroke())
 				var composeOverlayOpen bool
 				card.Children(func() {
 					composeOverlayOpen = e.renderCommentCardBody(c, model.CommentThread{}, false, nil, -1, &e.commentPop.draftText, &e.commentPop.focusDraft, func() {
@@ -2053,12 +2148,16 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 				}
 				e.emitChange(props)
 			}
-			e.notifyToast("error", "Comment failed", err.Error())
+			// Host OnCreateComment is responsible for displaying ToastError (avoid duplicate toasts).
 			e.invalidate()
 			return
 		}
-		if created != nil {
+		if created != nil && strings.TrimSpace(created.ID) != "" && created.ID != threadID {
+			oldID := threadID
 			threadID = created.ID
+			if scope == model.CommentScopeInline && didMutateAST {
+				e.rewriteInlineCommentThreadID(blkID, oldID, threadID, props)
+			}
 		}
 	} else {
 		nowMs := e.now().UnixMilli()
@@ -2378,7 +2477,7 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 	}
 
 	ui.Overlay(c, func() {
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, commentPopoverWidth, estH, 420)
+		left, top, fitH, _ := e.placePopover(c, anchor, design.AlignEnd, commentPopoverWidth, estH, 420)
 		popOverlayOpen := false
 		pop := design.NewPopover("comment-thread-popover").
 			Width(commentPopoverWidth).
@@ -2406,7 +2505,7 @@ func (e *BlockEditor) renderCommentPopoverOverlay(c *ui.Context, props contracts
 				}
 				popOverlayOpen = e.renderCommentCardBody(c, thread, isView, siblingThreads, siblingIdx, draftPtr, focusRef, submitFn, false, commentPopoverWidth, props)
 			})
-		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
+		pop.Absolute().Left(left).Top(top)
 		if isHoverPreview {
 			if pop.Hovered() || pop.PressedInside() || e.commentPop.editingMsgID != "" || strings.TrimSpace(*draftPtr) != "" {
 				e.hoverPreviewUntil = e.now().Add(240 * time.Millisecond)

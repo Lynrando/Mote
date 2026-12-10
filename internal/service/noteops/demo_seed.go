@@ -829,7 +829,7 @@ func (s *Service) ensureDemoCanvasDesignNote(ctx context.Context) (bool, error) 
 				Type:     "callout",
 				Variant:  "note",
 				Emoji:    "🎨",
-				Markdown: "Switch between **Apple Glass** and **Crafted Minimal** anytime in **Settings → Appearance** to compare translucent vibrancy with crisp editorial borders.",
+				Markdown: "Customize **System, Light, or Dark** appearance, typography, and reading width anytime in **Settings → Appearance** — plus toggle **Opaque window** if you prefer solid surfaces over Apple Liquid Glass.",
 			},
 			{
 				Type:  "heading",

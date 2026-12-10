@@ -29,7 +29,7 @@ func TestDualSurfacePresetsLightAndDark(t *testing.T) {
 	origSurface := theme.Surface()
 	defer theme.SetSurface(origSurface)
 
-	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass} {
 		theme.SetSurface(preset)
 		for _, dark := range []bool{false, true} {
 			theme.WithDark(dark, func() {
@@ -69,18 +69,15 @@ func TestDualSurfacePresetsLightAndDark(t *testing.T) {
 		}
 	}
 
-	// Verify distinct radii & accents between Apple Glass and Crafted Minimal.
-	theme.SetSurface(theme.SurfaceGlass)
-	glassCardR := SurfaceRadiusCard()
-	glassAccent := ColorBrandAccent()
-	theme.SetSurface(theme.SurfaceMinimal)
-	minCardR := SurfaceRadiusCard()
-	minAccent := ColorBrandAccent()
-	if glassCardR == minCardR {
-		t.Errorf("expected distinct card radii for Glass (%v) vs Minimal (%v)", glassCardR, minCardR)
+	// Verify legacy "minimal" silently normalizes to Apple Liquid Glass.
+	if got := theme.NormalizeSurface("minimal"); got != theme.SurfaceGlass {
+		t.Errorf("NormalizeSurface(minimal) = %q, want %q", got, theme.SurfaceGlass)
 	}
-	if glassAccent == minAccent {
-		t.Errorf("expected distinct brand accents for Glass vs Minimal")
+	if got := SurfaceRadiusCard(); got != 22 {
+		t.Errorf("SurfaceRadiusCard() = %v, want 22", got)
+	}
+	if got := SurfaceRadiusPopover(); got != 18 {
+		t.Errorf("SurfaceRadiusPopover() = %v, want 18", got)
 	}
 }
 
@@ -88,7 +85,7 @@ func TestShadowHelpersReuseBackingSlices(t *testing.T) {
 	origSurface := theme.Surface()
 	defer theme.SetSurface(origSurface)
 
-	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass} {
 		theme.SetSurface(preset)
 		for _, dark := range []bool{false, true} {
 			theme.WithDark(dark, func() {

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
@@ -66,7 +67,7 @@ func TestSettingsThreeSpecTabsRenderLightAndDark(t *testing.T) {
 		{
 			key:       settingsSecAppear,
 			label:     "Appearance",
-			mustTexts: []string{"Surface style", "Apple Glass", "Crafted Minimal", "Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full"},
+			mustTexts: []string{"Theme", "Light", "Dark", "System", "Page width", "Standard", "Wide", "Full"},
 		},
 		{
 			key:       settingsSecSyncData,
@@ -131,21 +132,14 @@ func TestSettingsAppearanceSurfaceAndThemePersistence(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Switch surface preset Apple Glass -> Crafted Minimal -> Apple Glass
-	if err := tt.Click("Crafted Minimal"); err != nil {
-		t.Fatalf("click Crafted Minimal failed: %v", err)
+	// Unified Apple Liquid Glass mode: Surface style switcher is removed and legacy "minimal" stays Glass.
+	if err := tt.Click("Crafted Minimal"); err == nil {
+		t.Fatal("expected Crafted Minimal switcher option to be removed from Settings")
 	}
-	tt.Frame()
-	if !theme.IsMinimalSurface() {
-		t.Fatal("expected Crafted Minimal surface active")
-	}
-
-	if err := tt.Click("Apple Glass"); err != nil {
-		t.Fatalf("click Apple Glass failed: %v", err)
-	}
+	fx.app.SetSurfaceMaterial("minimal")
 	tt.Frame()
 	if !theme.IsGlassSurface() {
-		t.Fatal("expected Apple Glass surface active")
+		t.Fatal("expected Apple Glass surface to remain active")
 	}
 
 	// Switch Theme Light -> Dark -> Light
@@ -284,18 +278,8 @@ func TestSettingsAppearanceVisualPreviewCardsAndBackButton(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
 	tt.Frame()
 
-	// Clicking every preview card updates Surface / Theme / PageWidth immediately.
-	if err := tt.Click("Crafted Minimal"); err != nil {
-		t.Fatalf("click Crafted Minimal card: %v", err)
-	}
-	tt.Frame()
-	if !theme.IsMinimalSurface() || fx.st.Prefs().SurfaceMaterial != state.SurfaceMaterialMinimal {
-		t.Fatalf("expected minimal surface active, isMinimal=%v pref=%q", theme.IsMinimalSurface(), fx.st.Prefs().SurfaceMaterial)
-	}
-
-	if err := tt.Click("Apple Glass"); err != nil {
-		t.Fatalf("click Apple Glass card: %v", err)
-	}
+	// Surface style switcher is removed; legacy "minimal" normalizes to Apple Glass.
+	fx.app.SetSurfaceMaterial("minimal")
 	tt.Frame()
 	if !theme.IsGlassSurface() || fx.st.Prefs().SurfaceMaterial != state.SurfaceMaterialGlass {
 		t.Fatalf("expected glass surface active, isGlass=%v pref=%q", theme.IsGlassSurface(), fx.st.Prefs().SurfaceMaterial)
@@ -422,7 +406,7 @@ func TestSettingsLiveHotkeyRebindingAndUnifiedShortcutsModal(t *testing.T) {
 		"Undo / Redo",
 		"Add Comment",
 		"Delete Selected Block",
-		"⌫ ×2",
+		design.FormatShortcut("⌫") + " ×2",
 		"Canvas",
 		"Fit to Canvas",
 		"Settings",

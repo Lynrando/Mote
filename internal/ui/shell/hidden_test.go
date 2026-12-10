@@ -515,15 +515,6 @@ func TestHiddenSpaceRetinaVerify(t *testing.T) {
 		hs.folderID = ""
 		hiddenStateMu.Unlock()
 	})
-	capture(theme.SurfaceMinimal, false, "04_hidden_minimal_light.png", func() {
-		fx.app.OpenHidden()
-		hs := fx.app.hiddenUI()
-		hiddenStateMu.Lock()
-		hs.searchFocus = true
-		hs.searchQuery = ""
-		hs.folderID = ""
-		hiddenStateMu.Unlock()
-	})
 
 	// 2. Inside a hidden folder (shows clean breadcrumb + Inherited pill + Unhide folder)
 	capture(theme.SurfaceGlass, false, "05_hidden_subfolder_light.png", func() {

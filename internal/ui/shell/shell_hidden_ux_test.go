@@ -373,8 +373,7 @@ func TestEmptySidebarFolderExpandZeroHeightJitterAndZeroCountTagGuards(t *testin
 	}{
 		{"GlassLight_Instant", theme.SurfaceGlass, contracts.ThemeLight, true},
 		{"GlassDark_Instant", theme.SurfaceGlass, contracts.ThemeDark, true},
-		{"MinimalLight_Instant", theme.SurfaceMinimal, contracts.ThemeLight, true},
-		{"MinimalDark_Animated", theme.SurfaceMinimal, contracts.ThemeDark, false},
+		{"GlassDark_Animated", theme.SurfaceGlass, contracts.ThemeDark, false},
 	}
 
 	for _, p := range presets {

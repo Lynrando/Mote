@@ -66,20 +66,148 @@ type pendingSwitchSave struct {
 }
 
 type noteViewHooks struct {
-	pickImageFn      func(onPicked func(uploaded *contracts.UploadedBlob, err error))
-	pickAttachmentFn func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))
-	openAttachmentFn func(sha256, filename, mimeType string, action editor.AttachmentAction) error
-	blobChecked      map[string]bool
-	blobFailed       map[string]bool
-	loadErrNoteID    string
-	loadErrMsg       string
-	toastedErrKey    string
+	pickImageFn           func(onPicked func(uploaded *contracts.UploadedBlob, err error))
+	pickAttachmentFn      func(onPicked func(uploaded *contracts.UploadedBlob, filename string, err error))
+	openAttachmentFn      func(sha256, filename, mimeType string, action editor.AttachmentAction) error
+	blobChecked           map[string]bool
+	blobFailed            map[string]bool
+	loadErrNoteID         string
+	loadErrMsg            string
+	toastedErrKey         string
+	attachedBoardsNoteID  string
+	attachedBoardsSnapVer uint64
+	attachedBoardsSnapLen int
+	attachedBoards        []model.WhiteboardSummary
 }
 
 var (
-	noteViewHooksMu sync.Mutex
-	noteViewHookMap = make(map[*App]*noteViewHooks)
+	noteViewHooksMu      sync.Mutex
+	noteViewHookMap      = make(map[*App]*noteViewHooks)
+	failedSwitchSavesMu  sync.Mutex // strict leaf lock; never acquire a.mu or a.switchSaveMu while held
+	failedSwitchSavesMap = make(map[*App]map[string]pendingSwitchSave)
 )
+
+func (a *App) recordFailedSwitchSave(job pendingSwitchSave) {
+	if job.noteID == "" {
+		return
+	}
+	cp := job
+	cp.rawJSON = append(json.RawMessage(nil), job.rawJSON...)
+	failedSwitchSavesMu.Lock()
+	perApp := failedSwitchSavesMap[a]
+	if perApp == nil {
+		perApp = make(map[string]pendingSwitchSave, 2)
+		failedSwitchSavesMap[a] = perApp
+	}
+	if cur, exists := perApp[cp.noteID]; !exists || cp.seq >= cur.seq {
+		perApp[cp.noteID] = cp
+	}
+	failedSwitchSavesMu.Unlock()
+}
+
+func (a *App) getFailedSwitchSave(noteID string) (pendingSwitchSave, bool) {
+	if noteID == "" {
+		return pendingSwitchSave{}, false
+	}
+	failedSwitchSavesMu.Lock()
+	var (
+		job pendingSwitchSave
+		ok  bool
+	)
+	if perApp := failedSwitchSavesMap[a]; perApp != nil {
+		job, ok = perApp[noteID]
+	}
+	failedSwitchSavesMu.Unlock()
+	if ok {
+		job.rawJSON = append(json.RawMessage(nil), job.rawJSON...)
+	}
+	return job, ok
+}
+
+func (a *App) clearFailedSwitchSave(noteID string, maxSeq uint64) {
+	if noteID == "" {
+		return
+	}
+	failedSwitchSavesMu.Lock()
+	if perApp := failedSwitchSavesMap[a]; perApp != nil {
+		if cur, exists := perApp[noteID]; exists && (maxSeq == 0 || cur.seq <= maxSeq) {
+			delete(perApp, noteID)
+			if len(perApp) == 0 {
+				delete(failedSwitchSavesMap, a)
+			}
+		}
+	}
+	failedSwitchSavesMu.Unlock()
+}
+
+func (a *App) currentSwitchSaveSeq() uint64 {
+	a.switchSaveMu.Lock()
+	seq := a.switchSaveSeq
+	a.switchSaveMu.Unlock()
+	return seq
+}
+
+func (a *App) nextFailedSwitchSaveJob(noteID, title string, rawJSON json.RawMessage, ops *noteops.Service) pendingSwitchSave {
+	a.switchSaveMu.Lock()
+	a.switchSaveSeq++
+	seq := a.switchSaveSeq
+	a.switchSaveMu.Unlock()
+	return pendingSwitchSave{
+		seq:     seq,
+		noteID:  noteID,
+		title:   title,
+		rawJSON: append(json.RawMessage(nil), rawJSON...),
+		ops:     ops,
+	}
+}
+
+func (a *App) showToastUndo(title, undoLabel string, undoFn func()) {
+	lbl := strings.TrimSpace(undoLabel)
+	if lbl == "" {
+		lbl = "Undo"
+	}
+	t := design.NewToast(design.ToastInfo, title)
+	if undoFn != nil {
+		t.Action(lbl, undoFn)
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
+func (a *App) showToastErrorRetry(title, detail string, retryFn func()) {
+	t := design.NewToast(design.ToastError, title)
+	if strings.TrimSpace(detail) != "" {
+		t.Description(detail)
+	}
+	if retryFn != nil {
+		t.Action("Retry", retryFn)
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
+func (a *App) retryFailedSwitchSave(fallback pendingSwitchSave) {
+	a.mu.Lock()
+	closed := a.closed
+	isActive := a.activeNoteID == fallback.noteID
+	isDirty := a.noteDirty
+	a.mu.Unlock()
+	if closed {
+		return
+	}
+	if isActive && isDirty {
+		go a.persistPendingNote(fallback.noteID)
+		return
+	}
+	job := fallback
+	if latestFailed, ok := a.getFailedSwitchSave(fallback.noteID); ok {
+		job = latestFailed
+	}
+	if job.noteID == "" || job.ops == nil {
+		return
+	}
+	a.enqueueSwitchSave(job.noteID, job.title, append(json.RawMessage(nil), job.rawJSON...), job.ops)
+}
 
 func (a *App) noteHooks() *noteViewHooks {
 	noteViewHooksMu.Lock()
@@ -523,13 +651,37 @@ func (a *App) ensureNoteLoaded(noteID string, forceReload bool) {
 	h.loadErrMsg = ""
 	h.toastedErrKey = ""
 	noteViewHooksMu.Unlock()
-	if pending, hasPending := a.pendingSwitchSaveFor(detail.ID); hasPending {
+	diskTitle := detail.Title
+	diskJSON := detail.ContentJSON
+	if len(bytes.TrimSpace(diskJSON)) == 0 {
+		diskJSON = tiptap.EmptyDocBytes()
+	}
+	diskJSONCopy := append(json.RawMessage(nil), diskJSON...)
+	pending, isFailedPending, hasPending := a.switchSaveOverlayFor(detail.ID)
+	if hasPending {
 		overlaid := *detail
 		overlaid.Title = pending.title
 		overlaid.ContentJSON = append(json.RawMessage(nil), pending.rawJSON...)
 		detail = &overlaid
 	}
 	a.loadNoteDetailIntoEditor(detail)
+	if hasPending {
+		a.mu.Lock()
+		if a.activeNoteID == detail.ID {
+			a.noteLastSavedTitle = diskTitle
+			a.noteLastSavedJSON = diskJSONCopy
+			if isFailedPending {
+				a.noteDirty = true
+				a.notePendingTitle = pending.title
+				a.notePendingJSON = append(json.RawMessage(nil), pending.rawJSON...)
+				a.noteContentVer++
+			}
+		}
+		a.mu.Unlock()
+		if isFailedPending {
+			a.noteExtVer++
+		}
+	}
 }
 
 func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
@@ -572,6 +724,7 @@ func (a *App) loadNoteDetailIntoEditor(detail *noteops.NoteDetail) {
 		a.noteEditor.SetDocument(detail.ID, rawJSON)
 	}
 	if prevLoadedID != detail.ID {
+		a.switchDrawerCommentDraftNote(prevLoadedID, detail.ID)
 		a.activeCommentThreadID = ""
 		a.pageCommentComposerOpen = false
 		a.pageReplyOpenID = ""
@@ -601,15 +754,26 @@ func (a *App) scheduleNoteSave(noteID, title string, contentJSON json.RawMessage
 	if ops == nil || strings.TrimSpace(noteID) == "" {
 		return
 	}
-	jsonCopy := append(json.RawMessage(nil), contentJSON...)
-
 	a.mu.Lock()
 	if a.closed || a.activeNoteID != noteID {
 		a.mu.Unlock()
 		return
 	}
+	if a.ephemeralBlankNoteID != noteID {
+		if !a.noteDirty && title == a.noteLastSavedTitle && bytes.Equal(contentJSON, a.noteLastSavedJSON) {
+			a.mu.Unlock()
+			return
+		}
+		if a.noteDirty && a.noteSaveTimer != nil && title == a.notePendingTitle && bytes.Equal(contentJSON, a.notePendingJSON) {
+			a.mu.Unlock()
+			return
+		}
+	}
+	jsonCopy := append(json.RawMessage(nil), contentJSON...)
+	promotedDraft := false
 	if a.ephemeralBlankNoteID == noteID {
 		a.ephemeralBlankNoteID = ""
+		promotedDraft = true
 	}
 	a.notePendingTitle = title
 	a.notePendingJSON = jsonCopy
@@ -622,6 +786,9 @@ func (a *App) scheduleNoteSave(noteID, title string, contentJSON json.RawMessage
 		a.persistPendingNote(noteID)
 	})
 	a.mu.Unlock()
+	if promotedDraft && a.st != nil {
+		a.st.Invalidate()
+	}
 }
 
 func (a *App) persistPendingNote(noteID string) {
@@ -650,6 +817,7 @@ func (a *App) persistPendingNote(noteID string) {
 	a.st.Invalidate()
 
 	_ = a.drainPendingSwitchSaves(noteID)
+	seqBefore := a.currentSwitchSaveSeq()
 
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
@@ -663,8 +831,11 @@ func (a *App) persistPendingNote(noteID string) {
 		savedJSON            json.RawMessage
 		shouldReloadComments bool
 		brokerActive         bool
+		failedWhileAway      bool
+		closed               bool
 	)
 	a.mu.Lock()
+	closed = a.closed
 	if err == nil && updated != nil && a.activeNoteID == noteID {
 		savedJSON = updated.ContentJSON
 		if len(bytes.TrimSpace(savedJSON)) == 0 {
@@ -684,12 +855,16 @@ func (a *App) persistPendingNote(noteID string) {
 		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
 			a.extReloadNote = nil
 		}
-	} else if err != nil {
-		if a.activeNoteID == noteID && !a.noteDirty {
-			a.noteDirty = true
-			a.notePendingTitle = title
-			a.notePendingJSON = rawJSON
-			a.noteContentVer++
+	} else if err != nil && !closed {
+		if a.activeNoteID == noteID {
+			if !a.noteDirty {
+				a.noteDirty = true
+				a.notePendingTitle = title
+				a.notePendingJSON = rawJSON
+				a.noteContentVer++
+			}
+		} else {
+			failedWhileAway = true
 		}
 	}
 	if err == nil {
@@ -713,9 +888,18 @@ func (a *App) persistPendingNote(noteID string) {
 	a.mu.Unlock()
 
 	if err != nil {
+		if failedWhileAway {
+			retryJob := a.nextFailedSwitchSaveJob(noteID, title, rawJSON, ops)
+			a.recordFailedSwitchSave(retryJob)
+			a.showToastErrorRetry("Autosave failed", err.Error(), func() {
+				a.retryFailedSwitchSave(retryJob)
+			})
+			return
+		}
 		a.ToastError("Autosave failed", err.Error())
 		return
 	}
+	a.clearFailedSwitchSave(noteID, seqBefore)
 	if shouldReloadComments {
 		a.reloadNoteComments(noteID)
 	}
@@ -747,6 +931,8 @@ func (a *App) flushActiveNoteAsyncForSwitch() {
 		a.noteEditor.Flush()
 	}
 	ops := a.st.NoteOps()
+	curActiveID, _ := a.currentActiveNoteID()
+	prevPending, prevFailed, hasPrevPending := a.switchSaveOverlayFor(curActiveID)
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
@@ -761,10 +947,13 @@ func (a *App) flushActiveNoteAsyncForSwitch() {
 	title := a.notePendingTitle
 	rawJSON := a.notePendingJSON
 	if a.activeNote != nil && a.noteTitle != a.noteLastSavedTitle {
-		dirty = true
-		title = a.noteTitle
-		if len(rawJSON) == 0 && a.noteEditor != nil {
-			rawJSON = append(json.RawMessage(nil), a.noteEditor.GetDocumentJSON()...)
+		sameInFlight := hasPrevPending && !prevFailed && noteID == curActiveID && prevPending.title == a.noteTitle
+		if !sameInFlight {
+			dirty = true
+			title = a.noteTitle
+			if len(rawJSON) == 0 && a.noteEditor != nil {
+				rawJSON = append(json.RawMessage(nil), a.noteEditor.GetDocumentJSON()...)
+			}
 		}
 	}
 	if !dirty || noteID == "" || ops == nil {
@@ -775,9 +964,8 @@ func (a *App) flushActiveNoteAsyncForSwitch() {
 		rawJSON = tiptap.EmptyDocBytes()
 	}
 	rawCopy := append(json.RawMessage(nil), rawJSON...)
+	// Keep noteLastSavedTitle / noteLastSavedJSON unchanged until the background write succeeds.
 	a.noteDirty = false
-	a.noteLastSavedTitle = title
-	a.noteLastSavedJSON = rawCopy
 	a.notePendingTitle = title
 	a.notePendingJSON = rawCopy
 	a.noteContentVer++
@@ -819,6 +1007,7 @@ func (a *App) enqueueSwitchSave(noteID, title string, rawJSON json.RawMessage, o
 		go a.runSwitchSaveWorker()
 	}
 	a.switchSaveMu.Unlock()
+	a.clearFailedSwitchSave(noteID, job.seq)
 }
 
 func (a *App) runSwitchSaveWorker() {
@@ -846,7 +1035,33 @@ func (a *App) runSwitchSaveWorker() {
 			SkipMarkdown: true,
 		})
 
+		superseded := false
+		if err != nil {
+			// Record the failed snapshot before removing it from switchSaveLatest so reopening the note
+			// concurrently can never fall into a window where both maps omit the unsaved edit.
+			a.recordFailedSwitchSave(job)
+		}
+
+		a.switchSaveMu.Lock()
+		if err != nil {
+			a.switchSaveLastErr = err
+		}
+		if cur, ok := a.switchSaveLatest[job.noteID]; ok {
+			if cur.seq == job.seq {
+				delete(a.switchSaveLatest, job.noteID)
+			} else if cur.seq > job.seq {
+				superseded = true
+			}
+		}
+		a.switchSaveActiveID = ""
+		if a.switchSaveCond != nil {
+			a.switchSaveCond.Broadcast()
+		}
+		a.switchSaveMu.Unlock()
+
+		restoredToActive := false
 		a.mu.Lock()
+		closed := a.closed
 		if err == nil && updated != nil && a.activeNoteID == job.noteID {
 			savedJSON := updated.ContentJSON
 			if len(bytes.TrimSpace(savedJSON)) == 0 {
@@ -861,44 +1076,54 @@ func (a *App) runSwitchSaveWorker() {
 				a.notePendingJSON = savedCopy
 			}
 			a.noteContentVer++
-		} else if err != nil && !a.closed {
+		} else if err != nil && !closed && !superseded {
 			if a.activeNoteID == job.noteID && !a.noteDirty {
 				a.noteDirty = true
 				a.notePendingTitle = job.title
 				a.notePendingJSON = job.rawJSON
 				a.noteContentVer++
+				restoredToActive = true
 			}
 		}
-		closed := a.closed
 		a.mu.Unlock()
 
-		if err != nil && !closed {
-			a.ToastError("Save failed", err.Error())
-			a.st.Invalidate()
+		if err == nil || closed || superseded || restoredToActive {
+			a.clearFailedSwitchSave(job.noteID, job.seq)
 		}
-
-		a.switchSaveMu.Lock()
-		if err != nil {
-			a.switchSaveLastErr = err
+		if err != nil && !closed && !superseded {
+			retryJob := job
+			retryJob.rawJSON = append(json.RawMessage(nil), job.rawJSON...)
+			a.showToastErrorRetry("Save failed", err.Error(), func() {
+				a.retryFailedSwitchSave(retryJob)
+			})
 		}
-		if cur, ok := a.switchSaveLatest[job.noteID]; ok && cur.seq == job.seq {
-			delete(a.switchSaveLatest, job.noteID)
-		}
-		a.switchSaveActiveID = ""
-		if a.switchSaveCond != nil {
-			a.switchSaveCond.Broadcast()
-		}
-		a.switchSaveMu.Unlock()
 	}
 }
 
-func (a *App) pendingSwitchSaveFor(noteID string) (pendingSwitchSave, bool) {
+func (a *App) switchSaveOverlayFor(noteID string) (job pendingSwitchSave, isFailed bool, ok bool) {
 	if noteID == "" {
-		return pendingSwitchSave{}, false
+		return pendingSwitchSave{}, false, false
 	}
 	a.switchSaveMu.Lock()
-	job, ok := a.switchSaveLatest[noteID]
+	job, ok = a.switchSaveLatest[noteID]
 	a.switchSaveMu.Unlock()
+	if ok {
+		return job, false, true
+	}
+	if failed, hasFailed := a.getFailedSwitchSave(noteID); hasFailed {
+		return failed, true, true
+	}
+	a.switchSaveMu.Lock()
+	job, ok = a.switchSaveLatest[noteID]
+	a.switchSaveMu.Unlock()
+	if ok {
+		return job, false, true
+	}
+	return pendingSwitchSave{}, false, false
+}
+
+func (a *App) pendingSwitchSaveFor(noteID string) (pendingSwitchSave, bool) {
+	job, _, ok := a.switchSaveOverlayFor(noteID)
 	return job, ok
 }
 
@@ -939,6 +1164,8 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	}
 
 	ops := a.st.NoteOps()
+	curActiveID, _ := a.currentActiveNoteID()
+	prevPending, prevFailed, hasPrevPending := a.switchSaveOverlayFor(curActiveID)
 	a.mu.Lock()
 	noteID := a.activeNoteID
 	if a.noteSaveTimer != nil {
@@ -949,10 +1176,13 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	title := a.notePendingTitle
 	rawJSON := a.notePendingJSON
 	if a.activeNote != nil && a.noteTitle != a.noteLastSavedTitle {
-		dirty = true
-		title = a.noteTitle
-		if len(rawJSON) == 0 && a.noteEditor != nil {
-			rawJSON = append(json.RawMessage(nil), a.noteEditor.GetDocumentJSON()...)
+		sameInFlight := hasPrevPending && !prevFailed && noteID == curActiveID && prevPending.title == a.noteTitle
+		if !sameInFlight {
+			dirty = true
+			title = a.noteTitle
+			if len(rawJSON) == 0 && a.noteEditor != nil {
+				rawJSON = append(json.RawMessage(nil), a.noteEditor.GetDocumentJSON()...)
+			}
 		}
 	}
 	if !dirty || noteID == "" || ops == nil {
@@ -973,6 +1203,7 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	a.mu.Unlock()
 
 	_ = a.drainPendingSwitchSaves(noteID)
+	seqBefore := a.currentSwitchSaveSeq()
 
 	titleVal := title
 	jsonVal := json.RawMessage(rawJSON)
@@ -984,6 +1215,7 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	var (
 		savedJSON            json.RawMessage
 		shouldReloadComments bool
+		failedWhileAway      bool
 	)
 	a.mu.Lock()
 	if err == nil && updated != nil && a.activeNoteID == noteID {
@@ -1003,12 +1235,16 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 		if a.extReloadNote != nil && a.extReloadNote.ID == noteID {
 			a.extReloadNote = nil
 		}
-	} else if err != nil {
-		if a.activeNoteID == noteID && !a.noteDirty {
-			a.noteDirty = true
-			a.notePendingTitle = title
-			a.notePendingJSON = rawJSON
-			a.noteContentVer++
+	} else if err != nil && !a.closed {
+		if a.activeNoteID == noteID {
+			if !a.noteDirty {
+				a.noteDirty = true
+				a.notePendingTitle = title
+				a.notePendingJSON = rawJSON
+				a.noteContentVer++
+			}
+		} else {
+			failedWhileAway = true
 		}
 	}
 	if err == nil {
@@ -1032,10 +1268,19 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 	}
 	a.mu.Unlock()
 	if err != nil {
+		if failedWhileAway {
+			retryJob := a.nextFailedSwitchSaveJob(noteID, title, rawJSON, ops)
+			a.recordFailedSwitchSave(retryJob)
+			a.showToastErrorRetry("Save failed", err.Error(), func() {
+				a.retryFailedSwitchSave(retryJob)
+			})
+			return err
+		}
 		a.ToastError("Save failed", err.Error())
 		a.st.Invalidate()
 		return err
 	}
+	a.clearFailedSwitchSave(noteID, seqBefore)
 	if shouldReloadComments {
 		a.reloadNoteComments(noteID)
 	}
@@ -1138,11 +1383,32 @@ func (a *App) renderNoteView(
 	colMaxW := NoteColumnMaxWidth(pageWidth)
 	fullWidth := colMaxW <= 0
 
-	// Standalone whiteboards attaching this note are aggregated into the bottom Backlinks card.
+	// Standalone whiteboards attaching this note are aggregated into the bottom Backlinks card
+	// (cached per note + snapshot version to avoid rescanning every rendered frame/keystroke).
 	var attachedBoards []model.WhiteboardSummary
-	for _, wb := range snap.Whiteboards {
-		if wb.DeletedAt == nil && !wb.IsEmbedded && slices.Contains(wb.AttachedNoteIDs, note.ID) {
-			attachedBoards = append(attachedBoards, wb)
+	hooks := a.noteHooks()
+	noteViewHooksMu.Lock()
+	boardsHit := snap.Version > 0 &&
+		hooks.attachedBoardsNoteID == note.ID &&
+		hooks.attachedBoardsSnapVer == snap.Version &&
+		hooks.attachedBoardsSnapLen == len(snap.Whiteboards)
+	if boardsHit {
+		attachedBoards = hooks.attachedBoards
+	}
+	noteViewHooksMu.Unlock()
+	if !boardsHit {
+		for _, wb := range snap.Whiteboards {
+			if wb.DeletedAt == nil && !wb.IsEmbedded && slices.Contains(wb.AttachedNoteIDs, note.ID) {
+				attachedBoards = append(attachedBoards, wb)
+			}
+		}
+		if snap.Version > 0 {
+			noteViewHooksMu.Lock()
+			hooks.attachedBoardsNoteID = note.ID
+			hooks.attachedBoardsSnapVer = snap.Version
+			hooks.attachedBoardsSnapLen = len(snap.Whiteboards)
+			hooks.attachedBoards = attachedBoards
+			noteViewHooksMu.Unlock()
 		}
 	}
 
@@ -1181,11 +1447,21 @@ func (a *App) renderNoteView(
 	renderNoteHeader := func(c *ui.Context) {
 		// Mote 34pt Bold frameless title header (pt=40, ZERO metadata bar underneath!),
 		// mounted inside BlockEditor's unified scroll flow so Title + Inline Props + Body + Backlinks scroll together.
+		titleTopTarget := HeaderH + 48
+		titleTopAnim := design.AnimDisclosureOut
+		if previewingHistory {
+			titleTopTarget = 40
+			titleTopAnim = design.AnimDisclosureLayout
+		}
 		hdrOuter := ui.Column(c).Key("note-title-outer").
 			FillWidth().
 			AlignItems(ui.Center).
-			Padding(40, 0, 8, 0).
 			Shrink(0)
+		titleTopPad := titleTopTarget
+		if !c.Preferences().ReduceMotion && !c.Instant() {
+			titleTopPad = max(0, hdrOuter.AnimateTo("title-top-pad", titleTopTarget, titleTopAnim))
+		}
+		hdrOuter.Padding(titleTopPad, 0, 8, 0)
 		hdrHovered := hdrOuter.Hovered()
 		hdrOuter.Children(func() {
 			hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
@@ -1304,8 +1580,8 @@ func (a *App) renderNoteView(
 					}
 					a.scheduleNoteSave(note.ID, a.noteTitle, curJSON)
 				}
-				// Pressing Enter (or Down arrow on the last wrapped row) jumps straight to offset 0 of block 0.
-				if (ts.focusBody || titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.noteEditor != nil {
+				// Pressing Enter (or Down arrow on the last wrapped row via OnTextKey) jumps to offset 0 of block 0.
+				if (ts.focusBody || titleInp.Submitted()) && a.noteEditor != nil {
 					ts.focusBody = false
 					focusEditorStart(a.noteEditor)
 				}
@@ -1324,175 +1600,205 @@ func (a *App) renderNoteView(
 	}
 
 	renderMainCanvas := func() {
-		ui.Column(c).Key("mote-note-canvas").
-			Grow(1).Shrink(1).MinWidth(0).FillHeight().
-			Children(func() {
-				// In-place read-only version preview banner stays pinned above scroll when browsing Version History.
-				design.Disclosure(c, "history-preview-disclosure", previewingHistory, func() {
-					a.renderHistoryPreviewBanner(c)
-				})
+		canvas := ui.Column(c).Key("mote-note-canvas").
+			Grow(1).Shrink(1).MinWidth(0).FillHeight()
+		bannerTopTarget := float32(0)
+		bannerTopAnim := design.AnimDisclosureOut
+		if previewingHistory {
+			bannerTopTarget = HeaderH + 11
+			bannerTopAnim = design.AnimDisclosureLayout
+		}
+		bannerTopPad := bannerTopTarget
+		if !c.Preferences().ReduceMotion && !c.Instant() {
+			bannerTopPad = max(0, canvas.AnimateTo("history-top-pad", bannerTopTarget, bannerTopAnim))
+		}
+		if bannerTopPad > 0 {
+			canvas.Padding(bannerTopPad, 0, 0, 0)
+		}
+		canvas.Children(func() {
+			// In-place read-only version preview banner stays pinned above scroll when browsing Version History.
+			design.Disclosure(c, "history-preview-disclosure", previewingHistory, func() {
+				a.renderHistoryPreviewBanner(c)
+			})
 
-				// Embedded pure-MyGo BlockEditor (unified full-page scroll: Title + Inline Props + Body + Backlinks).
-				editorWrap := ui.Box(c).Key("note-editor-wrap").
-					FillWidth().
-					Grow(1).
-					Shrink(1).
-					MinHeight(0)
-				estViewportW := editorWrap.Bounds().W
-				if estViewportW <= 0 {
-					if winW, _ := c.Size(); winW > 0 {
-						estViewportW = winW
-						if !prefs.SidebarCollapsed && !a.focusMode {
-							estViewportW -= a.sidebarWidth
-							if theme.IsGlassSurface() {
-								estViewportW -= 30
-							}
-						}
-						if isRecord && isRightLayout && a.colState().rightDetailsOpen {
-							estViewportW -= 260
-						}
-						if estViewportW < 320 {
-							estViewportW = 320
-						}
+			// Embedded pure-MyGo BlockEditor (unified full-page scroll: Title + Inline Props + Body + Backlinks).
+			editorWrap := ui.Box(c).Key("note-editor-wrap").
+				FillWidth().
+				Grow(1).
+				Shrink(1).
+				MinHeight(0)
+			estViewportW := editorWrap.Bounds().W
+			if estViewportW <= 0 {
+				if winW, _ := c.Size(); winW > 0 {
+					estViewportW = winW
+					if !prefs.SidebarCollapsed && !a.focusMode {
+						estViewportW -= a.sidebarWidth + 30
+					}
+					if isRecord && isRightLayout && a.colState().rightDetailsOpen {
+						estViewportW -= 260
+					}
+					if estViewportW < 320 {
+						estViewportW = 320
 					}
 				}
-				targetRightOverlayW := float32(0)
-				if a.commentsDrawerOpen || a.historyOpen {
-					_, drawerEdge := floatingDrawerInsets()
-					targetRightOverlayW = CommentsDrawerW + drawerEdge + 16
+			}
+			targetRightOverlayW := float32(0)
+			if a.commentsDrawerOpen || a.historyOpen {
+				_, drawerEdge := floatingDrawerInsets()
+				targetRightOverlayW = CommentsDrawerW + drawerEdge + 16
+			}
+			rightOverlayW := targetRightOverlayW
+			if !c.Preferences().ReduceMotion && !c.Instant() {
+				rightOverlayW = max(0, editorWrap.AnimateTo("right-overlay-w", targetRightOverlayW, design.AnimLayout))
+			}
+			editorWrap.Children(func() {
+				if previewingHistory && a.historyDiffEnabled() {
+					a.renderHistoryDiffView(c, note, colMaxW, fullWidth, rightOverlayW)
+					return
 				}
-				rightOverlayW := targetRightOverlayW
-				if !c.Preferences().ReduceMotion && !c.Instant() {
-					rightOverlayW = editorWrap.AnimateTo("right-overlay-w", targetRightOverlayW, design.AnimPanel)
-				}
-				editorWrap.Children(func() {
-					if previewingHistory && a.historyPreviewEditor != nil {
-						previewJSON := a.historyDetail.ContentJSON
-						if len(bytes.TrimSpace(previewJSON)) == 0 {
-							previewJSON = tiptap.EmptyDocBytes()
-						}
-						a.wireNoteEditorDirectActions(a.historyPreviewEditor)
-						a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
-							NoteID:            "rev:" + a.historyDetail.ID,
-							InitialJSON:       previewJSON,
-							ExternalJSON:      previewJSON,
-							ExternalVersion:   a.historyPreviewVer,
-							Compact:           false,
-							ReadOnly:          true,
-							ShowTOC:           !a.focusMode,
-							Typography:        prefs.Typography,
-							PageWidth:         pageWidth,
-							PaperWidth:        int(colMaxW),
-							ViewportWidth:     estViewportW,
-							RightOverlayWidth: rightOverlayW,
-							Renderer:          a.renderer,
-							Header:            renderNoteHeader,
-							OnEscape: func() {
-								if a.historyOpen {
-									a.closeHistory()
-								}
-							},
-						})
-						return
+				if previewingHistory && a.historyPreviewEditor != nil {
+					previewJSON := a.historyDetail.ContentJSON
+					if len(bytes.TrimSpace(previewJSON)) == 0 {
+						previewJSON = tiptap.EmptyDocBytes()
 					}
-
-					var footerFn func(c *ui.Context)
-					if !a.focusMode && !previewingHistory {
-						showBlankTpls := false
-						if !isRecord && strings.TrimSpace(a.noteTitle) == "" && !a.noteDirty && len(note.Tags) == 0 && len(snap.NoteTemplates) > 0 {
-							a.mu.Lock()
-							ver := a.noteContentVer
-							extVer := a.noteExtVer
-							hit := ver > 0 && a.blankNoteCacheID == note.ID && a.blankNoteCacheVer == ver && a.blankNoteCacheExtVer == extVer
-							cachedEmpty := a.blankNoteCacheEmpty
-							a.mu.Unlock()
-							if hit {
-								showBlankTpls = cachedEmpty
-							} else {
-								var curBody json.RawMessage
-								if a.noteEditor != nil {
-									curBody = a.noteEditor.GetDocumentJSON()
-								} else {
-									curBody = note.ContentJSON
-								}
-								showBlankTpls = !hasQuickNoteRichContent(curBody)
-								if ver > 0 {
-									a.mu.Lock()
-									if a.activeNoteID == note.ID && a.noteContentVer == ver {
-										a.blankNoteCacheID = note.ID
-										a.blankNoteCacheVer = ver
-										a.blankNoteCacheExtVer = extVer
-										a.blankNoteCacheEmpty = showBlankTpls
-									}
-									a.mu.Unlock()
-								}
-							}
-						}
-						footerFn = func(c *ui.Context) {
-							design.Disclosure(c, "note-blank-tpl-footer-wrap", showBlankTpls, func() {
-								a.renderBlankNoteTemplateFooter(c, snap.NoteTemplates, note, colMaxW, fullWidth)
-							})
-							a.renderBacklinksCard(c, snap, colMaxW, fullWidth, note, attachedBoards)
-						}
-					}
-
-					a.noteEditor.Render(c, contracts.BlockEditorProps{
-						NoteID:          note.ID,
-						InitialJSON:     note.ContentJSON,
-						ExternalJSON:    note.ContentJSON,
-						ExternalVersion: a.noteExtVer,
-						Compact:         false,
-						ReadOnly:        false,
-						ShowTOC:         !a.focusMode,
-						Placeholder:     "Press '/' for commands, or start writing…",
-						ScrollToHeading: a.noteScrollHeading,
-						Typography:      prefs.Typography,
-						PageWidth:       pageWidth,
-						PaperWidth:      int(colMaxW),
-						ViewportWidth:   estViewportW,
-						CommentThreads:  noteComments,
-						ActiveCommentThreadID: func() string {
-							if a.commentsDrawerOpen && a.hoveredDrawerCommentID != "" {
-								return a.hoveredDrawerCommentID
-							}
-							return a.activeCommentThreadID
-						}(),
+					a.wireNoteEditorDirectActions(a.historyPreviewEditor)
+					a.historyPreviewEditor.Render(c, contracts.BlockEditorProps{
+						NoteID:            "rev:" + a.historyDetail.ID,
+						InitialJSON:       previewJSON,
+						ExternalJSON:      previewJSON,
+						ExternalVersion:   a.historyPreviewVer,
+						Compact:           false,
+						ReadOnly:          true,
+						ShowTOC:           !a.focusMode,
+						Typography:        prefs.Typography,
+						PageWidth:         pageWidth,
+						PaperWidth:        int(colMaxW),
+						ViewportWidth:     estViewportW,
 						RightOverlayWidth: rightOverlayW,
 						Renderer:          a.renderer,
 						Header:            renderNoteHeader,
-						Footer:            footerFn,
-						OnUpAtDocStart: func() {
-							a.noteFocusRequest = true
-							a.st.Invalidate()
-						},
 						OnEscape: func() {
 							if a.historyOpen {
 								a.closeHistory()
-							} else if a.commentsDrawerOpen {
-								a.CloseCommentsDrawer()
 							}
 						},
-						EmitJSONOnly: true,
-						OnChange: func(ch contracts.EditorChange) {
-							a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
-						},
 					})
-					if a.noteScrollHeading != "" {
-						a.noteScrollHeading = ""
+					return
+				}
+
+				var footerFn func(c *ui.Context)
+				if !a.focusMode && !previewingHistory {
+					showBlankTpls := false
+					if !isRecord && strings.TrimSpace(a.noteTitle) == "" && !a.noteDirty && len(note.Tags) == 0 && len(snap.NoteTemplates) > 0 {
+						a.mu.Lock()
+						ver := a.noteContentVer
+						extVer := a.noteExtVer
+						hit := ver > 0 && a.blankNoteCacheID == note.ID && a.blankNoteCacheVer == ver && a.blankNoteCacheExtVer == extVer
+						cachedEmpty := a.blankNoteCacheEmpty
+						a.mu.Unlock()
+						if hit {
+							showBlankTpls = cachedEmpty
+						} else {
+							a.mu.Lock()
+							curBody := a.notePendingJSON
+							if len(curBody) == 0 {
+								curBody = a.noteLastSavedJSON
+							}
+							a.mu.Unlock()
+							if len(curBody) == 0 {
+								if len(note.ContentJSON) > 0 {
+									curBody = note.ContentJSON
+								} else if a.noteEditor != nil {
+									curBody = a.noteEditor.GetDocumentJSON()
+								}
+							}
+							showBlankTpls = !hasQuickNoteRichContent(curBody)
+							if ver > 0 {
+								a.mu.Lock()
+								if a.activeNoteID == note.ID && a.noteContentVer == ver {
+									a.blankNoteCacheID = note.ID
+									a.blankNoteCacheVer = ver
+									a.blankNoteCacheExtVer = extVer
+									a.blankNoteCacheEmpty = showBlankTpls
+								}
+								a.mu.Unlock()
+							}
+						}
 					}
+					footerFn = func(c *ui.Context) {
+						design.Disclosure(c, "note-blank-tpl-footer-wrap", showBlankTpls, func() {
+							a.renderBlankNoteTemplateFooter(c, snap.NoteTemplates, note, colMaxW, fullWidth)
+						})
+						a.renderBacklinksCard(c, snap, colMaxW, fullWidth, note, attachedBoards)
+					}
+				}
+
+				a.noteEditor.Render(c, contracts.BlockEditorProps{
+					NoteID:          note.ID,
+					InitialJSON:     note.ContentJSON,
+					ExternalJSON:    note.ContentJSON,
+					ExternalVersion: a.noteExtVer,
+					Compact:         false,
+					ReadOnly:        false,
+					ShowTOC:         !a.focusMode,
+					Placeholder:     "Press '/' for commands, or start writing…",
+					ScrollToHeading: a.noteScrollHeading,
+					Typography:      prefs.Typography,
+					PageWidth:       pageWidth,
+					PaperWidth:      int(colMaxW),
+					ViewportWidth:   estViewportW,
+					CommentThreads:  noteComments,
+					ActiveCommentThreadID: func() string {
+						if a.commentsDrawerOpen && a.hoveredDrawerCommentID != "" {
+							return a.hoveredDrawerCommentID
+						}
+						return a.activeCommentThreadID
+					}(),
+					RightOverlayWidth: rightOverlayW,
+					Renderer:          a.renderer,
+					Header:            renderNoteHeader,
+					Footer:            footerFn,
+					OnUpAtDocStart: func() {
+						a.noteFocusRequest = true
+						a.st.Invalidate()
+					},
+					OnEscape: func() {
+						if a.historyOpen {
+							a.closeHistory()
+						} else if a.commentsDrawerOpen {
+							a.CloseCommentsDrawer()
+						}
+					},
+					OnToastUndo: func(msg, undoLabel string, undo func()) {
+						a.showToastUndo(msg, undoLabel, undo)
+					},
+					EmitJSONOnly: true,
+					OnChange: func(ch contracts.EditorChange) {
+						a.scheduleNoteSave(note.ID, a.noteTitle, ch.ContentJSON)
+					},
 				})
+				if a.noteFocusBodyRequest && a.noteEditor != nil {
+					a.noteFocusBodyRequest = false
+					focusEditorStart(a.noteEditor)
+				}
+				if a.noteScrollHeading != "" {
+					a.noteScrollHeading = ""
+				}
 			})
+		})
 	}
 
 	if isRecord {
 		ui.Row(c).Key("mote-record-page-split-" + note.ID).Fill().Children(func() {
 			renderMainCanvas()
 			design.HorizontalDisclosure(c, "full-det-disclosure-"+note.ID, isRightLayout && a.colState().rightDetailsOpen, 260, func() {
-				idx := a.workspaceIdx(snap)
-				idx.ensureCollectionIndex(snap)
-				props := idx.propsByDB[colDB.ID]
-				valMap := a.cachedPropValueMap(snap)
-				a.renderRecordRightDetailsPanel(c, colDB, recSysProps, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false)
+				ui.Box(c).Fill().Padding(HeaderH+11, 0, 0, 0).Children(func() {
+					idx := a.workspaceIdx(snap)
+					idx.ensureCollectionIndex(snap)
+					props := idx.propsByDB[colDB.ID]
+					valMap := a.cachedPropValueMap(snap)
+					a.renderRecordRightDetailsPanel(c, colDB, recSysProps, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false)
+				})
 			})
 		})
 		a.renderCollectionRecordOverlays(c, snap, colDB)
@@ -1640,13 +1946,17 @@ func (a *App) applyNoteTemplateToBlankNote(tplID string, blankNote *noteops.Note
 			return
 		}
 		_ = a.st.Refresh(uCtx)
-		if d, gErr := ops.GetNote(uCtx, noteID); gErr == nil && d != nil {
-			a.loadNoteDetailIntoEditor(d)
-			a.noteExtVer++
+		if curID, _ := a.currentActiveNoteID(); curID == noteID {
+			if d, gErr := ops.GetNote(uCtx, noteID); gErr == nil && d != nil {
+				a.loadNoteDetailIntoEditor(d)
+				a.noteExtVer++
+			}
+			a.mu.Lock()
+			if a.activeNoteID == noteID {
+				a.ephemeralBlankNoteID = noteID
+			}
+			a.mu.Unlock()
 		}
-		a.mu.Lock()
-		a.ephemeralBlankNoteID = noteID
-		a.mu.Unlock()
 		a.st.Invalidate()
 	})
 }

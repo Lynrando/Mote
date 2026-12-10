@@ -676,6 +676,37 @@ func (e *Element) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ParseSceneStrict decodes raw SceneJSON v1 bytes, returning DefaultScene only when raw is
+// empty, whitespace-only, or JSON null. Any malformed JSON, non-object root, or non-array
+// non-null elements field returns an error so callers never silently overwrite corrupt data.
+func ParseSceneStrict(raw []byte) (Scene, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return DefaultScene(), nil
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawMap); err != nil {
+		return Scene{}, fmt.Errorf("corrupt scene JSON: %w", err)
+	}
+	if rawElems, ok := rawMap["elements"]; ok {
+		et := bytes.TrimSpace(rawElems)
+		if len(et) > 0 && !bytes.Equal(et, []byte("null")) {
+			var items []json.RawMessage
+			if err := json.Unmarshal(et, &items); err != nil {
+				return Scene{}, fmt.Errorf("corrupt scene elements: %w", err)
+			}
+		}
+	}
+	var s Scene
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return Scene{}, fmt.Errorf("corrupt scene JSON: %w", err)
+	}
+	if s.Elements == nil {
+		s.Elements = []Element{}
+	}
+	return s, nil
+}
+
 // ParseScene decodes raw SceneJSON v1 bytes safely, falling back to DefaultScene on invalid/empty input.
 func ParseScene(raw json.RawMessage) Scene {
 	trimmed := bytes.TrimSpace(raw)
@@ -765,6 +796,12 @@ func CloneScene(s Scene) Scene {
 // ResolveStrokeColor maps a persisted stroke color token to a theme-aware ui.Color.
 func ResolveStrokeColor(p BoardPalette, raw string) ui.Color {
 	return p.ResolveStroke(raw)
+}
+
+// ResolveTextColor maps a persisted stroke color token for standalone ElementText to an
+// accessible, theme-aware ui.Color (darkening Light-mode green and amber for WCAG AA >= 4.5:1).
+func ResolveTextColor(p BoardPalette, raw string) ui.Color {
+	return p.ResolveTextColor(raw)
 }
 
 // ResolveFillColor maps a persisted fill color token to a theme-aware ui.Color.

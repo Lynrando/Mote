@@ -41,7 +41,6 @@ var aliases = map[string]string{
 	"fit-page":         "maximize",
 	"section-add":      "plus",
 	"home-filled":      "home",
-	"export":           "log-out",
 	"button-link":      "external-link",
 
 	// Documents, folders, files, trash
@@ -55,7 +54,6 @@ var aliases = map[string]string{
 	"doc-blue":       "file-text",
 	"doc-blue-lines": "file-text",
 	"doc-info":       "file-text",
-	"doc-blocks":     "files",
 	"template":       "files",
 	"doc-table":      "file-spreadsheet",
 	"table-import":   "file-spreadsheet",
@@ -138,7 +136,6 @@ var aliases = map[string]string{
 	"shape-circle":  "circle",
 	"shape-line":    "minus",
 	"circle-filled": "circle-dot",
-	"layer-front":   "layers",
 	"swatch-none":   "slash",
 	"one-to-one":    "scan",
 

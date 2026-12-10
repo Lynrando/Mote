@@ -1,0 +1,789 @@
+package design
+
+import (
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/Lynrando/Mote/internal/theme"
+)
+
+// GlassTier selects the calibrated macOS 26 Tahoe Liquid Glass optical depth, clarity,
+// refraction bezel width (36–48 DIPs, IOR 1.5), specular Fresnel rim, convex dome sheen,
+// and interactive press swell for a floating UI surface.
+type GlassTier uint8
+
+const (
+	// GlassPill is a floating translucent optical capsule (breadcrumbs, tool containers, counters).
+	GlassPill GlassTier = iota
+	// GlassPillInteractive is a clickable Liquid Glass capsule or circle button with AppKit-style
+	// gelatinous press swell and 120ms hover specular rim chase.
+	GlassPillInteractive
+	// GlassCard is a refractive translucent glass content card (Home gallery cards, Settings panes).
+	GlassCard
+	// GlassSidebarFloat is the hover-revealed floating navigation lens hovering over workspace content.
+	GlassSidebarFloat
+	// GlassSidebarDocked is the pinned freestanding Tahoe glass sidebar island over the living stage.
+	GlassSidebarDocked
+	// GlassPopover is a floating dropdown menu, quick-create popover, submenu, toolbar, or toast banner.
+	GlassPopover
+	// GlassDrawer is a floating inset side lens (Version History, Comments, Side-Peek).
+	GlassDrawer
+	// GlassSheet is a centered elevated modal glass dialog, Onboarding card, or Command Palette panel.
+	GlassSheet
+	// GlassAccent is a luminous brand-blue tinted Liquid Glass primary action pill.
+	GlassAccent
+)
+
+const (
+	// SurfaceRadiusIsland is the outer squircle corner radius of floating workspace/sidebar islands.
+	SurfaceRadiusIsland float32 = 22
+	// SurfaceRadiusDrawer is the outer squircle corner radius of floating hover sidebars and drawers.
+	SurfaceRadiusDrawer float32 = 24
+	// SurfaceRadiusToast is the outer squircle corner radius of notification toast cards.
+	SurfaceRadiusToast float32 = 24
+	// SurfaceRadiusSheet is the outer squircle corner radius of elevated modal sheets and Command Palette.
+	SurfaceRadiusSheet float32 = 26
+)
+
+// UseLiquidGlass reports whether real backdrop-refracting Liquid Glass shaders should render.
+// Respects both the user's Opaque window accessibility preference and OS Reduce Transparency.
+func UseLiquidGlass(c *ui.Context) bool {
+	if theme.OpaqueWindow() {
+		return false
+	}
+	if c != nil && c.Preferences().ReduceTransparency {
+		return false
+	}
+	return true
+}
+
+// glassSpecFor keeps Tint whisper-sheer so mygo/plugins/glass's built-in Snell-law 1.5 IOR
+// lens refraction, curved 48 DIP bezel, rim caustic, and Dark-mode 2.2x chromatic saturation
+// stay vividly intact instead of getting washed flat by opaque milky paint.
+func glassSpecFor(tier GlassTier, dark bool) (spec glass.Glass, fallback ui.Color, borderW float32, shadows []ShadowSpec) {
+	switch tier {
+	case GlassPill, GlassPillInteractive:
+		inter := tier == GlassPillInteractive
+		if dark {
+			return glass.Glass{
+				Style:       glass.Regular,
+				Clarity:     0.74,
+				Interactive: inter,
+				Tint:        theme.RGBF(195, 224, 255, 0.08),
+			}, theme.Hex(0x1e283e), 0.9, shadowTahoePillDark
+		}
+		return glass.Glass{
+			Style:       glass.Regular,
+			Clarity:     0.78,
+			Interactive: inter,
+			Tint:        theme.RGBF(255, 255, 255, 0.14),
+		}, theme.Hex(0xf1f6fe), 0.9, shadowTahoePillLight
+
+	case GlassCard:
+		if dark {
+			return glass.Glass{
+				Style:   glass.Regular,
+				Clarity: 0.56,
+				Tint:    theme.RGBF(14, 22, 42, 0.24),
+			}, theme.Hex(0x1a2338), 0.9, shadowTahoeCardDark
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Clarity: 0.52,
+			Tint:    theme.RGBF(255, 255, 255, 0.36),
+		}, theme.Hex(0xf9fcff), 0.9, shadowTahoeCardLight
+
+	case GlassSidebarFloat:
+		if dark {
+			return glass.Glass{
+				Style:   glass.Regular,
+				Clarity: 0.38,
+				Tint:    theme.RGBF(14, 22, 44, 0.42),
+			}, theme.Hex(0x182135), 1.0, shadowTahoeFloatDark
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Clarity: 0.46,
+			Tint:    theme.RGBF(246, 251, 255, 0.24),
+		}, theme.Hex(0xf0f6fe), 1.0, shadowTahoeFloatLight
+
+	case GlassSidebarDocked:
+		if dark {
+			return glass.Glass{
+				Style:   glass.Regular,
+				Clarity: 0.64,
+				Tint:    theme.RGBF(18, 28, 54, 0.16),
+			}, theme.Hex(0x151e32), 0.75, shadowTahoeFloatDark
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Clarity: 0.68,
+			Tint:    theme.RGBF(248, 252, 255, 0.12),
+		}, theme.Hex(0xe8f0fb), 0.75, shadowTahoeFloatLight
+
+	case GlassDrawer:
+		if dark {
+			return glass.Glass{
+				Style:   glass.Regular,
+				Clarity: 0.42,
+				Tint:    theme.RGBF(15, 22, 40, 0.38),
+			}, theme.Hex(0x182032), 1.0, shadowTahoeFloatDark
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Clarity: 0.44,
+			Tint:    theme.RGBF(250, 253, 255, 0.30),
+		}, theme.Hex(0xf6faff), 1.0, shadowTahoeFloatLight
+
+	case GlassSheet:
+		if dark {
+			return glass.Glass{
+				Style:   glass.Regular,
+				Clarity: 0.44,
+				Tint:    theme.RGBF(14, 21, 39, 0.34),
+			}, theme.Hex(0x192236), 1.05, shadowTahoeSheetDark
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Clarity: 0.48,
+			Tint:    theme.RGBF(252, 254, 255, 0.28),
+		}, theme.Hex(0xfafcff), 1.05, shadowTahoeSheetLight
+
+	case GlassAccent:
+		if dark {
+			return glass.Glass{
+				Style:       glass.Regular,
+				Interactive: true,
+				Tint:        theme.RGBF(46, 148, 255, 0.78),
+			}, ColorBrandAccent(), 0.9, shadowTahoeAccentDark
+		}
+		return glass.Glass{
+			Style:       glass.Regular,
+			Interactive: true,
+			Tint:        theme.RGBF(0, 122, 255, 0.80),
+		}, ColorBrandAccent(), 0.9, shadowTahoeAccentLight
+
+	default: // GlassPopover
+		if dark {
+			return glass.Glass{
+				Style:   glass.Regular,
+				Clarity: 0.46,
+				Tint:    theme.RGBF(16, 24, 44, 0.32),
+			}, theme.Hex(0x1c2539), 0.95, shadowTahoeFloatDark
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Clarity: 0.50,
+			Tint:    theme.RGBF(252, 254, 255, 0.24),
+		}, theme.Hex(0xf9fcff), 0.95, shadowTahoeFloatLight
+	}
+}
+
+var (
+	shadowTahoePillLight = []ShadowSpec{
+		{Y: 2, Blur: 8, Spread: -1, Color: theme.RGBF(18, 42, 86, 0.08)},
+		{Y: 8, Blur: 22, Spread: -5, Color: theme.RGBF(32, 68, 134, 0.12)},
+	}
+	shadowTahoePillDark = []ShadowSpec{
+		{Y: 2, Blur: 8, Spread: -1, Color: theme.RGBF(0, 0, 0, 0.36)},
+		{Y: 10, Blur: 26, Spread: -4, Color: theme.RGBF(2, 6, 18, 0.52)},
+	}
+	shadowTahoeCardLight = []ShadowSpec{
+		{Y: 3, Blur: 12, Spread: -2, Color: theme.RGBF(24, 52, 108, 0.075)},
+		{Y: 14, Blur: 36, Spread: -10, Color: theme.RGBF(36, 70, 140, 0.13)},
+	}
+	shadowTahoeCardDark = []ShadowSpec{
+		{Y: 4, Blur: 14, Spread: -2, Color: theme.RGBF(0, 0, 0, 0.38)},
+		{Y: 16, Blur: 42, Spread: -8, Color: theme.RGBF(2, 6, 20, 0.56)},
+	}
+	shadowTahoeCardHoverLight = []ShadowSpec{
+		{Y: 6, Blur: 18, Spread: -2, Color: theme.RGBF(20, 62, 142, 0.12)},
+		{Y: 22, Blur: 48, Spread: -10, Color: theme.RGBF(44, 92, 186, 0.20)},
+	}
+	shadowTahoeCardHoverDark = []ShadowSpec{
+		{Y: 6, Blur: 18, Spread: -2, Color: theme.RGBF(0, 0, 0, 0.48)},
+		{Y: 24, Blur: 54, Spread: -8, Color: theme.RGBF(32, 92, 220, 0.26)},
+	}
+	shadowTahoeFloatLight = []ShadowSpec{
+		{Y: 4, Blur: 16, Spread: -2, Color: theme.RGBF(18, 44, 94, 0.10)},
+		{Y: 20, Blur: 52, Spread: -10, Color: theme.RGBF(28, 62, 132, 0.18)},
+	}
+	shadowTahoeFloatDark = []ShadowSpec{
+		{Y: 6, Blur: 18, Spread: -2, Color: theme.RGBF(0, 0, 0, 0.48)},
+		{Y: 24, Blur: 60, Spread: -8, Color: theme.RGBF(2, 6, 20, 0.68)},
+	}
+	shadowTahoeSheetLight = []ShadowSpec{
+		{Y: 8, Blur: 24, Spread: -4, Color: theme.RGBF(16, 42, 96, 0.12)},
+		{Y: 30, Blur: 76, Spread: -12, Color: theme.RGBF(24, 58, 128, 0.24)},
+	}
+	shadowTahoeSheetDark = []ShadowSpec{
+		{Y: 10, Blur: 28, Spread: -4, Color: theme.RGBF(0, 0, 0, 0.58)},
+		{Y: 36, Blur: 84, Spread: -10, Color: theme.RGBF(1, 4, 16, 0.78)},
+	}
+	shadowTahoeAccentLight = []ShadowSpec{
+		{Y: 2, Blur: 6, Spread: -1, Color: theme.RGBF(0, 108, 255, 0.18)},
+		{Y: 6, Blur: 14, Spread: -3, Color: theme.RGBF(0, 122, 255, 0.24)},
+	}
+	shadowTahoeAccentDark = []ShadowSpec{
+		{Y: 2, Blur: 8, Spread: -1, Color: theme.RGBF(48, 148, 255, 0.20)},
+		{Y: 7, Blur: 16, Spread: -3, Color: theme.RGBF(32, 124, 255, 0.28)},
+	}
+	shadowBubblePillDark = []ShadowSpec{
+		{Y: 2, Blur: 8, Spread: -1, Color: theme.RGBF(0, 0, 0, 0.40)},
+	}
+	shadowBubblePillLight = []ShadowSpec{
+		{Y: 2, Blur: 8, Spread: -1, Color: theme.RGBF(24, 56, 120, 0.14)},
+	}
+	shadowBubblePillOpaqueDark = []ShadowSpec{
+		{Y: 2, Blur: 6, Spread: -1, Color: theme.RGBF(0, 0, 0, 0.36)},
+	}
+	shadowBubblePillOpaqueLight = []ShadowSpec{
+		{Y: 2, Blur: 6, Spread: -1, Color: theme.RGBF(24, 56, 120, 0.14)},
+	}
+)
+
+// ShadowLiquidCardHover returns the luminous lifted hover shadow paired with GlassCard lift.
+func ShadowLiquidCardHover() []ShadowSpec {
+	if theme.Dark() {
+		return shadowTahoeCardHoverDark
+	}
+	return shadowTahoeCardHoverLight
+}
+
+// GlassSpecularGradient returns a 4-stop 132-degree prismatic Fresnel bezel border gradient:
+// dazzling sunlit ice-white top-left, cool glacial cyan transition, transparent refractive waist,
+// and luminous pearl-iris bounce reflection at bottom-right.
+func GlassSpecularGradient(dark, strong bool) ui.LinearGradient {
+	if dark {
+		hi, tintA, mid, lo := float32(0.46), float32(0.24), float32(0.11), float32(0.30)
+		if strong {
+			hi, tintA, mid, lo = 0.62, 0.34, 0.15, 0.40
+		}
+		return ui.LinearGradient{
+			Angle: 132,
+			Oklab: true,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(242, 249, 255, hi), At: 0.0},
+				{Color: theme.RGBF(158, 214, 255, tintA), At: 0.26},
+				{Color: theme.RGBF(170, 200, 250, mid), At: 0.52},
+				{Color: theme.RGBF(214, 204, 255, lo), At: 1.0},
+			},
+		}
+	}
+	hi, tintA, mid, lo := float32(0.98), float32(0.76), float32(0.38), float32(0.88)
+	if strong {
+		hi, tintA, mid, lo = 1.0, 0.88, 0.50, 0.96
+	}
+	return ui.LinearGradient{
+		Angle: 132,
+		Oklab: true,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(255, 255, 255, hi), At: 0.0},
+			{Color: theme.RGBF(228, 244, 255, tintA), At: 0.28},
+			{Color: theme.RGBF(196, 218, 248, mid), At: 0.52},
+			{Color: theme.RGBF(255, 248, 255, lo), At: 1.0},
+		},
+	}
+}
+
+// ApplyGlassSpecularRim paints a sculpted convex Tahoe Liquid Glass optical rim:
+// prismatic diagonal Fresnel stroke, razor upper caustic meniscus, soft upper dome inner glow,
+// and subtle lower internal bounce reflection.
+func ApplyGlassSpecularRim(el ui.Element, width float32, strong bool) ui.Element {
+	dark := theme.Dark()
+	if dark {
+		topLine := float32(0.28)
+		topBloom := float32(0.09)
+		botBounce := float32(0.14)
+		if strong {
+			topLine = 0.40
+			topBloom = 0.14
+			botBounce = 0.20
+		}
+		return el.
+			Border(width, theme.RGBF(215, 234, 255, 0.22)).
+			BorderLinearGradient(GlassSpecularGradient(true, strong)).
+			InsetShadow(0, 1.15, 1.0, 0, theme.RGBF(240, 248, 255, topLine)).
+			InsetShadow(0, 5.0, 11.0, -4.0, theme.RGBF(176, 218, 255, topBloom)).
+			InsetShadow(0, -1.1, 1.4, 0, theme.RGBF(176, 206, 255, botBounce))
+	}
+	topLine := float32(0.90)
+	topBloom := float32(0.38)
+	botBounce := float32(0.62)
+	if strong {
+		topLine = 1.0
+		topBloom = 0.56
+		botBounce = 0.78
+	}
+	return el.
+		Border(width, theme.RGBF(255, 255, 255, 0.85)).
+		BorderLinearGradient(GlassSpecularGradient(false, strong)).
+		InsetShadow(0, 1.25, 0.9, 0, theme.RGBF(255, 255, 255, topLine)).
+		InsetShadow(0, 5.5, 11.0, -4.0, theme.RGBF(255, 255, 255, topBloom)).
+		InsetShadow(0, -1.1, 1.5, 0, theme.RGBF(236, 246, 255, botBounce))
+}
+
+// ApplyGlassBubblePill styles an active selected segmented pill or droplet capsule so it
+// gleams like a raised convex bead of Liquid Glass seated inside its pill container.
+// Prefer ApplyGlassBubblePillFor when a *ui.Context is available so OS Reduce Transparency
+// triggers the opaque fallback in addition to theme.OpaqueWindow().
+func ApplyGlassBubblePill(el ui.Element) ui.Element {
+	return ApplyGlassBubblePillFor(nil, el)
+}
+
+// ApplyGlassBubblePillFor styles an active selected segmented pill or droplet capsule with a
+// softened translucent fill in live Liquid Glass mode (preserving crisp icon legibility on dark
+// sidebar rows) and a crisp opaque tinted pill fallback when UseLiquidGlass(c) is false.
+func ApplyGlassBubblePillFor(c *ui.Context, el ui.Element) ui.Element {
+	el.NoShadow()
+	dark := theme.Dark()
+	if !UseLiquidGlass(c) {
+		if dark {
+			el.Background(theme.Hex(0x28354f))
+			ApplyGlassSpecularRim(el, 0.8, false)
+			el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.44))
+			ApplyShadows(el, shadowBubblePillOpaqueDark)
+			return el
+		}
+		el.Background(theme.Hex(N0))
+		ApplyGlassSpecularRim(el, 0.8, false)
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.10))
+		ApplyShadows(el, shadowBubblePillOpaqueLight)
+		return el
+	}
+	if dark {
+		el.Background(theme.RGBF(255, 255, 255, 0.15))
+		ApplyGlassSpecularRim(el, 0.8, false)
+		ApplyShadows(el, shadowBubblePillDark)
+		return el
+	}
+	el.Background(theme.RGBF(255, 255, 255, 0.84))
+	ApplyGlassSpecularRim(el, 0.8, true)
+	el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.07))
+	ApplyShadows(el, shadowBubblePillLight)
+	return el
+}
+
+// ApplyButtonGlassSheen adds a curved upper convex glass dome highlight and reflected lower
+// caustic bounce to prominent filled brand-blue buttons.
+func ApplyButtonGlassSheen(el ui.Element, accent bool) ui.Element {
+	topLine := float32(0.46)
+	topBloom := float32(0.18)
+	botGlow := float32(0.22)
+	if accent {
+		topLine = 0.72
+		topBloom = 0.30
+		botGlow = 0.28
+	} else if theme.Dark() {
+		topLine = 0.26
+		topBloom = 0.10
+		botGlow = 0.20
+	}
+	return el.
+		Border(0.75, theme.RGBF(255, 255, 255, topLine*0.58)).
+		InsetShadow(0, 1.2, 0.9, 0, theme.RGBF(255, 255, 255, topLine)).
+		InsetShadow(0, 4.5, 9.0, -3.0, theme.RGBF(214, 238, 255, topBloom)).
+		InsetShadow(0, -1.1, 1.5, 0, theme.RGBF(132, 202, 255, botGlow))
+}
+
+// ApplyLiquidGlass styles el with genuine GPU Liquid Glass refraction (backdrop blur, curved
+// squircle 1.5 IOR Snell-law bezel distortion, prismatic Fresnel specular rim, convex upper dome
+// caustic glow, and atmospheric drop shadow), gracefully falling back to a crisp opaque tinted
+// surface when Opaque window or OS Reduce Transparency is enabled.
+func ApplyLiquidGlass(c *ui.Context, el ui.Element, tier GlassTier, radius float32) ui.Element {
+	el.NoShadow()
+	dark := theme.Dark()
+	spec, fallback, borderW, shadows := glassSpecFor(tier, dark)
+	el.Radius(radius)
+	if UseLiquidGlass(c) {
+		el.Material(spec)
+		if tier == GlassAccent {
+			ApplyButtonGlassSheen(el, true)
+		} else {
+			strong := tier != GlassCard
+			ApplyGlassSpecularRim(el, borderW, strong)
+			if !dark {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.095))
+			} else {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.42))
+			}
+		}
+	} else {
+		el.Background(fallback)
+		if tier == GlassAccent {
+			ApplyButtonGlassSheen(el, true)
+		} else {
+			ApplyGlassSpecularRim(el, borderW, false)
+			if !dark {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(18, 36, 70, 0.11))
+			} else {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.46))
+			}
+		}
+	}
+	ApplyShadows(el, shadows)
+	return el
+}
+
+// ApplyGlassCardState styles a GlassCard element across resting, hovered, and selected states
+// while keeping a constant 0.9pt border width (0pt horizontal reflow) and clearing prior shadows
+// so layers never stack. Selected cards render a crisp outer accent ring via box shadows drawn
+// above the soft halo (never masked by the linear-gradient Fresnel border).
+func ApplyGlassCardState(c *ui.Context, el ui.Element, radius float32, selected, hovered bool) ui.Element {
+	const cardBorderW float32 = 0.9
+	ApplyLiquidGlass(c, el, GlassCard, radius)
+	dark := theme.Dark()
+	if selected {
+		_, _, _, restShadows := glassSpecFor(GlassCard, dark)
+		el.NoShadow()
+		ApplyGlassSpecularRim(el, cardBorderW, false)
+		ApplyShadows(el, restShadows)
+		// Outer shadows paint in slice order (last on top), so draw the soft halo beneath the crisp accent ring.
+		el.Shadow(0, 0, 0, 3.5, ColorBrandAccentSoft())
+		el.Shadow(0, 0, 0, 1.6, ColorBrandAccent())
+	} else if hovered {
+		el.NoShadow()
+		ApplyGlassSpecularRim(el, cardBorderW, true)
+		if dark {
+			el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.42))
+		} else {
+			el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.095))
+		}
+		ApplyShadows(el, ShadowLiquidCardHover())
+	}
+	return el
+}
+
+// ApplyDrawerSurface applies Mote's single-pass floating Liquid Glass drawer treatment
+// (GlassDrawer, SurfaceRadiusDrawer = 24pt) without stacking shadows from Popover.
+func ApplyDrawerSurface(c *ui.Context, el ui.Element) ui.Element {
+	return ApplyLiquidGlass(c, el, GlassDrawer, SurfaceRadiusDrawer)
+}
+
+// Drawer is a fluent builder for inset floating side drawers (Version History, Comments, Side-Peek)
+// styled directly with ApplyDrawerSurface (single ApplyLiquidGlass pass) and rendered inside InRaised.
+type Drawer struct {
+	id             string
+	width          float32
+	minWidth       float32
+	maxWidth       float32
+	customTrans    *ui.ElementTransition
+	onClickOutside func()
+}
+
+// NewDrawer starts a floating GlassDrawer container builder.
+func NewDrawer(id string) *Drawer {
+	return &Drawer{id: id}
+}
+
+func (d *Drawer) Width(w float32) *Drawer                   { d.width = w; return d }
+func (d *Drawer) MinWidth(w float32) *Drawer                { d.minWidth = w; return d }
+func (d *Drawer) MaxWidth(w float32) *Drawer                { d.maxWidth = w; return d }
+func (d *Drawer) Transition(t ui.ElementTransition) *Drawer { d.customTrans = &t; return d }
+func (d *Drawer) OnClickOutside(fn func()) *Drawer          { d.onClickOutside = fn; return d }
+
+// Render builds the floating Drawer element using a single GlassDrawer pass and executes fn inside InRaised.
+func (d *Drawer) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
+	g := GeoOf()
+	el := ui.Column(c)
+	if d.id != "" {
+		el.Key(d.id)
+	}
+	trans := TransitionDrawerRight()
+	if d.customTrans != nil {
+		trans = *d.customTrans
+	}
+	el.Font(theme.UIFamily()).
+		FontSize(g.Text).
+		FixedLineHeight(textSMLineFor(g)).
+		TextColor(ColorForeground()).
+		Transition(WithMotion(c, trans))
+	ApplyDrawerSurface(c, el)
+
+	if d.width > 0 {
+		el.Width(d.width)
+	}
+	if d.minWidth > 0 {
+		el.MinWidth(d.minWidth)
+	}
+	if d.maxWidth > 0 {
+		el.MaxWidth(d.maxWidth)
+	}
+	if fn != nil {
+		el.Children(func() {
+			InRaised(func() {
+				fn(c)
+			})
+		})
+	}
+	if d.onClickOutside != nil && el.PressedOutside() {
+		d.onClickOutside()
+	}
+	return el
+}
+
+// ApplyGlassIslandSurface frames a freestanding floating workspace or sidebar island with
+// concentric squircle curvature, prismatic Fresnel rim, convex dome sheen, and deep ambient lift.
+func ApplyGlassIslandSurface(c *ui.Context, el ui.Element, radius float32, bg ui.Color, useShader bool) ui.Element {
+	el.Radius(radius).Clip()
+	if useShader && UseLiquidGlass(c) {
+		ApplyLiquidGlass(c, el, GlassSidebarDocked, radius)
+		return el
+	}
+	el.NoShadow()
+	el.Background(bg)
+	ApplyGlassSpecularRim(el, 0.75, true)
+	if theme.Dark() {
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.46))
+		ApplyShadows(el, shadowTahoeFloatDark)
+	} else {
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(18, 38, 74, 0.08))
+		ApplyShadows(el, shadowTahoeFloatLight)
+	}
+	return el
+}
+
+// NewGlassGroup creates a macOS 26 Tahoe glass.Group container whose adjacent child panes
+// fuse optically across narrow gaps with metaball corner bridges (NSGlassEffectContainerView).
+func NewGlassGroup(c *ui.Context, radius, merge float32) *glass.Group {
+	g := glass.NewGroup(c)
+	dark := theme.Dark()
+	g.Style = glass.Regular
+	g.Radius = radius
+	g.Merge = merge
+	if dark {
+		g.Clarity = 0.72
+		g.Tint = theme.RGBF(195, 224, 255, 0.08)
+	} else {
+		g.Clarity = 0.76
+		g.Tint = theme.RGBF(255, 255, 255, 0.14)
+	}
+	return g
+}
+
+// StyleGlassGroupPane decorates a direct child registered with glass.Group.Pane with matching
+// Fresnel rim highlights and drop elevation without invoking a second nested refraction pass.
+func StyleGlassGroupPane(el ui.Element, radius float32, strong bool) ui.Element {
+	el.Radius(radius)
+	ApplyGlassSpecularRim(el, 0.85, strong)
+	if theme.Dark() {
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.36))
+		ApplyShadows(el, shadowTahoePillDark)
+	} else {
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.085))
+		ApplyShadows(el, shadowTahoePillLight)
+	}
+	return el
+}
+
+// PaintLiquidGlassPocket renders crystal-clear curved optical refraction plus a calibrated
+// Gaussian frost blur inside custom clipped Painter geometry (e.g. frosted front folder pockets),
+// letting peeking sheets remain visibly diffused and prism-bent behind the glass flap.
+func PaintLiquidGlassPocket(p *ui.Painter, r ui.Rect, radius float32, blurRadius float32, tint ui.Color) {
+	if theme.OpaqueWindow() || (p != nil && p.Preferences().ReduceTransparency) {
+		return
+	}
+	if blurRadius > 0 {
+		(glass.Blur{Radius: blurRadius}).PaintMaterial(p, r, [4]float32{radius, radius, radius, radius})
+	}
+	glass.Paint(p, r, radius, glass.Glass{
+		Style:   glass.Clear,
+		Clarity: 0.78,
+		Tint:    tint,
+	})
+}
+
+// PaintLiquidGlassRect draws real Liquid Glass refraction clipped inside custom Painter geometry,
+// respecting OpaqueWindow and OS Reduce Transparency.
+func PaintLiquidGlassRect(p *ui.Painter, r ui.Rect, radius float32, tint ui.Color, clarity float32) {
+	if theme.OpaqueWindow() || (p != nil && p.Preferences().ReduceTransparency) {
+		return
+	}
+	glass.Paint(p, r, radius, glass.Glass{
+		Style:   glass.Regular,
+		Clarity: clarity,
+		Tint:    tint,
+	})
+}
+
+// ApplyScrollEdge applies true macOS 26 Tahoe progressive variable-radius backdrop blur over
+// content scrolling beneath a floating bar so scrolled cards dissolve smoothly into optical bokeh
+// while preserving vivid underlying hues for the Liquid Glass capsules above to refract.
+func ApplyScrollEdge(c *ui.Context, el ui.Element, bottom, hard bool, bg ui.Color) ui.Element {
+	angle := float32(180)
+	if bottom {
+		angle = 0
+	}
+	if UseLiquidGlass(c) {
+		if hard {
+			return el.Material(glass.ScrollEdge{Bottom: bottom, Hard: true, Background: bg})
+		}
+		opaque := ui.RGB(0, 0, 0)
+		return el.Material(glass.Blur{
+			Radius: 15,
+			Mask: &ui.LinearGradient{
+				Angle: angle,
+				Stops: []ui.GradientStop{
+					{Color: opaque, At: 0.0},
+					{Color: Alpha(opaque, 0.72), At: 0.45},
+					{Color: ui.Transparent, At: 1.0},
+				},
+			},
+		})
+	}
+	return el.LinearGradient(ui.LinearGradient{
+		Angle: angle,
+		Stops: []ui.GradientStop{
+			{Color: Alpha(bg, 0.94), At: 0.0},
+			{Color: Alpha(bg, 0.72), At: 0.65},
+			{Color: ui.Transparent, At: 1.0},
+		},
+	})
+}
+
+// ApplyScrimBlur attaches a soft optical bokeh backdrop blur behind modal dialog scrims when
+// transparency effects are enabled.
+func ApplyScrimBlur(c *ui.Context, el ui.Element, radius float32) ui.Element {
+	if UseLiquidGlass(c) && radius > 0 {
+		return el.Material(glass.Blur{Radius: radius})
+	}
+	return el
+}
+
+// PaintGlassMeshBackdrop renders Mote's luminous Oklab macOS 26 Tahoe prism-aurora atmosphere
+// shared continuously edge-to-edge across the workspace stage, onboarding, and companion windows.
+// Rich radial tonal curvature gives every curved Snell-law Liquid Glass bezel vivid light to bend
+// while staying calm and airy so dark/light interface typography retains high legibility.
+func PaintGlassMeshBackdrop(p *ui.Painter, r ui.Rect, alphaMul float32) {
+	span := max(r.W, r.H)
+	if theme.Dark() {
+		p.FillGradient(r, ui.LinearGradient{
+			Angle: 138,
+			Oklab: true,
+			Stops: []ui.GradientStop{
+				{Color: Alpha(theme.Hex(0x07132c), alphaMul), At: 0.0},
+				{Color: Alpha(theme.Hex(0x0d102a), alphaMul), At: 0.46},
+				{Color: Alpha(theme.Hex(0x051a27), alphaMul), At: 1.0},
+			},
+		}, 0)
+		// Top-left electric cobalt sapphire bloom
+		p.FillRadialGradient(r, ui.RadialGradient{
+			Center: ui.Point{X: 0.14, Y: 0.12},
+			Radius: span * 0.62,
+			Oklab:  true,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(36, 134, 255, 0.52*alphaMul), At: 0.0},
+				{Color: theme.RGBF(28, 96, 224, 0.22*alphaMul), At: 0.48},
+				{Color: ui.Transparent, At: 1.0},
+			},
+		}, 0)
+		// Top-right luminous amethyst-violet aurora orb
+		p.FillRadialGradient(r, ui.RadialGradient{
+			Center: ui.Point{X: 0.84, Y: 0.16},
+			Radius: span * 0.56,
+			Oklab:  true,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(148, 86, 255, 0.44*alphaMul), At: 0.0},
+				{Color: theme.RGBF(104, 62, 208, 0.18*alphaMul), At: 0.50},
+				{Color: ui.Transparent, At: 1.0},
+			},
+		}, 0)
+		// Center-upper glacial cyan refraction ribbon passing right behind topbar & cards
+		p.FillRadialGradient(r, ui.RadialGradient{
+			Center: ui.Point{X: 0.50, Y: 0.26},
+			Radius: span * 0.46,
+			Oklab:  true,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(42, 198, 240, 0.26*alphaMul), At: 0.0},
+				{Color: ui.Transparent, At: 1.0},
+			},
+		}, 0)
+		// Bottom-left deep seafoam-teal caustic pool
+		p.FillRadialGradient(r, ui.RadialGradient{
+			Center: ui.Point{X: 0.18, Y: 0.88},
+			Radius: span * 0.58,
+			Oklab:  true,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(22, 196, 188, 0.38*alphaMul), At: 0.0},
+				{Color: theme.RGBF(16, 132, 146, 0.14*alphaMul), At: 0.52},
+				{Color: ui.Transparent, At: 1.0},
+			},
+		}, 0)
+		// Bottom-right soft orchid-indigo glow
+		p.FillRadialGradient(r, ui.RadialGradient{
+			Center: ui.Point{X: 0.86, Y: 0.84},
+			Radius: span * 0.52,
+			Oklab:  true,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(186, 84, 214, 0.28*alphaMul), At: 0.0},
+				{Color: ui.Transparent, At: 1.0},
+			},
+		}, 0)
+		return
+	}
+
+	// Light mode: luminous sunlit macOS Tahoe prism atmosphere (cerulean sky, glacial aqua,
+	// iris periwinkle, and warm pearlescent rose bounce — vivid enough to make every glass edge sing).
+	p.FillGradient(r, ui.LinearGradient{
+		Angle: 138,
+		Oklab: true,
+		Stops: []ui.GradientStop{
+			{Color: Alpha(theme.Hex(0xb8d9fc), alphaMul), At: 0.0},
+			{Color: Alpha(theme.Hex(0xdfd8fb), alphaMul), At: 0.48},
+			{Color: Alpha(theme.Hex(0xbbece7), alphaMul), At: 1.0},
+		},
+	}, 0)
+	// Top-left sunlit cerulean sky crest
+	p.FillRadialGradient(r, ui.RadialGradient{
+		Center: ui.Point{X: 0.12, Y: 0.10},
+		Radius: span * 0.62,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(72, 162, 255, 0.62*alphaMul), At: 0.0},
+			{Color: theme.RGBF(126, 194, 255, 0.28*alphaMul), At: 0.48},
+			{Color: ui.Transparent, At: 1.0},
+		},
+	}, 0)
+	// Top-right soft iris-violet prism cloud
+	p.FillRadialGradient(r, ui.RadialGradient{
+		Center: ui.Point{X: 0.86, Y: 0.14},
+		Radius: span * 0.56,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(176, 142, 255, 0.58*alphaMul), At: 0.0},
+			{Color: theme.RGBF(204, 182, 255, 0.24*alphaMul), At: 0.50},
+			{Color: ui.Transparent, At: 1.0},
+		},
+	}, 0)
+	// Upper-center bright sunlit pearl halo (creates natural bright glass dome reflections behind search & cards)
+	p.FillRadialGradient(r, ui.RadialGradient{
+		Center: ui.Point{X: 0.49, Y: 0.24},
+		Radius: span * 0.44,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(255, 255, 255, 0.68*alphaMul), At: 0.0},
+			{Color: ui.Transparent, At: 1.0},
+		},
+	}, 0)
+	// Bottom-left luminous glacier aqua-mint pool
+	p.FillRadialGradient(r, ui.RadialGradient{
+		Center: ui.Point{X: 0.16, Y: 0.90},
+		Radius: span * 0.58,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(82, 222, 210, 0.54*alphaMul), At: 0.0},
+			{Color: theme.RGBF(138, 234, 224, 0.22*alphaMul), At: 0.52},
+			{Color: ui.Transparent, At: 1.0},
+		},
+	}, 0)
+	// Bottom-right whisper warm rose-peach sunlight reflection
+	p.FillRadialGradient(r, ui.RadialGradient{
+		Center: ui.Point{X: 0.88, Y: 0.86},
+		Radius: span * 0.52,
+		Oklab:  true,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(255, 190, 216, 0.46*alphaMul), At: 0.0},
+			{Color: ui.Transparent, At: 1.0},
+		},
+	}, 0)
+}

@@ -109,6 +109,11 @@ func (t *Toast) Render(c *ui.Context) ui.Element {
 	return t.renderStandalone(c, 0, nil)
 }
 
+func toastGlassBaseColor(dark bool) ui.Color {
+	_, fallback, _, _ := glassSpecFor(GlassPopover, dark)
+	return fallback
+}
+
 func (t Toast) renderStandalone(c *ui.Context, id uint64, onClose func()) ui.Element {
 	g := GeoOf()
 	cardKey := fmt.Sprintf("toast:%d", id)
@@ -119,14 +124,12 @@ func (t Toast) renderStandalone(c *ui.Context, id uint64, onClose func()) ui.Ele
 		Padding(g.ToastPy, g.ToastPx).
 		Gap(toastInnerGap).
 		AlignItems(ui.Center).
-		Radius(g.ToastR).
-		Background(ColorPopover()).
 		Font(theme.UIFamily()).
 		FontSize(toastFontSize).
 		FixedLineHeight(TextSMLine).
 		TextColor(ColorForeground()).
 		Shrink(0)
-	ApplyShadows(el, ShadowToast())
+	ApplyLiquidGlass(c, el, GlassPopover, SurfaceRadiusToast)
 
 	el.Children(func() {
 		InRaised(func() {
@@ -225,10 +228,16 @@ func renderToastCloseButton(c *ui.Context, id uint64, onClose func(), opacity fl
 		FocusRing(false).
 		Label("Close").
 		Opacity(opacity)
+	dark := theme.Dark()
+	baseBg := toastGlassBaseColor(dark)
 	if cb.Hovered() {
-		cb.Background(ColorMuted())
+		if dark {
+			cb.Background(mixColor(baseBg, theme.Hex(N0), 0.14))
+		} else {
+			cb.Background(mixColor(baseBg, theme.Hex(0x122a56), 0.08))
+		}
 	} else {
-		cb.Background(ColorPopover())
+		cb.Background(baseBg)
 	}
 	if onClose != nil {
 		cb.OnClick(onClose)
@@ -467,10 +476,12 @@ type Toaster struct {
 	nextID  uint64
 	lastNow time.Time
 
-	// Hover + unhover grace tracking.
+	// Hover + unhover grace tracking and last rendered hit-area bounds (pure value struct).
 	rawHovered   bool
+	pressed      bool
 	unhoverSince time.Time
 	hovered      bool
+	areaBounds   ui.Rect
 
 	// Smooth expand/collapse animation state in [0, 1] (0 = collapsed, 1 = expanded).
 	expandVal    float32
@@ -584,6 +595,25 @@ func (tr *Toaster) ExpandProgress() float32 {
 	return tr.expandVal
 }
 
+// Interacting reports whether the pointer is currently hovering or pressing
+// the visible toast stack hit-area (without the post-hover unhover grace).
+func (tr *Toaster) Interacting() bool {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return len(tr.stack) > 0 && (tr.rawHovered || tr.pressed)
+}
+
+// Bounds returns the last rendered window-space bounding box of the visible
+// toast stack hit-area, or the zero Rect when no toast is shown.
+func (tr *Toaster) Bounds() ui.Rect {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.stack) == 0 {
+		return ui.Rect{}
+	}
+	return tr.areaBounds
+}
+
 func (tr *Toaster) closeByID(id uint64) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -598,8 +628,10 @@ func (tr *Toaster) closeByID(id uint64) {
 
 func (tr *Toaster) resetHoverAndExpandLocked() {
 	tr.rawHovered = false
+	tr.pressed = false
 	tr.unhoverSince = time.Time{}
 	tr.hovered = false
+	tr.areaBounds = ui.Rect{}
 	tr.expandVal = 0
 	tr.expandFrom = 0
 	tr.expandTarget = 0
@@ -700,7 +732,6 @@ func (tr *Toaster) Render(c *ui.Context) {
 		closing     bool
 	}
 
-	g := GeoOf()
 	dark := theme.Dark()
 
 	ui.Overlay(c, func() {
@@ -718,6 +749,8 @@ func (tr *Toaster) Render(c *ui.Context) {
 					Width(ToastWidth + 2*toastCloseOverhang).
 					Shrink(0)
 				pointerOver := area.Hovered()
+				pointerPressed := area.Pressed()
+				areaBounds := area.Bounds()
 
 				var (
 					shown             []shownToast
@@ -732,6 +765,8 @@ func (tr *Toaster) Render(c *ui.Context) {
 				)
 
 				tr.mu.Lock()
+				tr.pressed = pointerPressed
+				tr.areaBounds = areaBounds
 				// Update hover state with brief unhover grace so crossing edges/gaps
 				// never triggers collapse flicker.
 				if pointerOver {
@@ -866,7 +901,8 @@ func (tr *Toaster) Render(c *ui.Context) {
 						onClose := func() { tr.closeByID(id) }
 
 						cardW := ToastWidth - 2*insetX[i]
-						cardBg := ColorPopover()
+						baseBg := toastGlassBaseColor(dark)
+						cardBg := baseBg
 						depthAlpha := float32(1)
 						contentAlpha := float32(1)
 						if i > 0 {
@@ -876,9 +912,9 @@ func (tr *Toaster) Render(c *ui.Context) {
 							// through the 10px peeking edge, fading in smoothly as cards separate.
 							contentAlpha = smoothRange(0.15, 0.85, expandT)
 							if dark {
-								cardBg = mixColor(ColorPopover(), ColorBackground(), 0.14*depth*(1-expandT))
+								cardBg = mixColor(baseBg, theme.Hex(0x0f1626), 0.26*depth*(1-expandT))
 							} else {
-								cardBg = mixColor(ColorPopover(), ColorMuted(), 0.25*depth*(1-expandT))
+								cardBg = mixColor(baseBg, theme.Hex(0xe2ecf9), 0.35*depth*(1-expandT))
 							}
 						}
 
@@ -896,21 +932,25 @@ func (tr *Toaster) Render(c *ui.Context) {
 							Width(cardW).
 							Height(cardH[i]).
 							ZIndex(ToastShown - i).
-							Radius(g.ToastR).
-							Background(cardBg).
 							Opacity(finalAlpha)
+						if i == 0 {
+							ApplyLiquidGlass(c, cardShell, GlassPopover, SurfaceRadiusToast)
+						} else {
+							cardShell.NoShadow().Radius(SurfaceRadiusToast).Background(cardBg)
+							ApplyGlassSpecularRim(cardShell, 0.65, false)
+							ApplyShadows(cardShell, ShadowToast())
+						}
 						if offsetY != 0 {
 							cardShell.Translate(0, offsetY)
 						}
 						if item.closing || (i > 0 && expandT < 0.5) {
 							cardShell.IgnoreInput(true)
 						}
-						ApplyShadows(cardShell, ShadowToast())
 
 						cardShell.Children(func() {
 							ui.Box(c).
 								Fill().
-								Radius(g.ToastR).
+								Radius(SurfaceRadiusToast).
 								Clip().
 								Children(func() {
 									body := item.toast.renderBody(c, id, onClose).

@@ -1104,3 +1104,97 @@ func TestStage2BMermaidCalmEmptyStateAndTransparentGlassDarkCanvas(t *testing.T)
 		t.Fatalf("expected hidden hover zoom pill not to paint over sentinel %+v at (520,28), got %+v", sentinel, gotCorner)
 	}
 }
+
+func TestMermaidLabelFontCrossPlatformFallbacks(t *testing.T) {
+	family := mermaidLabelFont(13, 500).Family
+	wantOrder := []string{
+		"PingFang SC",
+		"Segoe UI",
+		"Microsoft YaHei UI",
+		"Noto Sans CJK SC",
+		"sans-serif",
+	}
+	prevIdx := -1
+	for _, name := range wantOrder {
+		idx := strings.Index(family, name)
+		if idx < 0 {
+			t.Fatalf("mermaidLabelFont family %q missing fallback %q", family, name)
+		}
+		if idx <= prevIdx {
+			t.Fatalf("mermaidLabelFont family %q has fallback %q out of order", family, name)
+		}
+		prevIdx = idx
+	}
+
+	w, h, kind, parseErr := MeasureMermaid("flowchart LR\nA[开始节点] --> B[结束节点]")
+	if parseErr != "" || kind != MermaidFlowchart || w <= 0 || h <= 0 {
+		t.Fatalf("MeasureMermaid CJK failed: w=%.1f h=%.1f kind=%v err=%q", w, h, kind, parseErr)
+	}
+}
+
+func TestMermaidLiquidGlassPillAndLightboxFallback(t *testing.T) {
+	renderScene := func(dark, reduceTransparency bool) (pillImg, lightboxImg *image.RGBA) {
+		r := New()
+		bg := ui.RGB(72, 162, 245)
+		if dark {
+			bg = ui.RGB(28, 86, 178)
+		}
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			theme.WithDark(dark, func() {
+				ui.Column(c).
+					Fill().
+					Background(bg).
+					Padding(16).
+					Children(func() {
+						r.RenderMermaid(c, sampleFlowchart, 720, dark)
+					})
+			})
+		}, 960, 700, ui.TesterOptions{
+			Dark: dark,
+			Preferences: ui.Preferences{
+				ReduceMotion:       true,
+				ReduceTransparency: reduceTransparency,
+			},
+		})
+		cardRect, ok := tt.Find("Zoom diagram")
+		if !ok {
+			t.Fatalf("dark=%v reduce=%v: missing Zoom diagram card", dark, reduceTransparency)
+		}
+		tt.Move(cardRect.X+cardRect.W/2, cardRect.Y+cardRect.H/2)
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		pillImg = tt.Image()
+		assertValidNonBlankPNG(t, fmt.Sprintf("mermaid/glass_pill_dark=%v_reduce=%v", dark, reduceTransparency), pillImg)
+
+		if err := tt.Click("Zoom diagram"); err != nil {
+			t.Fatalf("dark=%v reduce=%v: click Zoom diagram: %v", dark, reduceTransparency, err)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("Flowchart Preview") {
+			t.Fatalf("dark=%v reduce=%v: lightbox did not open, texts=%v", dark, reduceTransparency, tt.Texts())
+		}
+		lightboxImg = tt.Image()
+		assertValidNonBlankPNG(t, fmt.Sprintf("mermaid/glass_lightbox_dark=%v_reduce=%v", dark, reduceTransparency), lightboxImg)
+		return pillImg, lightboxImg
+	}
+
+	differs := func(a, b *image.RGBA) bool {
+		return !bytes.Equal(a.Pix, b.Pix)
+	}
+
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dark=%v", dark), func(t *testing.T) {
+			pillGlass, lbGlass := renderScene(dark, false)
+			pillOpaque, lbOpaque := renderScene(dark, true)
+			if !differs(pillGlass, pillOpaque) {
+				t.Errorf("dark=%v: expected Liquid Glass zoom pill to differ from ReduceTransparency opaque fallback", dark)
+			}
+			if !differs(lbGlass, lbOpaque) {
+				t.Errorf("dark=%v: expected Liquid Glass lightbox and scrim to differ from ReduceTransparency opaque fallback", dark)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -48,39 +49,39 @@ type slashMenuState struct {
 
 var baseSlashCommands = []SlashCommandItem{
 	// Group 1: Basic
-	{ID: "paragraph", Group: "Basic", Label: "Text", Shortcut: "/p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
-	{ID: "h1", Group: "Basic", Label: "Heading 1", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
-	{ID: "h2", Group: "Basic", Label: "Heading 2", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
-	{ID: "h3", Group: "Basic", Label: "Heading 3", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
-	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible section", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
-	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible section", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
-	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible section", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
+	{ID: "paragraph", Group: "Basic", Label: "Text", Shortcut: "/p", Keywords: []string{"p", "text", "paragraph", "zw", "dl", "zhengwen", "wenben", "duanluo", "正文", "文本", "段落"}, IconName: "type", IconHue: "blue"},
+	{ID: "h1", Group: "Basic", Label: "Heading 1", Shortcut: "#", Keywords: []string{"#", "h1", "heading1", "bt1", "yjbt", "biaoti", "biaoti1", "yijibiaoti", "标题1", "一级标题", "大标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "h2", Group: "Basic", Label: "Heading 2", Shortcut: "##", Keywords: []string{"##", "h2", "heading2", "bt2", "ejbt", "biaoti2", "erjibiaoti", "标题2", "二级标题", "中标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "h3", Group: "Basic", Label: "Heading 3", Shortcut: "###", Keywords: []string{"###", "h3", "heading3", "bt3", "sjbt", "biaoti3", "sanjibiaoti", "标题3", "三级标题", "小标题"}, IconName: "heading-3", IconHue: "blue"},
+	{ID: "toggleH1", Group: "Basic", Label: "Toggle heading 1", Description: "Collapsible section", Shortcut: ">#", Keywords: []string{">#", "toggleh1", "toggle heading 1", "zdbt1", "zhediebiaoti1", "折叠标题1", "折叠一级标题"}, IconName: "heading-1", IconHue: "blue"},
+	{ID: "toggleH2", Group: "Basic", Label: "Toggle heading 2", Description: "Collapsible section", Shortcut: ">##", Keywords: []string{">##", "toggleh2", "toggle heading 2", "zdbt2", "zhediebiaoti2", "折叠标题2", "折叠二级标题"}, IconName: "heading-2", IconHue: "blue"},
+	{ID: "toggleH3", Group: "Basic", Label: "Toggle heading 3", Description: "Collapsible section", Shortcut: ">###", Keywords: []string{">###", "toggleh3", "toggle heading 3", "zdbt3", "zhediebiaoti3", "折叠标题3", "折叠三级标题"}, IconName: "heading-3", IconHue: "blue"},
 
 	// Group 2: Lists & Quotes
-	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "db", "rw", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
-	{ID: "bulletList", Group: "Lists & Quotes", Label: "Bulleted list", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "无序", "列表"}, IconName: "list", IconHue: "purple"},
-	{ID: "orderedList", Group: "Lists & Quotes", Label: "Numbered list", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "numbered", "yxlb", "lb", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
-	{ID: "toggleBlock", Group: "Lists & Quotes", Label: "Toggle list", Description: "Collapsible nested items", Shortcut: "/toggle", Keywords: []string{"toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "purple"},
-	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Shortcut: ">", Keywords: []string{">", "\"", "quote", "blockquote", "yy", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
-	{ID: "callout", Group: "Lists & Quotes", Label: "Callout", Description: "Highlighted note box", Shortcut: "/callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
-	{ID: "horizontalRule", Group: "Lists & Quotes", Label: "Divider", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
+	{ID: "taskList", Group: "Lists & Quotes", Label: "To-do list", Shortcut: "[]", Keywords: []string{"[]", "todo", "to-do", "task", "check", "rw", "daiban", "renwu", "qingdan", "待办", "任务", "清单"}, IconName: "todo", IconHue: "purple"},
+	{ID: "bulletList", Group: "Lists & Quotes", Label: "Bulleted list", Shortcut: "-", Keywords: []string{"-", "ul", "bullet", "list", "wxlb", "lb", "wuxu", "liebiao", "wuxuliebiao", "无序", "列表"}, IconName: "list", IconHue: "purple"},
+	{ID: "orderedList", Group: "Lists & Quotes", Label: "Numbered list", Shortcut: "1.", Keywords: []string{"1.", "ol", "ordered", "number", "numbered", "yxlb", "lb", "youxu", "bianhao", "youxuliebiao", "有序", "编号", "列表"}, IconName: "list-ordered", IconHue: "purple"},
+	{ID: "toggleBlock", Group: "Lists & Quotes", Label: "Toggle list", Description: "Collapsible nested items", Shortcut: "/toggle", Keywords: []string{"toggle", "togglelist", "collapse", "zdlb", "zdk", "zd", "zhedie", "zhedieliebiao", "zhediekuai", "折叠", "折叠列表", "折叠块", "展开", "收起"}, IconName: "chevron-right", IconHue: "purple"},
+	{ID: "blockquote", Group: "Lists & Quotes", Label: "Quote", Shortcut: ">", Keywords: []string{">", "\"", "quote", "blockquote", "yy", "yinyong", "yinwen", "引用", "引文", "摘录"}, IconName: "quote", IconHue: "blue"},
+	{ID: "callout", Group: "Lists & Quotes", Label: "Callout", Description: "Highlighted note box", Shortcut: "/callout", Keywords: []string{"callout", "alert", "info", "tip", "warn", "ts", "glk", "tishi", "tishikuang", "gaoliang", "提示", "提示框", "高亮块"}, IconName: "callout", IconHue: "orange"},
+	{ID: "horizontalRule", Group: "Lists & Quotes", Label: "Divider", Shortcut: "---", Keywords: []string{"---", "hr", "divider", "line", "fgx", "fengexian", "分隔线", "分割线"}, IconName: "divider", IconHue: "orange"},
 
 	// Group 3: Layout & Data
-	{ID: "columns2", Group: "Layout & Data", Label: "Two columns", Shortcut: "/2col", Keywords: []string{"2col", "col2", "columns", "two", "ml", "fl", "sl", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
-	{ID: "columns3", Group: "Layout & Data", Label: "Three columns", Shortcut: "/3col", Keywords: []string{"3col", "col3", "columns", "three", "ml", "fl", "sanlan", "三栏", "分栏", "多栏"}, IconName: "columns-3", IconHue: "purple"},
-	{ID: "table", Group: "Layout & Data", Label: "Table", Shortcut: "/table", Keywords: []string{"table", "grid", "bg", "表格", "数据"}, IconName: "table", IconHue: "blue"},
-	{ID: "collection", Group: "Layout & Data", Label: "Collection", Description: "Embed a live Collection view", Shortcut: "/col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
+	{ID: "columns2", Group: "Layout & Data", Label: "Two columns", Shortcut: "/2col", Keywords: []string{"2col", "col2", "columns", "two", "ml", "fl", "sl", "lianglan", "shuanglan", "fenlan", "duolan", "两栏", "双栏", "分栏", "多栏"}, IconName: "columns-2", IconHue: "purple"},
+	{ID: "columns3", Group: "Layout & Data", Label: "Three columns", Shortcut: "/3col", Keywords: []string{"3col", "col3", "columns", "three", "ml", "fl", "sanlan", "fenlan", "duolan", "三栏", "分栏", "多栏"}, IconName: "columns-3", IconHue: "purple"},
+	{ID: "table", Group: "Layout & Data", Label: "Table", Shortcut: "/table", Keywords: []string{"table", "grid", "bg", "biaoge", "shuju", "表格", "数据"}, IconName: "table", IconHue: "blue"},
+	{ID: "collection", Group: "Layout & Data", Label: "Collection", Description: "Embed a live Collection view", Shortcut: "/col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "jihe", "shujuku", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
 
 	// Group 4: Diagrams & Media
-	{ID: "codeBlock", Group: "Diagrams & Media", Label: "Code block", Description: "Syntax-highlighted snippet", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
-	{ID: "whiteboard", Group: "Diagrams & Media", Label: "Canvas", Description: "Infinite vector canvas", Shortcut: "/canvas", Keywords: []string{"canvas", "board", "wb", "whiteboard", "bb", "hb", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
-	{ID: "blockMath", Group: "Diagrams & Media", Label: "Equation", Description: "Formatted math expression", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
-	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or state", Shortcut: "/mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "图表", "流程图", "时序图", "架构图"}, IconName: "list-tree", IconHue: "green"},
-	{ID: "image", Group: "Diagrams & Media", Label: "Image", Shortcut: "/img", Keywords: []string{"img", "image", "pic", "photo", "tp", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
-	{ID: "attachment", Group: "Diagrams & Media", Label: "File / Attachment", Shortcut: "/file", Keywords: []string{"file", "attach", "attachment", "pdf", "doc", "fj", "wj", "附件", "文件"}, IconName: "paperclip", IconHue: "blue"},
+	{ID: "codeBlock", Group: "Diagrams & Media", Label: "Code block", Description: "Syntax-highlighted snippet", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "daima", "daimakuai", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
+	{ID: "whiteboard", Group: "Diagrams & Media", Label: "Canvas", Description: "Infinite vector canvas", Shortcut: "/canvas", Keywords: []string{"canvas", "board", "wb", "whiteboard", "bb", "hb", "baiban", "huaban", "huabu", "白板", "画板", "画布"}, IconName: "board", IconHue: "green"},
+	{ID: "blockMath", Group: "Diagrams & Media", Label: "Equation", Description: "Formatted math expression", Shortcut: "$$", Keywords: []string{"$$", "math", "latex", "formula", "equation", "gs", "sx", "gongshi", "shuxue", "公式", "数学", "数学公式"}, IconName: "sigma", IconHue: ""},
+	{ID: "mermaid", Group: "Diagrams & Media", Label: "Mermaid diagram", Description: "Flowchart, sequence, or state", Shortcut: "/mermaid", Keywords: []string{"mermaid", "mmd", "diagram", "chart", "lct", "tb", "liuchengtu", "tubiao", "图表", "流程图", "时序图", "架构图"}, IconName: "list-tree", IconHue: "green"},
+	{ID: "image", Group: "Diagrams & Media", Label: "Image", Shortcut: "/img", Keywords: []string{"img", "image", "pic", "photo", "tp", "tupian", "chatu", "图片", "插图"}, IconName: "image", IconHue: "yellow"},
+	{ID: "attachment", Group: "Diagrams & Media", Label: "File / Attachment", Shortcut: "/file", Keywords: []string{"file", "attach", "attachment", "pdf", "doc", "fj", "wj", "fujian", "wenjian", "附件", "文件"}, IconName: "paperclip", IconHue: "blue"},
 
 	// Group 5: Page
-	{ID: "tag", Group: "Page", Label: "Add tag", Description: "Edit page #tags", Shortcut: "/tag", Keywords: []string{"tag", "tags", "label", "bq", "标签"}, IconName: "hash", IconHue: "purple"},
+	{ID: "tag", Group: "Page", Label: "Add tag", Description: "Edit page #tags", Shortcut: "/tag", Keywords: []string{"tag", "tags", "label", "bq", "biaoqian", "标签"}, IconName: "hash", IconHue: "purple"},
 }
 
 // FilterSlashCommands returns slash commands across all structured groups matching query
@@ -165,20 +166,23 @@ func rankSlashItem(item SlashCommandItem, q string) (int, bool) {
 // --- 2. NoteLink ("[[" / "@" + "[[note#heading") Filtering ---
 
 type noteLinkMenuState struct {
-	open             bool
-	blockID          string
-	trigger          MenuTriggerKind
-	startRune        int
-	endRune          int
-	query            string
-	notePart         string
-	headingPart      string
-	hasHeading       bool
-	selectedIdx      int
-	lastHoveredRow   int // 0 = none, idx+1 = row idx (Radix-style pointer-vs-keyboard priority)
-	scrollToSelected bool
-	cachedHeadingFor string
-	cachedHeadings   []tiptap.HeadingItem
+	open                bool
+	blockID             string
+	trigger             MenuTriggerKind
+	startRune           int
+	endRune             int
+	query               string
+	notePart            string
+	headingPart         string
+	hasHeading          bool
+	selectedIdx         int
+	lastHoveredRow      int // 0 = none, idx+1 = row idx (Radix-style pointer-vs-keyboard priority)
+	scrollToSelected    bool
+	lockedHeadingNoteID string
+	cachedHeadingFor    string
+	cachedHeadingAt     time.Time
+	cachedHeadingDocVer uint64
+	cachedHeadings      []tiptap.HeadingItem
 }
 
 // FilterLinkableNotes sorts and filters candidate notes for [[wikilink]] and @mention menus.
@@ -302,7 +306,20 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 		e.slashMenu.open = false
 		e.slashMenu.lastHoveredRow = 0
 		e.slashMenu.scrollToSelected = false
-		if !e.linkMenu.open || e.linkMenu.blockID != blk.ID || e.linkMenu.query != tm.Query {
+		wasOpenSame := e.linkMenu.open && e.linkMenu.blockID == blk.ID
+		wasHeading := e.linkMenu.hasHeading
+		if !wasOpenSame {
+			e.linkMenu.lockedHeadingNoteID = ""
+			e.linkMenu.cachedHeadingFor = ""
+			e.linkMenu.cachedHeadings = nil
+		}
+		if wasOpenSame && !wasHeading && tm.HasHeading {
+			e.captureHighlightedHeadingNote()
+		}
+		if !tm.HasHeading && e.linkMenu.notePart != tm.NotePart {
+			e.linkMenu.lockedHeadingNoteID = ""
+		}
+		if !wasOpenSame || e.linkMenu.query != tm.Query {
 			e.linkMenu.selectedIdx = 0
 			e.linkMenu.lastHoveredRow = 0
 			e.linkMenu.scrollToSelected = true
@@ -327,7 +344,34 @@ func (e *BlockEditor) updateInlineMenuTrigger(blk *BlockNode, st *blockRichState
 		e.linkMenu.notePart = tm.NotePart
 		e.linkMenu.headingPart = tm.HeadingPart
 		e.linkMenu.hasHeading = tm.HasHeading
+		if !tm.HasHeading {
+			e.captureHighlightedHeadingNote()
+		}
 	default:
+		// Keep "+" handle slash menu open while the user types a contiguous single-token filter query.
+		if e.slashMenu.open && e.slashMenu.fromHandle && e.slashMenu.blockID == blk.ID {
+			runes := []rune(plain)
+			if caret >= e.slashMenu.startRune && caret <= len(runes) {
+				typed := string(runes[e.slashMenu.startRune:caret])
+				hasSpace := false
+				for _, r := range typed {
+					if unicode.IsSpace(r) {
+						hasSpace = true
+						break
+					}
+				}
+				if !hasSpace && (typed != "" || len(runes) == e.slashMenu.startRune) {
+					if e.slashMenu.query != typed {
+						e.slashMenu.selectedIdx = 0
+						e.slashMenu.lastHoveredRow = 0
+						e.slashMenu.scrollToSelected = true
+					}
+					e.slashMenu.endRune = caret
+					e.slashMenu.query = typed
+					return
+				}
+			}
+		}
 		e.closeInlineMenus()
 	}
 }
@@ -340,6 +384,9 @@ func (e *BlockEditor) closeInlineMenus() {
 	e.linkMenu.open = false
 	e.linkMenu.lastHoveredRow = 0
 	e.linkMenu.scrollToSelected = false
+	e.linkMenu.lockedHeadingNoteID = ""
+	e.linkMenu.cachedHeadingFor = ""
+	e.linkMenu.cachedHeadings = nil
 }
 
 func (e *BlockEditor) handleSlashMenuKey(key ui.Key, props contracts.BlockEditorProps) bool {
@@ -469,7 +516,7 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 	blk := loc.Block
 
 	removeTrigger := func() {
-		if fromHandle || endRune <= startRune {
+		if endRune <= startRune {
 			return
 		}
 		if st, exists := e.richStates[blk.ID]; exists {
@@ -734,6 +781,25 @@ func (e *BlockEditor) findLinkableNoteByID(id string) (contracts.LinkableNote, b
 	return contracts.LinkableNote{}, false
 }
 
+func (e *BlockEditor) captureHighlightedHeadingNote() {
+	if e.deps.ListLinkableNotes == nil {
+		e.linkMenu.lockedHeadingNoteID = ""
+		return
+	}
+	dateCount := 0
+	if e.linkMenu.trigger == TriggerMention {
+		isTpl := strings.HasPrefix(e.lastProps.NoteID, "tpl:") || strings.HasPrefix(e.noteID, "tpl:")
+		dateCount = len(filterMentionDateItems(e.linkMenu.notePart, isTpl, e.now()))
+	}
+	notes := FilterLinkableNotes(e.deps.ListLinkableNotes(), e.currentNoteFolderID(), e.linkMenu.notePart)
+	noteIdx := e.linkMenu.selectedIdx - dateCount
+	if noteIdx >= 0 && noteIdx < len(notes) {
+		e.linkMenu.lockedHeadingNoteID = notes[noteIdx].ID
+		return
+	}
+	e.linkMenu.lockedHeadingNoteID = ""
+}
+
 func (e *BlockEditor) resolveHeadingTargetNote() (contracts.LinkableNote, bool) {
 	if e.deps.ListLinkableNotes == nil {
 		return contracts.LinkableNote{}, false
@@ -742,6 +808,13 @@ func (e *BlockEditor) resolveHeadingTargetNote() (contracts.LinkableNote, bool) 
 	if len(notes) == 0 {
 		return contracts.LinkableNote{}, false
 	}
+	if locked := e.linkMenu.lockedHeadingNoteID; locked != "" {
+		for _, n := range notes {
+			if n.ID == locked {
+				return n, true
+			}
+		}
+	}
 	return notes[0], true
 }
 
@@ -749,7 +822,9 @@ func (e *BlockEditor) headingsForNote(noteID string) []tiptap.HeadingItem {
 	if noteID == "" {
 		return nil
 	}
-	if e.linkMenu.cachedHeadingFor == noteID {
+	now := e.now()
+	sameSelfVer := noteID != e.noteID || e.linkMenu.cachedHeadingDocVer == e.headingVersion
+	if e.linkMenu.cachedHeadingFor == noteID && sameSelfVer && now.Sub(e.linkMenu.cachedHeadingAt) < 2*time.Second {
 		return e.linkMenu.cachedHeadings
 	}
 	var items []tiptap.HeadingItem
@@ -757,6 +832,8 @@ func (e *BlockEditor) headingsForNote(noteID string) []tiptap.HeadingItem {
 		items = e.deps.FetchHeadings(noteID)
 	}
 	e.linkMenu.cachedHeadingFor = noteID
+	e.linkMenu.cachedHeadingAt = now
+	e.linkMenu.cachedHeadingDocVer = e.headingVersion
 	e.linkMenu.cachedHeadings = items
 	return items
 }
@@ -770,8 +847,7 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 		}
 		switch key {
 		case ui.KeyEscape:
-			e.linkMenu.open = false
-			e.linkMenu.scrollToSelected = false
+			e.closeInlineMenus()
 			return true
 		case ui.KeyDown:
 			if len(headings) > 0 {
@@ -789,11 +865,10 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 			if ok && len(headings) > 0 {
 				idx := clampInt(e.linkMenu.selectedIdx, 0, len(headings)-1)
 				e.insertNoteLinkFromMenu(note.ID, note.Title, headings[idx].Text, props)
-			} else if ok {
-				e.insertNoteLinkFromMenu(note.ID, note.Title, e.linkMenu.headingPart, props)
-			} else {
-				e.linkMenu.open = false
+			} else if !ok {
+				e.closeInlineMenus()
 			}
+			// Refuse to insert a broken heading link when "No matching headings" is shown.
 			return true
 		}
 		return false
@@ -823,12 +898,14 @@ func (e *BlockEditor) handleNoteLinkMenuKey(key ui.Key, props contracts.BlockEdi
 		if total > 0 {
 			e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx + 1) % total
 			e.linkMenu.scrollToSelected = true
+			e.captureHighlightedHeadingNote()
 		}
 		return true
 	case ui.KeyUp:
 		if total > 0 {
 			e.linkMenu.selectedIdx = (e.linkMenu.selectedIdx - 1 + total) % total
 			e.linkMenu.scrollToSelected = true
+			e.captureHighlightedHeadingNote()
 		}
 		return true
 	case ui.KeyEnter, ui.KeyTab:
@@ -872,18 +949,18 @@ func filterMentionDateItems(query string, isTemplateDoc bool, now time.Time) []m
 	var all []mentionDateItem
 	if isTemplateDoc {
 		all = []mentionDateItem{
-			{key: "md-today", icon: "calendar", label: "@Today", desc: "Date when created", preview: todayStr, insertText: "@Today", keywords: []string{"today", "date", "今天", "日期"}},
-			{key: "md-now", icon: "timer", label: "@Now", desc: "Date & time when created", preview: nowStr, insertText: "@Now", keywords: []string{"now", "datetime", "现在", "当前"}},
-			{key: "md-time", icon: "clock", label: "@Time", desc: "Time when created", preview: timeStr, insertText: "@Time", keywords: []string{"time", "时间"}},
-			{key: "md-weekday", icon: "calendar", label: "@Weekday", desc: "Weekday when created", preview: weekdayStr, insertText: "@Weekday", keywords: []string{"weekday", "day", "星期", "周几"}},
-			{key: "md-tomorrow", icon: "calendar", label: "@Tomorrow", desc: "Next day when created", preview: tomorrowStr, insertText: "@Tomorrow", keywords: []string{"tomorrow", "明天"}},
+			{key: "md-today", icon: "calendar", label: "@Today", desc: "Date when created", preview: todayStr, insertText: "@Today", keywords: []string{"today", "date", "jt", "jintian", "riqi", "今天", "日期"}},
+			{key: "md-now", icon: "timer", label: "@Now", desc: "Date & time when created", preview: nowStr, insertText: "@Now", keywords: []string{"now", "datetime", "xz", "xianzai", "dangqian", "现在", "当前"}},
+			{key: "md-time", icon: "clock", label: "@Time", desc: "Time when created", preview: timeStr, insertText: "@Time", keywords: []string{"time", "sj", "shijian", "时间"}},
+			{key: "md-weekday", icon: "calendar", label: "@Weekday", desc: "Weekday when created", preview: weekdayStr, insertText: "@Weekday", keywords: []string{"weekday", "day", "xq", "xingqi", "zhouji", "星期", "周几"}},
+			{key: "md-tomorrow", icon: "calendar", label: "@Tomorrow", desc: "Next day when created", preview: tomorrowStr, insertText: "@Tomorrow", keywords: []string{"tomorrow", "mt", "mingtian", "明天"}},
 		}
 	} else {
 		all = []mentionDateItem{
-			{key: "md-today", icon: "calendar", label: "@Today", desc: "Today", preview: todayStr, insertText: todayStr, keywords: []string{"today", "date", "今天", "日期"}},
-			{key: "md-now", icon: "timer", label: "@Now", desc: "Current date & time", preview: nowStr, insertText: nowStr, keywords: []string{"now", "datetime", "现在", "当前"}},
-			{key: "md-tomorrow", icon: "calendar", label: "@Tomorrow", desc: "Tomorrow", preview: tomorrowStr, insertText: tomorrowStr, keywords: []string{"tomorrow", "明天"}},
-			{key: "md-yesterday", icon: "calendar", label: "@Yesterday", desc: "Yesterday", preview: yesterdayStr, insertText: yesterdayStr, keywords: []string{"yesterday", "昨天"}},
+			{key: "md-today", icon: "calendar", label: "@Today", desc: "Today", preview: todayStr, insertText: todayStr, keywords: []string{"today", "date", "jt", "jintian", "riqi", "今天", "日期"}},
+			{key: "md-now", icon: "timer", label: "@Now", desc: "Current date & time", preview: nowStr, insertText: nowStr, keywords: []string{"now", "datetime", "xz", "xianzai", "dangqian", "现在", "当前"}},
+			{key: "md-tomorrow", icon: "calendar", label: "@Tomorrow", desc: "Tomorrow", preview: tomorrowStr, insertText: tomorrowStr, keywords: []string{"tomorrow", "mt", "mingtian", "明天"}},
+			{key: "md-yesterday", icon: "calendar", label: "@Yesterday", desc: "Yesterday", preview: yesterdayStr, insertText: yesterdayStr, keywords: []string{"yesterday", "zt", "zuotian", "昨天"}},
 		}
 	}
 
@@ -1179,7 +1256,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 
 	ui.Overlay(c, func() {
 		estH := estimateSlashMenuHeight(items)
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, slashMenuW, estH, slashMenuMaxH)
+		left, top, fitH, _ := e.placePopover(c, anchor, design.AlignStart, slashMenuW, estH, slashMenuMaxH)
 		g := design.GeoOf()
 		scrollTrailPad := float32(0)
 		if estH > fitH {
@@ -1492,7 +1569,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 	}
 
 	ui.Overlay(c, func() {
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, 304, estH, 320)
+		left, top, fitH, _ := e.placePopover(c, anchor, design.AlignStart, 304, estH, 320)
 		scrollTrailPad := float32(0)
 		if estH > fitH {
 			scrollTrailPad = max(design.ScrollRoomFor(g.MenuPad), design.ScrollBarW)
@@ -1658,7 +1735,7 @@ func (e *BlockEditor) insertCollectionBlockAt(
 	blk := loc.Block
 	var selectInsertedID string
 	e.mutateStructural(props, func() bool {
-		if !fromHandle && endRune > startRune {
+		if endRune > startRune {
 			if st, exists := e.richStates[blk.ID]; exists {
 				textLen := st.doc.Text().Len()
 				s := clampInt(startRune, 0, textLen)
@@ -1793,7 +1870,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 	ui.Overlay(c, func() {
 		const popW float32 = 288
 		estH := float32(76 + max(1, total)*int(design.MenuRowH))
-		left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, popW, estH, 320)
+		left, top, fitH, _ := e.placePopover(c, anchor, design.AlignStart, popW, estH, 320)
 		pop := design.NewPopover("collection-picker-popover").
 			Menu().
 			Width(popW).
@@ -1861,7 +1938,7 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 				})
 
 				design.MenuLabel(c, "Embed collection")
-				sc := ui.Scroll(c).MaxHeight(max(120, fitH-72))
+				sc := ui.Scroll(c).MaxHeight(max(design.MenuRowHMin, fitH-72))
 				design.ApplyScrollbar(sc, design.GeoOf().MenuR)
 				sc.Children(func() {
 					ui.Column(c).Children(func() {
@@ -2202,27 +2279,20 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		e.emitChange(props)
 	}
 
-	barEstW := max(float32(516), 454+float32(utf8.RuneCountInString(turnLabel))*6.5)
+	barEstW := max(float32(548), 486+float32(utf8.RuneCountInString(turnLabel))*6.5)
 	selTopY, selBottomY, selCenterX := e.selectionAnchorBounds(blk, loc, st, props)
 
 	ui.Overlay(c, func() {
-		winW, winH := c.Size()
-		if winW <= 0 {
-			winW = 1000
-		}
-		if winH <= 0 {
-			winH = 700
+		_, winH, minTop, availRight := e.popoverBounds(c, props)
+		if !props.Compact && e.rootBounds.Y == 0 && props.Header == nil && !props.ShowTOC && !props.SidePeek {
+			minTop = design.MenuEdge
 		}
 		left := selCenterX - barEstW/2
-		if left+barEstW > winW-design.MenuEdge {
-			left = winW - barEstW - design.MenuEdge
+		if left+barEstW > availRight {
+			left = availRight - barEstW
 		}
 		if left < design.MenuEdge {
 			left = design.MenuEdge
-		}
-		minTop := design.MenuEdge
-		if !props.Compact && e.rootBounds.Y > 0 {
-			minTop = max(design.SurfaceHeaderBottom()+4, e.rootBounds.Y+4)
 		}
 		top := selTopY - design.ToolbarH - 8
 		if top < minTop {
@@ -2249,6 +2319,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						e.toolbarDropdown = tbDropNone
 					} else {
 						e.toolbarDropdown = tbDropTurn
+						e.tbTurnIdx = 0
 					}
 					e.invalidate()
 				}).
@@ -2393,11 +2464,37 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 						e.toolbarDropdown = tbDropNone
 					} else {
 						e.toolbarDropdown = tbDropColor
+						e.tbColorIdx = 0
 					}
 					e.invalidate()
 				}).
 				Render(c)
 			colorBtn.Label("Color")
+
+			design.GhostButton("tb-clear-fmt").
+				Size(design.ButtonSm).
+				Radius(btnR).
+				Icon("eraser").
+				Tooltip("Clear formatting").
+				KeepFocus().
+				OnClick(func() {
+					e.toolbarDropdown = tbDropNone
+					st.doc.Format(func(at *richtext.Attributes) {
+						at.Weight = 0
+						at.Italic = false
+						at.Underline = false
+						at.Strikethrough = false
+						at.Code = false
+						at.Color = ui.Color{}
+						at.Background = ui.Color{}
+						if !strings.HasPrefix(at.Link, noteLinkScheme) && !strings.HasPrefix(at.Link, inlineMathScheme) {
+							at.Link = ""
+						}
+					})
+					syncAfterFormat()
+				}).
+				Render(c).
+				Label("Clear formatting")
 		})
 		tb.Absolute().Left(left).Top(top).KeepFocus()
 		e.trackOverlay(tb)
@@ -2423,7 +2520,46 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			}
 			turnAnchor := buttonAnchor(turnBtn, 4, 72)
 			turnEstH := float32(len(turnItems))*design.MenuRowH + 2*design.GeoOf().MenuPad + 4
-			turnLeft, turnTop, turnFitH, _ := placePopover(c, turnAnchor, design.AlignStart, design.MenuWSM, turnEstH, 540)
+			turnLeft, turnTop, turnFitH, _ := e.placePopover(c, turnAnchor, design.AlignStart, design.MenuWSM, turnEstH, 540)
+			if len(turnItems) > 0 {
+				e.tbTurnIdx = clampInt(e.tbTurnIdx, 0, len(turnItems)-1)
+			}
+			applyTurnItem := func(kind string) {
+				e.toolbarDropdown = tbDropNone
+				before := e.doc.Clone()
+				prevLang := ""
+				if turnTarget != nil && turnTarget.Type == "codeBlock" {
+					if nl := tiptap.NormalizeCodeLanguage(turnTarget.AttrString("language")); nl != "mermaid" {
+						prevLang = nl
+					}
+				}
+				nextID, ok := e.doc.ConvertBlock(convertTargetID, kind)
+				if ok {
+					delete(e.richStates, blk.ID)
+					delete(e.richStates, nextID)
+					if targetLoc, found := e.doc.FindBlock(nextID); found {
+						if kind == "codeBlock" && targetLoc.Block.Type == "codeBlock" {
+							if prevLang != "" {
+								targetLoc.Block.SetAttr("language", prevLang)
+							} else {
+								targetLoc.Block.SetAttr("language", e.preferredCodeLanguage())
+							}
+						} else if isInlineBearingBlock(targetLoc.Block.Type) {
+							stNext := e.getOrSyncRichState(targetLoc.Block)
+							n := stNext.doc.Text().Len()
+							stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
+						}
+					}
+					e.focusedBlockID = nextID
+					e.requestFocusBlockID = nextID
+					e.history.PushOwned(before, blk.ID, a, z, "", e.now())
+					if e.find.open {
+						e.recomputeFindMatches()
+					}
+					e.emitChange(props)
+					e.invalidate()
+				}
+			}
 			turnPop := design.NewPopover("tb-turn-menu").
 				Menu().
 				Width(design.MenuWSM).
@@ -2432,50 +2568,45 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					e.toolbarDropdown = tbDropNone
 				}).
 				Render(c, func(c *ui.Context) {
-					for _, cv := range turnItems {
+					e.bindEditorMenuNav(c, design.MenuNav{
+						Count:      len(turnItems),
+						Index:      e.tbTurnIdx,
+						KeepFocus:  true,
+						ScrollAnim: true,
+						OnIndex: func(next int) {
+							e.tbTurnIdx = next
+							e.invalidate()
+						},
+						OnSelect: func(idx int) {
+							if idx >= 0 && idx < len(turnItems) {
+								applyTurnItem(turnItems[idx].Kind)
+							}
+						},
+						OnClose: func() {
+							e.toolbarDropdown = tbDropNone
+							e.invalidate()
+						},
+					})
+					for idx, cv := range turnItems {
+						rowIdx := idx
 						kind := cv.Kind
-						design.NewMenuItem("tb-turn-" + kind).
+						rowEl := design.NewMenuItem("tb-turn-" + kind).
 							Icon(cv.Icon).
 							Label(cv.Label).
 							Checked(blockMatchesTurnKind(turnTarget, kind)).
+							Selected(rowIdx == e.tbTurnIdx).
 							KeepFocus().
 							OnClick(func() {
-								e.toolbarDropdown = tbDropNone
-								before := e.doc.Clone()
-								prevLang := ""
-								if turnTarget != nil && turnTarget.Type == "codeBlock" {
-									if nl := tiptap.NormalizeCodeLanguage(turnTarget.AttrString("language")); nl != "mermaid" {
-										prevLang = nl
-									}
-								}
-								nextID, ok := e.doc.ConvertBlock(convertTargetID, kind)
-								if ok {
-									delete(e.richStates, blk.ID)
-									delete(e.richStates, nextID)
-									if targetLoc, found := e.doc.FindBlock(nextID); found {
-										if kind == "codeBlock" && targetLoc.Block.Type == "codeBlock" {
-											if prevLang != "" {
-												targetLoc.Block.SetAttr("language", prevLang)
-											} else {
-												targetLoc.Block.SetAttr("language", e.preferredCodeLanguage())
-											}
-										} else if isInlineBearingBlock(targetLoc.Block.Type) {
-											stNext := e.getOrSyncRichState(targetLoc.Block)
-											n := stNext.doc.Text().Len()
-											stNext.doc.SetSelection(clampInt(a, 0, n), clampInt(z, 0, n))
-										}
-									}
-									e.focusedBlockID = nextID
-									e.requestFocusBlockID = nextID
-									e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-									if e.find.open {
-										e.recomputeFindMatches()
-									}
-									e.emitChange(props)
-									e.invalidate()
-								}
+								applyTurnItem(kind)
 							}).
 							Render(c)
+						if rowIdx == e.tbTurnIdx && e.menuNavScrollPending {
+							design.ScrollMenuRowIntoView(c, rowEl, true)
+							e.menuNavScrollPending = false
+						}
+						if rowEl.Hovered() && e.tbTurnIdx != rowIdx {
+							e.tbTurnIdx = rowIdx
+						}
 					}
 				})
 			turnPop.Absolute().Left(turnLeft).Top(turnTop).KeepFocus()
@@ -2486,7 +2617,41 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 		if e.toolbarDropdown == tbDropColor {
 			const colorPopEstH float32 = 182
 			colorAnchor := buttonAnchor(colorBtn, max(0, tbAnchor.W-46), 42)
-			colLeft, colTop, colFitH, _ := placePopover(c, colorAnchor, design.AlignEnd, 240, colorPopEstH, 240)
+			colLeft, colTop, colFitH, _ := e.placePopover(c, colorAnchor, design.AlignEnd, 240, colorPopEstH, 240)
+			numFC := len(theme.FontColors)
+			numBG := len(theme.BgColors)
+			totalColorItems := numFC + numBG + 1
+			e.tbColorIdx = clampInt(e.tbColorIdx, 0, totalColorItems-1)
+			applyColorIdx := func(idx int) {
+				if idx < numFC {
+					swatch := theme.FontColors[idx]
+					st.doc.Format(func(at *richtext.Attributes) {
+						if swatch.Name == "" {
+							at.Color = ui.Color{}
+						} else if resolved, ok := theme.TextColor(swatch.Name); ok {
+							at.Color = resolved
+							st.reg.setColorSpec(resolved, fmt.Sprintf("#%06x", swatch.Hex))
+						}
+					})
+				} else if idx < numFC+numBG {
+					name := theme.BgColors[idx-numFC]
+					st.doc.Format(func(at *richtext.Attributes) {
+						if name == "" {
+							at.Background = ui.Color{}
+						} else if cBg, ok := theme.BgColor(name); ok {
+							at.Background = cBg
+							st.reg.setBgSpec(cBg, name)
+						}
+					})
+				} else {
+					st.doc.Format(func(at *richtext.Attributes) {
+						at.Color = ui.Color{}
+						at.Background = ui.Color{}
+					})
+				}
+				e.toolbarDropdown = tbDropNone
+				syncAfterFormat()
+			}
 			colBuilder := design.NewPopover("tb-color-menu").
 				Width(240).
 				OnClickOutside(func() {
@@ -2497,6 +2662,22 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			}
 			colPop := colBuilder.
 				Render(c, func(c *ui.Context) {
+					e.bindEditorMenuNav(c, design.MenuNav{
+						Count:     totalColorItems,
+						Index:     e.tbColorIdx,
+						KeepFocus: true,
+						OnIndex: func(next int) {
+							e.tbColorIdx = next
+							e.invalidate()
+						},
+						OnSelect: func(idx int) {
+							applyColorIdx(idx)
+						},
+						OnClose: func() {
+							e.toolbarDropdown = tbDropNone
+							e.invalidate()
+						},
+					})
 					ui.Column(c).Padding(10, 12).Gap(8).Children(func() {
 						ui.Text(c, "Text color").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
@@ -2510,7 +2691,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 									}
 								}
 								sel := (swatch.Name == "" && fmtState.Attributes.Color.A == 0) ||
-									(swatch.Name != "" && fmtState.Attributes.Color == ink)
+									(swatch.Name != "" && fmtState.Attributes.Color == ink) ||
+									e.tbColorIdx == i
 								design.Swatch(c, "tb-fc-"+itoa(i), design.ColorBackground(), 22, sel, func() {
 									st.doc.Format(func(at *richtext.Attributes) {
 										if swatch.Name == "" {
@@ -2545,7 +2727,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 										fill = cBg
 									}
 									sel := (name == "" && fmtState.Attributes.Background.A == 0) ||
-										(name != "" && fmtState.Attributes.Background == fill)
+										(name != "" && fmtState.Attributes.Background == fill) ||
+										e.tbColorIdx == numFC+i
 									var childFn func(*ui.Context)
 									if name == "" {
 										childFn = func(c *ui.Context) {
@@ -2592,7 +2775,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			linkAnchor := buttonAnchor(linkBtn, 276, 28)
 			hasNonEmptySel := a != z
 			isExistingNoteLink := strings.HasPrefix(fmtState.Link, noteLinkScheme)
-			showReplaceSelHint := hasNonEmptySel && !isExistingNoteLink
+			_ = hasNonEmptySel
+			showReplaceSelHint := false
 			var (
 				allLinkable        []contracts.LinkableNote
 				loadedLinkable     bool
@@ -2636,11 +2820,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 
 			applyURL := func(raw string) {
 				url := strings.TrimSpace(raw)
-				if url == "" {
-					e.toolbarDropdown = tbDropNone
-					e.linkNoteNavigated = false
-					e.requestFocusBlockID = blk.ID
-					e.invalidate()
+				if url == "" || !looksLikeLinkURL(url) {
 					return
 				}
 				before := e.doc.Clone()
@@ -2671,9 +2851,19 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				if title == "" {
 					title = "Untitled"
 				}
+				textLen := st.doc.Text().Len()
+				lo := clampInt(min(a, z), 0, textLen)
+				hi := clampInt(max(a, z), lo, textLen)
+				// Preserve the user's selected anchor text when attaching an internal note link.
+				label := title
+				if lo < hi && !isExistingNoteLink {
+					if selText := strings.TrimSpace(st.doc.Text().Slice(lo, hi).String()); selText != "" && !strings.ContainsRune(selText, richtext.ObjectReplacement) {
+						label = selText
+					}
+				}
 				attrs := map[string]any{
 					"targetId": chosen.ID,
-					"label":    title,
+					"label":    label,
 					"heading":  "",
 					"trigger":  "wikilink",
 				}
@@ -2688,9 +2878,6 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				if chosen.ID != "" {
 					tag = noteLinkTagRes + key
 				}
-				textLen := st.doc.Text().Len()
-				lo := clampInt(min(a, z), 0, textLen)
-				hi := clampInt(max(a, z), lo, textLen)
 				st.doc.Edit(func(ed *richtext.Edit) {
 					ed.ReplaceString(lo, hi, displayText, richtext.Attributes{
 						Tag:  tag,
@@ -2754,8 +2941,8 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					applyNoteLink(filteredNotes[idx])
 					return
 				}
+				// Do not commit arbitrary non-URL plain text as a broken link target.
 				if trimmed != "" {
-					applyURL(trimmed)
 					return
 				}
 				e.toolbarDropdown = tbDropNone
@@ -2847,7 +3034,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 									})
 								design.AttachFieldFocus(linkField, linkIn)
 							})
-							canApplyLink := strings.TrimSpace(e.linkInputText) != "" || hasHighlightedNote
+							canApplyLink := isURL || hasHighlightedNote
 							design.PrimaryButton("tb-link-ok").
 								Size(design.ButtonSm).
 								Label("Apply").
@@ -2889,7 +3076,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 							} else {
 								activeIdx := clampInt(e.linkSelectedIdx, 0, len(filteredNotes)-1)
 								curEstH, curChromeH := calcLinkEstH()
-								_, _, curFitH, _ := placePopover(c, linkAnchor, design.AlignStart, 320, curEstH, 320)
+								_, _, curFitH, _ := e.placePopover(c, linkAnchor, design.AlignStart, 320, curEstH, 320)
 								linkListMaxH := min(float32(196), max(float32(72), curFitH-curChromeH))
 								sc := ui.Scroll(c).MaxHeight(linkListMaxH)
 								design.ApplyScrollbar(sc, design.GeoOf().MenuR)
@@ -2923,11 +3110,18 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 					})
 				})
 			linkEstH, _ := calcLinkEstH()
-			linkLeft, linkTop, linkFitH, _ := placePopover(c, linkAnchor, design.AlignStart, 320, linkEstH, 320)
+			linkLeft, linkTop, linkFitH, _ := e.placePopover(c, linkAnchor, design.AlignStart, 320, linkEstH, 320)
 			if linkFitH > 0 {
 				linkPop.MaxHeight(linkFitH)
 			}
 			linkPop.Absolute().Left(linkLeft).Top(linkTop).KeepFocus()
+			if linkPop.Shortcut(0, ui.KeyEscape) {
+				e.toolbarDropdown = tbDropNone
+				e.linkNoteNavigated = false
+				e.linkScrollToSelected = false
+				e.requestFocusBlockID = blk.ID
+				e.invalidate()
+			}
 			e.trackOverlay(linkPop)
 		}
 	})
@@ -2989,8 +3183,10 @@ func (e *BlockEditor) cancelInlineMathEdit(props contracts.BlockEditorProps) {
 			if e.inlineMathEditLatex != orig || hadLiveMut {
 				if e.applyInlineMathLatexDirect(loc.Block, orig) {
 					coalesceKey := "imath:" + blkID + ":" + key
-					if hadLiveMut && len(e.history.undo) > 0 && e.history.undo[len(e.history.undo)-1].CoalesceKey == coalesceKey {
-						e.history.undo = e.history.undo[:len(e.history.undo)-1]
+					for hadLiveMut && len(e.history.undo) > 0 && e.history.undo[len(e.history.undo)-1].CoalesceKey == coalesceKey {
+						last := len(e.history.undo) - 1
+						e.history.undo[last] = historyEntry{}
+						e.history.undo = e.history.undo[:last]
 					}
 					e.history.BreakCoalescing()
 					if e.find.open {
@@ -3074,7 +3270,7 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 
 	const popW float32 = 360
 	ui.Overlay(c, func() {
-		left, top, _, _ := placePopover(c, anchor, design.AlignStart, popW, 66, 130)
+		left, top, _, _ := e.placePopover(c, anchor, design.AlignStart, popW, 66, 130)
 		pop := design.NewPopover("inline-math-popover").
 			Width(popW).
 			OnClickOutside(func() {
@@ -3121,7 +3317,10 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 						TextColor(design.ColorMutedForeground())
 				})
 			})
-		pop.Border(1, design.ColorBorder()).Absolute().Left(left).Top(top)
+		pop.Absolute().Left(left).Top(top)
+		if pop.Shortcut(0, ui.KeyEscape) {
+			e.cancelInlineMathEdit(props)
+		}
 		e.trackOverlay(pop)
 	})
 }

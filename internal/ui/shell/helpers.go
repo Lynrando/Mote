@@ -14,10 +14,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // Route represents the top-level shell route rendered by App.MainView.
@@ -565,21 +565,15 @@ func popoverMinTop(winH, wantH float32) float32 {
 }
 
 // floatingDrawerInsets returns the (top, right/bottom) insets for floating right-edge drawers
-// (Version History, Comments) so they sit cleanly inside the workspace island below the topbar
-// in Apple Glass (74pt top, 18pt right/bottom) and Minimal (64pt top, 10pt right/bottom).
+// (Version History, Comments) so they sit cleanly inside the floating workspace island below the topbar.
 func floatingDrawerInsets() (top, edge float32) {
-	top = design.SurfaceHeaderBottom() + 10
-	edge = 10
-	if theme.IsGlassSurface() {
-		edge = 18
-	}
-	return top, edge
+	return design.SurfaceHeaderBottom() + 10, 18
 }
 
 // renderUnsavedStatusPill renders the unified semantic amber "Unsaved" badge shared across
 // Collection Side-Peek and standalone External .md windows.
 func renderUnsavedStatusPill(c *ui.Context, keyPrefix, tooltip string) {
-	row := ui.Row(c).Key(keyPrefix + "-unsaved-badge").
+	row := ui.Row(c).Key(keyPrefix+"-unsaved-badge").
 		Height(20).
 		Padding(0, 7, 0, 6).
 		Gap(5).
@@ -591,7 +585,7 @@ func renderUnsavedStatusPill(c *ui.Context, keyPrefix, tooltip string) {
 		row.Tooltip(tooltip)
 	}
 	row.Children(func() {
-		ui.Box(c).Key(keyPrefix + "-unsaved-dot").
+		ui.Box(c).Key(keyPrefix+"-unsaved-dot").
 			Size(5.5, 5.5).
 			Radius(2.75).
 			Background(design.ColorWarningIcon()).
@@ -623,50 +617,38 @@ func renderDrawerCountPill(c *ui.Context, count int) {
 		})
 }
 
-// applySecondaryWindowBackdrop paints Mote's calibrated Apple Glass ambient wash (with
-// vibrancy alpha modulation) or Crafted Minimal canvas fill onto a secondary window root.
-func applySecondaryWindowBackdrop(c *ui.Context, root ui.Element, isGlass, dark bool) {
-	if !isGlass {
-		root.Background(design.ColorBackground())
-		return
-	}
+// applySecondaryWindowBackdrop paints Mote's calibrated Apple Liquid Glass ambient mesh wash
+// (with vibrancy alpha modulation) onto a floating companion window root.
+func applySecondaryWindowBackdrop(c *ui.Context, root ui.Element, dark bool) {
 	alphaMul := float32(1.0)
-	if c.Vibrancy() && !theme.OpaqueWindow() {
-		alphaMul = 0.86
+	if c.Vibrancy() && design.UseLiquidGlass(c) {
+		alphaMul = 0.78
 	}
 	root.Draw(func(p *ui.Painter, r ui.Rect) {
+		design.PaintGlassMeshBackdrop(p, r, alphaMul*0.42)
 		if dark {
-			p.Fill(r, design.Alpha(theme.Hex(0x161a24), alphaMul), 0)
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 180,
+			p.Fill(r, design.Alpha(theme.Hex(0x141a28), 0.72*alphaMul), 0)
+		} else {
+			p.Fill(r, design.Alpha(theme.Hex(0xfbfdff), 0.76*alphaMul), 0)
+		}
+		if dark {
+			p.FillRadialGradient(r, ui.RadialGradient{
+				Center: ui.Point{X: 0.14, Y: 0.04},
+				Radius: max(r.W, r.H) * 0.62,
+				Oklab:  true,
 				Stops: []ui.GradientStop{
-					{Color: theme.RGBF(58, 96, 174, 0.13*alphaMul), At: 0.0},
-					{Color: theme.RGBF(58, 96, 174, 0.03*alphaMul), At: 0.34},
-					{Color: ui.Transparent, At: 0.65},
-				},
-			}, 0)
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 225,
-				Stops: []ui.GradientStop{
-					{Color: theme.RGBF(108, 78, 162, 0.09*alphaMul), At: 0.0},
-					{Color: ui.Transparent, At: 0.55},
+					{Color: theme.RGBF(56, 128, 246, 0.18*alphaMul), At: 0.0},
+					{Color: ui.Transparent, At: 1.0},
 				},
 			}, 0)
 		} else {
-			p.Fill(r, design.Alpha(theme.Hex(0xfbfcfe), alphaMul), 0)
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 180,
+			p.FillRadialGradient(r, ui.RadialGradient{
+				Center: ui.Point{X: 0.14, Y: 0.04},
+				Radius: max(r.W, r.H) * 0.62,
+				Oklab:  true,
 				Stops: []ui.GradientStop{
-					{Color: theme.RGBF(214, 230, 250, 0.24*alphaMul), At: 0.0},
-					{Color: theme.RGBF(214, 230, 250, 0.05*alphaMul), At: 0.34},
-					{Color: ui.Transparent, At: 0.65},
-				},
-			}, 0)
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 225,
-				Stops: []ui.GradientStop{
-					{Color: theme.RGBF(230, 222, 246, 0.14*alphaMul), At: 0.0},
-					{Color: ui.Transparent, At: 0.55},
+					{Color: theme.RGBF(110, 178, 255, 0.20*alphaMul), At: 0.0},
+					{Color: ui.Transparent, At: 1.0},
 				},
 			}, 0)
 		}
@@ -742,20 +724,65 @@ func docKindIconName(kind state.DocKind) string {
 	return "doc"
 }
 
+// trafficLightsInset returns the horizontal inset (in DIPs from the window's left edge)
+// required to clear native left-side window controls (macOS traffic lights). Returns 0 when
+// the runtime reports a hidden title-bar band with no left controls (Windows, Linux, and
+// macOS fullscreen).
 func trafficLightsInset(c *ui.Context) float32 {
 	bar := c.TitleBar()
 	if bar.Left > 0 {
-		return max(bar.Left+12, theme.TrafficLightsW)
+		return bar.Left + 12
 	}
-	return theme.TrafficLightsW
+	if bar.Height > 0 {
+		return 0
+	}
+	if theme.TrafficLightsW > 20 {
+		return theme.TrafficLightsW
+	}
+	return 0
+}
+
+// titleBarRightInset returns the horizontal inset (in DIPs from the window's right edge)
+// required to clear native right-side window controls (Windows / Linux caption buttons).
+func titleBarRightInset(c *ui.Context) float32 {
+	if bar := c.TitleBar(); bar.Right > 0 {
+		return bar.Right + 12
+	}
+	return 0
+}
+
+// companionTitleBarMetrics returns the unified title-bar height and horizontal safe-area insets
+// (in DIPs) for companion windows. On macOS with visible traffic lights it matches
+// trafficLightsInset; when bar.Height > 0 and bar.Left == 0 (macOS fullscreen or Windows/Linux)
+// it preserves baseLeft with no phantom inset spacer.
+func companionTitleBarMetrics(c *ui.Context, baseHeight, baseLeft, baseRight float32) (height, padLeft, padRight float32) {
+	if c == nil {
+		return baseHeight, baseLeft, baseRight
+	}
+	bar := c.TitleBar()
+	height = max(baseHeight, bar.Height)
+	padLeft = max(baseLeft, trafficLightsInset(c))
+	padRight = max(baseRight, titleBarRightInset(c))
+	return height, padLeft, padRight
+}
+
+// outerCapsuleRect vertically expands an inner 26pt icon button anchor sitting centered inside a
+// 34pt floating topbar glass capsule so anchored popovers breathe cleanly below the outer rim.
+func outerCapsuleRect(r ui.Rect) ui.Rect {
+	if r.H > 0 && r.H < 34 {
+		delta := (34 - r.H) / 2
+		r.Y -= delta
+		r.H = 34
+	}
+	return r
 }
 
 // shellLayoutMetrics stores pure-value geometry snapshots from the latest frame for layout verification.
 type shellLayoutMetrics struct {
-	sbHeaderRect   ui.Rect
-	sbDocsHdrRect  ui.Rect
-	sbFooterRect   ui.Rect
-	topBarRect     ui.Rect
+	sbHeaderRect  ui.Rect
+	sbDocsHdrRect ui.Rect
+	sbFooterRect  ui.Rect
+	topBarRect    ui.Rect
 }
 
 var (

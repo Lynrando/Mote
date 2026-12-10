@@ -1060,37 +1060,35 @@ func TestIssue51EmbeddedInPlaceSidePeekSwitcherZeroJitterHeaderSortTabStepAndGal
 	tt.Frame()
 
 	// 2b. Clickable "Name" & "Last edited" Table headers toggle ascending / descending sort!
-	if err := tt.Click("Name"); err != nil {
-		t.Fatalf("click Name table header to sort ASC: %v", err)
+	// Locate headers by exact accessibility button label so active sort chips above the table do not shadow them.
+	clickTableHeader := func(label string) {
+		t.Helper()
+		node, ok := tt.Access(label)
+		if !ok {
+			t.Fatalf("table header %q not found", label)
+		}
+		tt.ClickAt(node.Bounds.X+node.Bounds.W/2, node.Bounds.Y+node.Bounds.H/2)
+		tt.Frame()
 	}
-	tt.Frame()
+	clickTableHeader("Name")
 	rAlpha, okA := tt.Find("Alpha Item")
 	rCharlie, okC := tt.Find("Charlie Item")
 	if !okA || !okC || !(rAlpha.Y < rCharlie.Y) {
 		t.Fatalf("expected Name ASC sort (Alpha < Charlie), got alphaY=%.1f charlieY=%.1f", rAlpha.Y, rCharlie.Y)
 	}
-	if err := tt.Click("Name"); err != nil {
-		t.Fatalf("click Name table header again to sort DESC: %v", err)
-	}
-	tt.Frame()
+	clickTableHeader("Name")
 	rAlpha, _ = tt.Find("Alpha Item")
 	rCharlie, _ = tt.Find("Charlie Item")
 	if !(rCharlie.Y < rAlpha.Y) {
 		t.Fatalf("expected Name DESC sort (Charlie < Alpha), got charlieY=%.1f alphaY=%.1f", rCharlie.Y, rAlpha.Y)
 	}
-	if err := tt.Click("Last edited"); err != nil {
-		t.Fatalf("click Last edited header to sort: %v", err)
-	}
-	tt.Frame()
+	clickTableHeader("Last edited")
 	curViews := collectionViewsForDB(fx.st.Snapshot(), colA.ID)
 	sorts := parseViewSortRules(curViews[0].SortJSON)
 	if len(sorts) == 0 || sorts[0].PropID != viewSysPropEdited || sorts[0].Dir != "desc" {
 		t.Fatalf("expected Last edited header click to sort by __edited__ desc, got %+v", sorts)
 	}
-	if err := tt.Click("Last edited"); err != nil {
-		t.Fatalf("click Last edited header again to flip asc: %v", err)
-	}
-	tt.Frame()
+	clickTableHeader("Last edited")
 	sorts = parseViewSortRules(collectionViewsForDB(fx.st.Snapshot(), colA.ID)[0].SortJSON)
 	if len(sorts) == 0 || sorts[0].PropID != viewSysPropEdited || sorts[0].Dir != "asc" {
 		t.Fatalf("expected second Last edited header click to flip to asc, got %+v", sorts)

@@ -31,7 +31,7 @@ type Badge struct {
 }
 
 // raisedSubtlePillColors returns the lifted translucent fill and crisp hairline border used by
-// secondary Badges and Kbd keycaps inside dark raised surfaces (#262626 popovers/dialogs/drawers).
+// secondary Badges and Kbd keycaps inside dark raised glass/opaque surfaces (popovers/dialogs/drawers).
 func raisedSubtlePillColors() (bg, border ui.Color, borderW float32) {
 	return theme.RGBF(255, 255, 255, 0.10), theme.RGBF(255, 255, 255, 0.14), 0.75
 }
@@ -210,24 +210,34 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 	return el
 }
 
-// Kbd renders a single key cap (20pt tall, min-w 20, px 4, radius 8, muted bg, muted-foreground text).
-// Inside dark raised surfaces (⌘K, ⌘/, popovers, dialogs, drawers), it steps up to a translucent
-// white 10% fill with a 0.75pt white 14% hairline border so keycaps stay clearly legible over #262626.
+const kbdRadius float32 = 5
+
+// kbdColors returns the keycap backing fill and hairline border for Light and Dark modes,
+// keeping single-key glyphs visually anchored on pale Liquid Glass as well as dark raised panels.
+func kbdColors() (bg, border ui.Color, borderW float32) {
+	if theme.Dark() {
+		if IsRaised() {
+			return raisedSubtlePillColors()
+		}
+		return ColorMuted(), theme.RGBF(255, 255, 255, 0.12), 0.75
+	}
+	if IsRaised() {
+		return theme.RGBF(15, 28, 56, 0.055), theme.RGBF(15, 28, 56, 0.18), 0.75
+	}
+	return theme.RGBF(15, 28, 56, 0.045), theme.RGBF(15, 28, 56, 0.14), 0.75
+}
+
+// Kbd renders a single key cap (20pt tall, min-w 20, px 4, radius 5pt rounded-square keycap,
+// subtle tinted backing and 0.75pt hairline border in both Light and Dark modes).
 func Kbd(c *ui.Context, key string) ui.Element {
 	g := GeoOf()
-	bg := ColorMuted()
-	el := ui.Row(c).
+	bg, border, borderW := kbdColors()
+	return ui.Row(c).
 		Height(20).
 		MinWidth(20).
 		Padding(0, 4).
-		Radius(g.MenuRowR)
-	if theme.Dark() && IsRaised() {
-		var border ui.Color
-		var borderW float32
-		bg, border, borderW = raisedSubtlePillColors()
-		el.Border(borderW, border)
-	}
-	return el.
+		Radius(kbdRadius).
+		Border(borderW, border).
 		Background(bg).
 		Center().
 		Shrink(0).

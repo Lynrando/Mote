@@ -156,12 +156,9 @@ func (r *Renderer) RenderMermaidEmbedded(c *ui.Context, source string, maxWidth 
 					Top(8).
 					Right(8).
 					Padding(3).
-					Radius(pillR).
-					Background(design.ColorPopover()).
-					Border(1, design.ColorBorder()).
 					AlignItems(ui.Center).
 					Justify(ui.Center)
-				design.ApplyShadows(zoomPill, design.ShadowPopover())
+				design.ApplyLiquidGlass(c, zoomPill, design.GlassPopover, pillR)
 				if !hovered {
 					zoomPill.IgnoreInput(true)
 				}
@@ -247,21 +244,19 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 		theme.WithDark(dark, func() {
 			design.Scrim(c, fmt.Sprintf("mermaid-lightbox-scrim:%d", cardID), closeLightbox, func(c *ui.Context) {
 				c.OnWindowShortcut(0, ui.KeyEscape, closeLightbox)
-				cardR := design.SurfaceRadiusCard()
-				blockR := design.SurfaceRadiusBlock()
+				sheetR := design.SurfaceRadiusSheet
+				blockR := design.InnerRadius(sheetR, bodyPad)
 				dlg := ui.Column(c).
 					Key(fmt.Sprintf("mermaid-lightbox:%d", cardID)).
 					Role(ui.RoleDialog).
 					Width(modalW).
-					Background(design.ColorPopover()).
-					Radius(cardR).
 					Clip().
 					Font(theme.UIFamily()).
 					FontSize(design.TextSM).
 					FixedLineHeight(design.TextSMLine).
 					TextColor(design.ColorForeground()).
 					OnClick(func() {})
-				design.ApplyShadows(dlg, design.ShadowDialog())
+				design.ApplyLiquidGlass(c, dlg, design.GlassSheet, sheetR)
 
 				dlg.Children(func() {
 					design.InRaised(func() {
@@ -423,8 +418,6 @@ func buildMermaidPalette(dark bool) mermaidPalette {
 		nodeStroke := rim
 		if !dark {
 			nodeStroke = theme.CA(theme.N1000, 0.16)
-		} else if theme.IsMinimalSurface() {
-			nodeStroke = design.Alpha(theme.Hex(design.N0), 0.13)
 		}
 		mutedFg := design.ColorMutedForeground()
 

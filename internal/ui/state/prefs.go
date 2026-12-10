@@ -81,62 +81,63 @@ const (
 	PageWidthWide     = "wide"
 	PageWidthFull     = "full"
 
-	// SurfaceMaterial preference values ("glass" | "minimal").
-	SurfaceMaterialGlass   = string(theme.SurfaceGlass)
-	SurfaceMaterialMinimal = string(theme.SurfaceMinimal)
+	// SurfaceMaterialGlass is Mote's unified Apple Liquid Glass surface material.
+	SurfaceMaterialGlass = string(theme.SurfaceGlass)
 )
 
 // UIPrefs stores persistent native desktop UI preferences in <data_dir>/ui_prefs.json.
 type UIPrefs struct {
-	ThemeMode           ThemeMode        `json:"theme_mode"`                 // system | light | dark
-	SurfaceMaterial     string           `json:"surface_material,omitempty"` // glass | minimal (default glass)
-	Typography          TypographyPreset `json:"typography"`                 // feishu | craft
-	PaperWidth          int              `json:"paper_width"`                // 720 | 960 (backward-compatible numeric width)
-	SidebarWidth        float32          `json:"sidebar_width"`              // default 220
-	SidebarCollapsed    bool             `json:"sidebar_collapsed"`          // sidebar collapse state
-	RecentNoteIDs       []string         `json:"recent_note_ids"`            // most recent first, max 8 (notes & whiteboards)
-	Language            string           `json:"language"`                   // default "zh-CN"
-	StartupOpen         string           `json:"startup_open"`               // "last" | "home", default "home"
-	BackspaceToTitle    bool             `json:"backspace_to_title"`         // default true
-	QuickCreateDefault  string           `json:"quick_create_default"`       // "last" | "note" | "whiteboard", default "last"
-	LastCreatedKind     string           `json:"last_created_kind"`          // "note" | "whiteboard"
-	HomeViewMode        string           `json:"home_view_mode"`             // "grid" | "list", default "grid"
-	HomeSortMode        string           `json:"home_sort_mode"`             // "manual" | "updated" | "created" | "title", default "updated"
-	ManualOrder         []string         `json:"manual_order"`               // "folder:<id>" | "note:<id>" | "wb:<id>"
-	OnboardingCompleted bool             `json:"onboarding_completed"`       // default false
-	DemoSeeded          bool             `json:"demo_seeded,omitempty"`      // true once the rich Demo Workspace has been seeded
-	OpaqueWindow        bool             `json:"opaque_window,omitempty"`       // true disables translucent glass window background
-	UIFontScale         string           `json:"ui_font_scale,omitempty"`       // "small" | "default" | "large"
-	PageWidth             string            `json:"page_width,omitempty"`              // global default: "standard" | "wide" | "full"
-	NotePageWidths        map[string]string `json:"note_page_widths,omitempty"`        // per-note override: noteID -> "standard" | "wide" | "full"
-	LastCodeLanguage      string            `json:"last_code_language,omitempty"`      // remembered codeBlock language (excluding "mermaid")
-	ExpandedFolderIDs     []string          `json:"expanded_folder_ids,omitempty"`     // sidebar spatial memory
-	CollectionDetailsOpen bool             `json:"collection_details_open,omitempty"` // sticky Collection right Details panel
-	HomeNoteID            string           `json:"home_note_id,omitempty"`            // optional pinned Note rendered as Home starting page
+	ThemeMode             ThemeMode         `json:"theme_mode"`                         // system | light | dark
+	SurfaceMaterial       string            `json:"surface_material,omitempty"`         // always normalized to "glass"
+	Typography            TypographyPreset  `json:"typography"`                         // feishu | craft
+	PaperWidth            int               `json:"paper_width"`                        // 720 | 960 (backward-compatible numeric width)
+	SidebarWidth          float32           `json:"sidebar_width"`                      // default 220
+	SidebarCollapsed      bool              `json:"sidebar_collapsed"`                  // sidebar collapse state (true = hover floating card)
+	SidebarHoverDefaultV1 bool              `json:"sidebar_hover_default_v1,omitempty"` // one-time migration to collapsed hover-sidebar default
+	RecentNoteIDs         []string          `json:"recent_note_ids"`                    // most recent first, max 8 (notes & whiteboards)
+	Language              string            `json:"language"`                           // default "zh-CN"
+	StartupOpen           string            `json:"startup_open"`                       // "last" | "home", default "home"
+	BackspaceToTitle      bool              `json:"backspace_to_title"`                 // default true
+	QuickCreateDefault    string            `json:"quick_create_default"`               // "last" | "note" | "whiteboard", default "last"
+	LastCreatedKind       string            `json:"last_created_kind"`                  // "note" | "whiteboard"
+	HomeViewMode          string            `json:"home_view_mode"`                     // "grid" | "list", default "grid"
+	HomeSortMode          string            `json:"home_sort_mode"`                     // "manual" | "updated" | "created" | "title", default "updated"
+	ManualOrder           []string          `json:"manual_order"`                       // "folder:<id>" | "note:<id>" | "wb:<id>"
+	OnboardingCompleted   bool              `json:"onboarding_completed"`               // default false
+	DemoSeeded            bool              `json:"demo_seeded,omitempty"`              // true once the rich Demo Workspace has been seeded
+	OpaqueWindow          bool              `json:"opaque_window,omitempty"`            // true disables translucent glass window background
+	UIFontScale           string            `json:"ui_font_scale,omitempty"`            // "small" | "default" | "large"
+	PageWidth             string            `json:"page_width,omitempty"`               // global default: "standard" | "wide" | "full"
+	NotePageWidths        map[string]string `json:"note_page_widths,omitempty"`         // per-note override: noteID -> "standard" | "wide" | "full"
+	LastCodeLanguage      string            `json:"last_code_language,omitempty"`       // remembered codeBlock language (excluding "mermaid")
+	ExpandedFolderIDs     []string          `json:"expanded_folder_ids,omitempty"`      // sidebar spatial memory
+	CollectionDetailsOpen bool              `json:"collection_details_open,omitempty"`  // sticky Collection right Details panel
+	HomeNoteID            string            `json:"home_note_id,omitempty"`             // optional pinned Note rendered as Home starting page
 }
 
 // DefaultUIPrefs returns Mote out-of-the-box UI defaults.
 func DefaultUIPrefs() UIPrefs {
 	return UIPrefs{
-		ThemeMode:           ThemeSystem,
-		SurfaceMaterial:     SurfaceMaterialGlass,
-		Typography:          TypographyFeishu,
-		PaperWidth:          WidthStandard,
-		SidebarWidth:        DefaultSidebarWidth,
-		SidebarCollapsed:    false,
-		RecentNoteIDs:       []string{},
-		Language:            DefaultLanguage,
-		StartupOpen:         StartupOpenHome,
-		BackspaceToTitle:    true,
-		QuickCreateDefault:  QuickCreateLast,
-		LastCreatedKind:     QuickCreateNote,
-		HomeViewMode:        HomeViewGrid,
-		HomeSortMode:        SortModeUpdated,
-		ManualOrder:         []string{},
-		OnboardingCompleted: false,
-		OpaqueWindow:        false,
-		UIFontScale:         UIFontScaleDefault,
-		PageWidth:           PageWidthStandard,
+		ThemeMode:             ThemeSystem,
+		SurfaceMaterial:       SurfaceMaterialGlass,
+		Typography:            TypographyFeishu,
+		PaperWidth:            WidthStandard,
+		SidebarWidth:          DefaultSidebarWidth,
+		SidebarCollapsed:      true,
+		SidebarHoverDefaultV1: true,
+		RecentNoteIDs:         []string{},
+		Language:              DefaultLanguage,
+		StartupOpen:           StartupOpenHome,
+		BackspaceToTitle:      true,
+		QuickCreateDefault:    QuickCreateLast,
+		LastCreatedKind:       QuickCreateNote,
+		HomeViewMode:          HomeViewGrid,
+		HomeSortMode:          SortModeUpdated,
+		ManualOrder:           []string{},
+		OnboardingCompleted:   false,
+		OpaqueWindow:          false,
+		UIFontScale:           UIFontScaleDefault,
+		PageWidth:             PageWidthStandard,
 	}
 }
 
@@ -289,7 +290,7 @@ func (p UIPrefs) ApplyToTheme(c *ui.Context) bool {
 	return dark
 }
 
-// NormalizeSurfaceMaterial validates SurfaceMaterial ("glass" | "minimal"), defaulting to "glass".
+// NormalizeSurfaceMaterial always resolves to SurfaceMaterialGlass.
 func NormalizeSurfaceMaterial(raw string) string {
 	return string(theme.NormalizeSurface(raw))
 }
@@ -439,8 +440,15 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	// Clear PageWidth before unmarshaling so legacy files specifying only
 	// paper_width (e.g. 1120) infer the matching PageWidth during Normalize().
 	disk.PageWidth = ""
+	// Clear one-time hover-sidebar migration marker so pre-hover ui_prefs.json files
+	// default once to the collapsed floating sidebar (subsequent pin toggles persist).
+	disk.SidebarHoverDefaultV1 = false
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return cur
+	}
+	if !disk.SidebarHoverDefaultV1 {
+		disk.SidebarCollapsed = true
+		disk.SidebarHoverDefaultV1 = true
 	}
 	return disk.Normalize()
 }
@@ -452,6 +460,7 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		return nil
 	}
 	norm := prefs.Normalize()
+	norm.SidebarHoverDefaultV1 = true
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create ui prefs dir: %w", err)

@@ -36,12 +36,25 @@ import (
 )
 
 const (
-	extMDHeaderH              float32 = 48
+	extMDHeaderH              float32 = 46
+	extMDDiskCheckInterval            = 1500 * time.Millisecond
+	maxExternalDiskCheckBytes int64   = 50 << 20
 	maxExternalImageBytes     int64   = 50 << 20 // 50 MiB safety cap for local images
 	externalBitmapConcurrency         = 4
 	externalPrewarmImageLimit         = 6
 	externalEditorImageMax            = 1600
 )
+
+// ErrExternalFileModified is returned by SaveToDisk when the underlying file changed on disk
+// after the session loaded or last saved it and the user has not confirmed overwriting that version.
+var ErrExternalFileModified = errors.New("file changed on disk since it was last loaded")
+
+type externalDiskCheckResult struct {
+	changed bool
+	modTime time.Time
+	size    int64
+	hash    [32]byte
+}
 
 var externalImageMimeByExt = map[string]string{
 	".png":  "image/png",
@@ -104,34 +117,48 @@ type ExternalMDSession struct {
 	editor           contracts.BlockEditorHandle
 	toaster          *design.Toaster
 
-	mu                   sync.Mutex
-	closed               bool
-	loadErr              string
-	useCRLF              bool
-	frontmatter          externalFrontmatter
-	initialJSON          json.RawMessage
-	lastSavedJSON        json.RawMessage
-	lastSavedNormJSON    json.RawMessage
-	lastSavedEditorJSON  json.RawMessage
-	dirty                bool
-	lastSavedAt          time.Time
-	localImages          map[string]*externalLocalImage
-	localBitmaps         map[externalBitmapKey]*ui.Bitmap
-	localBitmapsInFlight map[externalBitmapKey]bool
-	localBitmapsFailed   map[string]bool
-	localBitmapSem       chan struct{}
-	localLoadGen         uint64
-	importedNoteID       string
-	importedFolderID     *string
-	importedFolderLabel  string
-	importedSnapshotJSON json.RawMessage
-	importedOutOfSync    bool
-	closePromptOpen      bool
-	folderMenuOpen       bool
-	pathPopoverOpen      bool
-	revealPathFn         func(path string) error
+	mu                         sync.Mutex
+	closed                     bool
+	loadErr                    string
+	useCRLF                    bool
+	frontmatter                externalFrontmatter
+	initialJSON                json.RawMessage
+	lastSavedJSON              json.RawMessage
+	lastSavedNormJSON          json.RawMessage
+	lastSavedEditorJSON        json.RawMessage
+	dirty                      bool
+	lastSavedAt                time.Time
+	localImages                map[string]*externalLocalImage
+	localBitmaps               map[externalBitmapKey]*ui.Bitmap
+	localBitmapsInFlight       map[externalBitmapKey]bool
+	localBitmapsFailed         map[string]bool
+	localBitmapSem             chan struct{}
+	localLoadGen               uint64
+	importedNoteID             string
+	importedFolderID           *string
+	importedFolderLabel        string
+	importedSnapshotJSON       json.RawMessage
+	importedOutOfSync          bool
+	closePromptOpen            bool
+	confirmOverwriteExternal   bool
+	pendingCloseAfterOverwrite bool
+	externalChangedOnDisk      bool
+	diskModTime                time.Time
+	diskSize                   int64
+	diskHash                   [32]byte
+	hasDiskFingerprint         bool
+	externalDiskHash           [32]byte
+	dismissedExternalHash      [32]byte
+	confirmedOverwriteHash     [32]byte
+	lastDiskCheckAt            time.Time
+	diskCheckInFlight          bool
+	pendingDiskCheck           *externalDiskCheckResult
+	folderMenuOpen             bool
+	pathPopoverOpen            bool
+	revealPathFn               func(path string) error
 
-	// UI-thread popover anchor bounds
+	// UI-thread layout & popover anchor bounds
+	headerH         float32
 	folderMenuRect  ui.Rect
 	pathPopoverRect ui.Rect
 }
@@ -194,6 +221,7 @@ func (a *App) NewExternalMDSession(filePath string, hooks ExternalMDHooks) *Exte
 			s.invalidate()
 		},
 	)
+	wireEditorAttachmentPicker(s.editor, a.pickAttachmentFileForEditor)
 	s.loadFromDisk()
 	a.registerExternalMDSession(s)
 	return s
@@ -393,6 +421,11 @@ func (s *ExternalMDSession) loadFromDisk() {
 	if err != nil {
 		s.mu.Lock()
 		s.loadErr = err.Error()
+		s.hasDiskFingerprint = false
+		s.externalChangedOnDisk = false
+		s.confirmOverwriteExternal = false
+		s.pendingCloseAfterOverwrite = false
+		s.pendingDiskCheck = nil
 		s.initialJSON = tiptap.EmptyDocBytes()
 		s.lastSavedJSON = append(json.RawMessage(nil), s.initialJSON...)
 		s.lastSavedNormJSON = normalizedNoteJSON(s.initialJSON)
@@ -410,6 +443,14 @@ func (s *ExternalMDSession) loadFromDisk() {
 			}
 		}
 		return
+	}
+
+	diskHash := sha256.Sum256(rawBytes)
+	diskSize := int64(len(rawBytes))
+	var diskModTime time.Time
+	if info, statErr := os.Stat(s.filePath); statErr == nil {
+		diskModTime = info.ModTime()
+		diskSize = info.Size()
 	}
 
 	raw := string(rawBytes)
@@ -480,6 +521,18 @@ func (s *ExternalMDSession) loadFromDisk() {
 	s.lastSavedEditorJSON = nil
 	s.dirty = false
 	s.closePromptOpen = false
+	s.confirmOverwriteExternal = false
+	s.pendingCloseAfterOverwrite = false
+	s.externalChangedOnDisk = false
+	s.diskModTime = diskModTime
+	s.diskSize = diskSize
+	s.diskHash = diskHash
+	s.hasDiskFingerprint = true
+	s.externalDiskHash = [32]byte{}
+	s.dismissedExternalHash = [32]byte{}
+	s.confirmedOverwriteHash = [32]byte{}
+	s.lastDiskCheckAt = time.Now()
+	s.pendingDiskCheck = nil
 	if s.importedNoteID != "" {
 		s.importedOutOfSync = importedOutOfSync
 	}
@@ -506,6 +559,144 @@ func (s *ExternalMDSession) loadFromDisk() {
 // ReloadFromDisk reloads the external Markdown file from disk, discarding unsaved in-memory edits.
 func (s *ExternalMDSession) ReloadFromDisk() {
 	s.loadFromDisk()
+}
+
+// CheckDiskChanged triggers a lightweight non-blocking background probe comparing the file on disk
+// against the fingerprint captured on load or last save (invoked on window focus/activation).
+func (s *ExternalMDSession) CheckDiskChanged() {
+	s.startDiskCheckAsync(true)
+}
+
+func (s *ExternalMDSession) maybeScheduleDiskCheck() {
+	s.startDiskCheckAsync(false)
+}
+
+func (s *ExternalMDSession) startDiskCheckAsync(force bool) {
+	if s == nil || s.filePath == "" {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	if s.closed || !s.hasDiskFingerprint || s.loadErr != "" || s.diskCheckInFlight {
+		s.mu.Unlock()
+		return
+	}
+	if !force && !s.lastDiskCheckAt.IsZero() && now.Sub(s.lastDiskCheckAt) < extMDDiskCheckInterval {
+		s.mu.Unlock()
+		return
+	}
+	s.diskCheckInFlight = true
+	s.lastDiskCheckAt = now
+	baseHash := s.diskHash
+	filePath := s.filePath
+	s.mu.Unlock()
+
+	go func() {
+		var result *externalDiskCheckResult
+		if info, err := os.Stat(filePath); err == nil && info.Mode().IsRegular() && info.Size() <= maxExternalDiskCheckBytes {
+			if data, rErr := os.ReadFile(filePath); rErr == nil {
+				sum := sha256.Sum256(data)
+				result = &externalDiskCheckResult{
+					changed: sum != baseHash,
+					modTime: info.ModTime(),
+					size:    info.Size(),
+					hash:    sum,
+				}
+			}
+		}
+
+		needInvalidate := false
+		s.mu.Lock()
+		s.diskCheckInFlight = false
+		s.lastDiskCheckAt = time.Now()
+		if !s.closed && result != nil && s.hasDiskFingerprint && s.diskHash == baseHash {
+			if result.changed || s.externalChangedOnDisk || s.confirmOverwriteExternal {
+				s.pendingDiskCheck = result
+				needInvalidate = true
+			} else {
+				s.diskModTime = result.modTime
+				s.diskSize = result.size
+			}
+		}
+		s.mu.Unlock()
+
+		if needInvalidate {
+			s.invalidate()
+		}
+	}()
+}
+
+func (s *ExternalMDSession) applyPendingDiskCheck() {
+	s.mu.Lock()
+	res := s.pendingDiskCheck
+	s.pendingDiskCheck = nil
+	if res == nil || s.closed || !s.hasDiskFingerprint || s.loadErr != "" {
+		s.mu.Unlock()
+		return
+	}
+	sameAsBase := res.hash == s.diskHash
+	if sameAsBase {
+		s.diskModTime = res.modTime
+		s.diskSize = res.size
+		s.externalChangedOnDisk = false
+		s.externalDiskHash = [32]byte{}
+		s.dismissedExternalHash = [32]byte{}
+		s.confirmOverwriteExternal = false
+		s.pendingCloseAfterOverwrite = false
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	if !s.hasUnsavedEdits() {
+		s.loadFromDisk()
+		s.mu.Lock()
+		ok := s.loadErr == ""
+		s.mu.Unlock()
+		if ok {
+			s.toaster.Show(design.NewToast(design.ToastInfo, "Reloaded changes from disk"))
+			s.invalidate()
+		}
+		return
+	}
+
+	s.mu.Lock()
+	s.externalDiskHash = res.hash
+	if res.hash != s.dismissedExternalHash {
+		s.externalChangedOnDisk = true
+	}
+	s.mu.Unlock()
+}
+
+func (s *ExternalMDSession) checkDiskConflictBeforeSave() error {
+	s.mu.Lock()
+	hasFP := s.hasDiskFingerprint
+	baseHash := s.diskHash
+	confirmedHash := s.confirmedOverwriteHash
+	filePath := s.filePath
+	s.mu.Unlock()
+	if !hasFP || filePath == "" {
+		return nil
+	}
+	curBytes, err := os.ReadFile(filePath)
+	if err != nil {
+		// If the file was removed externally, allow saving to recreate it cleanly.
+		return nil
+	}
+	curHash := sha256.Sum256(curBytes)
+	if curHash == baseHash || curHash == confirmedHash {
+		return nil
+	}
+	s.mu.Lock()
+	s.externalChangedOnDisk = true
+	s.externalDiskHash = curHash
+	s.dismissedExternalHash = [32]byte{}
+	s.confirmOverwriteExternal = true
+	s.folderMenuOpen = false
+	s.pathPopoverOpen = false
+	s.mu.Unlock()
+	s.invalidate()
+	return ErrExternalFileModified
 }
 
 // FilePath returns the absolute disk path bound to this standalone session.
@@ -1054,6 +1245,10 @@ func (s *ExternalMDSession) SaveToDisk() error {
 		s.mu.Unlock()
 	}
 
+	if err := s.checkDiskConflictBeforeSave(); err != nil {
+		return err
+	}
+
 	if err := s.materializePendingLocalImages(docJSON); err != nil {
 		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save image").Description(err.Error()))
 		s.invalidate()
@@ -1061,10 +1256,22 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	}
 
 	md := s.SerializeMarkdown()
-	if err := writeFileAtomically(s.filePath, []byte(md)); err != nil {
+	mdBytes := []byte(md)
+	if err := s.checkDiskConflictBeforeSave(); err != nil {
+		return err
+	}
+	if err := writeFileAtomically(s.filePath, mdBytes); err != nil {
 		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save file").Description(err.Error()))
 		s.invalidate()
 		return err
+	}
+
+	writtenHash := sha256.Sum256(mdBytes)
+	writtenSize := int64(len(mdBytes))
+	writtenModTime := time.Now()
+	if info, statErr := os.Stat(s.filePath); statErr == nil {
+		writtenModTime = info.ModTime()
+		writtenSize = info.Size()
 	}
 
 	normDoc := normalizedNoteJSON(docJSON)
@@ -1076,6 +1283,18 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	s.lastSavedEditorJSON = append(json.RawMessage(nil), trimmedSaved...)
 	s.dirty = false
 	s.lastSavedAt = time.Now()
+	s.diskModTime = writtenModTime
+	s.diskSize = writtenSize
+	s.diskHash = writtenHash
+	s.hasDiskFingerprint = true
+	s.externalChangedOnDisk = false
+	s.externalDiskHash = [32]byte{}
+	s.dismissedExternalHash = [32]byte{}
+	s.confirmOverwriteExternal = false
+	s.confirmedOverwriteHash = [32]byte{}
+	s.pendingCloseAfterOverwrite = false
+	s.lastDiskCheckAt = time.Now()
+	s.pendingDiskCheck = nil
 	if s.importedNoteID != "" {
 		s.importedOutOfSync = !bytes.Equal(normDoc, s.importedSnapshotJSON)
 	}
@@ -1576,6 +1795,13 @@ func (s *ExternalMDSession) isBlobUnavailable(sha string) bool {
 
 func (s *ExternalMDSession) dismissOverlaysOrToasts() {
 	s.mu.Lock()
+	if s.confirmOverwriteExternal {
+		s.confirmOverwriteExternal = false
+		s.pendingCloseAfterOverwrite = false
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
 	if s.closePromptOpen {
 		s.closePromptOpen = false
 		s.mu.Unlock()
@@ -1601,26 +1827,17 @@ func (s *ExternalMDSession) dismissOverlaysOrToasts() {
 
 // --- Standalone External Markdown Window UI ---
 
-func extMDHeaderLeftInset(c *ui.Context) float32 {
-	bar := c.TitleBar()
-	if bar.Left > 0 {
-		return bar.Left + 12
-	}
-	if theme.TrafficLightsW > 20 {
-		// Calibrated for macOS TrafficLightPosition{X: 16, Y: 18}.
-		return 78
-	}
-	return 16
-}
-
-// View renders the complete standalone external Markdown document window with calm 48pt topbar,
+// View renders the complete standalone external Markdown document window with unified 46pt topbar,
 // "Save to Mote" split import control, full BlockEditor canvas, and status pills.
 func (s *ExternalMDSession) View(c *ui.Context) {
 	if s.st != nil {
 		s.st.ApplyTheme(c)
 	}
 	design.ApplyThemeScrollbar(c)
-	theme.SetNativeHeaderSupported(c.Vibrancy())
+	theme.SetNativeHeaderSupported(c.Vibrancy() && design.UseLiquidGlass(c))
+
+	s.applyPendingDiskCheck()
+	s.maybeScheduleDiskCheck()
 
 	prefs := state.DefaultUIPrefs()
 	var snap state.WorkspaceSnapshot
@@ -1629,22 +1846,17 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 		snap = s.st.Snapshot()
 	}
 
-	isGlass := theme.IsGlassSurface()
 	dark := theme.Dark()
 
-	// Root surface background matching Mote's Apple Glass vibrancy / Crafted Minimal editorial paper.
-	if isGlass {
-		if c.Vibrancy() && !theme.OpaqueWindow() {
-			c.Root().Background(ui.Transparent)
-		} else {
-			c.Root().Background(design.Pick(0xfbfcfe, 0x161a24))
-		}
+	// Root surface background with native Liquid Glass vibrancy.
+	if c.Vibrancy() && design.UseLiquidGlass(c) {
+		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(design.ColorBackground())
+		c.Root().Background(design.ColorSurfaceCompanionBackdrop())
 	}
 
 	root := ui.Column(c).Key("extmd-root-" + s.filePath).Fill()
-	applySecondaryWindowBackdrop(c, root, isGlass, dark)
+	applySecondaryWindowBackdrop(c, root, dark)
 
 	s.mu.Lock()
 	loadErr := s.loadErr
@@ -1653,10 +1865,13 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	importedFolder := s.importedFolderLabel
 	importedOutOfSync := s.importedNoteID != "" && s.importedOutOfSync
 	closePromptOpen := s.closePromptOpen
+	confirmOverwrite := s.confirmOverwriteExternal
+	externalChanged := s.externalChangedOnDisk
 	folderMenuOpen := s.folderMenuOpen
 	pathPopoverOpen := s.pathPopoverOpen
 	initialJSON := append(json.RawMessage(nil), s.initialJSON...)
 	s.mu.Unlock()
+	modalOpen := closePromptOpen || confirmOverwrite
 
 	savedThisFrame := false
 	escapedThisFrame := false
@@ -1679,8 +1894,13 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	}
 
 	root.Children(func() {
-		// 1. Calm 48pt Draggable Topbar (traffic-light cleared)
-		s.renderHeader(c, isGlass, loadErr != "", dirty, importedID, importedFolder, importedOutOfSync, folderMenuOpen, pathPopoverOpen, triggerDiskSave)
+		// 1. Unified Draggable Topbar (traffic-light and window-caption cleared)
+		s.renderHeader(c, loadErr != "", dirty, importedID, importedFolder, importedOutOfSync, folderMenuOpen, pathPopoverOpen, triggerDiskSave)
+
+		// 1b. Non-blocking floating Liquid Glass banner when file changed on disk while dirty
+		if externalChanged && !confirmOverwrite && loadErr == "" {
+			s.renderExternalChangeBanner(c)
+		}
 
 		// 2. Document Body: Error state OR full BlockEditor canvas (Compact: false)
 		if loadErr != "" {
@@ -1691,7 +1911,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	})
 
 	// 3. Optional Destination Folder Picker & Compact Path Info Popovers
-	if !closePromptOpen {
+	if !modalOpen {
 		if folderMenuOpen && importedID == "" {
 			s.renderFolderPickerPopover(c, snap)
 		}
@@ -1700,28 +1920,102 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 		}
 	}
 
-	// 4. Unsaved-Changes Close Guard Modal (Save & Close / Discard / Cancel)
-	if closePromptOpen {
+	// 4. Unsaved-Changes Close Guard & External-Change Overwrite Modals
+	if confirmOverwrite {
+		s.renderOverwriteExternalDialog(c)
+	} else if closePromptOpen {
 		s.renderUnsavedCloseDialog(c)
 	}
 
-	// 5. Keyboard shortcuts (⌘S writes to disk when dirty; Esc closes popovers/toasts, never closes window)
-	if !closePromptOpen {
+	// 5. Keyboard shortcuts (Save, Find / Replace, Close via guard, Esc closes popovers/toasts)
+	if !modalOpen {
 		if !savedThisFrame && loadErr == "" && c.Shortcut(ui.Cmd, ui.KeyS) {
 			triggerDiskSave()
+		}
+		if loadErr == "" && s.editor != nil {
+			if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+				s.editor.OpenFindReplace(true)
+			}
+			if c.Shortcut(ui.Cmd, ui.KeyF) {
+				s.editor.OpenFindReplace(false)
+			}
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyW) {
+			if s.RequestClose() {
+				s.forceCloseWindow()
+			}
 		}
 		if !escapedThisFrame && c.Shortcut(0, ui.KeyEscape) {
 			triggerEscape()
 		}
 	}
 
-	// 6. Per-window Toaster (unified ⌘S "Saved", copy path, sync, and error feedback)
+	// 6. Per-window Toaster (unified Save, copy path, reload, sync, and error feedback)
 	s.toaster.Render(c)
+}
+
+func (s *ExternalMDSession) renderExternalChangeBanner(c *ui.Context) {
+	ui.Row(c).Key("extmd-external-change-wrap").
+		FillWidth().
+		Padding(8, 16, 2, 16).
+		Justify(ui.Center).
+		Shrink(0).
+		Children(func() {
+			banner := ui.Row(c).Key("extmd-external-change-banner").
+				MaxWidth(640).
+				Padding(6, 10, 6, 12).
+				Gap(10).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween)
+			design.ApplyLiquidGlass(c, banner, design.GlassPopover, design.RadiusPill)
+			banner.Children(func() {
+				design.InRaised(func() {
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						design.Icon(c, "triangle-alert", 13.5, design.ColorWarningIcon())
+						ui.Text(c, "This file changed on disk.").
+							SingleLine().
+							Shrink(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(12).
+							FontWeight(500).
+							TextColor(design.ColorForeground())
+					})
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+						design.GhostButton("extmd-banner-keep-btn").
+							Size(design.ButtonXs).
+							Label("Keep mine").
+							OnClick(func() {
+								s.mu.Lock()
+								s.dismissedExternalHash = s.externalDiskHash
+								s.externalChangedOnDisk = false
+								s.mu.Unlock()
+								s.invalidate()
+							}).
+							Render(c)
+						design.OutlineButton("extmd-banner-reload-btn").
+							Size(design.ButtonXs).
+							Icon("rotate-cw").
+							Label("Reload from disk").
+							OnClick(func() {
+								s.ReloadFromDisk()
+								s.mu.Lock()
+								ok := s.loadErr == ""
+								s.mu.Unlock()
+								if ok {
+									s.toaster.Show(design.NewToast(design.ToastInfo, "Reloaded changes from disk"))
+									s.invalidate()
+								}
+							}).
+							Render(c)
+					})
+				})
+			})
+		})
 }
 
 func (s *ExternalMDSession) renderHeader(
 	c *ui.Context,
-	isGlass bool,
 	hasLoadErr bool,
 	dirty bool,
 	importedID string,
@@ -1731,17 +2025,15 @@ func (s *ExternalMDSession) renderHeader(
 	pathPopoverOpen bool,
 	triggerDiskSave func(),
 ) {
-	btnRadius := design.SurfaceRadiusControl()
-	pillRadius := float32(6)
-	if isGlass {
-		btnRadius = design.RadiusPill
-		pillRadius = design.RadiusPill
-	}
+	btnRadius := design.RadiusPill
+	pillRadius := design.RadiusPill
+	hdrH, padLeft, padRight := companionTitleBarMetrics(c, extMDHeaderH, 16, 14)
+	s.headerH = hdrH
 
 	ui.Row(c).Key("extmd-header").
 		FillWidth().
-		Height(extMDHeaderH).
-		Padding(0, 14, 0, extMDHeaderLeftInset(c)).
+		Height(hdrH).
+		Padding(0, padRight, 0, padLeft).
 		Gap(10).
 		AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).
@@ -1857,9 +2149,10 @@ func (s *ExternalMDSession) renderHeader(
 				Shrink(0).
 				Children(func() {
 					if !hasLoadErr {
+						saveShortcut := design.FormatShortcut("⌘S")
 						saveTip := "All changes saved to disk"
 						if dirty {
-							saveTip = "Save changes to disk (⌘S)"
+							saveTip = "Save changes to disk (" + saveShortcut + ")"
 						}
 						saveBtn := ui.ButtonBase(c.Key("extmd-save-btn")).
 							Label("Save").
@@ -1899,7 +2192,7 @@ func (s *ExternalMDSession) renderHeader(
 								FontSize(12).
 								FontWeight(500).
 								TextColor(saveFg)
-							ui.Text(c, "⌘S").
+							ui.Text(c, saveShortcut).
 								SingleLine().
 								Font(theme.UIFamily()).
 								FontSize(10.5).
@@ -2148,8 +2441,12 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 		estH = 300
 	}
 
+	hdrH := s.headerH
+	if hdrH <= 0 {
+		hdrH = extMDHeaderH
+	}
 	left, top, fitH, _ := placePopover(c, s.folderMenuRect, design.AlignEnd, design.MenuWMD, estH, 300)
-	if minTop := extMDHeaderH + design.MenuSideOffset; top < minTop {
+	if minTop := hdrH + design.MenuSideOffset; top < minTop {
 		top = minTop
 	}
 	closeFolderMenu := func() {
@@ -2209,7 +2506,7 @@ func (s *ExternalMDSession) renderFolderPickerPopover(c *ui.Context, snap state.
 
 func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 	const popW float32 = 300
-	const estH float32 = 152
+	const estH float32 = 186
 
 	closePopover := func() {
 		s.mu.Lock()
@@ -2218,8 +2515,12 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 		s.invalidate()
 	}
 
-	left, top, fitH, _ := placePopover(c, s.pathPopoverRect, design.AlignStart, popW, estH, 240)
-	if minTop := extMDHeaderH + design.MenuSideOffset; top < minTop {
+	hdrH := s.headerH
+	if hdrH <= 0 {
+		hdrH = extMDHeaderH
+	}
+	left, top, fitH, _ := placePopover(c, s.pathPopoverRect, design.AlignStart, popW, estH, 260)
+	if minTop := hdrH + design.MenuSideOffset; top < minTop {
 		top = minTop
 	}
 	ui.Overlay(c, func() {
@@ -2281,6 +2582,22 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 						s.invalidate()
 					}).
 					Render(c)
+
+				design.NewMenuItem("extmd-reload-from-disk").
+					Icon("rotate-cw").
+					Label("Reload from disk").
+					OnClick(func() {
+						closePopover()
+						s.ReloadFromDisk()
+						s.mu.Lock()
+						ok := s.loadErr == ""
+						s.mu.Unlock()
+						if ok {
+							s.toaster.Show(design.NewToast(design.ToastInfo, "Reloaded changes from disk"))
+							s.invalidate()
+						}
+					}).
+					Render(c)
 			})
 		pop.Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().
@@ -2313,6 +2630,9 @@ func (s *ExternalMDSession) renderUnsavedCloseDialog(c *ui.Context) {
 		if err := s.SaveToDisk(); err != nil {
 			s.mu.Lock()
 			s.closePromptOpen = false
+			if errors.Is(err, ErrExternalFileModified) {
+				s.pendingCloseAfterOverwrite = true
+			}
 			s.mu.Unlock()
 			s.invalidate()
 			return
@@ -2328,6 +2648,7 @@ func (s *ExternalMDSession) renderUnsavedCloseDialog(c *ui.Context) {
 			// Intentionally omit OnEnter and remove Discard from modal auto-focus/tab order so
 			// bare Enter NEVER triggers Discard or silently mutates disk.
 			dlg := design.NewAlertDialog("extmd-unsaved-close-dialog").
+				Destructive(true).
 				Width(440).
 				Title(title).
 				Description(desc).
@@ -2355,6 +2676,82 @@ func (s *ExternalMDSession) renderUnsavedCloseDialog(c *ui.Context) {
 				}).
 				Render(c, nil)
 			dlg.Focusable().FocusRing(false).AutoFocus()
+		})
+	})
+}
+
+func (s *ExternalMDSession) renderOverwriteExternalDialog(c *ui.Context) {
+	titleName := strings.TrimSpace(s.fileName)
+	if titleName == "" {
+		titleName = "this file"
+	}
+	title := fmt.Sprintf("%s changed on disk", titleName)
+	desc := "Another app updated this file after you opened it. Overwriting will replace those changes on disk."
+
+	cancelOverwrite := func() {
+		s.mu.Lock()
+		s.confirmOverwriteExternal = false
+		s.pendingCloseAfterOverwrite = false
+		s.mu.Unlock()
+		s.invalidate()
+	}
+	reloadDisk := func() {
+		s.ReloadFromDisk()
+		s.mu.Lock()
+		ok := s.loadErr == ""
+		s.mu.Unlock()
+		if ok {
+			s.toaster.Show(design.NewToast(design.ToastInfo, "Reloaded changes from disk"))
+			s.invalidate()
+		}
+	}
+	confirmOverwrite := func() {
+		s.mu.Lock()
+		s.confirmedOverwriteHash = s.externalDiskHash
+		s.confirmOverwriteExternal = false
+		closeAfter := s.pendingCloseAfterOverwrite
+		s.pendingCloseAfterOverwrite = false
+		s.mu.Unlock()
+		if err := s.SaveToDisk(); err == nil && closeAfter {
+			s.forceCloseWindow()
+		}
+	}
+
+	ui.Overlay(c, func() {
+		design.Scrim(c, "extmd-overwrite-scrim", cancelOverwrite, func(c *ui.Context) {
+			design.NewAlertDialog("extmd-overwrite-dialog").
+				Destructive(true).
+				Width(460).
+				Title(title).
+				Description(desc).
+				OnEscape(cancelOverwrite).
+				Footer(func(c *ui.Context) {
+					row := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8)
+					focusedOnce := ui.Local(row, "cancelFocused", func() bool { return false })
+					row.Children(func() {
+						design.DestructiveButton("extmd-overwrite-confirm-btn").
+							Size(design.ButtonSm).
+							Label("Overwrite file").
+							OnClick(confirmOverwrite).
+							Render(c)
+						ui.Spacer(c)
+						design.OutlineButton("extmd-overwrite-reload-btn").
+							Size(design.ButtonSm).
+							Label("Reload from disk").
+							OnClick(reloadDisk).
+							Render(c)
+						cancelBtn := design.OutlineButton("extmd-overwrite-cancel-btn").
+							Size(design.ButtonSm).
+							Label("Cancel").
+							OnClick(cancelOverwrite).
+							Render(c)
+						if !*focusedOnce {
+							*focusedOnce = true
+							cancelBtn.Focus()
+						}
+					})
+				}).
+				Render(c, nil)
 		})
 	})
 }

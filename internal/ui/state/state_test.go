@@ -23,13 +23,13 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func setupTestStack(t *testing.T) (string, *noteops.Service, *blob.Service, *events.Broker, *config.DesktopSettingsStore) {
@@ -75,7 +75,8 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 		def.UIFontScale != state.UIFontScaleDefault ||
 		def.OpaqueWindow ||
 		def.SidebarWidth != 220 ||
-		def.SidebarCollapsed ||
+		!def.SidebarCollapsed ||
+		!def.SidebarHoverDefaultV1 ||
 		len(def.RecentNoteIDs) != 0 {
 		t.Fatalf("unexpected default prefs: %+v", def)
 	}
@@ -97,7 +98,7 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 		p.OpaqueWindow = true
 		p.UIFontScale = state.UIFontScaleLarge
 		p.SidebarWidth = 280
-		p.SidebarCollapsed = true
+		p.SidebarCollapsed = false
 	}); err != nil {
 		t.Fatalf("UpdatePrefs: %v", err)
 	}
@@ -135,7 +136,8 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 		!reloaded.OpaqueWindow ||
 		reloaded.UIFontScale != state.UIFontScaleLarge ||
 		reloaded.SidebarWidth != 280 ||
-		!reloaded.SidebarCollapsed ||
+		reloaded.SidebarCollapsed ||
+		!reloaded.SidebarHoverDefaultV1 ||
 		len(reloaded.RecentNoteIDs) != state.MaxRecentNotes ||
 		reloaded.RecentNoteIDs[0] != "note-5" {
 		t.Fatalf("reloaded prefs mismatch: %+v", reloaded)
@@ -538,6 +540,8 @@ func TestNativeUIPrefsBackwardCompatAndPersistence(t *testing.T) {
 	}
 	if loaded.Language != "zh-CN" ||
 		loaded.StartupOpen != "home" ||
+		!loaded.SidebarCollapsed ||
+		!loaded.SidebarHoverDefaultV1 ||
 		!loaded.BackspaceToTitle ||
 		loaded.QuickCreateDefault != "last" ||
 		loaded.LastCreatedKind != "note" ||
@@ -1635,7 +1639,7 @@ func TestWorkspacePrefsDeviceLocalKeysNeverSynced(t *testing.T) {
 	seqBefore := broker.Seq()
 	if err := st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.ThemeMode = state.ThemeDark
-		p.SurfaceMaterial = state.SurfaceMaterialMinimal
+		p.SurfaceMaterial = state.SurfaceMaterialGlass
 		p.Typography = state.TypographyCraft
 		p.SidebarWidth = 310
 		p.SidebarCollapsed = true

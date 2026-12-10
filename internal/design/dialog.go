@@ -23,6 +23,7 @@ func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui
 		Left(0).
 		Background(ColorOverlay()).
 		Transition(WithMotion(c, TransitionScrim()))
+	ApplyScrimBlur(c, backdrop, 12)
 	if onClickOutside != nil {
 		backdrop.OnClick(onClickOutside)
 	}
@@ -54,6 +55,7 @@ func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui
 type Dialog struct {
 	id          string
 	alert       bool
+	destructive bool
 	title       string
 	description string
 	width       float32
@@ -74,16 +76,18 @@ func NewAlertDialog(id string) *Dialog {
 	return &Dialog{id: id, alert: true, width: 512}
 }
 
-func (d *Dialog) Title(s string) *Dialog               { d.title = s; return d }
-func (d *Dialog) Description(s string) *Dialog         { d.description = s; return d }
-func (d *Dialog) Width(w float32) *Dialog              { d.width = w; return d }
-func (d *Dialog) Closable(onClose func()) *Dialog      { d.onClose = onClose; return d }
-func (d *Dialog) OnEscape(fn func()) *Dialog           { d.onEscape = fn; return d }
-func (d *Dialog) OnEnter(fn func()) *Dialog            { d.onEnter = fn; return d }
+func (d *Dialog) Title(s string) *Dialog                { d.title = s; return d }
+func (d *Dialog) Description(s string) *Dialog          { d.description = s; return d }
+func (d *Dialog) Width(w float32) *Dialog               { d.width = w; return d }
+func (d *Dialog) Closable(onClose func()) *Dialog       { d.onClose = onClose; return d }
+func (d *Dialog) OnEscape(fn func()) *Dialog            { d.onEscape = fn; return d }
+func (d *Dialog) OnEnter(fn func()) *Dialog             { d.onEnter = fn; return d }
+func (d *Dialog) Destructive(on bool) *Dialog           { d.destructive = on; return d }
 func (d *Dialog) Footer(fn func(c *ui.Context)) *Dialog { d.footerFn = fn; return d }
 
-// Render builds the Dialog card (ColorPopover, SurfaceRadiusCard, DialogPad=24,
-// DialogGap=24, ShadowDialog) and executes bodyFn and Footer inside InRaised.
+// Render builds the Dialog glass sheet (GlassSheet, SurfaceRadiusSheet, DialogPad=24,
+// DialogGap=24) and executes bodyFn and Footer inside InRaised. When Destructive(true)
+// is set, bare KeyEnter is intentionally never bound as a window shortcut.
 func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
 	showClose := !d.alert && d.onClose != nil
@@ -99,8 +103,6 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 	}
 	el.Role(role).
 		Width(d.width).
-		Background(ColorPopover()).
-		Radius(SurfaceRadiusCard()).
 		Padding(g.DialogPad).
 		Gap(g.DialogGap).
 		Font(theme.UIFamily()).
@@ -110,17 +112,17 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 		// Consume clicks on the dialog card so they do not bubble to Scrim's onClickOutside.
 		OnClick(func() {})
 
-	ApplyShadows(el, ShadowDialog())
+	ApplyLiquidGlass(c, el, GlassSheet, SurfaceRadiusSheet)
 
 	if d.onEscape != nil {
 		c.OnWindowShortcut(0, ui.KeyEscape, d.onEscape)
 	}
-	if d.onEnter != nil {
+	if d.onEnter != nil && !d.destructive {
 		c.OnWindowShortcut(0, ui.KeyEnter, d.onEnter)
 	}
 
 	titleSize := g.Text
-	titleLine := g.Text
+	titleLine := textSMLineFor(g)
 	headerGap := float32(8)
 	if d.alert {
 		titleSize = 18

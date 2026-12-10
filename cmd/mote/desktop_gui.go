@@ -85,6 +85,7 @@ func runDesktop(args []string, initialMarkdownFiles []string, _ bool) error {
 		InitialMarkdownFiles: initialMarkdownFiles,
 		FocusMainNote:        sess.app.FocusPinnedNoteInMain,
 		BindRelaunch:         sess.app.SetOnRelaunchUpdate,
+		OnGlobalHotkeyError:  sess.app.SetGlobalHotkeyError,
 		OnShutdown:           sess.Close,
 	})
 }
@@ -126,6 +127,9 @@ func buildExternalMDViewFactory(nativeApp *shell.App) func(filePath string, hook
 		}
 		if hooks.RegisterCloseCleanup != nil {
 			hooks.RegisterCloseCleanup(sess.Close)
+		}
+		if hooks.RegisterFocusHook != nil {
+			hooks.RegisterFocusHook(sess.CheckDiskChanged)
 		}
 		return sess.View
 	}

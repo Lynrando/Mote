@@ -17,8 +17,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -26,6 +24,8 @@ import (
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 type emptyWorkspaceFixture struct {
@@ -441,8 +441,6 @@ func TestExternalMDMissingFileStateAndVisualRenderAllThemes(t *testing.T) {
 	}{
 		{"extmd_glass_light.png", false, theme.SurfaceGlass},
 		{"extmd_glass_dark.png", true, theme.SurfaceGlass},
-		{"extmd_minimal_light.png", false, theme.SurfaceMinimal},
-		{"extmd_minimal_dark.png", true, theme.SurfaceMinimal},
 	} {
 		if tc.dark {
 			fx.app.SetThemeMode(contracts.ThemeDark)
@@ -1005,9 +1003,6 @@ func TestExternalMDIssue47VisualStatesRetina(t *testing.T) {
 	// (a) Clean compact header (Light & Dark, Glass & Minimal)
 	renderAndCheck("01_clean_header_glass_light.png", false, theme.SurfaceGlass, nil)
 	renderAndCheck("02_clean_header_glass_dark.png", true, theme.SurfaceGlass, nil)
-	renderAndCheck("03_clean_header_minimal_light.png", false, theme.SurfaceMinimal, nil)
-	renderAndCheck("04_clean_header_minimal_dark.png", true, theme.SurfaceMinimal, nil)
-
 	// (b) "Update in Mote" re-sync header + path popover (Light & Dark)
 	setupUpdateInMote := func(s *ExternalMDSession, tt *ui.Tester) {
 		if _, err := s.SaveToMote(nil); err != nil {
@@ -1051,8 +1046,6 @@ func TestExternalMDIssue47VisualStatesRetina(t *testing.T) {
 	}
 	renderAndCheck("09_close_prompt_glass_light.png", false, theme.SurfaceGlass, setupClosePrompt)
 	renderAndCheck("10_close_prompt_glass_dark.png", true, theme.SurfaceGlass, setupClosePrompt)
-	renderAndCheck("11_close_prompt_minimal_light.png", false, theme.SurfaceMinimal, setupClosePrompt)
-	renderAndCheck("12_close_prompt_minimal_dark.png", true, theme.SurfaceMinimal, setupClosePrompt)
 }
 
 func testRGBADiffRatio(a, b *image.RGBA) float64 {

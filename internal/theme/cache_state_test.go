@@ -42,8 +42,11 @@ func TestSetHelpersIdempotencyNoSnapshotChurn(t *testing.T) {
 	}
 	SetOpaqueWindow(true)
 	SetNativeHeaderSupported(true)
-	if !SetSurface(SurfaceMinimal) {
-		t.Fatal("SetSurface(SurfaceMinimal) should return changed=true")
+	if SetSurface("minimal") {
+		t.Fatal("SetSurface(minimal) must be a no-op since Apple Liquid Glass is the sole surface")
+	}
+	if Surface() != SurfaceGlass || !IsGlassSurface() || IsMinimalSurface() {
+		t.Fatalf("expected locked SurfaceGlass, got %q", Surface())
 	}
 	SetUIFontScale("small")
 	SetUIFamily("Inter")
@@ -60,8 +63,8 @@ func TestSetHelpersIdempotencyNoSnapshotChurn(t *testing.T) {
 	}
 	SetOpaqueWindow(true)
 	SetNativeHeaderSupported(true)
-	if SetSurface(SurfaceMinimal) {
-		t.Error("repeat SetSurface(SurfaceMinimal) returned changed=true")
+	if SetSurface(SurfaceGlass) {
+		t.Error("repeat SetSurface(SurfaceGlass) returned changed=true")
 	}
 	if SetSurface(" MINIMAL ") {
 		t.Error("repeat SetSurface(' MINIMAL ') returned changed=true")
@@ -234,7 +237,7 @@ func TestConcurrentStateAndColorCaches(t *testing.T) {
 						SetUIFontScale("small")
 						SetUIFamily("Inter")
 					} else {
-						SetSurface(SurfaceMinimal)
+						SetSurface("minimal")
 						SetUIFontScale("")
 						SetUIFamily("")
 					}

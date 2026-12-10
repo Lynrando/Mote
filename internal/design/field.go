@@ -34,16 +34,10 @@ func fieldSurfaceFill(hovered, focused, invalid, selectBox bool) ui.Color {
 		if selectBox {
 			return theme.RGBF(15, 25, 45, 0.045)
 		}
-		if theme.IsMinimalSurface() {
-			return theme.RGBF(24, 24, 27, 0.036)
-		}
 		return theme.RGBF(15, 25, 45, 0.042)
 	}
 	if dark {
 		return Alpha(theme.Hex(N0), 0.045)
-	}
-	if theme.IsMinimalSurface() {
-		return theme.RGBF(24, 24, 27, 0.025)
 	}
 	return theme.RGBF(15, 25, 45, 0.028)
 }
@@ -59,19 +53,9 @@ func applyFieldEdge(el ui.Element, hovered, focused, invalid bool) {
 		return
 	}
 	if focused {
-		var focusCol ui.Color
-		if theme.IsMinimalSurface() {
-			if dark {
-				focusCol = Alpha(theme.Hex(N0), 0.42)
-			} else {
-				focusCol = Alpha(theme.Hex(0x18181b), 0.38)
-			}
-		} else {
-			if dark {
-				focusCol = Alpha(ColorBrandAccent(), 0.68)
-			} else {
-				focusCol = Alpha(ColorBrandAccent(), 0.62)
-			}
+		focusCol := Alpha(ColorBrandAccent(), 0.62)
+		if dark {
+			focusCol = Alpha(ColorBrandAccent(), 0.68)
 		}
 		el.Border(0.75, focusCol)
 		return
@@ -380,27 +364,29 @@ type fieldOpts struct {
 	onSubmit         func(string)
 }
 
-func WithFieldSize(sz FieldSize) FieldOption         { return func(o *fieldOpts) { o.size = sz } }
-func WithFieldFocused(on bool) FieldOption           { return func(o *fieldOpts) { o.focused = on } }
-func WithAutoFocus(on bool) FieldOption              { return func(o *fieldOpts) { o.autoFocus = on } }
-func WithSelectAll(on bool) FieldOption              { return func(o *fieldOpts) { o.selectAll = on } }
-func WithFieldHandle(h *ui.Handle) FieldOption       { return func(o *fieldOpts) { o.handle = h } }
-func WithFieldDisabled(on bool) FieldOption          { return func(o *fieldOpts) { o.disabled = on } }
-func WithFieldInvalid(on bool) FieldOption           { return func(o *fieldOpts) { o.invalid = on } }
-func WithFieldReadOnly(on bool) FieldOption          { return func(o *fieldOpts) { o.readOnly = on } }
-func WithFieldPassword(on bool) FieldOption          { return func(o *fieldOpts) { o.password = on } }
-func WithPasswordVisible(v *bool) FieldOption        { return func(o *fieldOpts) { o.passwordVisible = v } }
-func WithOnPasswordToggle(fn func(bool)) FieldOption { return func(o *fieldOpts) { o.onPasswordToggle = fn } }
-func WithClearable(on bool) FieldOption              { return func(o *fieldOpts) { o.clearable = on } }
-func WithClearTooltip(tip string) FieldOption        { return func(o *fieldOpts) { o.clearTooltip = tip } }
-func WithOnClear(fn func()) FieldOption              { return func(o *fieldOpts) { o.onClear = fn } }
-func WithFieldWidth(w float32) FieldOption           { return func(o *fieldOpts) { o.width = w } }
-func WithFieldHeight(h float32) FieldOption          { return func(o *fieldOpts) { o.height = h } }
-func WithFieldMinHeight(h float32) FieldOption       { return func(o *fieldOpts) { o.minHeight = h } }
-func WithFieldRadius(r float32) FieldOption          { return func(o *fieldOpts) { o.radius = r } }
-func WithLeadingIcon(name string) FieldOption        { return func(o *fieldOpts) { o.leadingIcon = name } }
-func WithOnChange(fn func(string)) FieldOption       { return func(o *fieldOpts) { o.onChange = fn } }
-func WithOnSubmit(fn func(string)) FieldOption       { return func(o *fieldOpts) { o.onSubmit = fn } }
+func WithFieldSize(sz FieldSize) FieldOption   { return func(o *fieldOpts) { o.size = sz } }
+func WithFieldFocused(on bool) FieldOption     { return func(o *fieldOpts) { o.focused = on } }
+func WithAutoFocus(on bool) FieldOption        { return func(o *fieldOpts) { o.autoFocus = on } }
+func WithSelectAll(on bool) FieldOption        { return func(o *fieldOpts) { o.selectAll = on } }
+func WithFieldHandle(h *ui.Handle) FieldOption { return func(o *fieldOpts) { o.handle = h } }
+func WithFieldDisabled(on bool) FieldOption    { return func(o *fieldOpts) { o.disabled = on } }
+func WithFieldInvalid(on bool) FieldOption     { return func(o *fieldOpts) { o.invalid = on } }
+func WithFieldReadOnly(on bool) FieldOption    { return func(o *fieldOpts) { o.readOnly = on } }
+func WithFieldPassword(on bool) FieldOption    { return func(o *fieldOpts) { o.password = on } }
+func WithPasswordVisible(v *bool) FieldOption  { return func(o *fieldOpts) { o.passwordVisible = v } }
+func WithOnPasswordToggle(fn func(bool)) FieldOption {
+	return func(o *fieldOpts) { o.onPasswordToggle = fn }
+}
+func WithClearable(on bool) FieldOption        { return func(o *fieldOpts) { o.clearable = on } }
+func WithClearTooltip(tip string) FieldOption  { return func(o *fieldOpts) { o.clearTooltip = tip } }
+func WithOnClear(fn func()) FieldOption        { return func(o *fieldOpts) { o.onClear = fn } }
+func WithFieldWidth(w float32) FieldOption     { return func(o *fieldOpts) { o.width = w } }
+func WithFieldHeight(h float32) FieldOption    { return func(o *fieldOpts) { o.height = h } }
+func WithFieldMinHeight(h float32) FieldOption { return func(o *fieldOpts) { o.minHeight = h } }
+func WithFieldRadius(r float32) FieldOption    { return func(o *fieldOpts) { o.radius = r } }
+func WithLeadingIcon(name string) FieldOption  { return func(o *fieldOpts) { o.leadingIcon = name } }
+func WithOnChange(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onChange = fn } }
+func WithOnSubmit(fn func(string)) FieldOption { return func(o *fieldOpts) { o.onSubmit = fn } }
 
 // TextField wraps ui.TextInputBase inside a Mote Field with soft tinted fills,
 // constant 0.75pt hairline edge, full-box click-to-focus, optional inline clear
@@ -532,13 +518,13 @@ func NewTextarea(id string) *Textarea {
 	return &Textarea{id: id, minHeight: 64}
 }
 
-func (t *Textarea) Focused(on bool) *Textarea    { t.focused = on; return t }
-func (t *Textarea) Disabled(on bool) *Textarea   { t.disabled = on; return t }
-func (t *Textarea) Invalid(on bool) *Textarea    { t.invalid = on; return t }
-func (t *Textarea) Width(w float32) *Textarea    { t.width = w; return t }
-func (t *Textarea) Height(h float32) *Textarea   { t.height = h; return t }
+func (t *Textarea) Focused(on bool) *Textarea     { t.focused = on; return t }
+func (t *Textarea) Disabled(on bool) *Textarea    { t.disabled = on; return t }
+func (t *Textarea) Invalid(on bool) *Textarea     { t.invalid = on; return t }
+func (t *Textarea) Width(w float32) *Textarea     { t.width = w; return t }
+func (t *Textarea) Height(h float32) *Textarea    { t.height = h; return t }
 func (t *Textarea) MinHeight(h float32) *Textarea { t.minHeight = h; return t }
-func (t *Textarea) Radius(r float32) *Textarea   { t.customRadius = true; t.radius = r; return t }
+func (t *Textarea) Radius(r float32) *Textarea    { t.customRadius = true; t.radius = r; return t }
 
 // Render builds the Textarea container and executes childFn inside it.
 func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
@@ -657,7 +643,7 @@ func TextAreaField(c *ui.Context, id string, value *string, placeholder string, 
 	return el
 }
 
-// Label renders a shadcn field label (14pt leading-none foreground).
+// Label renders a field label (TextSM with TextSMLine = 20pt default line height so CJK text never clips).
 func Label(c *ui.Context, text string) ui.Element {
 	g := GeoOf()
 	return ui.Text(c, text).
@@ -665,7 +651,7 @@ func Label(c *ui.Context, text string) ui.Element {
 		Shrink(0).
 		Font(theme.UIFamily()).
 		FontSize(g.Text).
-		FixedLineHeight(g.Text).
+		FixedLineHeight(textSMLineFor(g)).
 		TextColor(ColorForeground())
 }
 

@@ -142,8 +142,11 @@ type BlockEditor struct {
 	innerHoveredThisFrame  bool
 	blockMenuID            string
 	blockMenuSubTurn       bool
+	blockMenuIdx           int
+	blockMenuSubIdx        int
 	blockMenuAnchorRect    ui.Rect
 	calloutMenuID          string
+	calloutMenuIdx         int
 	calloutMenuAnchorRect  ui.Rect
 	codeLangMenuID         string
 	codeLangQuery          string
@@ -157,7 +160,10 @@ type BlockEditor struct {
 	tableMenuKind          tableMenuKind
 	tableMenuRow           int
 	tableMenuCol           int
+	tableMenuIdx           int
 	tableMenuAnchorRect    ui.Rect
+	pendingTableScrollID   string
+	pendingTableScrollCol  int
 
 	// Per-table hover, horizontal scroll, and interactive column width resize state
 	tableHoverID  string
@@ -175,6 +181,9 @@ type BlockEditor struct {
 	linkMenu                    noteLinkMenuState
 	collectionPicker            collectionPickerState
 	toolbarDropdown             toolbarDropdownKind
+	tbTurnIdx                   int
+	tbColorIdx                  int
+	menuNavScrollPending        bool
 	linkInputBlock              string
 	linkInputText               string
 	linkInputFocus              bool
@@ -215,17 +224,18 @@ type BlockEditor struct {
 	inlineMathAnchorRect  ui.Rect
 
 	// Image loading / caption focus & Lightbox state
-	imageLoadStarted       map[string]time.Time
-	focusedCaptionBlockID  string
-	captionOrigBlockID     string
-	captionOrigText        string
-	lightboxImageSHA       string
-	lightboxImageCaption   string
-	lightboxHTMLKey        string
-	lightboxHTMLTitle      string
-	lightboxHTMLRaw        string
-	previewWhiteboardID    string
-	previewWhiteboardTitle string
+	imageLoadStarted            map[string]time.Time
+	focusedCaptionBlockID       string
+	captionOrigBlockID          string
+	captionOrigText             string
+	lightboxImageSHA            string
+	lightboxImageCaption        string
+	lightboxImageFailedNotified string
+	lightboxHTMLKey             string
+	lightboxHTMLTitle           string
+	lightboxHTMLRaw             string
+	previewWhiteboardID         string
+	previewWhiteboardTitle      string
 
 	// Overlay interaction tracking (for Side-Peek coordination) and root viewport rect
 	rootBounds                 ui.Rect
@@ -241,19 +251,39 @@ type BlockEditor struct {
 	lastHoverScrollY          float32
 
 	// Find & Replace
-	find        findReplaceState
-	findVersion int
+	find                 findReplaceState
+	findVersion          int
+	findRecomputePending bool
+	findLastRecomputeAt  time.Time
 
 	// TOC & heading scroll / pulse
-	activeHeadingBlockID string
-	lastScrollHeading    string
-	scrollTargetBlockID  string
-	scrollNearestBlockID string
-	pulseBlockID         string
-	pulseStart           time.Time
-	tocHoverSticky       bool
-	tocSuppressHover     bool
-	tocOpen              bool
+	activeHeadingBlockID     string
+	lastScrollHeading        string
+	scrollTargetBlockID      string
+	scrollNearestBlockID     string
+	pulseBlockID             string
+	pulseStart               time.Time
+	tocHoverSticky           bool
+	tocSuppressHover         bool
+	tocOpen                  bool
+	tocSelectedIdx           int
+	tocWasExpanded           bool
+	tocScrollToActive        bool
+	headingContentY          map[string]float32
+	headingContentYVer       uint64
+	lastActiveHeadingDocVer  uint64
+	lastActiveHeadingScrollQ int
+	lastActiveHeadingFocusID string
+	framePaperLeftX          float32
+
+	// Cached depth-0 selectable units (keyed by doc pointer, version, and endpoints)
+	cachedUnitsDoc     *DocumentAST
+	cachedUnitsVer     uint64
+	cachedUnitsDocLen  int
+	cachedUnitsFirstID string
+	cachedUnitsLastID  string
+	cachedUnits        []selectableUnit
+	cachedUnitIdxByID  map[string]int
 
 	// Optional host callbacks wired via setters
 	onBackspaceAtDocStart func()
@@ -498,6 +528,29 @@ func (e *BlockEditor) notifyToast(kind, title, detail string) {
 	}
 }
 
+func (e *BlockEditor) notifyToastUndo(props contracts.BlockEditorProps, msg, undoLabel string, undo func()) {
+	if undoLabel == "" {
+		undoLabel = "Undo"
+	}
+	if props.OnToastUndo != nil {
+		props.OnToastUndo(msg, undoLabel, undo)
+		return
+	}
+	e.notifyToast("info", msg, "")
+}
+
+func (e *BlockEditor) notifyDeleteUndo(props contracts.BlockEditorProps, msg, fallbackBlockLabel string, undo func()) {
+	if props.OnToastUndo != nil {
+		props.OnToastUndo(msg, "Undo", undo)
+		return
+	}
+	if e.deps.OnBlockDeleted != nil && fallbackBlockLabel != "" {
+		e.deps.OnBlockDeleted(fallbackBlockLabel, undo)
+		return
+	}
+	e.notifyToast("info", msg, "")
+}
+
 // SetDocument loads a new Tiptap ProseMirror JSON document for noteID, clearing undo history.
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.saveCurrentNoteHeights()
@@ -587,12 +640,29 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.linkScrollToSelected = false
 	e.commentPop = commentPopoverState{}
 	clear(e.commentSpanRects)
+	clear(e.commentBlockRects)
+	clear(e.headingContentY)
+	e.headingContentYVer = 0
+	e.cachedUnitsDoc = nil
+	e.cachedUnits = nil
+	clear(e.cachedUnitIdxByID)
+	e.blockMenuIdx = 0
+	e.blockMenuSubIdx = 0
+	e.calloutMenuIdx = 0
+	e.tableMenuIdx = 0
+	e.tbTurnIdx = 0
+	e.tbColorIdx = 0
+	e.pendingTableScrollID = ""
+	e.pendingTableScrollCol = -1
+	e.findRecomputePending = false
 	e.localComments = nil
 	clear(e.imageLoadStarted)
 	e.focusedCaptionBlockID = ""
 	e.captionOrigBlockID = ""
 	e.captionOrigText = ""
 	e.lightboxImageSHA = ""
+	e.lightboxImageCaption = ""
+	e.lightboxImageFailedNotified = ""
 	e.lightboxHTMLKey = ""
 	e.lightboxHTMLTitle = ""
 	e.lightboxHTMLRaw = ""
@@ -952,11 +1022,44 @@ func (e *BlockEditor) focusTrailingEditableBlock(props contracts.BlockEditorProp
 	})
 }
 
+func (e *BlockEditor) selectedSingleLineText() string {
+	if e.focusedBlockID == "" {
+		return ""
+	}
+	var raw string
+	if st, ok := e.richStates[e.focusedBlockID]; ok && st != nil && st.doc != nil {
+		a, z := st.doc.Selection()
+		if a != z {
+			raw = st.doc.Text().Slice(min(a, z), max(a, z)).String()
+		}
+	} else if cs, ok := e.codeStates[e.focusedBlockID]; ok && cs != nil && cs.edState != nil && cs.edState.Buffer != nil {
+		sel := cs.edState.Selection()
+		if !sel.Empty() {
+			s := cs.edState.Buffer.String()
+			if lo, hi, okR := runeRangeToUTF8ByteRange(s, sel.Start(), sel.End()); okR {
+				raw = s[lo:hi]
+			}
+		}
+	}
+	raw = strings.ReplaceAll(raw, "\r", "")
+	if raw == "" || strings.ContainsRune(raw, '\n') || strings.ContainsRune(raw, richtext.ObjectReplacement) {
+		return ""
+	}
+	if len([]rune(raw)) > 200 {
+		return ""
+	}
+	return raw
+}
+
 // OpenFindReplace opens the Calm in-page Find / Replace overlay bar.
 func (e *BlockEditor) OpenFindReplace(withReplace bool) {
+	if sel := e.selectedSingleLineText(); sel != "" {
+		e.find.query = sel
+	}
 	e.find.open = true
 	e.find.withReplace = withReplace
 	e.find.focusSearch = true
+	e.findRecomputePending = false
 	e.closeInlineMenus()
 	e.blockMenuID = ""
 	e.recomputeFindMatches()
@@ -1201,36 +1304,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.lastExternalVer = props.ExternalVersion
 	} else if props.ExternalVersion > 0 && props.ExternalVersion != e.lastExternalVer && len(props.ExternalJSON) > 0 {
 		e.lastExternalVer = props.ExternalVersion
-		e.doc = DecodeDocument(props.ExternalJSON)
-		e.docVersion++
-		e.headingVersion++
-		e.commentAnchorVersion++
-		if e.topBlockHeights != nil {
-			clear(e.topBlockHeights)
-		}
-		if e.embedInnerHeights != nil {
-			clear(e.embedInnerHeights)
-		}
-		if e.heavyEmbedMounted != nil {
-			clear(e.heavyEmbedMounted)
-		}
-		if e.listItemHeights != nil {
-			clear(e.listItemHeights)
-		}
-		if e.tableRowHeights != nil {
-			clear(e.tableRowHeights)
-		}
-		if e.restoredRichHeights != nil {
-			clear(e.restoredRichHeights)
-		}
-		e.lastRawJSON = nil
-		e.dirtySinceEncode = false
-		e.selAnchorCache = selectionAnchorCache{}
-		e.clearStaleMenuAndDragIDs()
-		e.resetAllRichStates()
-		if e.find.open {
-			e.recomputeFindMatches()
-		}
+		e.SetDocument(props.NoteID, props.ExternalJSON)
 	} else if e.doc == nil {
 		e.SetDocument(props.NoteID, props.InitialJSON)
 	}
@@ -1248,9 +1322,21 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.needsMeasureSettle = false
 	e.focusedCaptionBlockID = ""
 	e.mouseSel.pressAliveThisFrame = false
+	if e.findRecomputePending && e.find.open {
+		elapsed := e.now().Sub(e.findLastRecomputeAt)
+		if elapsed >= 80*time.Millisecond {
+			e.recomputeFindMatches()
+		} else {
+			c.After(80*time.Millisecond - elapsed)
+		}
+	}
 	if e.selectableRectsVer != e.docVersion {
 		clear(e.selectableRects)
 		e.selectableRectsVer = e.docVersion
+	}
+	if e.headingContentYVer != e.docVersion {
+		clear(e.headingContentY)
+		e.headingContentYVer = e.docVersion
 	}
 	if e.suppressSelectBlockFrames > 0 {
 		e.suppressSelectBlockFrames--
@@ -1295,9 +1381,6 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	// 3. Root container with Finder file drop + keyboard shortcuts + pointer-move handle reveal
 	root := ui.Box(c).Grow(1).Shrink(1).MinHeight(0)
 	e.rootBounds = root.Bounds()
-	if !props.SidePeek && !theme.IsGlassSurface() {
-		root.Background(design.ColorBackground())
-	}
 	root.HandleInput(func(ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputPointerMove && e.typingHideHandles {
 			e.typingHideHandles = false
@@ -1335,6 +1418,22 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	if root.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
 		e.OpenFindReplace(true)
 	}
+	if e.find.open || e.find.query != "" {
+		if root.Shortcut(ui.Cmd, ui.KeyG) {
+			if !e.find.open {
+				e.find.open = true
+				e.recomputeFindMatches()
+			}
+			e.FindNavigate(1, props)
+		}
+		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyG) {
+			if !e.find.open {
+				e.find.open = true
+				e.recomputeFindMatches()
+			}
+			e.FindNavigate(-1, props)
+		}
+	}
 	if !props.ReadOnly && !props.DisableComments {
 		if root.Shortcut(ui.Cmd|ui.Shift, ui.KeyM) {
 			e.OpenSelectionOrBlockComment(props)
@@ -1343,10 +1442,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	if props.OnSubmitShortcut != nil && root.Shortcut(ui.Cmd, ui.KeyEnter) {
 		props.OnSubmitShortcut()
 	}
-	if root.Shortcut(0, ui.KeyEscape) {
-		if !e.dismissOverlays() && props.OnEscape != nil {
-			props.OnEscape()
-		}
+	if e.canHandleEscape(c, props) && root.Shortcut(0, ui.KeyEscape) {
+		e.handleEscape(props)
 	}
 
 	if !props.ReadOnly {
@@ -1552,8 +1649,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 								}
 							case "cut":
 								if len(e.selectedBlockIDs) > 0 && !props.ReadOnly {
-									e.copySelectedBlocks(c)
-									e.deleteSelectedBlocks(props)
+									if e.copySelectedBlocks(c) {
+										e.deleteSelectedBlocks(props)
+									}
 									return true
 								}
 							case "paste":
@@ -1616,7 +1714,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				// Register paper-scoped shortcuts AFTER children render so e.focusedCaptionBlockID
 				// and e.anyEditorFocused reflect the current frame accurately (preventing caption
 				// inputs or embedded Collection inputs inside paper from having Undo hijacked).
-				if paper.Shortcut(0, ui.KeyEscape) {
+				if e.canHandleEscape(c, props) && paper.Shortcut(0, ui.KeyEscape) {
 					e.handleEscape(props)
 				}
 				nonBlockTextFocused := e.focusedCaptionBlockID != "" || (c.FocusTakesText() && !e.anyEditorFocused)
@@ -1638,8 +1736,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 							e.deleteSelectedBlocks(props)
 						}
 						if paper.Shortcut(ui.Cmd, ui.KeyX) {
-							e.copySelectedBlocks(c)
-							e.deleteSelectedBlocks(props)
+							if e.copySelectedBlocks(c) {
+								e.deleteSelectedBlocks(props)
+							}
 						}
 						if paper.Shortcut(ui.Cmd, ui.KeyV) {
 							e.pasteOverSelectedBlocks(c, false, props)
@@ -1656,6 +1755,27 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyDown) {
 							e.moveSelectedBlocksByShortcut(+1, props)
 						}
+						if paper.Shortcut(0, ui.KeyTab) {
+							e.indentSelectedBlocks(1, props)
+						}
+						if paper.Shortcut(ui.Shift, ui.KeyTab) {
+							e.indentSelectedBlocks(-1, props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyB) {
+							e.toggleInlineMarkOnSelectedBlocks("bold", props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyI) {
+							e.toggleInlineMarkOnSelectedBlocks("italic", props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyU) {
+							e.toggleInlineMarkOnSelectedBlocks("underline", props)
+						}
+						if paper.Shortcut(ui.Cmd, ui.KeyE) {
+							e.toggleInlineMarkOnSelectedBlocks("code", props)
+						}
+						if paper.Shortcut(ui.Cmd|ui.Shift, ui.KeyS) {
+							e.toggleInlineMarkOnSelectedBlocks("strike", props)
+						}
 					}
 				}
 				return paper
@@ -1670,8 +1790,8 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			animPadL := outerPadL
 			animPadR := outerPadR
 			if !c.Preferences().ReduceMotion && !c.Instant() {
-				animPadL = outer.AnimateTo("pad-l", outerPadL, design.AnimPanel)
-				animPadR = outer.AnimateTo("pad-r", outerPadR, design.AnimPanel)
+				animPadL = max(0, outer.AnimateTo("pad-l", outerPadL, design.AnimLayout))
+				animPadR = max(0, outer.AnimateTo("pad-r", outerPadR, design.AnimLayout))
 			}
 			e.outerContentOrigin = outer.Bounds()
 
@@ -1709,6 +1829,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 								padEnd = EditorTopHandleGutterWidth
 							}
 							paperEl = renderPaperBlock(padEnd, paperOuterW, true)
+							if pb := paperEl.Bounds(); pb.W > 0 {
+								e.framePaperLeftX = pb.X - e.rootBounds.X
+							}
 							blankTailEl = ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH).Cursor(ui.CursorText)
 							if props.Footer != nil {
 								fSlot := ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Start).Shrink(0)
@@ -1739,7 +1862,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 						}
 						railP := railTarget
 						if !c.Preferences().ReduceMotion && !c.Instant() {
-							railP = railHost.AnimateTo("rail-open", railTarget, design.AnimPanel)
+							railP = max(0, min(1, railHost.AnimateTo("rail-open", railTarget, design.AnimLayout)))
 						}
 						if !useMarginRail && railP <= 0.001 {
 							railHost.Width(0)
@@ -1870,6 +1993,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderNoteLinkMenuOverlay(c, props)
 	e.renderCollectionPickerOverlay(c, props)
 	e.renderSelectionToolbarOverlay(c, props)
+	e.renderMultiBlockToolbarOverlay(c, props)
 	e.finalizeCommentHoverState()
 	e.renderCommentPopoverOverlay(c, props)
 	e.renderInlineMathPopoverOverlay(c, props)
@@ -1917,9 +2041,74 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 }
 
+func (e *BlockEditor) bindEditorMenuNav(c *ui.Context, nav design.MenuNav) {
+	if nav.Count > 0 && nav.OnIndex != nil {
+		c.OnWindowShortcut(0, ui.KeyDown, func() {
+			next := nav.Index + 1
+			if nav.Index < 0 || next >= nav.Count {
+				next = 0
+			}
+			e.menuNavScrollPending = true
+			nav.OnIndex(next)
+		})
+		c.OnWindowShortcut(0, ui.KeyUp, func() {
+			prev := nav.Index - 1
+			if prev < 0 || prev >= nav.Count {
+				prev = nav.Count - 1
+			}
+			e.menuNavScrollPending = true
+			nav.OnIndex(prev)
+		})
+	}
+	if nav.Count > 0 && nav.Index >= 0 && nav.Index < nav.Count && nav.OnSelect != nil {
+		idx := nav.Index
+		c.OnWindowShortcut(0, ui.KeyEnter, func() { nav.OnSelect(idx) })
+	}
+	if nav.OnClose != nil {
+		c.OnWindowShortcut(0, ui.KeyEscape, nav.OnClose)
+	}
+	if nav.Count > 0 && nav.Index >= 0 && nav.Index < nav.Count && nav.OnSubmenu != nil {
+		idx := nav.Index
+		c.OnWindowShortcut(0, ui.KeyRight, func() { nav.OnSubmenu(idx) })
+	}
+	if nav.OnParentMenu != nil {
+		c.OnWindowShortcut(0, ui.KeyLeft, nav.OnParentMenu)
+	}
+}
+
+func (e *BlockEditor) popoverBounds(c *ui.Context, props contracts.BlockEditorProps) (winW, winH, minTop, availRight float32) {
+	winW, winH = c.Size()
+	if winW <= 0 {
+		winW = 1000
+	}
+	if winH <= 0 {
+		winH = 700
+	}
+	minTop = design.MenuEdge
+	if !props.Compact {
+		minTop = max(design.SurfaceHeaderBottom()+4, e.rootBounds.Y+4)
+	}
+	rightOverlay := max(float32(0), props.RightOverlayWidth)
+	availRight = max(design.MenuEdge+120, winW-rightOverlay-design.MenuEdge)
+	return winW, winH, minTop, availRight
+}
+
+func (e *BlockEditor) placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, estH, maxH float32) (left, top, fitH float32, above bool) {
+	_, _, minTop, availRight := e.popoverBounds(c, e.lastProps)
+	return placePopoverClamped(c, anchor, align, menuW, estH, maxH, minTop, availRight)
+}
+
 // placePopover computes window-clamped coordinates (left, top, fitH, above) for a floating
 // popover anchored to anchorRect using Mote's design.Hang and design.MenuRoom rules.
 func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, estH, maxH float32) (left, top, fitH float32, above bool) {
+	winW, _ := c.Size()
+	if winW <= 0 {
+		winW = 1000
+	}
+	return placePopoverClamped(c, anchor, align, menuW, estH, maxH, design.MenuEdge, winW-design.MenuEdge)
+}
+
+func placePopoverClamped(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, estH, maxH, minTop, availRight float32) (left, top, fitH float32, above bool) {
 	winW, winH := c.Size()
 	if winW <= 0 {
 		winW = 1000
@@ -1927,12 +2116,30 @@ func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, 
 	if winH <= 0 {
 		winH = 700
 	}
+	effW := min(winW, availRight+design.MenuEdge)
 	wantH := estH
 	if maxH > 0 && (wantH <= 0 || wantH > maxH) {
 		wantH = maxH
 	}
-	pos, isAbove := design.Hang(anchor, align, wantH, design.Size{W: winW, H: winH})
-	room := design.MenuRoom(pos, isAbove, winH)
+	pos, isAbove := design.Hang(anchor, align, wantH, design.Size{W: effW, H: winH})
+	var room float32
+	if isAbove {
+		room = max(0, pos.Y-minTop)
+	} else {
+		room = max(0, winH-design.MenuEdge-max(pos.Y, minTop))
+	}
+	menuGap := design.GeoOf().MenuGap
+	belowRoom := max(0, winH-design.MenuEdge-max(anchor.Y+anchor.H+menuGap, minTop))
+	aboveRoom := max(0, anchor.Y-menuGap-minTop)
+	if isAbove && room < wantH && belowRoom > room {
+		isAbove = false
+		pos.Y = anchor.Y + anchor.H + menuGap
+		room = belowRoom
+	} else if !isAbove && room < wantH && aboveRoom > room {
+		isAbove = true
+		pos.Y = anchor.Y - menuGap
+		room = aboveRoom
+	}
 	fitH = room
 	if maxH > 0 && fitH > maxH {
 		fitH = maxH
@@ -1946,8 +2153,8 @@ func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, 
 	if align == design.AlignEnd {
 		left = pos.X - menuW
 	}
-	if left+menuW > winW-design.MenuEdge {
-		left = winW - menuW - design.MenuEdge
+	if left+menuW > availRight {
+		left = availRight - menuW
 	}
 	if left < design.MenuEdge {
 		left = design.MenuEdge
@@ -1955,14 +2162,18 @@ func placePopover(c *ui.Context, anchor ui.Rect, align design.MenuAlign, menuW, 
 
 	if isAbove {
 		top = pos.Y - actualH
-		if top < design.MenuEdge {
-			top = design.MenuEdge
+		if top < minTop {
+			top = minTop
 		}
 	} else {
-		top = pos.Y
+		top = max(minTop, pos.Y)
 		if top+actualH > winH-design.MenuEdge {
-			top = max(design.MenuEdge, winH-actualH-design.MenuEdge)
+			top = max(minTop, winH-actualH-design.MenuEdge)
 		}
+	}
+	maxAvailH := max(design.MenuRowHMin, winH-top-design.MenuEdge)
+	if fitH <= 0 || fitH > maxAvailH {
+		fitH = maxAvailH
 	}
 	return left, top, fitH, isAbove
 }
@@ -2299,7 +2510,7 @@ func isHeadingTextBlockType(t string) bool {
 // --- Internal Mutation & File Upload Helpers ---
 
 func (e *BlockEditor) mutateStructural(props contracts.BlockEditorProps, fn func() bool) bool {
-	if props.ReadOnly {
+	if props.ReadOnly || e.doc == nil {
 		return false
 	}
 	flushed := e.flushPendingEditsToHistory(false)
@@ -2375,7 +2586,11 @@ func (e *BlockEditor) emitChangeWithFlags(props contracts.BlockEditorProps, bump
 	}
 	e.dirtySinceEncode = true
 	if e.find.open {
-		e.recomputeFindMatches()
+		if e.doc != nil && len(e.doc.Blocks) > 80 && !bumpHeading && !bumpComment && e.now().Sub(e.findLastRecomputeAt) < 80*time.Millisecond {
+			e.findRecomputePending = true
+		} else {
+			e.recomputeFindMatches()
+		}
 	}
 	if props.OnChange == nil {
 		if props.OnDirty != nil {
@@ -2434,6 +2649,36 @@ func (e *BlockEditor) keepSelectionOverlayOpen(blkID string) bool {
 		e.codeLangMenuID == blkID
 }
 
+func (e *BlockEditor) canHandleEscape(c *ui.Context, props contracts.BlockEditorProps) bool {
+	if props.OnEscape != nil ||
+		e.hasNonTOCOverlay() ||
+		e.tocOpen ||
+		e.hoverNoteKey != "" ||
+		e.hoverNoteTargetID != "" ||
+		e.tableResize.active ||
+		e.colDrag.active ||
+		e.tableDrag.pressed ||
+		e.commentPop.editingMsgID != "" ||
+		e.selectedBlockID != "" ||
+		len(e.selectedBlockIDs) > 0 {
+		return true
+	}
+	if e.tocHoverSticky && props.RightOverlayWidth <= 0 && (c == nil || !c.FocusTakesText()) {
+		return true
+	}
+	if !props.ReadOnly && e.focusedBlockID != "" && e.doc != nil {
+		if loc, ok := e.doc.FindBlock(e.focusedBlockID); ok && loc.Block != nil {
+			if loc.Block.Type == "codeBlock" {
+				return true
+			}
+			if tbl, _, _, inTbl := EnclosingTableCell(loc); inTbl && tbl != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *BlockEditor) handleEscape(props contracts.BlockEditorProps) bool {
 	if e.dismissOverlays() {
 		return true
@@ -2475,6 +2720,7 @@ func (e *BlockEditor) dismissOverlays() bool {
 	if e.lightboxImageSHA != "" {
 		e.lightboxImageSHA = ""
 		e.lightboxImageCaption = ""
+		e.lightboxImageFailedNotified = ""
 		restoreSelection()
 		return true
 	}
@@ -2609,7 +2855,7 @@ func (e *BlockEditor) dismissOverlays() bool {
 	if len(e.selectedBlockIDs) > 0 {
 		anchorID := e.multiSelAnchorID
 		e.clearMultiBlockSelection()
-		if anchorID != "" && e.focusedBlockID == "" && e.selectedBlockID == "" {
+		if anchorID != "" && e.doc != nil {
 			if loc, ok := e.doc.FindBlock(anchorID); ok && loc.Block != nil {
 				e.focusBlockWithCaret(loc.Block, false)
 			}

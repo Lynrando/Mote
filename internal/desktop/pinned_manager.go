@@ -203,10 +203,10 @@ func BuildPinnedNoteWindowOptions(noteID, title string, x, y int, content mygo.C
 		Y:                    y,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 16, Y: 18},
-		Vibrancy:             mygo.VibrancySidebar,
-		CornerRadius:         16,
+		Vibrancy:             mygo.VibrancyGlass,
+		CornerRadius:         20,
 		AlwaysOnTop:          true,
-		BackgroundColor:      "light-dark(#ffffff, #1c1c1c)",
+		BackgroundColor:      "light-dark(#f5f9ff, #141a28)",
 		StateKey:             PinnedNoteStateKey(noteID),
 	}
 }

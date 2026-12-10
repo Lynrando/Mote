@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -157,12 +158,12 @@ func TestOnboardingFirstRunDemoWorkspaceSeedingOnFinish(t *testing.T) {
 		t.Fatalf("expected fresh first-run workspace to show Onboarding Step 1 even with demo seeding armed")
 	}
 
-	clickOnboardingButton(t, tt, "Next ↵")
+	clickOnboardingButton(t, tt, "Next " + design.FormatShortcut("↵"))
 	if !tt.HasText("Demo workspace") {
 		t.Fatalf("expected 'Demo workspace' card on Step 2; texts=%v", tt.Texts())
 	}
 
-	clickOnboardingButton(t, tt, "Get started ↵")
+	clickOnboardingButton(t, tt, "Get started " + design.FormatShortcut("↵"))
 	if fx.app.shouldShowOnboarding() {
 		t.Fatal("expected onboarding to finish after Get started ↵")
 	}
@@ -200,7 +201,7 @@ func TestOnboardingAutoTriggerAndNonEmptyGuard(t *testing.T) {
 		"Quick Note",
 		defaultHK,
 		"Skip",
-		"Next ↵",
+		"Next " + design.FormatShortcut("↵"),
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("Step 1 missing expected text %q; texts=%v", want, tt.Texts())
@@ -317,8 +318,8 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 		t.Errorf("expected ToastSuccess 'Quick Note shortcut updated'; texts=%v", tt.Texts())
 	}
 
-	// 3. Click "Next ↵" -> Step 2; click "Back" -> Step 1.
-	clickOnboardingButton(t, tt, "Next ↵")
+	// 3. Click "Next " + design.FormatShortcut("↵") -> Step 2; click "Back" -> Step 1.
+	clickOnboardingButton(t, tt, "Next " + design.FormatShortcut("↵"))
 	if fx.app.OnboardingStep() != 2 {
 		t.Fatalf("expected Step 2 after clicking Next ↵, got %d", fx.app.OnboardingStep())
 	}
@@ -329,7 +330,7 @@ func TestOnboardingStep1PreferencesAndNavigation(t *testing.T) {
 		"Obsidian, Typora, or any folder of Markdown files",
 		"Import folder…",
 		"Back",
-		"Get started ↵",
+		"Get started " + design.FormatShortcut("↵"),
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("Step 2 missing expected text %q; texts=%v", want, tt.Texts())
@@ -381,7 +382,7 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	beforeImg := hashFileSHA256(t, nestedImg)
 
 	tt := newOnboardingTester(fx.app, true)
-	clickOnboardingButton(t, tt, "Next ↵")
+	clickOnboardingButton(t, tt, "Next " + design.FormatShortcut("↵"))
 
 	fx.app.SetOnboardingImportPicker(func() (string, error) {
 		return srcDir, nil
@@ -451,7 +452,7 @@ func TestOnboardingStep2CopyOnlyImportAndFinish(t *testing.T) {
 	}
 
 	// Finish onboarding -> persists OnboardingCompleted=true and transitions smoothly into Home.
-	clickOnboardingButton(t, tt, "Get started ↵")
+	clickOnboardingButton(t, tt, "Get started " + design.FormatShortcut("↵"))
 	if fx.app.shouldShowOnboarding() {
 		t.Fatal("expected onboarding to close after clicking Get started ↵")
 	}
@@ -559,7 +560,7 @@ func TestOnboardingHeadless1440x900Renders(t *testing.T) {
 	}
 
 	// 2. Step 2 idle render.
-	clickOnboardingButton(t, ttLight, "Next ↵")
+	clickOnboardingButton(t, ttLight, "Next " + design.FormatShortcut("↵"))
 	saveOnboardingShot(t, "calm-onboarding-step2-idle", ttLight)
 
 	// 3. Step 2 post-import render with live count badge + summary + Toast.
@@ -648,29 +649,18 @@ func TestOnboardingAppearanceSwitcherLiveAndVisualModes(t *testing.T) {
 	tt := newOnboardingTester(fx.app, false)
 	saveOnboardingShot(t, "onboarding-step1-glass-light", tt)
 
-	// Switch live to Crafted Minimal right from Step 1.
-	clickOnboardingButton(t, tt, "Crafted Minimal")
-	if theme.Surface() != theme.SurfaceMinimal {
-		t.Fatalf("expected SurfaceMinimal after clicking Crafted Minimal, got %v", theme.Surface())
-	}
-	saveOnboardingShot(t, "onboarding-step1-minimal-light", tt)
-
-	// Switch live to Dark theme right from Step 1.
+	// Switch live to Dark theme right from Step 1 (Apple Liquid Glass is the sole surface).
 	clickOnboardingButton(t, tt, "Dark")
 	if contracts.ParseThemeMode(string(fx.st.Prefs().ThemeMode)) != contracts.ThemeDark {
 		t.Fatalf("expected ThemeDark after clicking Dark, got %q", fx.st.Prefs().ThemeMode)
 	}
-	ttDark := newOnboardingTester(fx.app, true)
-	saveOnboardingShot(t, "onboarding-step1-minimal-dark", ttDark)
-
-	// Switch back to Apple Glass under Dark mode.
-	clickOnboardingButton(t, ttDark, "Apple Glass")
 	if theme.Surface() != theme.SurfaceGlass {
-		t.Fatalf("expected SurfaceGlass after clicking Apple Glass, got %v", theme.Surface())
+		t.Fatalf("expected SurfaceGlass active, got %v", theme.Surface())
 	}
+	ttDark := newOnboardingTester(fx.app, true)
 	saveOnboardingShot(t, "onboarding-step1-glass-dark", ttDark)
 
 	// Also capture Step 2 in Dark mode.
-	clickOnboardingButton(t, ttDark, "Next ↵")
+	clickOnboardingButton(t, ttDark, "Next " + design.FormatShortcut("↵"))
 	saveOnboardingShot(t, "onboarding-step2-glass-dark", ttDark)
 }

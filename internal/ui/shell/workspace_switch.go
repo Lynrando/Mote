@@ -254,6 +254,21 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.noteBacklinksID = ""
 	a.extReloadNote = nil
 	a.noteFocusRequest = false
+	a.noteFocusBodyRequest = false
+	a.ephemeralBlankNoteID = ""
+	a.ephemeralBlankWBID = ""
+	a.ephemeralBlankColID = ""
+	a.inlineCreateFolderActive = false
+	a.inlineCreateFolderParentID = nil
+	a.inlineCreateFolderText = ""
+	a.inlineCreateFolderFocus = false
+	if a.sidebarHoverCloseTimer != nil {
+		a.sidebarHoverCloseTimer.Stop()
+		a.sidebarHoverCloseTimer = nil
+	}
+	a.sidebarHoverCloseGen++
+	a.sidebarHoverOpen = false
+	a.sidebarSuppressHoverUntilLeave = false
 
 	a.wbID = ""
 	a.wbTitle = ""
@@ -307,6 +322,7 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 	a.lastNavTarget = state.NavTarget{Kind: state.NavHome}
 	a.mu.Unlock()
 
+	homeViewStates.Delete(a)
 	sidebarViewStates.Delete(a)
 	historyDrawerStates.Delete(a)
 	cleanupQuickNoteDraftSync(a)

@@ -1111,9 +1111,9 @@ func TestIssue36EmbeddedCollectionHorizontalScrollCleanHeaderAndNoGutterBleed(t 
 		}
 		return int(b - a)
 	}
-	// Allow <=2 LSB ambient drop-shadow feather from the adjacent floating block menu popover;
+	// Allow <=7 LSB ambient Tahoe drop-shadow feather from the adjacent floating glass block menu;
 	// a left-gutter BlockHover() blue tint bleed shifts R by ~15 and B-R by ~15.
-	if diff(menuGutterPx.R, paperPx.R) > 2 || diff(menuGutterPx.G, paperPx.G) > 2 || diff(menuGutterPx.B, paperPx.B) > 2 {
+	if diff(menuGutterPx.R, paperPx.R) > 7 || diff(menuGutterPx.G, paperPx.G) > 7 || diff(menuGutterPx.B, paperPx.B) > 7 {
 		t.Fatalf("opening ⋮⋮ block menu on embedded Collection bled tint into left gutter at (%d,%d): rest=%+v menu=%+v",
 			gutterX, gutterY, paperPx, menuGutterPx)
 	}

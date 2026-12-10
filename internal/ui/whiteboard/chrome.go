@@ -206,15 +206,18 @@ func (cv *Canvas) dockChromeMetrics() (narrow, ultraNarrow bool, dockBtnSize, do
 	if w < 560 {
 		return true, true, 28, 1.5, 4, 40, 0, true
 	}
-	// Narrow single-row mode (560 <= w < 840): compact dock (~379pt) + compact zoom pill (~142pt at Left(12), right edge 154pt).
+	// Narrow single-row mode (560 <= w < 840): compact dock (~379pt) + compact zoom pill including Snap toggle.
 	const (
-		btnSize   = float32(28)
-		gap       = float32(2)
-		padX      = float32(6)
-		estDockW  = 12*btnSize + 12*gap + 6.5 + 2*padX // ~378.5pt
-		zoomRight = float32(12 + 142)                  // 154pt
-		minGap    = float32(12)
+		btnSize  = float32(28)
+		gap      = float32(2)
+		padX     = float32(6)
+		estDockW = 12*btnSize + 12*gap + 6.5 + 2*padX // ~378.5pt
+		minGap   = float32(10)
 	)
+	zoomRight := float32(12 + 168) // 180pt for 600 <= w < 840
+	if w < 600 {
+		zoomRight = float32(8 + 154) // 162pt for 560 <= w < 600
+	}
 	centeredLeft := (w - estDockW) * 0.5
 	if centeredLeft >= zoomRight+minGap {
 		return true, false, btnSize, gap, padX, 40, 0, true
@@ -237,13 +240,8 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 		return
 	}
 
-	isGlass := theme.IsGlassSurface()
-	dockRadius := design.SurfaceRadiusPopover()
-	btnRadius := design.SurfaceRadiusControl()
-	if isGlass {
-		dockRadius = design.RadiusPill
-		btnRadius = design.RadiusPill
-	}
+	dockRadius := design.RadiusPill
+	btnRadius := design.RadiusPill
 
 	narrow, _, btnSize, dockGap, dockPadX, dockH, dockLeft, dockCentered := cv.dockChromeMetrics()
 	popBottom := float32(16) + dockH + 10
@@ -257,7 +255,19 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 	if dockCentered {
 		popWrap.Left(0).Right(0).Justify(ui.Center)
 	} else {
-		popWrap.Left(max(12, dockLeft-12)).Right(12).Justify(ui.Start)
+		const estPopW = float32(452)
+		if cv.canvasW > 0 && cv.canvasW-24 < estPopW {
+			popWrap.Left(12).Right(12).Justify(ui.Center)
+		} else {
+			popLeft := max(12, dockLeft-12)
+			if cv.canvasW > 0 {
+				maxLeft := max(12, cv.canvasW-estPopW-12)
+				if popLeft > maxLeft {
+					popLeft = maxLeft
+				}
+			}
+			popWrap.Left(popLeft).Right(12).Justify(ui.Start)
+		}
 	}
 
 	popWrap.Children(func() {
@@ -269,11 +279,11 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 			Padding(0, 6).
 			Gap(2).
 			AlignItems(ui.Center).
-			Radius(dockRadius).
-			Background(design.ColorPopover()).
-			Border(0.5, design.ColorSurfaceRim()).
 			Transition(design.WithMotion(c, design.TransitionFloatingToolbar()))
-		design.ApplyShadows(pop, design.ShadowPopover())
+		if cv.canvasW > 48 {
+			pop.MaxWidth(cv.canvasW - 24)
+		}
+		design.ApplyLiquidGlass(c, pop, design.GlassPopover, dockRadius)
 		blockCanvasScroll(pop)
 
 		pop.Children(func() {
@@ -342,11 +352,8 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 			Height(dockH).
 			Padding(0, dockPadX).
 			Gap(dockGap).
-			AlignItems(ui.Center).
-			Radius(dockRadius).
-			Background(design.ColorPopover()).
-			Border(0.5, design.ColorSurfaceRim())
-		design.ApplyShadows(dock, design.ShadowPopover())
+			AlignItems(ui.Center)
+		design.ApplyLiquidGlass(c, dock, design.GlassPill, dockRadius)
 		blockCanvasScroll(dock)
 
 		dock.Children(func() {
@@ -475,15 +482,8 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 
 // renderZoomPill renders the calm bottom-left viewport & help cluster (−, 100%, +, Fit, Shortcuts).
 func (cv *Canvas) renderZoomPill(c *ui.Context) {
-	isGlass := theme.IsGlassSurface()
-	pillRadius := design.SurfaceRadiusPopover()
-	pillBg := design.ColorPopover()
-	btnRadius := design.SurfaceRadiusControl()
-	if isGlass {
-		pillRadius = design.RadiusPill
-		pillBg = design.ColorSurfaceGlassPill()
-		btnRadius = design.RadiusPill
-	}
+	pillRadius := design.RadiusPill
+	btnRadius := design.RadiusPill
 
 	narrow, ultraNarrow, _, _, _, _, _, _ := cv.dockChromeMetrics()
 	pillLeft := float32(18)
@@ -500,6 +500,13 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 		resetMinW = 38
 		resetPadX = 4
 		divMargin = 1.5
+		if !ultraNarrow && cv.canvasW > 0 && cv.canvasW < 600 {
+			pillLeft = 8
+			zoomBtnSize = 20
+			resetMinW = 34
+			resetPadX = 3
+			divMargin = 1
+		}
 	}
 	if ultraNarrow {
 		pillBottom = 64
@@ -513,32 +520,34 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 		Padding(0, 4).
 		Gap(pillGap).
 		AlignItems(ui.Center).
-		Radius(pillRadius).
-		Background(pillBg).
-		Border(0.5, design.ColorSurfaceRim()).
 		ZIndex(25)
-	if isGlass {
-		design.ApplyShadows(pill, design.ShadowGlassPill())
-	} else {
-		design.ApplyShadows(pill, design.ShadowFrame())
-	}
+	design.ApplyLiquidGlass(c, pill, design.GlassPill, pillRadius)
 	blockCanvasScroll(pill)
 
 	pill.Children(func() {
-		renderZoomIconBtn := func(key, icon, label, tip string, active bool, onClick func()) {
+		renderZoomIconBtn := func(key, icon, label, tip string, active, disabled bool, onClick func()) {
+			cursor := ui.CursorPointer
+			if disabled {
+				cursor = ui.CursorDefault
+			}
 			b := ui.ButtonBase(c.Key(key)).
 				Size(zoomBtnSize, zoomBtnSize).
 				Radius(btnRadius).
 				AlignItems(ui.Center).
 				Justify(ui.Center).
-				Cursor(ui.CursorPointer).
+				Cursor(cursor).
+				Disabled(disabled).
 				FocusRing(false).
 				Label(label).
 				Tooltip(tip).
-				Transition(design.WithMotion(c, design.TransitionColors())).
-				OnClick(onClick)
+				Transition(design.WithMotion(c, design.TransitionColors()))
+			if !disabled {
+				b.OnClick(onClick)
+			}
 			col := design.ColorMutedForeground()
-			if active {
+			if disabled {
+				col = design.Alpha(col, 0.38)
+			} else if active {
 				b.Background(design.ColorBrandAccentSoft())
 				col = design.ColorBrandAccent()
 			} else if b.Pressed() {
@@ -553,7 +562,11 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 			})
 		}
 
-		renderZoomIconBtn("wb-zoom-out", "minus", "Zoom out", "Zoom out (⌘-)", false, cv.ZoomOut)
+		curZoom := ClampZoom(cv.scene.Viewport.Zoom)
+		atMinZoom := curZoom <= MinZoom+1e-6
+		atMaxZoom := curZoom >= MaxZoom-1e-6
+
+		renderZoomIconBtn("wb-zoom-out", "minus", "Zoom out", "Zoom out (⌘-)", false, atMinZoom, cv.ZoomOut)
 
 		resetBtn := ui.ButtonBase(c.Key("wb-zoom-reset")).
 			Height(zoomBtnSize).
@@ -583,7 +596,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 				TextColor(design.ColorForeground())
 		})
 
-		renderZoomIconBtn("wb-zoom-in", "plus", "Zoom in", "Zoom in (⌘+)", false, cv.ZoomIn)
+		renderZoomIconBtn("wb-zoom-in", "plus", "Zoom in", "Zoom in (⌘+)", false, atMaxZoom, cv.ZoomIn)
 
 		renderHairlineDivider(c, 16, divMargin)
 
@@ -593,7 +606,21 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 			"Fit to canvas",
 			"Fit to canvas (⇧1)",
 			false,
+			false,
 			cv.ZoomFit,
+		)
+		snapTip := "Snap to grid: Off"
+		if cv.gridSnap {
+			snapTip = "Snap to grid: On"
+		}
+		renderZoomIconBtn(
+			"wb-zoom-snap",
+			resolveIconFallback("layout-grid", "hash"),
+			"Snap to grid",
+			snapTip,
+			cv.gridSnap,
+			false,
+			func() { cv.gridSnap = !cv.gridSnap },
 		)
 		renderZoomIconBtn(
 			"wb-zoom-help",
@@ -601,6 +628,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 			"Keyboard shortcuts",
 			"Keyboard shortcuts (?)",
 			cv.helpOpen,
+			false,
 			func() { cv.helpOpen = !cv.helpOpen },
 		)
 	})
@@ -983,11 +1011,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 	var estW float32
 	switch {
 	case singleNoteCard:
-		if selectedElems[0].DisplayMode == NoteCardExpanded {
-			estW = 156
-		} else {
-			estW = 186
-		}
+		estW = 156
 	case allSticky:
 		estW = 234
 	default:
@@ -1027,24 +1051,20 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		left = 12
 	}
 
+	minTop := design.SurfaceHeaderBottom() + 8
 	top := selTopY - 44
-	if selTopY < 60 {
+	if top < minTop {
 		if cv.canvasH <= 0 || selBotY+44 <= cv.canvasH-72 {
-			top = max(54, selBotY+10)
+			top = max(minTop, selBotY+10)
 		} else {
-			top = 54
+			top = minTop
 		}
 	} else if cv.canvasH > 160 && top > cv.canvasH-106 {
-		top = max(54, cv.canvasH-106)
+		top = max(minTop, cv.canvasH-106)
 	}
 
-	isGlass := theme.IsGlassSurface()
-	barRadius := design.SurfaceRadiusPopover()
-	btnRadius := design.SurfaceRadiusControl()
-	if isGlass {
-		barRadius = design.RadiusPill
-		btnRadius = design.RadiusPill
-	}
+	barRadius := design.RadiusPill
+	btnRadius := design.RadiusPill
 
 	bar := ui.Row(c).Key("wb-selection-bar").
 		Absolute().
@@ -1055,12 +1075,9 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		Gap(3).
 		NoWrap().
 		AlignItems(ui.Center).
-		Radius(barRadius).
-		Background(design.ColorPopover()).
-		Border(0.5, design.ColorSurfaceRim()).
 		ZIndex(28).
 		Transition(design.WithMotion(c, design.TransitionFloatingToolbar()))
-	design.ApplyShadows(bar, design.ShadowPopover())
+	design.ApplyLiquidGlass(c, bar, design.GlassPopover, barRadius)
 	blockCanvasScroll(bar)
 
 	bar.Children(func() {
@@ -1086,23 +1103,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				func() { cv.toggleNoteCardDisplayMode(nc.ID) },
 			)
 
-			// Expanded NoteCards render Open note directly in the card header (avoid duplicate controls).
-			if cv.deps.OpenNote != nil && !isExpanded {
-				noteID := nc.NoteID
-				renderMiniBarActionIcon(
-					c,
-					"wb-sel-nc-open",
-					"external-link",
-					"Open note",
-					"Open note",
-					btnRadius,
-					false,
-					false,
-					false,
-					func() { cv.deps.OpenNote(noteID) },
-				)
-			}
-
+			// Both compact and expanded NoteCards expose an open-note icon directly in the card header.
 			renderHairlineDivider(c, 16, 3)
 
 			lockIcon := "lock"
@@ -1445,8 +1446,9 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 	} else {
 		popLeft = 12
 	}
+	minPopTop := design.SurfaceHeaderBottom() + 8
 	popTop := top + 40
-	if cv.canvasH > 0 && popTop+popEstH > cv.canvasH-72 && top-popEstH-6 >= 12 {
+	if cv.canvasH > 0 && popTop+popEstH > cv.canvasH-72 && top-popEstH-6 >= minPopTop {
 		popTop = top - popEstH - 6
 	}
 
@@ -1715,7 +1717,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				})
 			}
 		})
-	blockCanvasScroll(pop.Absolute().Left(popLeft).Top(popTop).ZIndex(32).Border(0.5, design.ColorSurfaceRim()))
+	blockCanvasScroll(pop.Absolute().Left(popLeft).Top(popTop).ZIndex(32))
 }
 
 type helpShortcutRow struct {
@@ -1886,9 +1888,9 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				label:    "Paste",
 				hotkey:   "⌘V",
 				icon:     "clipboard",
-				disabled: readOnly || len(cv.clipboard) == 0,
+				disabled: readOnly || !cv.canPasteFromContext(c),
 				action: func() {
-					cv.pasteAt(&pt)
+					cv.pasteFromContext(c, &pt)
 				},
 			},
 			{
@@ -1997,6 +1999,15 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 
 		rows = append(rows,
 			menuRow{
+				key:    "copy",
+				label:  "Copy",
+				hotkey: "⌘C",
+				icon:   "copy",
+				action: func() {
+					cv.copySelectedWithContext(c)
+				},
+			},
+			menuRow{
 				key:      "duplicate",
 				label:    "Duplicate",
 				hotkey:   "⌘D",
@@ -2039,16 +2050,17 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		)
 	}
 
-	// Clamp menu coordinates inside canvas container so it never clips off-screen.
+	// Clamp menu coordinates inside canvas container and below the floating header bar.
 	menuW := max(design.MenuWSM, float32(216))
 	menuH := float32(len(rows)*34 + 12)
-	mx := float32(cv.ctxMenu.screenPt.X)
-	my := float32(cv.ctxMenu.screenPt.Y)
+	minTop := design.SurfaceHeaderBottom() + 8
+	mx := max(design.MenuEdge, float32(cv.ctxMenu.screenPt.X))
+	my := max(minTop, float32(cv.ctxMenu.screenPt.Y))
 	if cv.canvasW > 0 && mx+menuW > cv.canvasW-design.MenuEdge {
 		mx = max(design.MenuEdge, cv.canvasW-menuW-design.MenuEdge)
 	}
 	if cv.canvasH > 0 && my+menuH > cv.canvasH-design.MenuEdge {
-		my = max(design.MenuEdge, cv.canvasH-menuH-design.MenuEdge)
+		my = max(minTop, cv.canvasH-menuH-design.MenuEdge)
 	}
 
 	// Backdrop intercepts clicks outside menu without leaking to canvas.

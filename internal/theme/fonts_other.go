@@ -3,8 +3,8 @@
 package theme
 
 const (
-	// SystemFont is the platform UI sans-serif family.
-	SystemFont = ".SystemUIFont"
+	// SystemFont is left empty so the renderer resolves the platform's native UI sans-serif fallback.
+	SystemFont = ""
 	// NumeralFont is the numeral font family.
 	NumeralFont = SystemFont
 	// MonoFont is the platform monospace font family.

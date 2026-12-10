@@ -488,18 +488,18 @@ func TestOnboardingSurfaceOptionZeroJitterAndReplayReset(t *testing.T) {
 		return ui.Rect{}
 	}
 
-	glassBefore := findBounds("Apple Glass")
-	minBefore := findBounds("Crafted Minimal")
+	lightBefore := findBounds("Light")
+	darkBefore := findBounds("Dark")
 
-	fx.app.SetSurfaceMaterial(theme.SurfaceMinimal)
+	fx.app.SetThemeMode(contracts.ThemeDark)
 	tt.Frame()
 	tt.Frame()
 
-	glassAfter := findBounds("Apple Glass")
-	minAfter := findBounds("Crafted Minimal")
-	if glassBefore != glassAfter || minBefore != minAfter {
-		t.Fatalf("surface option bounds jittered on switch: glass %+v->%+v minimal %+v->%+v",
-			glassBefore, glassAfter, minBefore, minAfter)
+	lightAfter := findBounds("Light")
+	darkAfter := findBounds("Dark")
+	if lightBefore != lightAfter || darkBefore != darkAfter {
+		t.Fatalf("theme option bounds jittered on switch: light %+v->%+v dark %+v->%+v",
+			lightBefore, lightAfter, darkBefore, darkAfter)
 	}
 }
 
@@ -688,4 +688,3 @@ func TestOnboardingHotkeyUIAndSettingsTransientScoping(t *testing.T) {
 		t.Fatal("expected inline syncDirErr set on blank path validation failure")
 	}
 }
-

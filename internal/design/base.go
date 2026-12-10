@@ -13,9 +13,9 @@ import (
 var raisedDepth atomic.Int32
 
 // InRaised executes fn with raised-surface awareness active (Card, Popover,
-// Dialog, Toolbar). In dark mode, Ghost Buttons and Toggles inside a raised
-// surface automatically step up to ColorAccentHover / ColorAccent instead of
-// disappearing into #262626. Re-entrant and panic-safe.
+// Drawer, Dialog, Toolbar). Inside a raised surface, Ghost Buttons and Toggles
+// use translucent ColorWashHover / ColorWashActive and secondary Badges / Kbd
+// keycaps step up in contrast. Re-entrant and panic-safe.
 func InRaised(fn func()) {
 	if fn == nil {
 		return

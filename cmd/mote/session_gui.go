@@ -18,10 +18,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/desktop"
-	"github.com/Lynrando/Mote/internal/ui/shell"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/syncfolder"
+	"github.com/Lynrando/Mote/internal/ui/shell"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 // desktopSession coordinates the full desktop workspace lifecycle (startup deferral,
@@ -306,6 +306,11 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 			hk := *opts.OverrideQuickNoteHotkey
 			if _, updErr := s.settings.Update(config.DesktopSettingsPatch{QuickNoteHotkey: &hk}); updErr != nil {
 				s.logger.Warn("failed to persist quick note shortcut on workspace confirmation", "error", updErr)
+				if s.app != nil {
+					s.app.SetGlobalHotkeyError(updErr.Error())
+				}
+			} else if s.app != nil {
+				s.app.SetGlobalHotkeyError("")
 			}
 		}
 		if opts.MarkOnboardingCompleted {
@@ -379,6 +384,11 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	if err := s.settings.Rebind(&nextCfg, opts.OverrideQuickNoteHotkey); err != nil {
 		// Log shortcut registration errors non-fatally; the workspace switch itself still succeeds.
 		s.logger.Warn("desktop settings rebind reported warning", "data_dir", savedDir, "error", err)
+		if s.app != nil {
+			s.app.SetGlobalHotkeyError(err.Error())
+		}
+	} else if s.app != nil && opts.OverrideQuickNoteHotkey != nil {
+		s.app.SetGlobalHotkeyError("")
 	}
 
 	// Phase 4: Start embedded HTTP/SSE server for the new workspace (writes <savedDir>/server.json).

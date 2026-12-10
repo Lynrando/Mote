@@ -58,7 +58,8 @@ func (s *Service) maybeSnapshotRevisionTx(ctx context.Context, tx db.Tx, existin
 			if found && (nowMs-latestCreatedAt) < intervalMs {
 				return nil
 			}
-			return s.recordRevisionTx(ctx, tx, existing, "auto", nowMs)
+			_, err = s.recordRevisionTx(ctx, tx, existing, "auto", nowMs)
+			return err
 		}
 	}
 	latest, err := tx.GetLatestNoteRevision(ctx, existing.ID)
@@ -68,7 +69,8 @@ func (s *Service) maybeSnapshotRevisionTx(ctx context.Context, tx db.Tx, existin
 	if latest != nil && intervalMs > 0 && (nowMs-latest.CreatedAt) < intervalMs {
 		return nil
 	}
-	return s.recordRevisionTx(ctx, tx, existing, "auto", nowMs)
+	_, err = s.recordRevisionTx(ctx, tx, existing, "auto", nowMs)
+	return err
 }
 
 func hasSubstantiveContentChange(oldNote, newNote model.Note) bool {
@@ -78,7 +80,7 @@ func hasSubstantiveContentChange(oldNote, newNote model.Note) bool {
 	return !bytes.Equal(bytes.TrimSpace(oldNote.ContentJSON), bytes.TrimSpace(newNote.ContentJSON))
 }
 
-func (s *Service) recordRevisionTx(ctx context.Context, tx db.Tx, snapshot model.Note, reason string, nowMs int64) error {
+func (s *Service) recordRevisionTx(ctx context.Context, tx db.Tx, snapshot model.Note, reason string, nowMs int64) (model.NoteRevision, error) {
 	content := snapshot.ContentJSON
 	if len(bytes.TrimSpace(content)) == 0 {
 		content = json.RawMessage(tiptap.EmptyDocBytes())
@@ -97,13 +99,49 @@ func (s *Service) recordRevisionTx(ctx context.Context, tx db.Tx, snapshot model
 		CreatedAt:   nowMs,
 	}
 	if err := tx.InsertNoteRevision(ctx, rev); err != nil {
-		return err
+		return model.NoteRevision{}, err
 	}
 	keep := s.maxRevisions
 	if keep <= 0 {
 		keep = defaultMaxRevisions
 	}
-	return tx.PruneNoteRevisions(ctx, snapshot.ID, keep)
+	if err := tx.PruneNoteRevisions(ctx, snapshot.ID, keep); err != nil {
+		return model.NoteRevision{}, err
+	}
+	return rev, nil
+}
+
+// CreateNoteRevision immediately saves the note's current persisted state as a "manual"
+// revision snapshot, bypassing the automatic revision interval throttle.
+func (s *Service) CreateNoteRevision(ctx context.Context, noteRef string) (*NoteRevisionSummary, error) {
+	existing, err := s.getFullNoteByRefOrTitle(ctx, noteRef)
+	if err != nil {
+		return nil, err
+	}
+	nowMs := s.nowMs()
+	var rev model.NoteRevision
+	err = s.store.WithTx(ctx, func(tx db.Tx) error {
+		var recErr error
+		rev, recErr = s.recordRevisionTx(ctx, tx, *existing, "manual", nowMs)
+		return recErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	shortID := rev.ID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	return &NoteRevisionSummary{
+		ID:        rev.ID,
+		ShortID:   shortID,
+		NoteID:    rev.NoteID,
+		Title:     rev.Title,
+		Excerpt:   tiptap.BuildExcerpt(rev.PlainText, 200),
+		PlainText: rev.PlainText,
+		Reason:    rev.Reason,
+		CreatedAt: rev.CreatedAt,
+	}, nil
 }
 
 // ListNoteRevisions returns up to maxRevisions snapshots for a note ordered newest first.
@@ -176,24 +214,33 @@ func (s *Service) GetNoteRevision(ctx context.Context, idOrPrefix, revID string)
 // restores title & content_json from revID (or unique prefix), recalculates projections & note_links,
 // broadcasts SSE, and returns the latest NoteDetail.
 func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID string) (*NoteDetail, error) {
-	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, idOrPrefix)
+	restored, _, err := s.RestoreNoteRevisionWithBackup(ctx, idOrPrefix, revID)
+	return restored, err
+}
+
+// RestoreNoteRevisionWithBackup saves the note's current state as a "before_restore" revision,
+// restores title & content_json from revIDOrPrefix (ID or unique prefix), recalculates projections
+// and note_links, broadcasts SSE, and returns both the latest NoteDetail and the ID of the newly
+// persisted "before_restore" backup revision for deterministic undo.
+func (s *Service) RestoreNoteRevisionWithBackup(ctx context.Context, noteRef, revIDOrPrefix string) (restoredDetail *NoteDetail, backupRevisionID string, err error) {
+	ws, existing, err := s.loadMetadataAndFullNoteOrTitle(ctx, noteRef)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	rev, err := s.resolveNoteRevisionRef(ctx, existing.ID, revID)
+	rev, err := s.resolveNoteRevisionRef(ctx, existing.ID, revIDOrPrefix)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	normDoc, err := tiptap.NormalizeDocJSON(rev.ContentJSON)
 	if err != nil {
-		return nil, &BadRequestError{Message: "invalid revision content_json: " + err.Error()}
+		return nil, "", &BadRequestError{Message: "invalid revision content_json: " + err.Error()}
 	}
 
 	nowMs := s.nowMs()
 	resolvedDoc, noteLinks, _, err := ws.resolveAndBuildNoteLinks(existing.ID, existing.FolderID, existing.DatabaseID, normDoc, nowMs)
 	if err != nil {
-		return nil, &BadRequestError{Message: err.Error()}
+		return nil, "", &BadRequestError{Message: err.Error()}
 	}
 	plainText, excerpt, coverHash, _ := tiptap.ExtractProjection(resolvedDoc)
 
@@ -206,10 +253,13 @@ func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID str
 	restored.UpdatedAt = nowMs
 
 	var commentRec commentReconcileResult
+	var backupRev model.NoteRevision
 	err = s.store.WithTx(ctx, func(tx db.Tx) error {
 		// Always snapshot the current state before restoring so the restore can itself be undone.
-		if err := s.recordRevisionTx(ctx, tx, *existing, "before_restore", nowMs); err != nil {
-			return err
+		var recErr error
+		backupRev, recErr = s.recordRevisionTx(ctx, tx, *existing, "before_restore", nowMs)
+		if recErr != nil {
+			return recErr
 		}
 		if err := tx.UpsertNote(ctx, restored); err != nil {
 			return err
@@ -225,7 +275,7 @@ func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID str
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	if restored.DeletedAt == nil && effectiveNoteTitle(*existing) != effectiveNoteTitle(restored) {
@@ -236,5 +286,9 @@ func (s *Service) RestoreNoteRevision(ctx context.Context, idOrPrefix, revID str
 	if commentRec.changed() {
 		s.publish("comment", restored.ID, commentRec.eventAction())
 	}
-	return s.GetNote(ctx, restored.ID)
+	detail, err := s.GetNote(ctx, restored.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	return detail, backupRev.ID, nil
 }

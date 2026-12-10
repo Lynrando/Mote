@@ -1,8 +1,10 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"hash/fnv"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
@@ -31,6 +34,7 @@ type historyRevMeta struct {
 	hhmm         string
 	wordCount    int
 	wordSuffix   string
+	contentHash  uint64
 	reasonLabel  string
 	isConflict   bool
 	showBadge    bool
@@ -49,17 +53,40 @@ type historyFlatEntry struct {
 	height     float32
 }
 
+type historyDiffKind uint8
+
+const (
+	historyDiffEqual historyDiffKind = iota
+	historyDiffRemoved
+	historyDiffAdded
+)
+
+type historyDiffLine struct {
+	kind historyDiffKind
+	text string
+}
+
 type historyDrawerState struct {
-	scroll      ui.ScrollState
-	viewportH   float32
-	metaByRevID map[string]historyRevMeta
-	flatNoteID  string
-	flatCount   int
-	flatFirstID string
-	flatLastID  string
-	flatToday   string
-	flatEntries []historyFlatEntry
-	flatTotalH  float32
+	scroll       ui.ScrollState
+	viewportH    float32
+	metaByRevID  map[string]historyRevMeta
+	flatNoteID   string
+	flatCount    int
+	flatFirstID  string
+	flatLastID   string
+	flatToday    string
+	flatEntries  []historyFlatEntry
+	flatTotalH   float32
+	diffMode     bool
+	diffShowAll  bool
+	diffScroll   ui.ScrollState
+	diffNoteID   string
+	diffRevID    string
+	diffCurVer   uint64
+	diffCurTitle string
+	diffLines    []historyDiffLine
+	diffAdded    int
+	diffRemoved  int
 }
 
 var historyDrawerStates sync.Map // *App -> *historyDrawerState
@@ -75,8 +102,7 @@ func (a *App) historyUI() *historyDrawerState {
 	return actual.(*historyDrawerState)
 }
 
-func (hst *historyDrawerState) reset() {
-	hst.scroll = ui.ScrollState{}
+func (hst *historyDrawerState) invalidateList() {
 	clear(hst.metaByRevID)
 	hst.flatNoteID = ""
 	hst.flatCount = 0
@@ -85,6 +111,21 @@ func (hst *historyDrawerState) reset() {
 	hst.flatToday = ""
 	hst.flatEntries = hst.flatEntries[:0]
 	hst.flatTotalH = 0
+}
+
+func (hst *historyDrawerState) reset() {
+	hst.scroll = ui.ScrollState{}
+	hst.invalidateList()
+	hst.diffMode = false
+	hst.diffShowAll = false
+	hst.diffScroll = ui.ScrollState{}
+	hst.diffNoteID = ""
+	hst.diffRevID = ""
+	hst.diffCurVer = 0
+	hst.diffCurTitle = ""
+	hst.diffLines = nil
+	hst.diffAdded = 0
+	hst.diffRemoved = 0
 }
 
 func (hst *historyDrawerState) revMeta(r noteops.NoteRevisionSummary) historyRevMeta {
@@ -97,12 +138,19 @@ func (hst *historyDrawerState) revMeta(r noteops.NoteRevisionSummary) historyRev
 		exShort = truncateRunes(ex, 40)
 	}
 	reasonLbl := revisionReasonLabel(r.Reason)
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(r.Title))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(r.PlainText))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(r.Excerpt))
 	m := historyRevMeta{
 		dayKey:       formatDayKey(r.CreatedAt),
 		dateTime:     formatDateTime(r.CreatedAt),
 		hhmm:         formatHHMM(r.CreatedAt),
 		wordCount:    revisionWordCount(r.PlainText, r.Excerpt),
 		wordSuffix:   "· " + revisionWordCountLabel(r.PlainText, r.Excerpt),
+		contentHash:  h.Sum64(),
 		reasonLabel:  reasonLbl,
 		isConflict:   isSyncConflictReason(r.Reason),
 		showBadge:    isNotableRevisionReason(r.Reason),
@@ -163,7 +211,7 @@ func (hst *historyDrawerState) getFlatEntries(noteID string, revs []noteops.Note
 		deltaSign := 0
 		if i+1 < len(revs) {
 			prevMeta := hst.revMeta(revs[i+1])
-			deltaLbl, deltaSign = formatHistoryWordDelta(m.wordCount, prevMeta.wordCount)
+			deltaLbl, deltaSign = formatHistoryWordDelta(m.wordCount, prevMeta.wordCount, m.contentHash != prevMeta.contentHash)
 		}
 		push(historyFlatEntry{
 			isHeader:   false,
@@ -229,10 +277,42 @@ func (a *App) closeHistory() {
 	a.st.Invalidate()
 }
 
+func (a *App) historyDiffEnabled() bool {
+	return a.historyOpen && a.historyDetail != nil && a.historyUI().diffMode
+}
+
 func (a *App) exitHistoryPreview() {
 	a.historySelectedID = ""
 	a.historyDetail = nil
+	a.historyUI().diffMode = false
 	a.st.Invalidate()
+}
+
+func (a *App) saveManualHistorySnapshot() {
+	ops := a.st.NoteOps()
+	noteID := a.historyNoteID
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		if err := a.flushActiveNote(); err != nil {
+			return
+		}
+	}
+	ctx := context.Background()
+	created, err := ops.CreateNoteRevision(ctx, noteID)
+	if err != nil {
+		a.ToastError("Failed to save snapshot", err.Error())
+		return
+	}
+	if revs, listErr := ops.ListNoteRevisions(ctx, noteID); listErr == nil {
+		a.historyList = revs
+		a.historyUI().invalidateList()
+		if created != nil && created.ID != "" {
+			a.selectHistoryRevision(noteID, created.ID)
+		}
+	}
+	a.ToastSuccess("Snapshot saved", "")
 }
 
 func (a *App) selectHistoryRevision(noteID, revID string) {
@@ -258,20 +338,10 @@ func (a *App) restoreSelectedHistoryRevision() {
 	if ops == nil || noteID == "" || revID == "" {
 		return
 	}
-	restored, err := ops.RestoreNoteRevision(context.Background(), noteID, revID)
+	restored, backupRevID, err := ops.RestoreNoteRevisionWithBackup(context.Background(), noteID, revID)
 	if err != nil {
 		a.ToastError("Failed to restore version", err.Error())
 		return
-	}
-	// RestoreNoteRevision records the pre-restore note as the newest "before_restore" snapshot.
-	var backupRevID string
-	if revs, listErr := ops.ListNoteRevisions(context.Background(), noteID); listErr == nil {
-		for _, r := range revs {
-			if strings.EqualFold(strings.TrimSpace(r.Reason), "before_restore") {
-				backupRevID = r.ID
-				break
-			}
-		}
 	}
 	a.closeHistory()
 	if a.activeNoteID == restored.ID {
@@ -367,10 +437,13 @@ func revisionWordCount(plainText, excerpt string) int {
 	return countWords(src)
 }
 
-func formatHistoryWordDelta(cur, prev int) (string, int) {
+func formatHistoryWordDelta(cur, prev int, contentChanged bool) (string, int) {
 	delta := cur - prev
 	switch {
 	case delta == 0:
+		if contentChanged {
+			return "Edited (same word count)", 0
+		}
 		return "No text change", 0
 	case delta == 1:
 		return "+1 word", 1
@@ -410,44 +483,390 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 	}
 
 	_, drawerEdge := floatingDrawerInsets()
-	slot.Children(func() {
+	diffOn := a.historyUI().diffMode
+	slot.Padding(6, HistoryDrawerW+drawerEdge+16, 6, 16).Children(func() {
 		banner := ui.Row(c).Key("history-preview-banner").
 			FillWidth().
 			Height(HistoryBannerH).
-			Padding(0, HistoryDrawerW+drawerEdge+16, 0, 16).
-			Gap(10).
+			Padding(0, 10, 0, 14).
+			Gap(8).
 			AlignItems(ui.Center).
-			Background(design.ColorMuted()).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(design.ColorBorder()).
 			Shrink(0)
+		design.ApplyLiquidGlass(c, banner, design.GlassPopover, design.SurfaceRadiusPopover())
 		banner.Children(func() {
-			design.Icon(c, "history", 15, design.ColorMutedForeground())
-			ui.Text(c, label).
-				SingleLine().
-				Grow(1).
-				MinWidth(0).
-				Font(theme.UIFamily()).
-				FontSize(design.TextXS).
-				FontWeight(500).
-				TextColor(design.ColorForeground())
+			design.InRaised(func() {
+				design.Icon(c, "history", 15, design.ColorMutedForeground())
+				ui.Text(c, label).
+					SingleLine().
+					Grow(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(500).
+					TextColor(design.ColorForeground())
 
-			backEl := design.OutlineButton("history-banner-back").
-				Size(design.ButtonSm).
-				Label("Back to current").
-				OnClick(func() { a.exitHistoryPreview() }).
-				Render(c)
+				diffEl := design.GhostButton("history-banner-diff").
+					Size(design.ButtonSm).
+					Icon("columns-2").
+					Label("Diff").
+					Selected(diffOn).
+					Tooltip("Compare snapshot with current version").
+					OnClick(func() {
+						hst := a.historyUI()
+						hst.diffMode = !hst.diffMode
+						hst.diffShowAll = false
+						hst.diffScroll = ui.ScrollState{}
+						a.st.Invalidate()
+					}).
+					Render(c)
 
-			restEl := design.PrimaryButton("history-banner-restore").
-				Size(design.ButtonSm).
-				Label("Restore this version").
-				OnClick(func() { a.restoreSelectedHistoryRevision() }).
-				Render(c)
+				backEl := design.OutlineButton("history-banner-back").
+					Size(design.ButtonSm).
+					Label("Back to current").
+					OnClick(func() { a.exitHistoryPreview() }).
+					Render(c)
 
-			if backEl.Pressed() || restEl.Pressed() {
-				a.historyBannerPressed = true
-			}
+				restEl := design.PrimaryButton("history-banner-restore").
+					Size(design.ButtonSm).
+					Label("Restore this version").
+					OnClick(func() { a.restoreSelectedHistoryRevision() }).
+					Render(c)
+
+				if diffEl.Pressed() || backEl.Pressed() || restEl.Pressed() {
+					a.historyBannerPressed = true
+				}
+			})
 		})
+	})
+}
+
+func splitHistoryDiffLines(md, plain string) []string {
+	src := strings.ReplaceAll(strings.ReplaceAll(md, "\r\n", "\n"), "\r", "\n")
+	if strings.TrimSpace(src) == "" && strings.TrimSpace(plain) != "" {
+		src = strings.ReplaceAll(strings.ReplaceAll(plain, "\r\n", "\n"), "\r", "\n")
+	}
+	src = strings.TrimRight(src, "\n")
+	if src == "" {
+		return nil
+	}
+	return strings.Split(src, "\n")
+}
+
+// computeHistoryLineDiff compares baseLines (current note) to targetLines (selected snapshot),
+// emitting removed lines (−, present only in current) and added lines (+, restored by snapshot).
+func computeHistoryLineDiff(baseLines, targetLines []string) ([]historyDiffLine, int, int) {
+	prefix := 0
+	for prefix < len(baseLines) && prefix < len(targetLines) && baseLines[prefix] == targetLines[prefix] {
+		prefix++
+	}
+	baseEnd := len(baseLines)
+	targetEnd := len(targetLines)
+	for baseEnd > prefix && targetEnd > prefix && baseLines[baseEnd-1] == targetLines[targetEnd-1] {
+		baseEnd--
+		targetEnd--
+	}
+
+	out := make([]historyDiffLine, 0, max(len(baseLines), len(targetLines)))
+	for i := 0; i < prefix; i++ {
+		out = append(out, historyDiffLine{kind: historyDiffEqual, text: baseLines[i]})
+	}
+
+	midBase := baseLines[prefix:baseEnd]
+	midTarget := targetLines[prefix:targetEnd]
+	m, n := len(midBase), len(midTarget)
+	added, removed := 0, 0
+
+	if m == 0 || n == 0 || m*n > 250000 {
+		for _, ln := range midBase {
+			out = append(out, historyDiffLine{kind: historyDiffRemoved, text: ln})
+			removed++
+		}
+		for _, ln := range midTarget {
+			out = append(out, historyDiffLine{kind: historyDiffAdded, text: ln})
+			added++
+		}
+	} else {
+		cols := n + 1
+		dp := make([]int32, (m+1)*cols)
+		for i := m - 1; i >= 0; i-- {
+			row := i * cols
+			nextRow := (i + 1) * cols
+			for j := n - 1; j >= 0; j-- {
+				if midBase[i] == midTarget[j] {
+					dp[row+j] = dp[nextRow+j+1] + 1
+				} else if dp[nextRow+j] >= dp[row+j+1] {
+					dp[row+j] = dp[nextRow+j]
+				} else {
+					dp[row+j] = dp[row+j+1]
+				}
+			}
+		}
+		i, j := 0, 0
+		for i < m && j < n {
+			if midBase[i] == midTarget[j] {
+				out = append(out, historyDiffLine{kind: historyDiffEqual, text: midBase[i]})
+				i++
+				j++
+			} else if dp[(i+1)*cols+j] >= dp[i*cols+j+1] {
+				out = append(out, historyDiffLine{kind: historyDiffRemoved, text: midBase[i]})
+				removed++
+				i++
+			} else {
+				out = append(out, historyDiffLine{kind: historyDiffAdded, text: midTarget[j]})
+				added++
+				j++
+			}
+		}
+		for ; i < m; i++ {
+			out = append(out, historyDiffLine{kind: historyDiffRemoved, text: midBase[i]})
+			removed++
+		}
+		for ; j < n; j++ {
+			out = append(out, historyDiffLine{kind: historyDiffAdded, text: midTarget[j]})
+			added++
+		}
+	}
+
+	for i := baseEnd; i < len(baseLines); i++ {
+		out = append(out, historyDiffLine{kind: historyDiffEqual, text: baseLines[i]})
+	}
+	return out, added, removed
+}
+
+func (a *App) renderHistoryDiffView(c *ui.Context, note *noteops.NoteDetail, colMaxW float32, fullWidth bool, rightOverlayW float32) {
+	rev := a.historyDetail
+	if note == nil || rev == nil {
+		return
+	}
+	a.mu.Lock()
+	curVer := a.noteContentVer
+	curTitle := a.noteTitle
+	curJSON := a.notePendingJSON
+	if len(curJSON) == 0 {
+		curJSON = a.noteLastSavedJSON
+	}
+	a.mu.Unlock()
+	if len(bytes.TrimSpace(curJSON)) == 0 {
+		curJSON = note.ContentJSON
+	}
+
+	hst := a.historyUI()
+	if hst.diffNoteID != note.ID || hst.diffRevID != rev.ID || hst.diffCurVer != curVer || hst.diffCurTitle != curTitle {
+		curMD := tiptap.DocToMarkdown(curJSON)
+		revMD := rev.Markdown
+		if revMD == "" && len(bytes.TrimSpace(rev.ContentJSON)) > 0 {
+			revMD = tiptap.DocToMarkdown(rev.ContentJSON)
+		}
+		lines, added, removed := computeHistoryLineDiff(
+			splitHistoryDiffLines(curMD, note.PlainText),
+			splitHistoryDiffLines(revMD, rev.PlainText),
+		)
+		hst.diffNoteID = note.ID
+		hst.diffRevID = rev.ID
+		hst.diffCurVer = curVer
+		hst.diffCurTitle = curTitle
+		hst.diffLines = lines
+		hst.diffAdded = added
+		hst.diffRemoved = removed
+	}
+
+	curDispTitle := noteDisplayTitle(curTitle, note.Excerpt)
+	revDispTitle := noteDisplayTitle(rev.Title, rev.Excerpt)
+	titleChanged := curDispTitle != revDispTitle
+	hasChanges := titleChanged || hst.diffAdded > 0 || hst.diffRemoved > 0
+
+	rightPad := max(float32(24), rightOverlayW)
+	sc := ui.Scroll(c).Key("history-diff-scroll").TrackScroll(&hst.diffScroll).Fill()
+	design.ApplyScrollbar(sc, 0)
+	sc.Children(func() {
+		ui.Column(c).Key("history-diff-outer").
+			FillWidth().
+			AlignItems(ui.Center).
+			Padding(20, rightPad, 48, 24).
+			Children(func() {
+				col := ui.Column(c).Key("history-diff-col").FillWidth().Gap(12)
+				if !fullWidth && colMaxW > 0 {
+					col.MaxWidth(colMaxW)
+				}
+				col.Children(func() {
+					// Summary header row
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+						when := formatHistoryBannerTime(rev.CreatedAt, time.Now())
+						ui.Text(c, fmt.Sprintf("Current → Snapshot (%s)", when)).
+							SingleLine().
+							Shrink(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(design.TextXS).
+							FontWeight(500).
+							TextColor(design.ColorMutedForeground())
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if hst.diffAdded > 0 {
+								ui.Text(c, fmt.Sprintf("+%d", hst.diffAdded)).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(600).
+									TextColor(design.ColorSuccess())
+							}
+							if hst.diffRemoved > 0 {
+								ui.Text(c, fmt.Sprintf("−%d", hst.diffRemoved)).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									FontWeight(600).
+									TextColor(design.ColorDestructive())
+							}
+							if hasChanges && len(hst.diffLines) > 12 {
+								toggleLbl := "Full text"
+								if hst.diffShowAll {
+									toggleLbl = "Changes only"
+								}
+								design.GhostButton("history-diff-context-toggle").
+									Size(design.ButtonXs).
+									Label(toggleLbl).
+									OnClick(func() {
+										hst.diffShowAll = !hst.diffShowAll
+										a.st.Invalidate()
+									}).
+									Render(c)
+							}
+						})
+					})
+
+					renderDiffRow := func(key string, kind historyDiffKind, text string, isTitle bool) {
+						prefix := " "
+						bg := ui.Transparent
+						stripe := ui.Transparent
+						prefixCol := design.Alpha(design.ColorMutedForeground(), 0.55)
+						textCol := design.ColorMutedForeground()
+						switch kind {
+						case historyDiffAdded:
+							prefix = "+"
+							bg = design.ColorSuccessSoft()
+							stripe = design.ColorSuccess()
+							prefixCol = design.ColorSuccess()
+							textCol = design.ColorForeground()
+						case historyDiffRemoved:
+							prefix = "−"
+							bg = design.ColorDestructiveSoft()
+							stripe = design.ColorDestructive()
+							prefixCol = design.ColorDestructive()
+							textCol = design.ColorForeground()
+						}
+						fontSize := float32(13)
+						lineH := float32(20)
+						weight := 400
+						padV := float32(3)
+						if isTitle {
+							fontSize = 16
+							lineH = 23
+							weight = 600
+							padV = 6
+						}
+						displayText := text
+						if displayText == "" {
+							displayText = " "
+						}
+						ui.Row(c).Key(key).
+							FillWidth().
+							Padding(padV, 12, padV, 10).
+							Gap(10).
+							AlignItems(ui.Start).
+							Background(bg).
+							BorderWidth(0, 0, 0, 2.5).
+							BorderColor(stripe).
+							Children(func() {
+								ui.Text(c, prefix).
+									SingleLine().
+									Width(12).
+									Shrink(0).
+									Font(theme.UIFamily()).
+									FontSize(fontSize).
+									FixedLineHeight(lineH).
+									FontWeight(600).
+									TextColor(prefixCol)
+								ui.Text(c, displayText).
+									Grow(1).
+									Shrink(1).
+									MinWidth(0).
+									Font(theme.UIFamily()).
+									FontSize(fontSize).
+									FixedLineHeight(lineH).
+									FontWeight(weight).
+									TextColor(textCol)
+							})
+					}
+
+					card := ui.Column(c).Key("history-diff-card").
+						FillWidth().
+						Padding(8, 0).
+						Gap(0).
+						Clip()
+					design.ApplyLiquidGlass(c, card, design.GlassCard, design.SurfaceRadiusIsland)
+					card.Children(func() {
+						if !hasChanges {
+							ui.Row(c).FillWidth().Center().Padding(28, 16).Gap(8).Children(func() {
+								design.Icon(c, "check", 15, design.ColorMutedForeground())
+								ui.Text(c, "No text differences from the current version.").
+									Font(theme.UIFamily()).
+									FontSize(design.TextSM).
+									TextColor(design.ColorMutedForeground())
+							})
+							return
+						}
+						if titleChanged {
+							renderDiffRow("hist-diff-title-rm", historyDiffRemoved, curDispTitle, true)
+							renderDiffRow("hist-diff-title-add", historyDiffAdded, revDispTitle, true)
+							ui.Box(c).FillWidth().Height(1).Margin(4, 0).Background(design.ColorSurfaceRim())
+						}
+						lines := hst.diffLines
+						const contextLines = 3
+						showAll := hst.diffShowAll
+						for i := 0; i < len(lines); {
+							if !showAll && lines[i].kind == historyDiffEqual {
+								j := i
+								for j < len(lines) && lines[j].kind == historyDiffEqual {
+									j++
+								}
+								runLen := j - i
+								lead := contextLines
+								if i == 0 {
+									lead = 0
+								}
+								trail := contextLines
+								if j == len(lines) {
+									trail = 0
+								}
+								if runLen > lead+trail+1 {
+									for k := i; k < i+lead; k++ {
+										renderDiffRow(fmt.Sprintf("hist-diff-ln-%d", k), lines[k].kind, lines[k].text, false)
+									}
+									skipped := runLen - lead - trail
+									ui.Row(c).Key(fmt.Sprintf("hist-diff-skip-%d", i)).
+										FillWidth().
+										Padding(4, 14).
+										Background(design.ColorWashHover()).
+										Children(func() {
+											ui.Text(c, fmt.Sprintf("… %d unchanged lines", skipped)).
+												SingleLine().
+												Font(theme.UIFamily()).
+												FontSize(11).
+												TextColor(design.ColorMutedForeground())
+										})
+									for k := j - trail; k < j; k++ {
+										renderDiffRow(fmt.Sprintf("hist-diff-ln-%d", k), lines[k].kind, lines[k].text, false)
+									}
+									i = j
+									continue
+								}
+							}
+							renderDiffRow(fmt.Sprintf("hist-diff-ln-%d", i), lines[i].kind, lines[i].text, false)
+							i++
+						}
+					})
+				})
+			})
 	})
 }
 
@@ -462,7 +881,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 	ui.Overlay(c, func() {
 		// Persistent docked right-side panel: never auto-closes when clicking/copying inside the
 		// previewed document (explicitly dismissible via header × button or Esc).
-		drawer := design.NewPopover("history-drawer").
+		drawer := design.NewDrawer("history-drawer").
 			Width(HistoryDrawerW).
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
@@ -470,16 +889,19 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 				ui.Row(c).Key("history-hdr").
 					FillWidth().
 					Padding(12, 12, 10, 14).
+					Gap(6).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					BorderWidth(0, 0, 1, 0).
 					BorderColor(design.ColorBorder()).
 					Shrink(0).
 					Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 							design.Icon(c, "history", 15, design.ColorForeground())
 							ui.Text(c, "Version history").
 								SingleLine().
+								Shrink(1).
+								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(15).
 								FontWeight(600).
@@ -488,13 +910,23 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								renderDrawerCountPill(c, len(a.historyList))
 							}
 						})
-						design.GhostButton("history-close").
-							Size(design.ButtonXs).
-							Icon("x").
-							Tooltip("Close version history (Esc)").
-							OnClick(func() { a.closeHistory() }).
-							Render(c).
-							Label("Close")
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+							design.GhostButton("history-save-snapshot").
+								Size(design.ButtonXs).
+								Icon("bookmark").
+								Label("Save").
+								Tooltip("Save snapshot").
+								OnClick(func() { a.saveManualHistorySnapshot() }).
+								Render(c).
+								Label("Save snapshot")
+							design.GhostButton("history-close").
+								Size(design.ButtonXs).
+								Icon("x").
+								Tooltip("Close version history (Esc)").
+								OnClick(func() { a.closeHistory() }).
+								Render(c).
+								Label("Close")
+						})
 					})
 
 				// Snapshot timeline grouped by day
@@ -517,6 +949,14 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								FontSize(design.TextXS).
 								FixedLineHeight(18).
 								TextColor(design.ColorMutedForeground())
+							ui.Box(c).Padding(4, 0, 0, 0).Children(func() {
+								design.OutlineButton("history-empty-save-snapshot").
+									Size(design.ButtonSm).
+									Icon("bookmark").
+									Label("Save snapshot").
+									OnClick(func() { a.saveManualHistorySnapshot() }).
+									Render(c)
+							})
 						})
 				} else {
 					hst := a.historyUI()
@@ -561,13 +1001,13 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								}
 							})
 						if selected {
-							row.Background(design.ColorAccent())
+							row.Background(design.ColorWashActive())
 							if a.historyScrollToSelected {
 								row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 								a.historyScrollToSelected = false
 							}
 						} else if row.Hovered() {
-							row.Background(design.ColorAccentHover())
+							row.Background(design.ColorWashHover())
 						}
 
 						row.Children(func() {

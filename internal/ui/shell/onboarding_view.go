@@ -63,7 +63,11 @@ func validateRecordedQuickNoteHotkey(mods ui.Modifiers, key ui.Key) (string, str
 		return "", "", false
 	}
 	if mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 {
-		return "", "Include at least one modifier key (⌥, ⌘, or ⌃)", false
+		return "", fmt.Sprintf("Include at least one modifier key (%s, %s, or %s)",
+			design.FormatShortcut("⌥"),
+			design.FormatShortcut("⌘"),
+			design.FormatShortcut("⌃"),
+		), false
 	}
 	acc := formatUIModsAndKeyAccelerator(mods, keyTok)
 	if slices.Contains(onboardingHotkeyConflicts, acc) && acc != config.DefaultQuickNoteHotkey {
@@ -333,7 +337,8 @@ func (a *App) activateOnboardingWorkspace() bool {
 
 	if hkOverride != nil {
 		acc := *hkOverride
-		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
+		if err := a.updateQuickNoteHotkeyQuiet(acc); err != nil {
+			a.SetGlobalHotkeyError(err.Error())
 			a.ToastError("Failed to save Quick Note shortcut", err.Error())
 			return false
 		}
@@ -345,11 +350,11 @@ func (a *App) activateOnboardingWorkspace() bool {
 	if syncTouched {
 		if stagedSyncDir == "" {
 			if err := a.DisconnectSync(); err != nil {
-				a.ToastError("Failed to disconnect sync folder", err.Error())
+				a.ToastError("Failed to disconnect sync folder", friendlySyncError(err.Error()))
 				return false
 			}
 		} else if _, _, _, err := a.ConfigureSyncDirWithCredential(stagedSyncDir, stagedCred); err != nil {
-			a.ToastError("Failed to connect sync folder", err.Error())
+			a.ToastError("Failed to connect sync folder", friendlySyncError(err.Error()))
 			return false
 		}
 		onboardingStateMu.Lock()
@@ -379,6 +384,10 @@ func (a *App) advanceOnboardingToStep2() {
 func (a *App) finishOnboarding(navigateHome bool) {
 	st := a.onboardingUI()
 	onboardingStateMu.Lock()
+	if st.importing {
+		onboardingStateMu.Unlock()
+		return
+	}
 	stagedSync := strings.TrimSpace(st.syncStagedCredential) != "" && st.syncDirTouched
 	curStep := st.step
 	onboardingStateMu.Unlock()
@@ -490,14 +499,11 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 
 	bar := c.TitleBar()
 	topPad := max(bar.Height-28, 14)
-	trafficSafe := max(bar.Left+8, 76)
+	trafficSafe := trafficLightsInset(c)
+	topRightPad := max(float32(28), titleBarRightInset(c))
 	actionHandledThisFrame := false
 
-	isGlass := theme.IsGlassSurface()
-	sheetRad := design.SurfaceRadiusCard() + 2
-	if isGlass {
-		sheetRad = 22
-	}
+	sheetRad := design.SurfaceRadiusSheet
 
 	root := ui.Box(c).Key("calm-onboarding-root").
 		Fill().
@@ -511,7 +517,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 			Absolute().
 			Top(topPad).
 			Left(24).
-			Right(28).
+			Right(topRightPad).
 			AlignItems(ui.Center).
 			Children(func() {
 				ui.Row(c).Key("onboarding-drag-strip").
@@ -546,15 +552,10 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 					Padding(stagePadTop, 28, 28, 28).
 					Children(func() {
 						sheet := ui.Column(c).Key("onboarding-welcome-sheet").
-							Width(onboardingSheetWidth).
-							Radius(sheetRad).
-							Background(design.ColorSurfaceCard()).
-							Border(0.75, design.ColorCardBorder())
-						if isGlass {
-							design.ApplyShadows(sheet, design.ShadowIsland())
-						} else {
-							design.ApplyShadows(sheet, design.ShadowCardRest())
-						}
+							FillWidth().
+							MaxWidth(onboardingSheetWidth).
+							Clip()
+						design.ApplyLiquidGlass(c, sheet, design.GlassSheet, sheetRad)
 
 						sheet.Children(func() {
 							design.InRaised(func() {
@@ -566,7 +567,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 									Justify(ui.SpaceBetween).
 									Children(func() {
 										renderOnboardingStepDots(c, step)
-										if renderOnboardingSubtleAction(c, "onboarding-skip-btn", "Skip") {
+										if renderOnboardingSubtleAction(c, "onboarding-skip-btn", "Skip", importing) {
 											actionHandledThisFrame = true
 											a.finishOnboarding(false)
 										}
@@ -608,12 +609,12 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 										}
 
 										if step == 0 {
-											if renderOnboardingPrimaryPill(c, "onboarding-next-btn", "Next ↵", wantPrimaryFocus) {
+											if renderOnboardingPrimaryPill(c, "onboarding-next-btn", "Next "+design.FormatShortcut("↵"), wantPrimaryFocus, false) {
 												actionHandledThisFrame = true
 												a.advanceOnboardingToStep2()
 											}
 										} else {
-											if renderOnboardingPrimaryPill(c, "onboarding-finish-btn", "Get started ↵", wantPrimaryFocus) {
+											if renderOnboardingPrimaryPill(c, "onboarding-finish-btn", "Get started "+design.FormatShortcut("↵"), wantPrimaryFocus && !importing, importing) {
 												actionHandledThisFrame = true
 												a.finishOnboarding(true)
 											}
@@ -655,7 +656,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 				onboardingStateMu.Unlock()
 				a.st.Invalidate()
 			}
-		} else if !editingDirNow && !authOpenNow && !recordingNow && !hotkeyRecording && !c.FocusTakesText() &&
+		} else if !editingDirNow && !authOpenNow && !recordingNow && !hotkeyRecording && !importing && !c.FocusTakesText() &&
 			c.Shortcut(0, ui.KeyEnter) {
 			if curStep == 0 {
 				a.advanceOnboardingToStep2()
@@ -715,312 +716,89 @@ func (a *App) renderOnboardingStep1(
 				a.renderOnboardingHotkeyCard(c, snap, st)
 			})
 
-			// Live Visual Appearance section (Surface style thumbnails + Theme mode).
+			// Live Visual Appearance section (Apple Liquid Glass theme preview cards).
 			a.renderOnboardingAppearanceSection(c, prefs)
 		})
 }
 
 func (a *App) renderOnboardingAppearanceSection(c *ui.Context, prefs state.UIPrefs) {
-	isGlass := theme.IsGlassSurface()
-	isDark := theme.Dark()
 	curMode := contracts.ParseThemeMode(string(prefs.ThemeMode))
 
 	ui.Column(c).Key("onboarding-appearance-section").
 		FillWidth().
 		Gap(10).
 		Children(func() {
-			// Header row: "Appearance" left + segmented System / Light / Dark switcher right.
-			ui.Row(c).Key("onboarding-appearance-header").
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Children(func() {
-					ui.Text(c, "Appearance").
-						Font(theme.UIFamily()).
-						FontSize(12.5).
-						FontWeight(600).
-						TextColor(design.ColorMutedForeground()).
-						SingleLine()
+			ui.Text(c, "Appearance").
+				Font(theme.UIFamily()).
+				FontSize(12.5).
+				FontWeight(600).
+				TextColor(design.ColorMutedForeground()).
+				SingleLine()
 
-					ui.Row(c).Key("onboarding-theme-segment").
-						Padding(2.5).
-						Radius(9).
-						Background(design.ColorSurfaceSubtle()).
-						Border(0.5, design.ColorBorder()).
-						Gap(2).
-						AlignItems(ui.Center).
-						Children(func() {
-							modes := []struct {
-								mode  contracts.ThemeMode
-								label string
-								key   string
-							}{
-								{contracts.ThemeSystem, "System", "onboarding-theme-system"},
-								{contracts.ThemeLight, "Light", "onboarding-theme-light"},
-								{contracts.ThemeDark, "Dark", "onboarding-theme-dark"},
-							}
-							for _, m := range modes {
-								active := curMode == m.mode
-								seg := ui.ButtonBase(c.Key(m.key)).
-									Label(m.label).
-									Height(24).
-									PaddingX(10).
-									Radius(7).
-									Center().
-									Cursor(ui.CursorPointer).
-									FocusRing(false)
-								if active {
-									seg.Background(design.ColorSurfaceCard()).
-										Border(0.5, design.ColorCardBorder())
-								} else if seg.Hovered() {
-									seg.Background(design.ColorWashHover())
-								}
-								fg := design.ColorMutedForeground()
-								fw := 500
-								if active {
-									fg = design.ColorForeground()
-									fw = 600
-								} else if seg.Hovered() {
-									fg = design.ColorForeground()
-								}
-								seg.Children(func() {
-									ui.Text(c, m.label).
-										Font(theme.UIFamily()).
-										FontSize(11.5).
-										FontWeight(fw).
-										TextColor(fg).
-										SingleLine()
-								})
-								if seg.Clicked() {
-									a.SetThemeMode(m.mode)
-								}
-							}
-						})
-				})
-
-			// Two live miniature workspace surface preview cards side-by-side.
-			ui.Row(c).Key("onboarding-surface-grid").
+			// Three live Apple Liquid Glass miniature theme preview cards (System | Light | Dark).
+			ui.Row(c).Key("onboarding-theme-cards").
 				FillWidth().
 				Gap(12).
 				Children(func() {
-					renderOnboardingSurfaceOption(
-						c,
-						"onboarding-surface-glass",
-						"Apple Glass",
-						"Frosted floating layers",
-						isGlass,
-						func() { a.SetSurfaceMaterial(theme.SurfaceGlass) },
-						func(p *ui.Painter, r ui.Rect) { drawOnboardingSurfaceThumb(p, r, true, isDark) },
-					)
-					renderOnboardingSurfaceOption(
-						c,
-						"onboarding-surface-minimal",
-						"Crafted Minimal",
-						"Warm neutral paper",
-						!isGlass,
-						func() { a.SetSurfaceMaterial(theme.SurfaceMinimal) },
-						func(p *ui.Painter, r ui.Rect) { drawOnboardingSurfaceThumb(p, r, false, isDark) },
-					)
+					renderOnboardingThemeCard := func(key, label string, active bool, mode contracts.ThemeMode, paintFn func(*ui.Painter, ui.Rect)) {
+						outerR := settingsPreviewCardR
+						cardPad := settingsPreviewCardP
+						innerR := design.InnerRadius(outerR, cardPad)
+						btn := ui.ButtonBase(c.Key(key)).
+							Label(label).
+							Grow(1).
+							Shrink(1).
+							MinWidth(0).
+							Padding(cardPad).
+							Radius(outerR).
+							Column().
+							Gap(7).
+							AlignItems(ui.Center).
+							Cursor(ui.CursorPointer).
+							FocusRing(false).
+							Transition(design.WithMotion(c, design.TransitionCardHover())).
+							OnClick(func() { a.SetThemeMode(mode) })
+						if active {
+							btn.Background(design.ColorBrandAccentSoft()).
+								Border(1.5, design.ColorBrandAccent())
+						} else {
+							btn.Background(design.ColorSurfaceSubtle())
+							design.ApplyGlassSpecularRim(btn, 1.5, btn.Hovered())
+						}
+						btn.Children(func() {
+							ui.Box(c).FillWidth().Height(82).Radius(innerR).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
+								p.Clip(r, innerR, func() {
+									paintFn(p, r)
+								})
+								strokeCol := theme.RGBF(0, 0, 0, 0.09)
+								if theme.Dark() {
+									strokeCol = theme.RGBF(255, 255, 255, 0.14)
+								}
+								p.Stroke(r, strokeCol, innerR, 0.75)
+							})
+							fg := design.ColorMutedForeground()
+							fw := 500
+							if active {
+								fg = design.ColorForeground()
+								fw = 600
+							}
+							ui.Text(c, label).
+								Font(theme.UIFamily()).
+								FontSize(12).
+								FontWeight(fw).
+								TextColor(fg).
+								SingleLine()
+						})
+					}
+					renderOnboardingThemeCard("onboarding-theme-system", "System", curMode == contracts.ThemeSystem, contracts.ThemeSystem, drawThemePreviewSystem)
+					renderOnboardingThemeCard("onboarding-theme-light", "Light", curMode == contracts.ThemeLight, contracts.ThemeLight, func(p *ui.Painter, r ui.Rect) {
+						drawThemeMiniWindow(p, r, false)
+					})
+					renderOnboardingThemeCard("onboarding-theme-dark", "Dark", curMode == contracts.ThemeDark, contracts.ThemeDark, func(p *ui.Painter, r ui.Rect) {
+						drawThemeMiniWindow(p, r, true)
+					})
 				})
 		})
-}
-
-func renderOnboardingSurfaceOption(
-	c *ui.Context,
-	key, title, subtitle string,
-	active bool,
-	onClick func(),
-	paintFn func(p *ui.Painter, r ui.Rect),
-) {
-	btn := ui.ButtonBase(c.Key(key)).
-		Label(title).
-		Grow(1).
-		Shrink(1).
-		MinWidth(0).
-		Padding(10, 12).
-		Radius(12).
-		Row().
-		Gap(12).
-		AlignItems(ui.Center).
-		Cursor(ui.CursorPointer).
-		FocusRing(false).
-		OnClick(onClick)
-
-	hovered := btn.Hovered()
-	borderCol := design.ColorBorder()
-	const borderW = float32(1.5) // Constant border width across rest/hover/active for 0pt layout jitter.
-	bg := design.ColorSurfaceSubtle()
-	if active {
-		borderCol = design.ColorBrandAccent()
-		bg = design.ColorSurfaceCard()
-	} else if hovered {
-		borderCol = design.Alpha(design.ColorForeground(), 0.22)
-		bg = design.ColorWashHover()
-	}
-	btn.Background(bg).Border(borderW, borderCol).
-		Transition(design.WithMotion(c, design.TransitionColors()))
-	if active {
-		design.ApplyShadows(btn, []design.ShadowSpec{
-			design.ShadowRing(design.Alpha(design.ColorBrandAccent(), 0.16), 2),
-		})
-	}
-
-	btn.Children(func() {
-		// Miniature proportional live workspace thumbnail (84x54)
-		thumb := ui.Box(c).
-			Size(84, 54).
-			Radius(7).
-			Shrink(0).
-			Clip()
-		thumb.Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Clip(r, 7, func() {
-				paintFn(p, r)
-			})
-			strokeCol := theme.RGBF(0, 0, 0, 0.10)
-			if theme.Dark() {
-				strokeCol = theme.RGBF(255, 255, 255, 0.12)
-			}
-			p.Stroke(r, strokeCol, 7, 0.75)
-		})
-
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-				ui.Text(c, title).
-					Font(theme.UIFamily()).
-					FontSize(13).
-					FontWeight(600).
-					TextColor(design.ColorForeground()).
-					SingleLine()
-
-				// Reserve fixed 14x14 slot for active check indicator (0pt layout jitter).
-				ui.Row(c).Size(14, 14).Radius(design.RadiusPill).Center().Shrink(0).
-					Background(func() ui.Color {
-						if active {
-							return design.ColorBrandAccent()
-						}
-						return ui.Transparent
-					}()).
-					Children(func() {
-						if active {
-							design.Icon(c, "check", 9, design.ColorBrandAccentForeground())
-						}
-					})
-			})
-			ui.Text(c, subtitle).
-				Font(theme.UIFamily()).
-				FontSize(11).
-				TextColor(design.ColorMutedForeground()).
-				SingleLine()
-		})
-	})
-}
-
-func drawOnboardingSurfaceThumb(p *ui.Painter, r ui.Rect, isGlass, dark bool) {
-	if isGlass {
-		if dark {
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 140,
-				Stops: []ui.GradientStop{
-					{Color: theme.Hex(0x101726), At: 0.0},
-					{Color: theme.Hex(0x0b0f19), At: 1.0},
-				},
-			}, 0)
-		} else {
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 140,
-				Stops: []ui.GradientStop{
-					{Color: theme.Hex(0xdce8fa), At: 0.0},
-					{Color: theme.Hex(0xe8effb), At: 1.0},
-				},
-			}, 0)
-		}
-		pad := float32(4.5)
-		gap := float32(3.5)
-		islandR := float32(4.5)
-		sbW := r.W * 0.31
-		sbRect := ui.Rect{X: r.X + pad, Y: r.Y + pad, W: sbW, H: r.H - 2*pad}
-		mainRect := ui.Rect{X: sbRect.X + sbRect.W + gap, Y: r.Y + pad, W: r.W - 2*pad - sbW - gap, H: r.H - 2*pad}
-
-		if dark {
-			p.Fill(sbRect, theme.RGBF(32, 46, 76, 0.82), islandR)
-			p.Stroke(sbRect, theme.RGBF(255, 255, 255, 0.16), islandR, 0.6)
-			p.Fill(mainRect, theme.RGBF(22, 28, 42, 0.94), islandR)
-			p.Stroke(mainRect, theme.RGBF(255, 255, 255, 0.14), islandR, 0.6)
-		} else {
-			p.Fill(sbRect, theme.RGBF(242, 247, 255, 0.82), islandR)
-			p.Stroke(sbRect, theme.RGBF(255, 255, 255, 0.92), islandR, 0.7)
-			p.Fill(mainRect, theme.RGBF(255, 255, 255, 0.96), islandR)
-			p.Stroke(mainRect, theme.RGBF(255, 255, 255, 0.96), islandR, 0.7)
-		}
-
-		// Tiny traffic lights inside sidebar island
-		drawOnboardingMiniTrafficLights(p, sbRect.X+4, sbRect.Y+4.5)
-
-		pillBg := theme.Hex(0xffffff)
-		accentCol := theme.Hex(0x007aff)
-		mutedBar := theme.RGBF(15, 23, 42, 0.16)
-		titleCol := theme.Hex(0x181b22)
-		if dark {
-			pillBg = theme.RGBF(255, 255, 255, 0.13)
-			accentCol = theme.Hex(0x409cff)
-			mutedBar = theme.RGBF(255, 255, 255, 0.20)
-			titleCol = theme.Hex(0xf1f5f9)
-		}
-		p.Fill(ui.Rect{X: sbRect.X + 3.5, Y: sbRect.Y + 12, W: sbRect.W - 7, H: 7}, pillBg, 2.5)
-		p.Fill(ui.Rect{X: sbRect.X + 6, Y: sbRect.Y + 14.5, W: sbRect.W * 0.48, H: 2}, accentCol, 1)
-		p.Fill(ui.Rect{X: sbRect.X + 5.5, Y: sbRect.Y + 23, W: sbRect.W * 0.56, H: 2}, mutedBar, 1)
-		p.Fill(ui.Rect{X: sbRect.X + 5.5, Y: sbRect.Y + 29, W: sbRect.W * 0.42, H: 2}, mutedBar, 1)
-
-		// Main pane prose skeleton
-		p.Fill(ui.Rect{X: mainRect.X + 6, Y: mainRect.Y + 8, W: mainRect.W * 0.46, H: 3.5}, titleCol, 1.75)
-		p.Fill(ui.Rect{X: mainRect.X + 6, Y: mainRect.Y + 15, W: mainRect.W * 0.28, H: 4}, design.Alpha(accentCol, 0.22), 2)
-		for i, frac := range []float32{0.78, 0.66, 0.52} {
-			y := mainRect.Y + 23 + float32(i)*5.5
-			p.Fill(ui.Rect{X: mainRect.X + 6, Y: y, W: mainRect.W * frac, H: 2.2}, mutedBar, 1.1)
-		}
-		return
-	}
-
-	// Crafted Minimal thumbnail: warm stone flat sidebar + crisp hairline + paper canvas.
-	sbBg := theme.Hex(0xf4f3ee)
-	paperBg := theme.Hex(0xffffff)
-	divCol := theme.Hex(0xe5e4de)
-	pillBg := theme.RGBF(24, 24, 27, 0.08)
-	inkCol := theme.Hex(0x18181b)
-	mutedBar := theme.RGBF(24, 24, 27, 0.16)
-	if dark {
-		sbBg = theme.Hex(0x141416)
-		paperBg = theme.Hex(0x1c1c20)
-		divCol = theme.RGBF(255, 255, 255, 0.10)
-		pillBg = theme.RGBF(255, 255, 255, 0.11)
-		inkCol = theme.Hex(0xf4f4f5)
-		mutedBar = theme.RGBF(255, 255, 255, 0.20)
-	}
-	sbW := r.W * 0.34
-	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: sbW, H: r.H}, sbBg, 0)
-	p.Fill(ui.Rect{X: r.X + sbW, Y: r.Y, W: r.W - sbW, H: r.H}, paperBg, 0)
-	p.Fill(ui.Rect{X: r.X + sbW, Y: r.Y, W: 0.75, H: r.H}, divCol, 0)
-
-	drawOnboardingMiniTrafficLights(p, r.X+5, r.Y+5.5)
-	p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 14, W: sbW - 8, H: 7.5}, pillBg, 2.5)
-	p.Fill(ui.Rect{X: r.X + 6.5, Y: r.Y + 16.7, W: sbW * 0.48, H: 2}, inkCol, 1)
-	p.Fill(ui.Rect{X: r.X + 6.5, Y: r.Y + 26, W: sbW * 0.52, H: 2}, mutedBar, 1)
-	p.Fill(ui.Rect{X: r.X + 6.5, Y: r.Y + 32, W: sbW * 0.38, H: 2}, mutedBar, 1)
-
-	mainX := r.X + sbW + 8
-	mainW := r.W - sbW - 16
-	p.Fill(ui.Rect{X: mainX, Y: r.Y + 11, W: mainW * 0.56, H: 3.5}, inkCol, 1.75)
-	for i, frac := range []float32{0.88, 0.74, 0.60, 0.44} {
-		y := r.Y + 20 + float32(i)*6
-		p.Fill(ui.Rect{X: mainX, Y: y, W: mainW * frac, H: 2.2}, mutedBar, 1.1)
-	}
-}
-
-func drawOnboardingMiniTrafficLights(p *ui.Painter, x, y float32) {
-	cols := [3]ui.Color{theme.Hex(0xff5f57), theme.Hex(0xfebc2e), theme.Hex(0x28c840)}
-	for i, col := range cols {
-		p.Fill(ui.Rect{X: x + float32(i)*4.8, Y: y, W: 3.2, H: 3.2}, col, 1.6)
-	}
 }
 
 func (a *App) renderOnboardingSyncDirCard(
@@ -1288,7 +1066,7 @@ func (a *App) renderOnboardingSyncDirCard(
 				case obFooterSaved:
 					savedMsg := "Encrypted sync enabled."
 					if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
-						savedMsg = "Encrypted sync ready — will activate when you finish."
+						savedMsg = "Encrypted sync ready — will activate when you continue."
 					}
 					ui.Row(c).Key("onboarding-syncdir-saved").
 						FillWidth().
@@ -1397,7 +1175,7 @@ func (a *App) clearOnboardingSyncDir() {
 		return
 	}
 	if err := a.DisconnectSync(); err != nil {
-		a.ToastError("Failed to disconnect sync folder", err.Error())
+		a.ToastError("Failed to disconnect sync folder", friendlySyncError(err.Error()))
 		return
 	}
 	onboardingStateMu.Lock()
@@ -1577,7 +1355,7 @@ func (a *App) submitOnboardingSyncUnlock(st *onboardingUIState) {
 	if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
 		if err := syncfolder.VerifyVaultCredential(targetDir, syncfolder.AutoCredential(cred)); err != nil {
 			onboardingStateMu.Lock()
-			st.syncAuth.errText = err.Error()
+			st.syncAuth.errText = friendlySyncError(err.Error())
 			onboardingStateMu.Unlock()
 			a.st.Invalidate()
 			return
@@ -1635,7 +1413,7 @@ func (a *App) renderOnboardingHotkeyCard(
 
 	if pendingSet {
 		acc := pendingAcc
-		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
+		if err := a.updateQuickNoteHotkeyQuiet(acc); err != nil {
 			onboardingStateMu.Lock()
 			st.hotkeyErr = err.Error()
 			onboardingStateMu.Unlock()
@@ -1663,19 +1441,27 @@ func (a *App) renderOnboardingHotkeyCard(
 	hkErr := st.hotkeyErr
 	onboardingStateMu.Unlock()
 
+	hasShortcut := curAcc != ""
+	globalErr := strings.TrimSpace(a.GlobalHotkeyError())
+	showInactive := !recording && hasShortcut && globalErr != ""
+	displayErr := hkErr
+	if displayErr == "" && showInactive {
+		displayErr = "Shortcut inactive: " + globalErr
+	}
+
 	footerFn := func() {
 		hkSlot := ui.Box(c).Key("onboarding-hotkey-status-slot").FillWidth().Shrink(0)
 		lastErr := ui.Local(hkSlot, "err", func() string { return "" })
 		lastRec := ui.Local(hkSlot, "rec", func() bool { return false })
-		if hkErr != "" {
-			*lastErr = hkErr
+		if displayErr != "" {
+			*lastErr = displayErr
 			*lastRec = false
 		} else if recording {
 			*lastErr = ""
 			*lastRec = true
 		}
 		hkSlot.Children(func() {
-			design.Disclosure(c, "onboarding-hotkey-status", hkErr != "" || recording, func() {
+			design.Disclosure(c, "onboarding-hotkey-status", displayErr != "" || recording, func() {
 				if *lastErr != "" {
 					ui.Row(c).Key("onboarding-hotkey-err").
 						FillWidth().
@@ -1707,7 +1493,7 @@ func (a *App) renderOnboardingHotkeyCard(
 								FontSize(design.TextXS).
 								TextColor(design.ColorMutedForeground()).
 								SingleLine()
-							design.Kbd(c, "⌫")
+							design.Kbd(c, design.FormatShortcut("⌫"))
 							ui.Text(c, "to remove, or").
 								Font(theme.UIFamily()).
 								FontSize(design.TextXS).
@@ -1729,14 +1515,36 @@ func (a *App) renderOnboardingHotkeyCard(
 	if recording {
 		labelText = "Press shortcut…"
 	}
-	hasShortcut := curAcc != ""
+	var badgeFn func()
+	if showInactive {
+		badgeFn = func() {
+			warnBg, warnFg, warnDot := syncLockedColors()
+			ui.Row(c).Key("onboarding-hotkey-inactive").
+				Height(20).
+				Padding(0, 7).
+				Radius(design.RadiusPill).
+				Background(warnBg).
+				AlignItems(ui.Center).
+				Gap(4).
+				Tooltip(globalErr).
+				Children(func() {
+					ui.Box(c).Size(5, 5).Radius(design.RadiusPill).Background(warnDot)
+					ui.Text(c, "Inactive").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(10.5).
+						FontWeight(500).
+						TextColor(warnFg)
+				})
+		}
+	}
 
 	renderOnboardingGlassCard(
 		c,
 		"onboarding-card-hotkey",
 		"keyboard",
 		"Quick Note",
-		nil,
+		badgeFn,
 		"Capture a quick thought from any app.",
 		func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
@@ -2080,7 +1888,7 @@ func renderOnboardingCapabilityStrip(c *ui.Context) {
 	}{
 		{"onboarding-cap-notes", "file-text", "Notes", "Markdown & equations"},
 		{"onboarding-cap-collections", "layers", "Collections", "Table, board & gallery"},
-		{"onboarding-cap-canvas", "shapes", "Canvases", "Spatial notes & ink"},
+		{"onboarding-cap-canvas", "board", "Canvases", "Spatial notes & ink"},
 	}
 
 	ui.Row(c).Key("onboarding-capability-strip").
@@ -2127,9 +1935,7 @@ func (a *App) triggerOnboardingImport(st *onboardingUIState) {
 	if custom != nil {
 		chosen, err := custom()
 		if err != nil {
-			onboardingStateMu.Lock()
-			st.importErr = err.Error()
-			onboardingStateMu.Unlock()
+			a.setOnboardingImportError(st, err.Error())
 			a.ToastError("Failed to select import folder", err.Error())
 			return
 		}
@@ -2158,7 +1964,11 @@ func (a *App) triggerOnboardingImport(st *onboardingUIState) {
 			})
 		}()
 		if panicHit || err != nil {
-			a.ToastInfo("Could not open folder picker", "You can import .md or .zip files later from Settings → Sync & Data.")
+			detail := "You can import folders, .md files, or .zip archives later from Settings → Sync & Data."
+			if err != nil && strings.TrimSpace(err.Error()) != "" {
+				detail = strings.TrimSpace(err.Error())
+			}
+			a.ToastError("Could not open folder picker", detail)
 			return
 		}
 		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
@@ -2254,13 +2064,23 @@ func (a *App) importOnboardingSourcePath(st *onboardingUIState, rawPath string) 
 		st.importResult = summary
 		st.importErr = ""
 		onboardingStateMu.Unlock()
+		if a.onboardingDismissed {
+			a.ToastSuccess(fmt.Sprintf("Imported %d notes", summary.NotesCreated), summary.SourceName)
+		}
 	}()
 }
 
 func (a *App) setOnboardingImportError(st *onboardingUIState, msg string) {
 	onboardingStateMu.Lock()
+	st.importResult = nil
 	st.importErr = msg
 	onboardingStateMu.Unlock()
+	if a.onboardingDismissed {
+		a.ToastError("Import failed", msg)
+	}
+	if a.st != nil {
+		a.st.Invalidate()
+	}
 }
 
 var onboardingImportImageExts = map[string]bool{
@@ -2329,7 +2149,7 @@ func packDirectoryMarkdownToZipCopy(dirPath string) ([]byte, int, error) {
 	return buf.Bytes(), mdCount, nil
 }
 
-// --- Shared Calm Apple Glass & Crafted Minimal Onboarding Primitives ---
+// --- Shared Calm Apple Liquid Glass Onboarding Primitives ---
 
 // renderOnboardingMoteLogo renders Mote's P3 Mind Flow app icon squircle (warm stone paper
 // with four crisp vertical rhythm capsules: muted stone, twin deep ink heroes, and Mote Blue accent).
@@ -2344,27 +2164,39 @@ func renderOnboardingMoteLogo(c *ui.Context, size float32) {
 		Size(size, size).
 		Radius(rad).
 		Border(0.75, borderCol)
-	if theme.IsGlassSurface() {
-		design.ApplyShadows(tile, design.ShadowIsland())
-	} else {
-		design.ApplyShadows(tile, design.ShadowCardRest())
-	}
+	design.ApplyShadows(tile, design.ShadowIsland())
 	tile.Draw(func(p *ui.Painter, r ui.Rect) {
-		// Warm archival stone-paper squircle matching Mote's official macOS App Icon 1:1.
-		p.Fill(r, theme.Hex(0xf6f5f0), rad)
-
 		type logoBar struct {
 			xFrac, yFrac, hFrac float32
 			col                 ui.Color
 		}
+		var bars []logoBar
+		if dark {
+			// Translucent dark graphite glass badge backing harmonizing with Dark Tahoe Liquid Glass.
+			bg := theme.RGBF(28, 35, 50, 0.86)
+			if !design.UseLiquidGlass(c) {
+				bg = theme.Hex(0x1f2738)
+			}
+			p.Fill(r, bg, rad)
+			p.Stroke(ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: r.W - 1, H: r.H - 1}, theme.RGBF(255, 255, 255, 0.14), max(rad-0.5, 0), 0.75)
+			bars = []logoBar{
+				{xFrac: 0.242, yFrac: 0.418, hFrac: 0.242, col: theme.Hex(0x64748b)}, // left muted slate bar
+				{xFrac: 0.385, yFrac: 0.212, hFrac: 0.508, col: theme.Hex(0xf1f5f9)}, // center-left ivory ink hero
+				{xFrac: 0.528, yFrac: 0.280, hFrac: 0.508, col: theme.Hex(0xf1f5f9)}, // center-right ivory ink hero
+				{xFrac: 0.671, yFrac: 0.340, hFrac: 0.242, col: theme.Hex(0x3b82f6)}, // right Mote Blue accent
+			}
+		} else {
+			// Warm archival stone-paper squircle matching Mote's official macOS App Icon 1:1.
+			p.Fill(r, theme.Hex(0xf6f5f0), rad)
+			bars = []logoBar{
+				{xFrac: 0.242, yFrac: 0.418, hFrac: 0.242, col: theme.Hex(0xc0c5cf)}, // left stone bar
+				{xFrac: 0.385, yFrac: 0.212, hFrac: 0.508, col: theme.Hex(0x18181b)}, // center-left ink hero
+				{xFrac: 0.528, yFrac: 0.280, hFrac: 0.508, col: theme.Hex(0x18181b)}, // center-right ink hero
+				{xFrac: 0.671, yFrac: 0.340, hFrac: 0.242, col: theme.Hex(0x0f6eff)}, // right Mote Blue accent
+			}
+		}
 		barW := r.W * 0.0872
 		barR := barW * 0.5
-		bars := []logoBar{
-			{xFrac: 0.242, yFrac: 0.418, hFrac: 0.242, col: theme.Hex(0xc0c5cf)}, // left stone bar
-			{xFrac: 0.385, yFrac: 0.212, hFrac: 0.508, col: theme.Hex(0x18181b)}, // center-left ink hero
-			{xFrac: 0.528, yFrac: 0.280, hFrac: 0.508, col: theme.Hex(0x18181b)}, // center-right ink hero
-			{xFrac: 0.671, yFrac: 0.340, hFrac: 0.242, col: theme.Hex(0x0f6eff)}, // right Mote Blue accent
-		}
 		for _, b := range bars {
 			p.Fill(ui.Rect{
 				X: r.X + r.W*b.xFrac,
@@ -2404,23 +2236,27 @@ func renderOnboardingStepDots(c *ui.Context, step int) {
 		})
 }
 
-func renderOnboardingSubtleAction(c *ui.Context, key, label string) bool {
+func renderOnboardingSubtleAction(c *ui.Context, key, label string, disabled bool) bool {
 	btn := ui.ButtonBase(c.Key(key)).
 		Label(label).
 		Height(28).
 		PaddingX(11).
 		Radius(8).
 		Center().
-		Cursor(ui.CursorPointer).
 		FocusRing(false).
 		Shrink(0)
 	fg := design.ColorMutedForeground()
-	if btn.Pressed() {
-		btn.Background(design.ColorWashActive())
-		fg = design.ColorForeground()
-	} else if btn.Hovered() {
-		btn.Background(design.ColorWashHover())
-		fg = design.ColorForeground()
+	if disabled {
+		btn.Disabled(true).DimDisabled(false).Opacity(0.45).Cursor(ui.CursorDefault)
+	} else {
+		btn.Cursor(ui.CursorPointer)
+		if btn.Pressed() {
+			btn.Background(design.ColorWashActive())
+			fg = design.ColorForeground()
+		} else if btn.Hovered() {
+			btn.Background(design.ColorWashHover())
+			fg = design.ColorForeground()
+		}
 	}
 	btn.Children(func() {
 		ui.Text(c, label).
@@ -2430,7 +2266,7 @@ func renderOnboardingSubtleAction(c *ui.Context, key, label string) bool {
 			TextColor(fg).
 			SingleLine()
 	})
-	return btn.Clicked()
+	return !disabled && btn.Clicked()
 }
 
 func renderOnboardingGroupedPanel(c *ui.Context, key string, body func()) {
@@ -2510,17 +2346,13 @@ func renderOnboardingGlassCard(
 }
 
 func renderOnboardingGlassPill(c *ui.Context, key, label string, elevated bool) bool {
-	isGlass := theme.IsGlassSurface()
 	h := float32(32)
 	padX := float32(14)
 	if elevated {
 		h = 36
 		padX = 16
 	}
-	pillR := design.SurfaceRadiusControl()
-	if isGlass {
-		pillR = design.RadiusPill
-	}
+	pillR := design.RadiusPill
 	btn := ui.ButtonBase(c.Key(key)).
 		Label(label).
 		Height(h).
@@ -2542,7 +2374,8 @@ func renderOnboardingGlassPill(c *ui.Context, key, label string, elevated bool) 
 		bg = design.ColorWashHover()
 		fg = design.ColorForeground()
 	}
-	btn.Background(bg).Border(0.5, design.ColorBorder())
+	btn.Background(bg)
+	design.ApplyGlassSpecularRim(btn, 0.75, btn.Hovered())
 
 	btn.Children(func() {
 		ui.Text(c, label).
@@ -2555,12 +2388,8 @@ func renderOnboardingGlassPill(c *ui.Context, key, label string, elevated bool) 
 	return btn.Clicked()
 }
 
-func renderOnboardingPrimaryPill(c *ui.Context, key, label string, autoFocus bool) bool {
-	isGlass := theme.IsGlassSurface()
-	pillR := design.SurfaceRadiusControl()
-	if isGlass {
-		pillR = design.RadiusPill
-	}
+func renderOnboardingPrimaryPill(c *ui.Context, key, label string, autoFocus, disabled bool) bool {
+	pillR := design.RadiusPill
 	btn := ui.ButtonBase(c.Key(key)).
 		Label(label).
 		Height(36).
@@ -2569,23 +2398,33 @@ func renderOnboardingPrimaryPill(c *ui.Context, key, label string, autoFocus boo
 		Row().
 		Gap(5).
 		Center().
-		Cursor(ui.CursorPointer).
 		FocusRing(false).
 		Shrink(0)
 
-	if autoFocus {
-		btn.Focus()
+	if disabled {
+		btn.Disabled(true).DimDisabled(false).Opacity(0.5).Cursor(ui.CursorDefault)
+	} else {
+		btn.Cursor(ui.CursorPointer)
+		if autoFocus {
+			btn.Focus()
+		}
 	}
 
-	bg := design.ColorBrandAccent()
-	if btn.Pressed() {
-		bg = design.Alpha(bg, 0.86)
-	} else if btn.Hovered() {
-		bg = design.Alpha(bg, 0.93)
+	design.ApplyLiquidGlass(c, btn, design.GlassAccent, pillR)
+	targetScale := float32(1)
+	if !disabled {
+		if btn.Pressed() {
+			targetScale = 0.97
+		} else if btn.Hovered() {
+			targetScale = 1.02
+		}
 	}
-	btn.Background(bg)
-	if isGlass {
-		btn.Shadow(0, 6, 16, -4, design.Alpha(design.ColorBrandAccent(), 0.34))
+	scale := targetScale
+	if !c.Preferences().ReduceMotion && !c.Instant() {
+		scale = btn.AnimateTo("btn-scale", targetScale, design.AnimCardLift)
+	}
+	if scale != 1 {
+		btn.Scale(scale, scale).TransformOrigin(0.5, 0.5)
 	}
 
 	btn.Children(func() {
@@ -2596,7 +2435,7 @@ func renderOnboardingPrimaryPill(c *ui.Context, key, label string, autoFocus boo
 			TextColor(design.ColorBrandAccentForeground()).
 			SingleLine()
 	})
-	return btn.Clicked()
+	return !disabled && btn.Clicked()
 }
 
 // compactOnboardingPath shortens a home-prefixed path to "~/.mote" style and keeps long paths legible.

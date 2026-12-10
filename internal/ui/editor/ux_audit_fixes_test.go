@@ -304,12 +304,15 @@ func TestUXAudit_P0_16_ImageLightboxColdCacheFallbackAndLoading(t *testing.T) {
 		t.Fatal("expected 1600px fallback bitmap instead of loading placeholder")
 	}
 
-	// Case 3: Both nil and failed -> closes cleanly.
+	// Case 3: Both nil and failed -> stays open with honest error state and Retry action (A-35).
 	bmp1600 = nil
 	failed = true
 	tt.Frame()
-	if ed.lightboxImageSHA != "" {
-		t.Fatalf("expected failed blob to close lightbox, got sha=%q", ed.lightboxImageSHA)
+	if ed.lightboxImageSHA != "sha-cold" {
+		t.Fatalf("expected failed blob lightbox to remain open showing error card, got sha=%q", ed.lightboxImageSHA)
+	}
+	if !tt.HasText("Failed to load image") || !tt.HasText("Retry") {
+		t.Fatalf("expected error state and Retry button in lightbox; texts=%v", tt.Texts())
 	}
 }
 

@@ -260,27 +260,29 @@ type BlockEditorDeps struct {
 	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string, readOnly, compact bool)
 	RenderHTMLBlock          func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
 	OnBlockDeleted           func(label string, undo func())
-	OnCreateComment          func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error)
-	OnReplyComment           func(threadID, body string) (*model.CommentThread, error)
-	OnEditCommentMessage     func(messageID, body string) (*model.CommentThread, error)
-	OnResolveComment         func(threadID string, resolved bool) (*model.CommentThread, error)
-	OnDeleteComment          func(id string) error
-	OnActiveCommentChange    func(threadID string)
-	OnEditTags               func()
-	GetLastCodeLanguage      func() string
-	OnCodeLanguageUsed       func(lang string)
-	Invalidate               func()
+	// OnCreateComment persists a newly created comment thread. The host is responsible
+	// for surfacing ToastError when returning a non-nil error so only one error toast fires.
+	OnCreateComment       func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error)
+	OnReplyComment        func(threadID, body string) (*model.CommentThread, error)
+	OnEditCommentMessage  func(messageID, body string) (*model.CommentThread, error)
+	OnResolveComment      func(threadID string, resolved bool) (*model.CommentThread, error)
+	OnDeleteComment       func(id string) error
+	OnActiveCommentChange func(threadID string)
+	OnEditTags            func()
+	GetLastCodeLanguage   func() string
+	OnCodeLanguageUsed    func(lang string)
+	Invalidate            func()
 }
 
 // BlockEditorProps configures per-frame rendering of a native block editor instance.
 type BlockEditorProps struct {
-	NoteID           string
-	InitialJSON      json.RawMessage
-	ExternalJSON     json.RawMessage
-	ExternalVersion  uint64
-	Compact          bool
-	SidePeek         bool
-	ReadOnly bool
+	NoteID          string
+	InitialJSON     json.RawMessage
+	ExternalJSON    json.RawMessage
+	ExternalVersion uint64
+	Compact         bool
+	SidePeek        bool
+	ReadOnly        bool
 	// DisableComments hides/disables comment actions and composers in hosts where
 	// database-backed comment threads are unavailable (e.g. External .md, Template Side-Peek, Quick Note).
 	DisableComments bool
@@ -288,31 +290,34 @@ type BlockEditorProps struct {
 	// when editing standalone external files.
 	DisableWorkspaceEmbeds bool
 	ShowTOC                bool
-	Placeholder      string
-	ScrollToHeading  string
-	Typography       TypographyPreset
-	PaperWidth       int
-	PageWidth        string  // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
-	ViewportWidth    float32 // Known workspace content viewport width (prevents Frame-0 winW overestimate when sidebar is open)
-	Templates             []TemplateSummary
-	CommentThreads        []model.CommentThread
-	OpenCommentThreads    map[string]bool
-	ActiveCommentThreadID string
+	Placeholder            string
+	ScrollToHeading        string
+	Typography             TypographyPreset
+	PaperWidth             int
+	PageWidth              string  // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
+	ViewportWidth          float32 // Known workspace content viewport width (prevents Frame-0 winW overestimate when sidebar is open)
+	Templates              []TemplateSummary
+	CommentThreads         []model.CommentThread
+	OpenCommentThreads     map[string]bool
+	ActiveCommentThreadID  string
 	// RightOverlayWidth reserves right-edge space covered by floating host drawers (e.g. Comments/History)
 	// so BlockEditor falls back cleanly from side-by-side margin comment cards to compact gutter badges.
 	RightOverlayWidth float32
 	Renderer          MathMermaidRenderer
-	Header           func(c *ui.Context)
-	Footer           func(c *ui.Context)
-	OnChange         func(change EditorChange)
+	Header            func(c *ui.Context)
+	Footer            func(c *ui.Context)
+	OnChange          func(change EditorChange)
 	// OnDirty, when set and OnChange is nil, notifies the host that the document
 	// changed without synchronously serializing ContentJSON or projection fields
 	// on every keystroke; the host calls GetDocumentJSON()/Flush() when saving.
 	OnDirty func()
 	// EmitJSONOnly skips PlainText/Excerpt/CoverBlobHash/BlobHashes projection inside
 	// OnChange when the host only consumes EditorChange.ContentJSON.
-	EmitJSONOnly     bool
-	OnFocusChange    func(focused bool)
+	EmitJSONOnly  bool
+	OnFocusChange func(focused bool)
+	// OnToastUndo, when set, displays a toast notification with an inline undo action button
+	// (used for Replace All and reversible table row/column or multi-column removals).
+	OnToastUndo      func(msg, undoLabel string, undo func())
 	OnSubmitShortcut func()
 	OnEscape         func()
 	OnUpAtDocStart   func()

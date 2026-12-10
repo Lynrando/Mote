@@ -71,8 +71,10 @@ func TestCollectionInstantZeroModalCreationAndInPageH1Rename(t *testing.T) {
 		t.Fatalf("expected Idea(purple) and Active(blue) options on Tags property, got %+v", opts)
 	}
 
-	// Type directly into the focused in-page H1 title input -> persists db.Name via ops.UpdateCollection!
+	// Type directly into the focused in-page H1 title input and submit with Enter -> persists db.Name via ops.UpdateCollection!
 	tt.Type("Product Roadmap")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 
 	updatedDB, ok := fx.st.FindDatabase(createdID)
@@ -823,8 +825,8 @@ func TestCollectionExpandedPropertyTypesMultiSelectVisibilityAndStatusBoard(t *t
 	}
 
 	// Open Multi-select popover in Details and remove both tags via clickable × -> immediately hides into "1 hidden property"!
-	if err := tt.Click("peek-select-Tags"); err != nil {
-		t.Fatalf("click peek-select-Tags failed: %v", err)
+	if err := tt.Click("Select Tags"); err != nil {
+		t.Fatalf("click Select Tags failed: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("Remove option: Frontend"); err != nil {
@@ -846,7 +848,7 @@ func TestCollectionExpandedPropertyTypesMultiSelectVisibilityAndStatusBoard(t *t
 		t.Fatalf("expand '1 hidden property' failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("peek-select-Tags"); err != nil {
+	if err := tt.Click("Select Tags"); err != nil {
 		t.Fatalf("open empty Tags multi-select popover failed: %v", err)
 	}
 	tt.Frame()

@@ -362,8 +362,8 @@ func computeUnderWhite(fill ui.Color, minContrast float32) ui.Color {
 //   - In light mode, harsh neon yellows (e.g. #ffff00, #fff100) are softened to a
 //     warm editorial amber-yellow (#fcd34d) at <= 0.48 alpha; other colors are unchanged.
 //   - In dark mode, returns a translucent muted jewel tint (0.19..0.34 alpha) so
-//     highlights blend naturally over Glass Dark (#151923), Minimal Dark (#19191b),
-//     callouts, and table headers without obscuring text selection underneath.
+//     highlights blend naturally over Mote's dark Liquid Glass canvas (#151a26),
+//     adapted page token (~#1c1c1c), callouts, and table headers without obscuring text selection.
 func Mark(c ui.Color) ui.Color {
 	if c.A == 0 {
 		return c

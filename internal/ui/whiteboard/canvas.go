@@ -1,6 +1,8 @@
 package whiteboard
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,6 +18,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/assets"
@@ -28,10 +31,13 @@ import (
 )
 
 const (
-	autosaveDebounceMs   = 600
-	kappaEllipse         = 0.5522847498
-	penDraftChunkSize    = 32
-	penDraftChunkOverlap = 3
+	autosaveDebounceMs        = 600
+	kappaEllipse              = 0.5522847498
+	penDraftChunkSize         = 32
+	penDraftChunkOverlap      = 3
+	maxPasteOffsetSteps       = 8
+	whiteboardClipboardFormat = transfer.Format("application/x-mote-whiteboard-elements+json")
+	clipboardJPEGFormat       = transfer.Format("image/jpeg")
 )
 
 type vpAnimAxis uint8
@@ -77,6 +83,8 @@ const (
 
 type activeDrag struct {
 	mode                 dragMode
+	createTool           Tool
+	startedOnEmpty       bool
 	startLocal           Point
 	startWorld           Point
 	curLocal             Point
@@ -126,34 +134,43 @@ type pendingUpload struct {
 type Canvas struct {
 	deps contracts.WhiteboardDeps
 
-	mu            sync.Mutex
-	wbID          string
-	title         string
-	loadedID      string
-	loading       bool
-	loadErr       string
-	saveErr       string
-	dirty         bool
-	saveTimer     *time.Timer
-	saveGen       uint64
-	autosaveDelay time.Duration
-	onError       func(title, detail string)
-	lastDark      bool
-	expandedNotes map[string]*expandedNoteCache
+	mu             sync.Mutex
+	saveMu         sync.Mutex
+	wbID           string
+	title          string
+	loadedID       string
+	loading        bool
+	loadErr        string
+	saveErr        string
+	saveErrBoardID string
+	dirty          bool
+	saveTimer      *time.Timer
+	saveGen        uint64
+	autosaveDelay  time.Duration
+	onError        func(title, detail string)
+	onToastInfo    func(msg string)
+	onToastUndo    func(msg, undoLabel string, undo func())
+	lastDark       bool
+	expandedNotes  map[string]*expandedNoteCache
 
 	scene   Scene
 	history *History
 
-	tool        Tool
-	gridSnap    bool
-	spaceHeld   bool
-	selected    map[string]bool
-	clipboard   []Element
-	hoverWorld  Point
-	hoverLocal  Point
-	hasHover    bool
-	hoverAnchor *AnchorHit
-	guides      []AlignmentGuide
+	tool                  Tool
+	gridSnap              bool
+	spaceHeld             bool
+	selected              map[string]bool
+	clipboard             []Element
+	lastCopiedRaw         []byte
+	lastCopiedClipText    string
+	hasCopiedClipText     bool
+	clipboardUsesTransfer bool
+	pasteStep             int
+	hoverWorld            Point
+	hoverLocal            Point
+	hasHover              bool
+	hoverAnchor           *AnchorHit
+	guides                []AlignmentGuide
 
 	// Style defaults for newly drawn elements.
 	defaultStroke       string
@@ -250,14 +267,17 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 	cv.loadedID = wbID
 	cv.loading = false
 	cv.loadErr = ""
-	cv.saveErr = ""
+	cv.clearSaveErrLocked()
 	cv.dirty = false
+	cv.saveGen++
 	if cv.saveTimer != nil {
 		cv.saveTimer.Stop()
 		cv.saveTimer = nil
 	}
 	cv.pendingUploads = filterPendingUploadsForBoard(cv.pendingUploads, wbID)
 	cv.mu.Unlock()
+
+	cv.pasteStep = 0
 
 	cv.scene = CloneScene(scene)
 	if cv.scene.Version <= 0 {
@@ -357,11 +377,29 @@ func (cv *Canvas) SetHelpOpen(open bool) { cv.helpOpen = open }
 // GridSnap reports whether 16px grid snapping is enabled.
 func (cv *Canvas) GridSnap() bool { return cv.gridSnap }
 
+// SetGridSnap toggles 16px grid snapping on or off.
+func (cv *Canvas) SetGridSnap(on bool) { cv.gridSnap = on }
+
 // SetOnError registers an error callback (e.g., Shell ToastError) invoked when
-// whiteboard loading, autosaving, expanded note saving, or image uploading fails.
+// whiteboard loading, background autosaving, expanded note autosaving, or image uploading fails.
 func (cv *Canvas) SetOnError(fn func(title, detail string)) {
 	cv.mu.Lock()
 	cv.onError = fn
+	cv.mu.Unlock()
+}
+
+// SetOnToastInfo registers an optional informational toast callback (e.g., on Copy).
+func (cv *Canvas) SetOnToastInfo(fn func(msg string)) {
+	cv.mu.Lock()
+	cv.onToastInfo = fn
+	cv.mu.Unlock()
+}
+
+// SetOnToastUndo registers an optional undo toast callback invoked after destructive canvas edits
+// (delete, erase, detach note card).
+func (cv *Canvas) SetOnToastUndo(fn func(msg, undoLabel string, undo func())) {
+	cv.mu.Lock()
+	cv.onToastUndo = fn
 	cv.mu.Unlock()
 }
 
@@ -379,11 +417,25 @@ func (cv *Canvas) LoadError() string {
 	return cv.loadErr
 }
 
-// SaveError returns the most recent save failure message (cleared once a save succeeds).
+// SaveError returns the most recent save failure message for the active board
+// (empty when loaded cleanly, after switching to another board, or once a save succeeds).
 func (cv *Canvas) SaveError() string {
 	cv.mu.Lock()
 	defer cv.mu.Unlock()
+	if cv.saveErr == "" || cv.saveErrBoardID != cv.wbID {
+		return ""
+	}
 	return cv.saveErr
+}
+
+func (cv *Canvas) setSaveErrLocked(wbID, msg string) {
+	cv.saveErr = msg
+	cv.saveErrBoardID = wbID
+}
+
+func (cv *Canvas) clearSaveErrLocked() {
+	cv.saveErr = ""
+	cv.saveErrBoardID = ""
 }
 
 // RetryLoad clears any load failure state and reloads the current whiteboard ID.
@@ -439,6 +491,32 @@ func (cv *Canvas) reportError(title string, err error) {
 			detail = err.Error()
 		}
 		fn(title, detail)
+	}
+	if invalidateFn != nil {
+		invalidateFn()
+	}
+}
+
+func (cv *Canvas) notifyToastInfo(msg string) {
+	cv.mu.Lock()
+	fn := cv.onToastInfo
+	invalidateFn := cv.deps.Invalidate
+	cv.mu.Unlock()
+	if fn != nil {
+		fn(msg)
+	}
+	if invalidateFn != nil {
+		invalidateFn()
+	}
+}
+
+func (cv *Canvas) notifyToastUndo(msg, undoLabel string, undo func()) {
+	cv.mu.Lock()
+	fn := cv.onToastUndo
+	invalidateFn := cv.deps.Invalidate
+	cv.mu.Unlock()
+	if fn != nil {
+		fn(msg, undoLabel, undo)
 	}
 	if invalidateFn != nil {
 		invalidateFn()
@@ -534,7 +612,10 @@ func (cv *Canvas) ExportPNG() ([]byte, error) {
 
 func (cv *Canvas) FlushSave() error {
 	cv.commitInlineEdit()
-	cv.flushExpandedNotes()
+	noteErr := cv.flushExpandedNotes()
+
+	cv.saveMu.Lock()
+	defer cv.saveMu.Unlock()
 
 	cv.mu.Lock()
 	if cv.saveTimer != nil {
@@ -544,45 +625,58 @@ func (cv *Canvas) FlushSave() error {
 	wbID := cv.wbID
 	dirty := cv.dirty
 	gen := cv.saveGen
+	loadErr := cv.loadErr
 	saveFn := cv.deps.SaveWhiteboard
-	cv.mu.Unlock()
-
-	if !dirty || wbID == "" || saveFn == nil {
-		return nil
+	if loadErr != "" {
+		cv.mu.Unlock()
+		return noteErr
 	}
-	raw, err := MarshalScene(cv.scene)
-	if err != nil {
-		cv.mu.Lock()
-		if cv.wbID == wbID {
-			cv.dirty = true
-			cv.saveErr = err.Error()
+	if !dirty || wbID == "" || saveFn == nil {
+		if noteErr != nil && wbID != "" {
+			cv.setSaveErrLocked(wbID, noteErr.Error())
 		}
 		cv.mu.Unlock()
-		cv.reportError("Failed to save canvas", err)
-		return err
+		return noteErr
 	}
-	thumb := SceneToThumbnailSVG(cv.scene, cv.cachedNotesIndex())
+	sceneSnap := CloneScene(cv.scene)
+	notesSnap := cv.cachedNotesIndex()
+	cv.mu.Unlock()
+
+	raw, err := MarshalScene(sceneSnap)
+	if err != nil {
+		cv.mu.Lock()
+		if cv.wbID == wbID && cv.saveGen == gen {
+			cv.dirty = true
+			cv.setSaveErrLocked(wbID, err.Error())
+		}
+		cv.mu.Unlock()
+		return errors.Join(err, noteErr)
+	}
+	thumb := SceneToThumbnailSVG(sceneSnap, notesSnap)
 	_, err = saveFn(wbID, contracts.WhiteboardSavePayload{
 		SceneJSON:    raw,
 		ThumbnailSVG: thumb,
 	})
 	if err != nil {
 		cv.mu.Lock()
-		if cv.wbID == wbID {
+		if cv.wbID == wbID && cv.saveGen == gen {
 			cv.dirty = true
-			cv.saveErr = err.Error()
+			cv.setSaveErrLocked(wbID, err.Error())
 		}
 		cv.mu.Unlock()
-		cv.reportError("Failed to save canvas", err)
-		return err
+		return errors.Join(err, noteErr)
 	}
 	cv.mu.Lock()
 	if cv.wbID == wbID && cv.saveGen == gen {
 		cv.dirty = false
-		cv.saveErr = ""
+		if noteErr != nil {
+			cv.setSaveErrLocked(wbID, noteErr.Error())
+		} else {
+			cv.clearSaveErrLocked()
+		}
 	}
 	cv.mu.Unlock()
-	return nil
+	return noteErr
 }
 
 func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
@@ -858,7 +952,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 					ui.Text(c, "Double-click to add text · Pick a tool below · Drop notes or images").
 						Font(theme.UIFamily()).
 						FontSize(13).
-						TextColor(design.Alpha(design.ColorMutedForeground(), 0.72))
+						TextColor(design.Alpha(design.ColorMutedForeground(), 0.92))
 				})
 		}
 
@@ -875,6 +969,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 		cv.renderInlineTextEditor(c, pal)
 
 		// --- Layer 5: Minimalist Floating Chrome (siblings -> 0 click-through to canvas!) ---
+		cv.renderSaveErrorChip(c, props.ReadOnly)
 		cv.renderSelectionMiniBar(c, pal, props.ReadOnly)
 		cv.renderBottomDock(c, props.ReadOnly)
 		cv.renderZoomPill(c)
@@ -951,6 +1046,15 @@ func (cv *Canvas) renderEmbeddedPreview(
 					}
 					cv.penCache.sceneVersion = cv.sceneVersion
 					drawSceneContentsCached(p, r, cv.scene, vp, pal, cv.deps, notesByID, byID, cv.sceneHasFrames, &cv.penCache, nil, nil, nil, false)
+				} else {
+					p.Fill(r, design.ColorSurfaceSubtle(), design.SurfaceRadiusCard())
+					microPal := pal
+					dotAlpha := float32(0.065)
+					if pal.Dark {
+						dotAlpha = 0.08
+					}
+					microPal.CanvasDot = design.Alpha(pal.Text, dotAlpha)
+					drawDotGrid(p, r, Viewport{X: 8, Y: 8, Zoom: 1}, microPal)
 				}
 			})
 		})
@@ -958,7 +1062,6 @@ func (cv *Canvas) renderEmbeddedPreview(
 		if len(cv.scene.Elements) == 0 {
 			ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 				Radius(design.SurfaceRadiusCard()).
-				Background(design.ColorSurfaceSubtle()).
 				Border(1, design.ColorBorder()).
 				BorderStyle(ui.BorderDashed).
 				AlignItems(ui.Center).Justify(ui.Center).Gap(6).PassThrough().Children(func() {
@@ -983,32 +1086,80 @@ func (cv *Canvas) renderLoadErrorState(c *ui.Context, pal BoardPalette, loadErr 
 				Width(380).
 				Padding(22, 24).
 				Gap(10).
-				AlignItems(ui.Center).
-				Radius(14).
-				Background(design.ColorPopover()).
-				Border(1, design.Alpha(design.ColorDestructive(), 0.32))
-			design.ApplyShadows(card, design.ShadowPopover())
+				AlignItems(ui.Center)
+			design.ApplyLiquidGlass(c, card, design.GlassPopover, design.SurfaceRadiusPopover())
 			card.Children(func() {
-				ui.Box(c).Size(36, 36).Radius(design.RadiusPill).
-					Background(design.ColorDestructiveSoft()).
-					AlignItems(ui.Center).Justify(ui.Center).
-					Children(func() {
-						design.Icon(c, resolveIconFallback("circle-alert", "triangle-alert"), 18, design.ColorDestructive())
+				design.InRaised(func() {
+					ui.Box(c).Size(36, 36).Radius(design.RadiusPill).
+						Background(design.ColorDestructiveSoft()).
+						AlignItems(ui.Center).Justify(ui.Center).
+						Children(func() {
+							design.Icon(c, resolveIconFallback("circle-alert", "triangle-alert"), 18, design.ColorDestructive())
+						})
+					ui.Text(c, "Unable to load canvas").
+						Font(theme.UIFamily()).
+						FontSize(14).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+					ui.Text(c, loadErr).
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						TextColor(design.ColorMutedForeground())
+					ui.Row(c).Padding(4, 0, 0, 0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						design.PrimaryButton("wb-load-retry").
+							Size(design.ButtonSm).
+							Label("Retry").
+							OnClick(func() { cv.RetryLoad() }).
+							Render(c)
 					})
-				ui.Text(c, "Unable to load canvas").
-					Font(theme.UIFamily()).
-					FontSize(14).
-					FontWeight(600).
-					TextColor(design.ColorForeground())
-				ui.Text(c, loadErr).
-					Font(theme.UIFamily()).
-					FontSize(12.5).
-					TextColor(design.ColorMutedForeground())
-				ui.Row(c).Padding(4, 0, 0, 0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					design.PrimaryButton("wb-load-retry").
-						Size(design.ButtonSm).
+				})
+			})
+		})
+}
+
+func (cv *Canvas) renderSaveErrorChip(c *ui.Context, readOnly bool) {
+	if readOnly {
+		return
+	}
+	saveErr := cv.SaveError()
+	if saveErr == "" {
+		return
+	}
+	ui.Row(c).Key("wb-save-error-wrap").
+		Absolute().
+		Top(design.SurfaceHeaderBottom() + 10).
+		Left(16).
+		Right(16).
+		Justify(ui.Center).
+		PassThrough().
+		ZIndex(29).
+		Children(func() {
+			chip := ui.Row(c).Key("wb-save-error-chip").
+				Height(32).
+				Padding(0, 6, 0, 12).
+				Gap(8).
+				AlignItems(ui.Center).
+				Tooltip(saveErr)
+			design.ApplyLiquidGlass(c, chip, design.GlassPill, design.RadiusPill)
+			blockCanvasScroll(chip)
+			chip.Children(func() {
+				design.InRaised(func() {
+					design.Icon(c, resolveIconFallback("circle-alert", "triangle-alert"), 14, design.ColorDestructive())
+					ui.Text(c, "Couldn't save changes").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(12).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					design.OutlineButton("wb-save-retry").
+						Size(design.ButtonXs).
 						Label("Retry").
-						OnClick(func() { cv.RetryLoad() }).
+						OnClick(func() {
+							if err := cv.FlushSave(); err != nil {
+								cv.reportError("Failed to save canvas", err)
+							}
+							cv.invalidate()
+						}).
 						Render(c)
 				})
 			})
@@ -1083,6 +1234,40 @@ func (cv *Canvas) startInlineEditNew(elID string, preCreateSnap Scene) {
 	}
 }
 
+func (cv *Canvas) removeElementByID(id string) bool {
+	idx := cv.findElementIndex(id)
+	if idx < 0 {
+		return false
+	}
+	cv.scene.Elements = append(cv.scene.Elements[:idx], cv.scene.Elements[idx+1:]...)
+	cv.bumpSceneVersion()
+	delete(cv.selected, id)
+	return true
+}
+
+func cloneSceneWithoutElement(scene Scene, excludeID string) Scene {
+	cp := CloneScene(scene)
+	kept := cp.Elements[:0]
+	for _, el := range cp.Elements {
+		if el.ID != excludeID {
+			kept = append(kept, el)
+		}
+	}
+	cp.Elements = kept
+	return cp
+}
+
+func (cv *Canvas) createTextAndStartEdit(world Point) {
+	preSnap := CloneScene(cv.scene)
+	w := defaultElementWidth(ElementText)
+	h := defaultElementHeight(ElementText)
+	el := cv.buildNewShapeElement(ElementText, world.X, world.Y-h/2, w, h)
+	cv.scene.Elements = append(cv.scene.Elements, el)
+	cv.bumpSceneVersion()
+	cv.selected = map[string]bool{el.ID: true}
+	cv.startInlineEditNew(el.ID, preSnap)
+}
+
 func (cv *Canvas) cancelInlineEdit() {
 	ed := cv.inlineEdit
 	if ed == nil {
@@ -1090,9 +1275,7 @@ func (cv *Canvas) cancelInlineEdit() {
 	}
 	cv.inlineEdit = nil
 	if ed.isNewText {
-		cv.scene = ed.snapshot
-		cv.bumpSceneVersion()
-		cv.pruneSelection()
+		cv.removeElementByID(ed.elementID)
 		return
 	}
 	idx := cv.findElementIndex(ed.elementID)
@@ -1118,14 +1301,19 @@ func (cv *Canvas) commitInlineEdit() {
 	}
 	cv.inlineEdit = nil
 	if ed.isNewText && strings.TrimSpace(ed.value) == "" {
-		cv.scene = ed.snapshot
-		cv.bumpSceneVersion()
-		cv.pruneSelection()
+		cv.removeElementByID(ed.elementID)
 		return
 	}
 	idx := cv.findElementIndex(ed.elementID)
 	if idx < 0 {
 		return
+	}
+	var preSnap Scene
+	if ed.isNewText {
+		// Strip only the newly added element so any async uploads received while typing survive Undo.
+		preSnap = cloneSceneWithoutElement(cv.scene, ed.elementID)
+	} else {
+		preSnap = ed.snapshot
 	}
 	el := &cv.scene.Elements[idx]
 	changed := ed.isNewText
@@ -1151,7 +1339,7 @@ func (cv *Canvas) commitInlineEdit() {
 		}
 	}
 	if changed {
-		cv.history.PushOwned(ed.snapshot)
+		cv.history.PushOwned(preSnap)
 		cv.markDirty()
 	}
 }
@@ -1173,8 +1361,9 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 	}
 
 	var box RectBounds
-	var bgCol ui.Color
-	var fgCol ui.Color
+	var stickyBg ui.Color
+	isSticky := false
+	fgCol := design.ColorForeground()
 	fontSize := float32(elementFontSize(el, 14) * vp.Zoom)
 	fontSize = max(11, min(32, fontSize))
 
@@ -1182,8 +1371,6 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 	case ElementFrame:
 		scr := WorldToScreen(Point{X: el.X, Y: el.Y - 28}, vp)
 		box = RectBounds{X: scr.X, Y: scr.Y, Width: math.Max(160, 220*vp.Zoom), Height: 34}
-		bgCol = design.ColorPopover()
-		fgCol = design.ColorForeground()
 	case ElementArrow, ElementLine:
 		byID := cv.cachedElementsByID()
 		start, end := ResolveConnectorEndpoints(el, byID)
@@ -1193,8 +1380,6 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		w := 160.0
 		h := 34.0
 		box = RectBounds{X: mid.X - w/2, Y: mid.Y - h/2, Width: w, Height: h}
-		bgCol = design.ColorPopover()
-		fgCol = design.ColorForeground()
 	case ElementSticky:
 		scr := WorldToScreen(Point{X: el.X + 8, Y: el.Y + 8}, vp)
 		box = RectBounds{
@@ -1204,8 +1389,9 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 			Height: math.Max(60, (el.Height-16)*vp.Zoom),
 		}
 		tc := pal.StickyTone(string(el.Tone))
-		bgCol = tc.Bg
+		stickyBg = tc.Bg
 		fgCol = tc.Text
+		isSticky = true
 	default:
 		scr := WorldToScreen(Point{X: el.X + 6, Y: el.Y + 6}, vp)
 		box = RectBounds{
@@ -1214,8 +1400,21 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 			Width:  math.Max(120, (el.Width-12)*vp.Zoom),
 			Height: math.Max(42, (el.Height-12)*vp.Zoom),
 		}
-		bgCol = design.ColorPopover()
-		fgCol = design.ColorForeground()
+	}
+
+	if cv.canvasW > 0 {
+		maxW := math.Max(80, float64(cv.canvasW)-16)
+		box.Width = math.Min(box.Width, maxW)
+		box.X = clampFloat(box.X, 8, math.Max(8, float64(cv.canvasW)-box.Width-8))
+	}
+	if cv.canvasH > 0 {
+		minTop := float64(design.SurfaceHeaderBottom() + 8)
+		if float64(cv.canvasH) < minTop+box.Height+16 {
+			minTop = 8
+		}
+		maxH := math.Max(34, float64(cv.canvasH)-minTop-8)
+		box.Height = math.Min(box.Height, maxH)
+		box.Y = clampFloat(box.Y, minTop, math.Max(minTop, float64(cv.canvasH)-box.Height-8))
 	}
 
 	wrap := ui.Box(c).Key("wb-inline-edit-"+ed.elementID).
@@ -1224,12 +1423,15 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		Top(float32(box.Y)).
 		Width(float32(box.Width)).
 		Height(float32(box.Height)).
-		Background(bgCol).
-		Border(1.5, pal.Primary).
-		Radius(8).
 		Padding(4, 6).
-		ZIndex(20)
-	design.ApplyShadows(wrap, design.ShadowPopover())
+		ZIndex(31)
+	if isSticky {
+		wrap.Background(stickyBg).Radius(8)
+		design.ApplyShadows(wrap, design.ShadowPopover())
+	} else {
+		design.ApplyLiquidGlass(c, wrap, design.GlassPopover, 8)
+	}
+	wrap.Border(1.5, pal.Primary)
 
 	var textFocusLeft bool
 	wrap.Children(func() {
@@ -1283,16 +1485,28 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 	if cv.picker.open || cv.helpOpen || cv.ctxMenu.open {
 		return
 	}
-	if cv.noteCardMenuID != "" && c.Shortcut(0, ui.KeyEscape) {
-		cv.noteCardMenuID = ""
+	if cv.noteCardMenuID != "" || cv.shapesMenuOpen || cv.miniBarPopover != "" {
+		if c.Shortcut(0, ui.KeyEscape) {
+			if cv.noteCardMenuID != "" {
+				cv.noteCardMenuID = ""
+			} else if cv.shapesMenuOpen {
+				cv.shapesMenuOpen = false
+			} else {
+				cv.miniBarPopover = ""
+			}
+		}
 		return
 	}
-	if cv.shapesMenuOpen && c.Shortcut(0, ui.KeyEscape) {
-		cv.shapesMenuOpen = false
-		return
-	}
-	if cv.miniBarPopover != "" && c.Shortcut(0, ui.KeyEscape) {
-		cv.miniBarPopover = ""
+	if cv.drag != nil || cv.cardDrag != nil {
+		if c.Shortcut(0, ui.KeyEscape) {
+			if cv.drag != nil {
+				cv.cancelActiveDrag()
+			} else if cv.cardDrag != nil {
+				cv.scene = cv.cardDrag.snapshot
+				cv.bumpSceneVersion()
+				cv.cardDrag = nil
+			}
+		}
 		return
 	}
 	if cv.editingCardTitleElID != "" && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
@@ -1327,15 +1541,11 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 			return
 		}
 		if c.Shortcut(ui.Cmd, ui.KeyC) {
-			cv.copySelected()
+			cv.copySelectedWithContext(c)
 			return
 		}
 		if !readOnly && c.Shortcut(ui.Cmd, ui.KeyV) {
-			if len(cv.clipboard) > 0 {
-				cv.pasteAt(nil)
-			} else if txt := strings.TrimSpace(c.ReadClipboard()); txt != "" {
-				cv.pastePlainText(txt, nil)
-			}
+			cv.pasteFromContext(c, nil)
 			return
 		}
 		if c.Shortcut(ui.Cmd, ui.Key0) {
@@ -1359,11 +1569,9 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 			return
 		}
 
-		if !readOnly && (c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete)) {
-			if len(cv.selected) > 0 {
-				cv.deleteSelected()
-				return
-			}
+		if !readOnly && len(cv.selected) > 0 && (c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete)) {
+			cv.deleteSelected()
+			return
 		}
 
 		if !readOnly && !cv.ctxMenu.open && cv.drag == nil && cv.cardDrag == nil && len(cv.selected) > 0 {
@@ -1679,6 +1887,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 					if port, ok := HitTestQuickConnectPort(world, el, cv.scene.Viewport.Zoom); ok {
 						cv.drag = &activeDrag{
 							mode:        dragCreateConnector,
+							createTool:  ToolArrow,
 							startLocal:  local,
 							startWorld:  port.AnchorPt,
 							curLocal:    local,
@@ -1792,27 +2001,22 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 		// 4. Double-click blank canvas -> insert & focus an inline Text element directly.
 		if ev.Clicks >= 2 {
-			preSnap := CloneScene(cv.scene)
-			w := defaultElementWidth(ElementText)
-			h := defaultElementHeight(ElementText)
-			el := cv.buildNewShapeElement(ElementText, world.X, world.Y-h/2, w, h)
-			cv.scene.Elements = append(cv.scene.Elements, el)
-			cv.bumpSceneVersion()
-			cv.selected = map[string]bool{el.ID: true}
-			cv.startInlineEditNew(el.ID, preSnap)
+			cv.createTextAndStartEdit(world)
 			return true
 		}
 
-		// 5. Blank canvas click -> start Marquee box selection.
+		// 5. Blank canvas click -> start Marquee box selection (a zero-displacement click on an
+		// empty editable canvas creates and focuses an inline Text element on pointer release).
 		if ev.Mods&ui.Shift == 0 {
 			cv.selected = make(map[string]bool)
 		}
 		cv.drag = &activeDrag{
-			mode:       dragMarquee,
-			startLocal: local,
-			startWorld: world,
-			curLocal:   local,
-			curWorld:   world,
+			mode:           dragMarquee,
+			startedOnEmpty: len(cv.scene.Elements) == 0 && !cv.readOnly && ev.Mods&ui.Shift == 0,
+			startLocal:     local,
+			startWorld:     world,
+			curLocal:       local,
+			curWorld:       world,
 		}
 		return true
 	}
@@ -1826,6 +2030,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 		}
 		cv.drag = &activeDrag{
 			mode:           dragCreatePen,
+			createTool:     cv.tool,
 			startLocal:     local,
 			startWorld:     world,
 			curLocal:       local,
@@ -1853,6 +2058,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 		}
 		cv.drag = &activeDrag{
 			mode:        dragCreateConnector,
+			createTool:  cv.tool,
 			startLocal:  local,
 			startWorld:  startPt,
 			curLocal:    local,
@@ -1895,6 +2101,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 		sy := SnapToGrid(world.Y, cv.gridSnap)
 		cv.drag = &activeDrag{
 			mode:       dragCreateShape,
+			createTool: cv.tool,
 			startLocal: local,
 			startWorld: Point{X: sx, Y: sy},
 			curLocal:   local,
@@ -1986,14 +2193,23 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		if hasMoving && ev.Mods&ui.Alt == 0 {
 			adx, ady, guides := ComputeAlignmentGuides(movingBounds, cv.scene.Elements, d.moveIDs, 6.0/ClampZoom(cv.scene.Viewport.Zoom))
 			cv.guides = guides
-			if len(guides) > 0 {
+			hasXGuide, hasYGuide := false, false
+			for _, g := range guides {
+				if g.Vertical {
+					hasXGuide = true
+				} else {
+					hasYGuide = true
+				}
+			}
+			if hasXGuide {
 				dx += adx
+			} else if cv.gridSnap {
+				dx += SnapToGrid(movingBounds.X, true) - movingBounds.X
+			}
+			if hasYGuide {
 				dy += ady
 			} else if cv.gridSnap {
-				snappedX := SnapToGrid(movingBounds.X, true)
-				snappedY := SnapToGrid(movingBounds.Y, true)
-				dx += snappedX - movingBounds.X
-				dy += snappedY - movingBounds.Y
+				dy += SnapToGrid(movingBounds.Y, true) - movingBounds.Y
 			}
 		}
 
@@ -2039,16 +2255,49 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		keepAspect := ev.Mods&ui.Shift != 0 || el.Type == ElementImage
 		next := ApplyResize(d.origBounds, d.handle, dx, dy, keepAspect, minW, minH)
 		if cv.gridSnap && !keepAspect {
-			next.X = SnapToGrid(next.X, true)
-			next.Y = SnapToGrid(next.Y, true)
-			next.Width = math.Max(minW, SnapToGrid(next.Width, true))
-			next.Height = math.Max(minH, SnapToGrid(next.Height, true))
+			origRight := d.origBounds.X + d.origBounds.Width
+			origBottom := d.origBounds.Y + d.origBounds.Height
+			switch d.handle {
+			case HandleNW, HandleW, HandleSW:
+				snappedLeft := SnapToGrid(next.X, true)
+				if origRight-snappedLeft < minW {
+					snappedLeft = origRight - minW
+				}
+				next.X = snappedLeft
+				next.Width = origRight - snappedLeft
+			case HandleNE, HandleE, HandleSE:
+				snappedRight := SnapToGrid(next.X+next.Width, true)
+				if snappedRight-d.origBounds.X < minW {
+					snappedRight = d.origBounds.X + minW
+				}
+				next.X = d.origBounds.X
+				next.Width = snappedRight - d.origBounds.X
+			}
+			switch d.handle {
+			case HandleNW, HandleN, HandleNE:
+				snappedTop := SnapToGrid(next.Y, true)
+				if origBottom-snappedTop < minH {
+					snappedTop = origBottom - minH
+				}
+				next.Y = snappedTop
+				next.Height = origBottom - snappedTop
+			case HandleSW, HandleS, HandleSE:
+				snappedBottom := SnapToGrid(next.Y+next.Height, true)
+				if snappedBottom-d.origBounds.Y < minH {
+					snappedBottom = d.origBounds.Y + minH
+				}
+				next.Y = d.origBounds.Y
+				next.Height = snappedBottom - d.origBounds.Y
+			}
 		}
 		el.X, el.Y, el.Width, el.Height = next.X, next.Y, next.Width, next.Height
 		SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
 		cv.bumpSceneVersion()
 
 	case dragMarquee:
+		if Distance(d.startLocal, local) > 3 {
+			d.moved = true
+		}
 		marquee := RectBounds{
 			X:      d.startWorld.X,
 			Y:      d.startWorld.Y,
@@ -2144,13 +2393,29 @@ func (cv *Canvas) finishDrag(local, world Point) {
 	}
 
 	switch d.mode {
-	case dragPan, dragMarquee:
+	case dragPan:
+		return
+
+	case dragMarquee:
+		if d.startedOnEmpty && !d.moved && Distance(d.startLocal, local) <= 3 && !cv.readOnly && len(cv.scene.Elements) == 0 {
+			cv.createTextAndStartEdit(d.startWorld)
+		}
 		return
 
 	case dragMove, dragResize, dragConnectorEndpoint, dragErase:
 		if d.moved {
 			cv.history.PushOwned(d.snapshot)
 			cv.markDirty()
+			if d.mode == dragErase && len(d.erasedIDs) > 0 {
+				msg := "Erased item"
+				if len(d.erasedIDs) > 1 {
+					msg = fmt.Sprintf("Erased %d items", len(d.erasedIDs))
+				}
+				cv.notifyToastUndo(msg, "Undo", func() {
+					cv.Undo()
+					cv.invalidate()
+				})
+			}
 		}
 
 	case dragCreatePen:
@@ -2177,18 +2442,21 @@ func (cv *Canvas) finishDrag(local, world Point) {
 		cv.markDirty()
 
 	case dragCreateShape:
+		elType := ElementType(d.createTool)
+		if !isSupportedElementType(elType) {
+			return
+		}
 		x := math.Min(d.startWorld.X, d.curWorld.X)
 		y := math.Min(d.startWorld.Y, d.curWorld.Y)
 		w := math.Abs(d.curWorld.X - d.startWorld.X)
 		h := math.Abs(d.curWorld.Y - d.startWorld.Y)
 		if !d.moved || (w < 12 && h < 12) {
-			elType := ElementType(cv.tool)
 			w = defaultElementWidth(elType)
 			h = defaultElementHeight(elType)
 			x = SnapToGrid(d.startWorld.X-w/2, cv.gridSnap)
 			y = SnapToGrid(d.startWorld.Y-h/2, cv.gridSnap)
 		}
-		el := cv.buildNewShapeElement(ElementType(cv.tool), x, y, w, h)
+		el := cv.buildNewShapeElement(elType, x, y, w, h)
 		cv.history.PushOwned(d.snapshot)
 		cv.scene.Elements = append(cv.scene.Elements, el)
 		cv.selected = map[string]bool{el.ID: true}
@@ -2204,7 +2472,7 @@ func (cv *Canvas) finishDrag(local, world Point) {
 		b := ComputeConnectorBounds(startPt, endPt)
 		elType := ElementArrow
 		endHead := ArrowheadArrow
-		if cv.tool == ToolLine {
+		if d.createTool == ToolLine {
 			elType = ElementLine
 			endHead = ArrowheadNone
 		}
@@ -2341,17 +2609,24 @@ func (cv *Canvas) applyStrokeColor(token string) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.StrokeColor != token {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
 			cv.scene.Elements[i].StrokeColor = token
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyFillColor(token string) {
@@ -2359,17 +2634,24 @@ func (cv *Canvas) applyFillColor(token string) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.FillColor != token {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
 			cv.scene.Elements[i].FillColor = token
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyStickyTone(tone StickyTone) {
@@ -2377,17 +2659,24 @@ func (cv *Canvas) applyStickyTone(tone StickyTone) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.Type == ElementSticky && el.Tone != cv.defaultTone {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked && cv.scene.Elements[i].Type == ElementSticky {
 			cv.scene.Elements[i].Tone = cv.defaultTone
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyStrokeWidth(w float64) {
@@ -2395,17 +2684,24 @@ func (cv *Canvas) applyStrokeWidth(w float64) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.StrokeWidth != cv.defaultStrokeWidth {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
 			cv.scene.Elements[i].StrokeWidth = cv.defaultStrokeWidth
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyStrokeStyle(style StrokeStyle) {
@@ -2413,17 +2709,24 @@ func (cv *Canvas) applyStrokeStyle(style StrokeStyle) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.StrokeStyle != style {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
 			cv.scene.Elements[i].StrokeStyle = style
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyCornerRadius(radius float64) {
@@ -2432,18 +2735,25 @@ func (cv *Canvas) applyCornerRadius(radius float64) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.Type == ElementRect && (el.CornerRadius == nil || *el.CornerRadius != r) {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked && cv.scene.Elements[i].Type == ElementRect {
 			v := r
 			cv.scene.Elements[i].CornerRadius = &v
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyConnectorRouting(routing ConnectorRouting) {
@@ -2451,37 +2761,55 @@ func (cv *Canvas) applyConnectorRouting(routing ConnectorRouting) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked &&
+			(el.Type == ElementArrow || el.Type == ElementLine) &&
+			el.Routing != routing {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked &&
 			(cv.scene.Elements[i].Type == ElementArrow || cv.scene.Elements[i].Type == ElementLine) {
 			cv.scene.Elements[i].Routing = routing
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyConnectorArrowheads(startHead, endHead ArrowheadType) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked &&
+			(el.Type == ElementArrow || el.Type == ElementLine) &&
+			(el.StartArrowhead != startHead || el.EndArrowhead != endHead) {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked &&
 			(cv.scene.Elements[i].Type == ElementArrow || cv.scene.Elements[i].Type == ElementLine) {
 			cv.scene.Elements[i].StartArrowhead = startHead
 			cv.scene.Elements[i].EndArrowhead = endHead
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) applyOpacity(op float64) {
@@ -2489,17 +2817,24 @@ func (cv *Canvas) applyOpacity(op float64) {
 	if len(cv.selected) == 0 {
 		return
 	}
+	willChange := false
+	for i := range cv.scene.Elements {
+		el := &cv.scene.Elements[i]
+		if cv.selected[el.ID] && !el.Locked && el.Opacity != cv.defaultOpacity {
+			willChange = true
+			break
+		}
+	}
+	if !willChange {
+		return
+	}
 	cv.pushHistory()
-	changed := false
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
 			cv.scene.Elements[i].Opacity = cv.defaultOpacity
-			changed = true
 		}
 	}
-	if changed {
-		cv.markDirty()
-	}
+	cv.markDirty()
 }
 
 func (cv *Canvas) toggleLockSelected() {
@@ -2507,33 +2842,65 @@ func (cv *Canvas) toggleLockSelected() {
 		return
 	}
 	allLocked := true
+	hasTarget := false
 	for _, el := range cv.scene.Elements {
-		if cv.selected[el.ID] && !el.Locked {
-			allLocked = false
-			break
+		if cv.selected[el.ID] {
+			hasTarget = true
+			if !el.Locked {
+				allLocked = false
+				break
+			}
 		}
 	}
+	if !hasTarget {
+		return
+	}
 	nextLock := !allLocked
+	// Dismiss any active inline edits on selected elements BEFORE iterating cv.scene.Elements,
+	// since cancelInlineEdit removes newly created empty text elements and shortens the slice.
+	if nextLock {
+		if cv.editingCardTitleElID != "" && cv.selected[cv.editingCardTitleElID] {
+			cv.clearNoteCardTitleEdit()
+		}
+		if cv.inlineEdit != nil && cv.selected[cv.inlineEdit.elementID] {
+			cv.cancelInlineEdit()
+		}
+		willChange := false
+		for _, el := range cv.scene.Elements {
+			if cv.selected[el.ID] && el.Locked != nextLock {
+				willChange = true
+				break
+			}
+		}
+		if !willChange {
+			return
+		}
+	}
 	cv.pushHistory()
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] {
 			cv.scene.Elements[i].Locked = nextLock
-			if nextLock && cv.scene.Elements[i].ID == cv.editingCardTitleElID {
-				cv.clearNoteCardTitleEdit()
-			}
-			if nextLock && cv.inlineEdit != nil && cv.scene.Elements[i].ID == cv.inlineEdit.elementID {
-				cv.cancelInlineEdit()
-			}
 		}
 	}
 	cv.markDirty()
+}
+
+func elementOrderEqual(a, b []Element) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID {
+			return false
+		}
+	}
+	return true
 }
 
 func (cv *Canvas) bringSelectedToFront() {
 	if len(cv.selected) == 0 {
 		return
 	}
-	cv.pushHistory()
 	rest := make([]Element, 0, len(cv.scene.Elements))
 	moved := make([]Element, 0, len(cv.selected))
 	for _, el := range cv.scene.Elements {
@@ -2543,7 +2910,12 @@ func (cv *Canvas) bringSelectedToFront() {
 			rest = append(rest, el)
 		}
 	}
-	cv.scene.Elements = append(rest, moved...)
+	next := append(rest, moved...)
+	if elementOrderEqual(cv.scene.Elements, next) {
+		return
+	}
+	cv.pushHistory()
+	cv.scene.Elements = next
 	cv.markDirty()
 }
 
@@ -2551,7 +2923,6 @@ func (cv *Canvas) sendSelectedToBack() {
 	if len(cv.selected) == 0 {
 		return
 	}
-	cv.pushHistory()
 	moved := make([]Element, 0, len(cv.selected))
 	rest := make([]Element, 0, len(cv.scene.Elements))
 	for _, el := range cv.scene.Elements {
@@ -2561,7 +2932,12 @@ func (cv *Canvas) sendSelectedToBack() {
 			rest = append(rest, el)
 		}
 	}
-	cv.scene.Elements = append(moved, rest...)
+	next := append(moved, rest...)
+	if elementOrderEqual(cv.scene.Elements, next) {
+		return
+	}
+	cv.pushHistory()
+	cv.scene.Elements = next
 	cv.markDirty()
 }
 
@@ -2611,7 +2987,32 @@ func (cv *Canvas) duplicateSelected() {
 	cv.markDirty()
 }
 
+func summarizeElementsPlainText(elems []Element) string {
+	parts := make([]string, 0, len(elems))
+	for _, el := range elems {
+		var s string
+		switch el.Type {
+		case ElementFrame, ElementNoteCard:
+			s = strings.TrimSpace(el.Title)
+		case ElementArrow, ElementLine:
+			s = strings.TrimSpace(el.Label)
+		case ElementImage:
+			s = strings.TrimSpace(el.Alt)
+		default:
+			s = strings.TrimSpace(el.Text)
+		}
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (cv *Canvas) copySelected() {
+	cv.copySelectedWithContext(nil)
+}
+
+func (cv *Canvas) copySelectedWithContext(c *ui.Context) {
 	elems := cv.selectedElements()
 	if len(elems) == 0 {
 		return
@@ -2620,6 +3021,140 @@ func (cv *Canvas) copySelected() {
 	for i, el := range elems {
 		cv.clipboard[i] = CloneElement(el)
 	}
+	cv.pasteStep = 0
+	cv.lastCopiedRaw = nil
+	cv.hasCopiedClipText = false
+	cv.clipboardUsesTransfer = false
+	if c != nil {
+		svc := c.Services()
+		summary := summarizeElementsPlainText(elems)
+		if raw, err := json.Marshal(cv.clipboard); err == nil {
+			svc.WriteClipboardData(transfer.New(transfer.NewItem(
+				transfer.Bytes(whiteboardClipboardFormat, raw),
+				transfer.Bytes(transfer.Text, []byte(summary)),
+			)))
+			cv.lastCopiedRaw = raw
+			if check, checkErr := svc.ReadClipboardData(whiteboardClipboardFormat).Read(whiteboardClipboardFormat); checkErr == nil && len(check) > 0 {
+				cv.clipboardUsesTransfer = true
+			}
+		} else {
+			svc.WriteClipboard(summary)
+		}
+		cv.lastCopiedClipText = svc.ReadClipboard()
+		cv.hasCopiedClipText = true
+	}
+	msg := "Copied to clipboard"
+	if len(elems) > 1 {
+		msg = fmt.Sprintf("Copied %d items", len(elems))
+	}
+	cv.notifyToastInfo(msg)
+}
+
+func (cv *Canvas) canPasteFromContext(c *ui.Context) bool {
+	if len(cv.clipboard) > 0 {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	svc := c.Services()
+	for _, f := range svc.ClipboardFormats() {
+		if f == whiteboardClipboardFormat {
+			return true
+		}
+		if cv.deps.UploadBlob != nil && (f == transfer.PNG || f == clipboardJPEGFormat) {
+			return true
+		}
+	}
+	return strings.TrimSpace(svc.ReadClipboard()) != ""
+}
+
+func (cv *Canvas) pasteFromContext(c *ui.Context, worldTarget *Point) {
+	if c != nil {
+		svc := c.Services()
+		if wbBytes, err := svc.ReadClipboardData(whiteboardClipboardFormat).Read(whiteboardClipboardFormat); err == nil && len(wbBytes) > 0 {
+			var decoded []Element
+			if json.Unmarshal(wbBytes, &decoded) == nil && len(decoded) > 0 {
+				if string(wbBytes) != string(cv.lastCopiedRaw) {
+					cv.clipboard = decoded
+					cv.lastCopiedRaw = append([]byte(nil), wbBytes...)
+					cv.pasteStep = 0
+				}
+				cv.pasteAt(worldTarget)
+				return
+			}
+		}
+		if cv.deps.UploadBlob != nil {
+			imgData := svc.ReadClipboardData(transfer.PNG, clipboardJPEGFormat)
+			if pngBytes, err := imgData.Read(transfer.PNG); err == nil && len(pngBytes) > 0 {
+				cv.pasteImageBytes(pngBytes, "image/png", worldTarget)
+				return
+			}
+			if jpgBytes, err := imgData.Read(clipboardJPEGFormat); err == nil && len(jpgBytes) > 0 {
+				cv.pasteImageBytes(jpgBytes, "image/jpeg", worldTarget)
+				return
+			}
+		}
+		curText := svc.ReadClipboard()
+		trimmed := strings.TrimSpace(curText)
+		if trimmed != "" {
+			externalUpdated := len(cv.clipboard) == 0 ||
+				cv.clipboardUsesTransfer ||
+				!cv.hasCopiedClipText ||
+				curText != cv.lastCopiedClipText
+			if externalUpdated {
+				cv.pastePlainText(trimmed, worldTarget)
+				return
+			}
+		}
+	}
+	cv.pasteAt(worldTarget)
+}
+
+func (cv *Canvas) pasteImageBytes(data []byte, mimeType string, worldTarget *Point) {
+	if cv.deps.UploadBlob == nil || len(data) == 0 {
+		return
+	}
+	filename := "pasted-image.png"
+	if mimeType == "image/jpeg" {
+		filename = "pasted-image.jpg"
+	}
+	up, err := cv.deps.UploadBlob(filename, mimeType, data)
+	if err != nil || up == nil || up.SHA256 == "" {
+		if err == nil {
+			err = fmt.Errorf("upload returned an empty image reference")
+		}
+		cv.reportError("Failed to upload image", err)
+		return
+	}
+	w, h := imageElementDimensions(up.Width, up.Height)
+	pos := Point{X: 120, Y: 120}
+	if worldTarget != nil {
+		pos = *worldTarget
+	} else if cv.canvasW > 0 && cv.canvasH > 0 {
+		pos = ScreenToWorld(Point{X: float64(cv.canvasW) / 2, Y: float64(cv.canvasH) / 2}, cv.scene.Viewport)
+	}
+	cv.pushHistory()
+	el := Element{
+		ID:            NewElementID("img"),
+		Type:          ElementImage,
+		X:             SnapToGrid(pos.X-w/2, cv.gridSnap),
+		Y:             SnapToGrid(pos.Y-h/2, cv.gridSnap),
+		Width:         w,
+		Height:        h,
+		StrokeColor:   "ink",
+		FillColor:     "transparent",
+		StrokeWidth:   1,
+		StrokeStyle:   StrokeSolid,
+		Opacity:       1,
+		SHA256:        up.SHA256,
+		Alt:           filename,
+		NaturalWidth:  up.Width,
+		NaturalHeight: up.Height,
+	}
+	cv.scene.Elements = append(cv.scene.Elements, el)
+	cv.selected = map[string]bool{el.ID: true}
+	cv.markDirty()
 }
 
 func (cv *Canvas) pasteAt(worldTarget *Point) {
@@ -2627,11 +3162,31 @@ func (cv *Canvas) pasteAt(worldTarget *Point) {
 		return
 	}
 	cv.pushHistory()
-	offsetX, offsetY := 24.0, 24.0
+	var offsetX, offsetY float64
 	if worldTarget != nil {
+		offsetX, offsetY = 24.0, 24.0
 		if b, ok := SceneBounds(cv.clipboard); ok {
 			offsetX = worldTarget.X - (b.X + b.Width/2)
 			offsetY = worldTarget.Y - (b.Y + b.Height/2)
+		}
+	} else {
+		cv.pasteStep++
+		step := ((cv.pasteStep - 1) % maxPasteOffsetSteps) + 1
+		offsetX = float64(step) * 24.0
+		offsetY = float64(step) * 24.0
+		if cv.canvasW > 0 && cv.canvasH > 0 {
+			if b, ok := SceneBounds(cv.clipboard); ok {
+				visMin := ScreenToWorld(Point{X: 0, Y: 0}, cv.scene.Viewport)
+				visMax := ScreenToWorld(Point{X: float64(cv.canvasW), Y: float64(cv.canvasH)}, cv.scene.Viewport)
+				offscreen := b.X+b.Width < visMin.X || b.X > visMax.X || b.Y+b.Height < visMin.Y || b.Y > visMax.Y
+				if offscreen {
+					centerX := (visMin.X + visMax.X) * 0.5
+					centerY := (visMin.Y + visMax.Y) * 0.5
+					cascade := float64(step-1) * 24.0
+					offsetX = centerX - (b.X + b.Width/2) + cascade
+					offsetY = centerY - (b.Y + b.Height/2) + cascade
+				}
+			}
 		}
 	}
 	idMap := make(map[string]string, len(cv.clipboard))
@@ -2674,16 +3229,40 @@ func (cv *Canvas) pasteAt(worldTarget *Point) {
 	cv.markDirty()
 }
 
+func estimatePastedTextDimensions(text string, fontSize float64) (float64, float64) {
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	rawLines := strings.Split(normalized, "\n")
+	maxLineW := 0.0
+	for _, line := range rawLines {
+		if w := MeasureApproxTextWidth(line, fontSize); w > maxLineW {
+			maxLineW = w
+		}
+	}
+	width := clampFloat(math.Ceil(maxLineW)+24, 160, 560)
+	wrapped := wrapTextLines(normalized, math.Max(60, width-8), fontSize)
+	lineCount := len(wrapped)
+	if lineCount < len(rawLines) {
+		lineCount = len(rawLines)
+	}
+	if lineCount < 1 {
+		lineCount = 1
+	}
+	height := clampFloat(math.Ceil(float64(lineCount)*fontSize*1.4)+16, 42, 640)
+	return width, height
+}
+
 func (cv *Canvas) pastePlainText(text string, worldTarget *Point) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return
 	}
+	w, h := estimatePastedTextDimensions(trimmed, 16)
 	pos := Point{X: 120, Y: 120}
 	if worldTarget != nil {
 		pos = *worldTarget
 	} else if cv.canvasW > 0 && cv.canvasH > 0 {
-		pos = ScreenToWorld(Point{X: float64(cv.canvasW) / 2, Y: float64(cv.canvasH) / 2}, cv.scene.Viewport)
+		center := ScreenToWorld(Point{X: float64(cv.canvasW) / 2, Y: float64(cv.canvasH) / 2}, cv.scene.Viewport)
+		pos = Point{X: center.X - w/2, Y: center.Y - h/2}
 	}
 	cv.pushHistory()
 	el := Element{
@@ -2691,8 +3270,8 @@ func (cv *Canvas) pastePlainText(text string, worldTarget *Point) {
 		Type:        ElementText,
 		X:           SnapToGrid(pos.X, cv.gridSnap),
 		Y:           SnapToGrid(pos.Y, cv.gridSnap),
-		Width:       260,
-		Height:      64,
+		Width:       w,
+		Height:      h,
 		StrokeColor: cv.defaultStroke,
 		FillColor:   "transparent",
 		StrokeWidth: cv.defaultStrokeWidth,
@@ -2740,6 +3319,14 @@ func (cv *Canvas) deleteSelected() {
 		cv.clearNoteCardTitleEdit()
 	}
 	cv.markDirty()
+	msg := "Deleted item"
+	if len(toDelete) > 1 {
+		msg = fmt.Sprintf("Deleted %d items", len(toDelete))
+	}
+	cv.notifyToastUndo(msg, "Undo", func() {
+		cv.Undo()
+		cv.invalidate()
+	})
 }
 
 func (cv *Canvas) selectAll() {
@@ -2925,7 +3512,7 @@ func (cv *Canvas) handleDroppedFiles(paths []string, localPt Point) {
 
 func (cv *Canvas) drainPendingUploads() {
 	cv.mu.Lock()
-	if len(cv.pendingUploads) == 0 {
+	if len(cv.pendingUploads) == 0 || cv.loadErr != "" {
 		cv.mu.Unlock()
 		return
 	}
@@ -3494,7 +4081,10 @@ func drawElementGPU(
 ) {
 	op := clampFloat(el.Opacity, 0.05, 1)
 	strokeCol := ApplyOpacity(ResolveStrokeColor(pal, el.StrokeColor), op)
-	fillCol := ApplyOpacity(ResolveFillColor(pal, el.FillColor), op)
+	baseFill := ResolveFillColor(pal, el.FillColor)
+	fillCol := ApplyOpacity(baseFill, op)
+	shapeTextCol := ApplyOpacity(pal.ResolveShapeTextColor(el.FillColor, baseFill), op)
+	standaloneTextCol := ApplyOpacity(pal.ResolveTextColor(el.StrokeColor), op)
 	sw := float32(math.Max(0.5, el.StrokeWidth))
 	rect := ui.Rect{X: float32(el.X), Y: float32(el.Y), W: float32(el.Width), H: float32(el.Height)}
 
@@ -3530,7 +4120,7 @@ func drawElementGPU(
 			p.Stroke(rect, strokeCol, cr, sw)
 		}
 		if strings.TrimSpace(el.Text) != "" {
-			drawCenteredTextGPU(p, el.Text, rect, elementFontSize(*el, 14), ApplyOpacity(pal.Text, op))
+			drawCenteredTextGPU(p, el.Text, rect, elementFontSize(*el, 14), shapeTextCol)
 		}
 
 	case ElementEllipse:
@@ -3549,7 +4139,7 @@ func drawElementGPU(
 				W: rect.W * 0.72,
 				H: rect.H * 0.72,
 			}
-			drawCenteredTextGPU(p, el.Text, inner, elementFontSize(*el, 14), ApplyOpacity(pal.Text, op))
+			drawCenteredTextGPU(p, el.Text, inner, elementFontSize(*el, 14), shapeTextCol)
 		}
 
 	case ElementDiamond:
@@ -3568,7 +4158,7 @@ func drawElementGPU(
 				W: rect.W * 0.6,
 				H: rect.H * 0.6,
 			}
-			drawCenteredTextGPU(p, el.Text, inner, elementFontSize(*el, 14), ApplyOpacity(pal.Text, op))
+			drawCenteredTextGPU(p, el.Text, inner, elementFontSize(*el, 14), shapeTextCol)
 		}
 
 	case ElementSticky:
@@ -3591,7 +4181,7 @@ func drawElementGPU(
 
 	case ElementText:
 		if strings.TrimSpace(el.Text) != "" {
-			drawTopLeftTextGPU(p, el.Text, rect, elementFontSize(*el, 16), strokeCol)
+			drawTopLeftTextGPU(p, el.Text, rect, elementFontSize(*el, 16), standaloneTextCol)
 		} else if selected {
 			p.StrokeDashed(rect, pal.Primary.Alpha(0.5), 4, 1)
 		}
@@ -4330,12 +4920,12 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	prevID := cv.wbID
 	cv.mu.Unlock()
 
-	var prevFlushErr error
 	if prevID != "" && prevID != id && (prevDirty || cv.inlineEdit != nil || cv.hasDirtyExpandedNotes()) {
-		// FlushSave already surfaces failures via cv.reportError("Failed to save canvas", err);
-		// proceed with loading the requested canvas so Render does not retry every frame, and
-		// retain the error message in cv.saveErr until a subsequent save succeeds.
-		prevFlushErr = cv.FlushSave()
+		// FlushSave leaves toast ownership to callers; report navigation-triggered failure once
+		// while keeping saveErr scoped to prevID so the newly opened board starts clean.
+		if prevFlushErr := cv.FlushSave(); prevFlushErr != nil {
+			cv.reportError("Failed to save canvas", prevFlushErr)
+		}
 	}
 
 	cv.mu.Lock()
@@ -4343,6 +4933,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 		cv.saveTimer.Stop()
 		cv.saveTimer = nil
 	}
+	cv.saveGen++
 	cv.wbID = id
 	cv.loading = true
 	cv.pendingUploads = filterPendingUploadsForBoard(cv.pendingUploads, id)
@@ -4350,18 +4941,20 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	cv.mu.Unlock()
 
 	wb, err := loadFn(id)
+	var parsed Scene
+	if err == nil && wb != nil {
+		parsed, err = ParseSceneStrict(wb.SceneJSON)
+	}
 	cv.mu.Lock()
 	cv.loading = false
 	cv.loadedID = id
 	if err == nil && wb != nil {
 		cv.loadErr = ""
-		if prevFlushErr != nil {
-			cv.saveErr = prevFlushErr.Error()
-		} else {
-			cv.saveErr = ""
+		if cv.saveErrBoardID == id {
+			cv.clearSaveErrLocked()
 		}
 		cv.title = wb.Title
-		cv.scene = ParseScene(wb.SceneJSON)
+		cv.scene = parsed
 		cv.vpSnapPending = true
 		cv.displayVP = cv.scene.Viewport
 		cv.bumpSceneVersion()
@@ -4370,6 +4963,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 		cv.selected = make(map[string]bool)
 		cv.dirty = false
 		cv.mu.Unlock()
+		cv.pasteStep = 0
 		cv.resetTransientUI()
 		return
 	}
@@ -4386,6 +4980,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 	cv.selected = make(map[string]bool)
 	cv.dirty = false
 	cv.mu.Unlock()
+	cv.pasteStep = 0
 	cv.resetTransientUI()
 	cv.reportError("Failed to load canvas", err)
 }
@@ -4465,6 +5060,11 @@ func (cv *Canvas) cachedElementsByID() map[string]Element {
 func (cv *Canvas) markDirty() {
 	cv.bumpSceneVersion()
 	cv.mu.Lock()
+	// Lock persistence while a load/parse error is active so corrupt SceneJSON is never overwritten.
+	if cv.loadErr != "" {
+		cv.mu.Unlock()
+		return
+	}
 	cv.dirty = true
 	cv.saveGen++
 	gen := cv.saveGen
@@ -4484,8 +5084,11 @@ func (cv *Canvas) markDirty() {
 	sceneSnap := CloneScene(cv.scene)
 	notesSnap := cv.cachedNotesIndex()
 	cv.saveTimer = time.AfterFunc(delay, func() {
+		cv.saveMu.Lock()
+		defer cv.saveMu.Unlock()
+
 		cv.mu.Lock()
-		if !cv.dirty || cv.saveGen != gen || cv.wbID != wbID {
+		if cv.loadErr != "" || !cv.dirty || cv.saveGen != gen || cv.wbID != wbID {
 			cv.mu.Unlock()
 			return
 		}
@@ -4494,13 +5097,17 @@ func (cv *Canvas) markDirty() {
 
 		raw, err := MarshalScene(sceneSnap)
 		if err != nil {
+			report := false
 			cv.mu.Lock()
-			if cv.wbID == wbID {
+			if cv.wbID == wbID && cv.saveGen == gen {
 				cv.dirty = true
-				cv.saveErr = err.Error()
+				cv.setSaveErrLocked(wbID, err.Error())
+				report = true
 			}
 			cv.mu.Unlock()
-			cv.reportError("Failed to save canvas", err)
+			if report {
+				cv.reportError("Failed to save canvas", err)
+			}
 			return
 		}
 		thumb := SceneToThumbnailSVG(sceneSnap, notesSnap)
@@ -4509,21 +5116,32 @@ func (cv *Canvas) markDirty() {
 			ThumbnailSVG: thumb,
 		})
 		if err != nil {
+			report := false
 			cv.mu.Lock()
-			if cv.wbID == wbID {
+			if cv.wbID == wbID && cv.saveGen == gen {
 				cv.dirty = true
-				cv.saveErr = err.Error()
+				cv.setSaveErrLocked(wbID, err.Error())
+				report = true
 			}
 			cv.mu.Unlock()
-			cv.reportError("Failed to save canvas", err)
+			if report {
+				cv.reportError("Failed to save canvas", err)
+			}
 			return
 		}
+		clearedErr := false
 		cv.mu.Lock()
 		if cv.wbID == wbID && cv.saveGen == gen {
 			cv.dirty = false
-			cv.saveErr = ""
+			if cv.saveErr != "" && cv.saveErrBoardID == wbID {
+				cv.clearSaveErrLocked()
+				clearedErr = true
+			}
 		}
 		cv.mu.Unlock()
+		if clearedErr {
+			cv.invalidate()
+		}
 	})
 	cv.mu.Unlock()
 }

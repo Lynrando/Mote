@@ -26,10 +26,11 @@ const (
 var collectionSemanticPalette = []string{"blue", "green", "amber", "purple", "rose", "slate"}
 
 var validCollectionViewTypes = map[string]bool{
-	"table":   true,
-	"board":   true,
-	"gallery": true,
-	"list":    true,
+	"table":    true,
+	"board":    true,
+	"gallery":  true,
+	"list":     true,
+	"calendar": true,
 }
 
 var validCollectionFilterOps = map[string]bool{
@@ -2267,7 +2268,7 @@ func (s *Service) DeleteCollectionProperty(ctx context.Context, colRef, propRef 
 	return &info, nil
 }
 
-// --- 3. Custom View CRUD (table, board, gallery, list + Filter + Sort + Duplicate + Reorder) ---
+// --- 3. Custom View CRUD (table, board, gallery, list, calendar + Filter + Sort + Duplicate + Reorder) ---
 
 func defaultViewNameForType(viewType string) string {
 	switch viewType {
@@ -2277,6 +2278,8 @@ func defaultViewNameForType(viewType string) string {
 		return "Gallery"
 	case "list":
 		return "List"
+	case "calendar":
+		return "Calendar"
 	default:
 		return "Table"
 	}
@@ -2288,7 +2291,7 @@ func validateCollectionViewType(raw string) (string, error) {
 		return "table", nil
 	}
 	if !validCollectionViewTypes[vt] {
-		return "", &BadRequestError{Message: fmt.Sprintf("unsupported view_type %q (expected table, board, gallery, or list)", raw)}
+		return "", &BadRequestError{Message: fmt.Sprintf("unsupported view_type %q (expected table, board, gallery, list, or calendar)", raw)}
 	}
 	return vt, nil
 }

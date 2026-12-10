@@ -127,20 +127,24 @@ func TestTemplateUXNoteTemplateLifecycleFromSidebarPlusAndCmdK(t *testing.T) {
 	})
 	tt.Frame()
 
-	// 1. Sidebar "+" -> "New from template" -> empty state + "New template" -> opens Note Template Side-Peek!
+	// 1. When 0 note templates exist, Sidebar "+" hides "From template" to keep creation calm;
+	// creating the first note template works directly from Cmd+K ("New Note Template").
 	if err := tt.Click("New"); err != nil {
 		t.Fatalf("click Sidebar + New: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
-	if err := tt.Click("New from template"); err != nil {
-		t.Fatalf("click New from template: %v (texts=%v)", err, tt.Texts())
+	if tt.HasText("From template") || tt.HasText("New from template") {
+		t.Fatalf("expected 'From template' hidden in Sidebar + menu when 0 templates exist, texts=%v", tt.Texts())
 	}
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if !tt.HasText("No templates yet.") || !tt.HasText("New template") {
-		t.Fatalf("expected Note templates submenu empty state + New template, texts=%v", tt.Texts())
-	}
-	if err := tt.Click("New template"); err != nil {
-		t.Fatalf("click New template in Note templates submenu: %v", err)
+
+	fx.app.OpenCommandSearch()
+	tt.Frame()
+	tt.Type("New Note Template")
+	tt.Frame()
+	if err := tt.Click("New Note Template"); err != nil {
+		t.Fatalf("click New Note Template in Cmd+K: %v (texts=%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	tt.Frame()
@@ -210,13 +214,13 @@ func TestTemplateUXNoteTemplateLifecycleFromSidebarPlusAndCmdK(t *testing.T) {
 		t.Fatalf("expected body copied from template, got %q", createdNote.PlainText)
 	}
 
-	// 4. Sidebar "+" -> "New from template" -> "Actions for Design Brief" -> "Duplicate"!
+	// 4. Sidebar "+" -> "From template" -> "Actions for Design Brief" -> "Duplicate"!
 	if err := tt.Click("New"); err != nil {
 		t.Fatalf("reopen Sidebar + New: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("New from template"); err != nil {
-		t.Fatalf("reopen New from template: %v", err)
+	if err := tt.Click("From template"); err != nil {
+		t.Fatalf("reopen From template: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("Actions for Design Brief"); err != nil {
@@ -491,15 +495,15 @@ func TestTemplateUXRedesign2xRetinaVisualDump(t *testing.T) {
 		fx.app.closeCollectionTemplateEditor()
 		tt.Frame()
 
-		// 3. Blank Note with calm bottom Templates footer + Sidebar "+ -> New from template" submenu open
+		// 3. Blank Note with calm bottom Templates footer + Sidebar "+ -> From template" submenu open
 		fx.app.CreateNoteAndOpen(nil)
 		tt.Frame()
 		if err := tt.Click("New"); err != nil {
 			t.Fatalf("[%s] click Sidebar + New: %v", mode.name, err)
 		}
 		tt.Frame()
-		if err := tt.Click("New from template"); err != nil {
-			t.Fatalf("[%s] click New from template: %v", mode.name, err)
+		if err := tt.Click("From template"); err != nil {
+			t.Fatalf("[%s] click From template: %v", mode.name, err)
 		}
 		tt.Move(4, 4)
 		saveShot(tt, "03_note_tpl_plus_menu_and_blank_"+mode.name+".png")

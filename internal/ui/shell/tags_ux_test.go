@@ -260,6 +260,7 @@ func TestTagsSidebarHomeFilterBreadcrumbAndCommandPalette(t *testing.T) {
 		return ttr
 	}
 
+	_ = st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = false })
 	tt := newRetinaTester(false)
 
 	// 1. Home view shows single-row Sidebar "Tags" nav item (Option A) + compact #welcome / #showcase chips on Welcome card.
@@ -873,7 +874,6 @@ func TestUnifiedSidebarAndEditorScrollbarVisualAudit(t *testing.T) {
 
 	renderPair("01_glass_light", theme.SurfaceGlass, false)
 	renderPair("02_glass_dark", theme.SurfaceGlass, true)
-	renderPair("03_minimal_light", theme.SurfaceMinimal, false)
 }
 
 func TestTagDeletionUndoAndSidebarFolderClickToggle(t *testing.T) {

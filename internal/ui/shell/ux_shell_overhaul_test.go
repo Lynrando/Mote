@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -254,7 +255,7 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 		"Page width",
 		"Focus mode",
 		"Find in page",
-		"⌘F",
+		design.FormatShortcut("⌘F"),
 		"Duplicate",
 		"Move to…",
 		"Copy Markdown",
@@ -493,14 +494,23 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 		t.Fatal("expected Home to remain in Grid view while sorting")
 	}
 
-	// 6. Home Folder card context menu includes New from template, New Collection, New Subfolder & Move to….
+	// 6. Home Folder card context menu shows slim 6 rows & folds Subfolder/Canvas/Collection under More.
 	if err := tt.RightClick("3 items"); err != nil {
 		t.Fatalf("RightClick folder card: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"New Note", "New from template", "New Canvas", "New Collection", "New Subfolder", "Rename", "Move to…", "Move to Trash"} {
+	for _, want := range []string{"New Note", "More", "Rename", "Move to…", "Hide", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Home Folder menu item %q, texts=%v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("click Home Folder More submenu: %v", err)
+	}
+	tt.Frame()
+	for _, sub := range []string{"Subfolder", "Canvas", "Collection"} {
+		if !tt.HasText(sub) {
+			t.Fatalf("expected Home Folder More submenu item %q, texts=%v", sub, tt.Texts())
 		}
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -618,7 +628,7 @@ func TestIssue49CreationSortHonestCardsHoverStabilityAndBatchSelect(t *testing.T
 		t.Fatalf("click collapsed-sidebar Topbar '+': %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"New Note", "New Canvas", "New Collection", "New Folder"} {
+	for _, want := range []string{"New Note", "Folder", "Canvas", "Collection"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Topbar '+' menu item %q, texts=%v", want, tt.Texts())
 		}

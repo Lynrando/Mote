@@ -25,11 +25,11 @@ import (
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/updater"
 )
 
@@ -40,23 +40,23 @@ const (
 
 // Options configures the pure native MyGo GPU desktop shell.
 type Options struct {
-	DataDir        string
-	BaseURL        string
-	ExternalSSEURL string
-	Version        string
-	Logger         *slog.Logger
-	NoteOps        *noteops.Service
-	BlobService    *blob.Service
-	Broker         *events.Broker
-	SettingsStore  *config.DesktopSettingsStore
-	AppState            *state.AppState
-	MainView            func(c *ui.Context)
+	DataDir              string
+	BaseURL              string
+	ExternalSSEURL       string
+	Version              string
+	Logger               *slog.Logger
+	NoteOps              *noteops.Service
+	BlobService          *blob.Service
+	Broker               *events.Broker
+	SettingsStore        *config.DesktopSettingsStore
+	AppState             *state.AppState
+	MainView             func(c *ui.Context)
 	BindMainHTMLRenderer func(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool)
-	QuickNoteView       func(c *ui.Context)
-	BindQuickNoteCloser func(closeWin func())
-	OnQuickNoteShown    func()
-	OnQuickNoteHidden   func()
-	OnMainWindowHide    func()
+	QuickNoteView        func(c *ui.Context)
+	BindQuickNoteCloser  func(closeWin func())
+	OnQuickNoteShown     func()
+	OnQuickNoteHidden    func()
+	OnMainWindowHide     func()
 	BuildPinnedNoteView  func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
 	BindPinNoteOpener    func(pinFn func(noteID string))
 	BindPinnedCloser     func(closeAllFn func())
@@ -64,24 +64,18 @@ type Options struct {
 	InitialMarkdownFiles []string
 	FocusMainNote        func(noteID string)
 	BindRelaunch         func(relaunchFn func(targetPath string, flavor updater.InstallFlavor))
+	OnGlobalHotkeyError  func(errMsg string)
 	OnShutdown           func()
 }
 
 // MainWindowTrafficLightPosition returns the native macOS traffic-light origin
-// centered inside the 54pt HeaderH for the given surface preset:
-//   - SurfaceGlass:   {X: 26, Y: 31} (accounts for 10pt outer floating island padding)
-//   - SurfaceMinimal: {X: 16, Y: 21} (0pt outer padding, centered inside 54pt header)
-func MainWindowTrafficLightPosition(surface theme.SurfacePreset) mygo.Point {
-	if theme.NormalizeSurface(string(surface)) == theme.SurfaceMinimal {
-		return mygo.Point{X: 16, Y: 21}
-	}
+// centered inside the 54pt HeaderH, accounting for the 10pt outer Liquid Glass island inset.
+func MainWindowTrafficLightPosition(_ theme.SurfacePreset) mygo.Point {
 	return mygo.Point{X: 26, Y: 31}
 }
 
 // BuildMainWindowOptions returns the canonical Mote pure native GPU WindowOptions
 // for the main Mote desktop window (zero WebView / zero URL).
-// TrafficLightPosition defaults to SurfaceGlass ({X: 26, Y: 31}); callers launching
-// directly into Crafted Minimal can override it via MainWindowTrafficLightPosition.
 func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 	tlPos := MainWindowTrafficLightPosition(theme.SurfaceGlass)
 	return mygo.WindowOptions{
@@ -93,8 +87,8 @@ func BuildMainWindowOptions(content mygo.Content) mygo.WindowOptions {
 		MinHeight:            540,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &tlPos,
-		Vibrancy:             mygo.VibrancySidebar,
-		BackgroundColor:      "light-dark(#eff0f1, #1c1c1c)",
+		Vibrancy:             mygo.VibrancyGlass,
+		BackgroundColor:      "light-dark(#d8e6f8, #0f172a)",
 		StateKey:             "main",
 	}
 }
@@ -111,10 +105,10 @@ func BuildQuickNoteWindowOptions(content mygo.Content) mygo.WindowOptions {
 		MinHeight:            340,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 16, Y: 18},
-		Vibrancy:             mygo.VibrancySidebar,
-		CornerRadius:         16,
+		Vibrancy:             mygo.VibrancyGlass,
+		CornerRadius:         20,
 		AlwaysOnTop:          true,
-		BackgroundColor:      "light-dark(#ffffff, #1c1c1c)",
+		BackgroundColor:      "light-dark(#f5f9ff, #141a28)",
 		StateKey:             "quick-note",
 	}
 }
@@ -416,9 +410,10 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 	}
 	prefs.ApplyToTheme(c)
 	design.ApplyThemeScrollbar(c)
-	theme.SetNativeHeaderSupported(c.Vibrancy())
+	opaque := theme.OpaqueWindow() || c.Preferences().ReduceTransparency
+	theme.SetNativeHeaderSupported(c.Vibrancy() && !opaque)
 
-	if c.Vibrancy() && !theme.OpaqueWindow() {
+	if c.Vibrancy() && !opaque {
 		c.Root().Background(ui.Transparent)
 	} else {
 		c.Root().Background(theme.WindowBg())
@@ -436,7 +431,7 @@ func RenderDefaultMainView(c *ui.Context, app *state.AppState) {
 			Width(sidebarWidth).
 			Padding(max(bar.Bottom+12, 44), 14, 16, 14).
 			Gap(10)
-		if !c.Vibrancy() || theme.OpaqueWindow() {
+		if !c.Vibrancy() || opaque {
 			sidebar.Background(theme.WindowBg())
 		}
 		sidebar.Children(func() {
@@ -689,8 +684,6 @@ func Run(opts Options) error {
 			}
 			syncNativeThemeSource()
 		}))
-		tlPos := MainWindowTrafficLightPosition(theme.NormalizeSurface(appState.Prefs().SurfaceMaterial))
-		winOpts.TrafficLightPosition = &tlPos
 		w := mygo.NewWindow(winOpts)
 		activeDataDir := strings.TrimSpace(appState.DataDir())
 		if activeDataDir == "" {
@@ -1040,7 +1033,7 @@ func Run(opts Options) error {
 			a.BitmapGen = appState.BitmapGen()
 			return a
 		},
-		OnAfterPaint:        syncNativeThemeSource,
+		OnAfterPaint: syncNativeThemeSource,
 		OnFileOpened: func(path string) {
 			if mygo.App.IsReady() {
 				if err := mygo.App.AddRecentDocument(path); err != nil {
@@ -1161,17 +1154,25 @@ func Run(opts Options) error {
 			trayAvailable.Store(true)
 		}
 
+		reportHotkeyErr := func(msg string) {
+			if opts.OnGlobalHotkeyError != nil {
+				opts.OnGlobalHotkeyError(msg)
+			}
+		}
 		initial := settingsStore.Get()
 		hotkey := initial.QuickNoteHotkey
 		if hotkey == "" {
 			logger.Info("global Quick Note shortcut is disabled")
+			reportHotkeyErr("")
 		} else if err := shortcutMgr.Apply(hotkey, toggleQuickNote); err != nil {
 			logger.Warn("failed to register global Quick Note shortcut",
 				"shortcut", hotkey,
 				"error", err,
 			)
+			reportHotkeyErr(err.Error())
 		} else {
 			logger.Info("registered global Quick Note shortcut", "shortcut", hotkey)
+			reportHotkeyErr("")
 		}
 
 		// Live-apply hotkey changes made via PATCH /api/v1/desktop/settings or native settings without restarting.
@@ -1185,6 +1186,7 @@ func Run(opts Options) error {
 					)
 					return err
 				}
+				reportHotkeyErr("")
 				if next.QuickNoteHotkey == "" {
 					logger.Info("disabled global Quick Note shortcut")
 				} else {

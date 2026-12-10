@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -22,7 +23,176 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
+var (
+	tplFlushPendingMu  sync.Mutex
+	tplFlushPendingMap = make(map[*App]bool)
+)
+
 const templateEditRowPrefix = "__tpl__:"
+
+func (a *App) drainPendingTemplateFlush() {
+	tplFlushPendingMu.Lock()
+	pending := tplFlushPendingMap[a]
+	delete(tplFlushPendingMap, a)
+	tplFlushPendingMu.Unlock()
+	if !pending {
+		return
+	}
+	if a.flushTemplateEditor() {
+		_ = a.st.Refresh(context.Background())
+	}
+}
+
+func (a *App) collectionWorkspaceWidth(c *ui.Context, prefs state.UIPrefs) float32 {
+	winW, _ := c.Size()
+	if winW <= 0 {
+		return 0
+	}
+	if !prefs.SidebarCollapsed && !a.focusMode && a.sidebarWidth > 0 {
+		avail := winW - (a.sidebarWidth + 10)
+		if avail > 0 {
+			return avail
+		}
+	}
+	return winW
+}
+
+func (a *App) collectionDrawerWidth(c *ui.Context, prefs state.UIPrefs, preferred float32) float32 {
+	avail := a.collectionWorkspaceWidth(c, prefs)
+	if avail <= 0 {
+		return preferred
+	}
+	maxW := avail - 28
+	if maxW < 280 {
+		maxW = max(220, avail-12)
+	}
+	if preferred > maxW {
+		return maxW
+	}
+	return preferred
+}
+
+func formatTemplateVarPreview(token string, now time.Time) string {
+	switch token {
+	case "@Today":
+		return formatDisplayDate(now.Format("2006-01-02"))
+	case "@Tomorrow":
+		return formatDisplayDate(now.AddDate(0, 0, 1).Format("2006-01-02"))
+	case "@Now":
+		return formatDisplayDate(now.Format("2006-01-02")) + " " + now.Format("15:04")
+	case "@Time":
+		return now.Format("15:04")
+	case "@Weekday":
+		return now.Format("Monday")
+	default:
+		return tiptap.TemplateVariableReplacer(now).Replace(token)
+	}
+}
+
+func sortedTemplatesStable(in []model.Template) []model.Template {
+	out := append([]model.Template(nil), in...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (a *App) moveCollectionTemplate(dbID string, templates []model.Template, idx, delta int) {
+	ops := a.st.NoteOps()
+	targetIdx := idx + delta
+	if ops == nil || dbID == "" || idx < 0 || idx >= len(templates) || targetIdx < 0 || targetIdx >= len(templates) {
+		return
+	}
+	ctx := context.Background()
+	soA := templates[idx].SortOrder
+	soB := templates[targetIdx].SortOrder
+	var firstErr error
+	if soA != soB && soA != "" && soB != "" {
+		if _, err := ops.UpdateCollectionTemplate(ctx, dbID, templates[idx].ID, noteops.UpdateCollectionTemplateInput{SortOrder: &soB}); err != nil {
+			firstErr = err
+		} else if _, err := ops.UpdateCollectionTemplate(ctx, dbID, templates[targetIdx].ID, noteops.UpdateCollectionTemplateInput{SortOrder: &soA}); err != nil {
+			firstErr = err
+			_, _ = ops.UpdateCollectionTemplate(ctx, dbID, templates[idx].ID, noteops.UpdateCollectionTemplateInput{SortOrder: &soA})
+		}
+	} else {
+		reordered := append([]model.Template(nil), templates...)
+		reordered[idx], reordered[targetIdx] = reordered[targetIdx], reordered[idx]
+		for i, t := range reordered {
+			so := fmt.Sprintf("a%04d", i)
+			if _, err := ops.UpdateCollectionTemplate(ctx, dbID, t.ID, noteops.UpdateCollectionTemplateInput{SortOrder: &so}); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
+		a.ToastError("Failed to reorder templates", firstErr.Error())
+	}
+	_ = a.st.Refresh(ctx)
+}
+
+func (a *App) moveNoteTemplate(templates []model.Template, idx, delta int) {
+	ops := a.st.NoteOps()
+	targetIdx := idx + delta
+	if ops == nil || idx < 0 || idx >= len(templates) || targetIdx < 0 || targetIdx >= len(templates) {
+		return
+	}
+	ctx := context.Background()
+	soA := templates[idx].SortOrder
+	soB := templates[targetIdx].SortOrder
+	var firstErr error
+	if soA != soB && soA != "" && soB != "" {
+		if _, err := ops.UpdateTemplate(ctx, templates[idx].ID, noteops.UpdateTemplateInput{SortOrder: &soB}); err != nil {
+			firstErr = err
+		} else if _, err := ops.UpdateTemplate(ctx, templates[targetIdx].ID, noteops.UpdateTemplateInput{SortOrder: &soA}); err != nil {
+			firstErr = err
+			_, _ = ops.UpdateTemplate(ctx, templates[idx].ID, noteops.UpdateTemplateInput{SortOrder: &soA})
+		}
+	} else {
+		reordered := append([]model.Template(nil), templates...)
+		reordered[idx], reordered[targetIdx] = reordered[targetIdx], reordered[idx]
+		for i, t := range reordered {
+			so := fmt.Sprintf("a%04d", i)
+			if _, err := ops.UpdateTemplate(ctx, t.ID, noteops.UpdateTemplateInput{SortOrder: &so}); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
+		a.ToastError("Failed to reorder templates", firstErr.Error())
+	}
+	_ = a.st.Refresh(ctx)
+}
+
+func (a *App) clearNoteTemplateEditorIfDeleted(tplID string) {
+	cs := a.colState()
+	if tplID == "" || cs.editingTemplateID != tplID || cs.tplEditDBID != "" {
+		return
+	}
+	if a.st != nil {
+		for _, t := range a.st.Snapshot().NoteTemplates {
+			if t.ID == tplID && t.DeletedAt == nil {
+				return
+			}
+		}
+	}
+	a.stopTemplateSaveTimer()
+	cs.editingTemplateID = ""
+	cs.tplEditDBID = ""
+	cs.tplEditScope = ""
+	cs.tplEditLoadedID = ""
+	cs.tplEditLoadErr = ""
+	cs.tplEditLoadAttemptID = ""
+	cs.tplEditDirty = false
+	a.st.Invalidate()
+}
+
+var _ = templateEditRowPrefix
 
 func templateEditRowKey(tplID string) string {
 	return templateEditRowPrefix + tplID
@@ -122,9 +292,8 @@ func (a *App) renderCollectionNewSplitButton(
 		Radius(newBtnR).
 		Shrink(0).
 		Clip()
-	if theme.IsGlassSurface() {
-		design.ApplyShadows(splitWrap, design.ShadowXs())
-	}
+	design.ApplyButtonGlassSheen(splitWrap, true)
+	design.ApplyShadows(splitWrap, design.ShadowGlassPill())
 	splitWrap.Children(func() {
 		// Left primary half: "+ New" (creates from Default template if set, else blank record)
 		primaryBtn := ui.ButtonBase(c.Key("col-new-record-btn")).
@@ -222,14 +391,8 @@ func (a *App) renderEmbeddedCollectionNewSplit(
 	}
 	menuOpen := cs.tplMenuOpen && cs.tplMenuDBID == db.ID && cs.tplMenuBlockID == blockID
 
-	splitR := design.SurfaceRadiusControl()
-	if theme.IsGlassSurface() {
-		splitR = design.RadiusPill
-	}
-	splitBg := design.ColorSurfaceSubtle()
-	if theme.IsGlassSurface() {
-		splitBg = design.ColorSurfaceGlassPill()
-	}
+	splitR := design.RadiusPill
+	splitBg := design.ColorSurfaceGlassPill()
 
 	var wrap ui.Element
 	wrap = ui.Row(c).Key("embed-new-split-"+blockID).
@@ -378,11 +541,13 @@ func (a *App) renderCollectionTemplatesPopover(
 	}
 
 	var activeActionTpl *model.Template
+	activeActionIdx := -1
 	if cs.tplMenuActionTplID != "" {
 		for i := range templates {
 			if templates[i].ID == cs.tplMenuActionTplID {
 				cp := templates[i]
 				activeActionTpl = &cp
+				activeActionIdx = i
 				break
 			}
 		}
@@ -426,6 +591,7 @@ func (a *App) renderCollectionTemplatesPopover(
 					a.st.Invalidate()
 					return
 				}
+				tplNavMoved := false
 				if cs.tplMenuActionTplID == "" {
 					if keyDown {
 						if cs.tplMenuSelectedIdx < 0 {
@@ -433,6 +599,7 @@ func (a *App) renderCollectionTemplatesPopover(
 						} else {
 							cs.tplMenuSelectedIdx = (cs.tplMenuSelectedIdx + 1) % totalItems
 						}
+						tplNavMoved = true
 						a.st.Invalidate()
 					} else if keyUp {
 						if cs.tplMenuSelectedIdx <= 0 {
@@ -440,6 +607,7 @@ func (a *App) renderCollectionTemplatesPopover(
 						} else {
 							cs.tplMenuSelectedIdx--
 						}
+						tplNavMoved = true
 						a.st.Invalidate()
 					} else if keyEnter && cs.tplMenuSelectedIdx >= 0 && cs.tplMenuSelectedIdx < totalItems {
 						idx := cs.tplMenuSelectedIdx
@@ -508,8 +676,13 @@ func (a *App) renderCollectionTemplatesPopover(
 							Shrink(0).
 							Transition(design.WithMotion(c, design.TransitionColors()))
 						lit := rowBox.Hovered() || actionsOpen || kbdSelected
-						if lit {
-							rowBox.Background(design.ColorAccent())
+						if actionsOpen || kbdSelected {
+							rowBox.Background(design.ColorWashActive())
+						} else if rowBox.Hovered() {
+							rowBox.Background(design.ColorWashHover())
+						}
+						if kbdSelected && tplNavMoved {
+							design.ScrollMenuRowIntoView(c, rowBox, false)
 						}
 						if rowBox.RightClicked() {
 							cs.tplMenuActionTplID = tpl.ID
@@ -517,9 +690,6 @@ func (a *App) renderCollectionTemplatesPopover(
 							a.st.Invalidate()
 						}
 						rowFg := design.ColorForeground()
-						if lit {
-							rowFg = design.ColorAccentForeground()
-						}
 						rowBox.Children(func() {
 							// Primary template click area -> instantiates new record and opens in Side-Peek
 							useBtn := ui.ButtonBase(c.Key("col-tpl-use-" + tpl.ID)).
@@ -618,6 +788,9 @@ func (a *App) renderCollectionTemplatesPopover(
 				if blankEl.Pressed() {
 					cs.peekTriggerPressed = true
 				}
+				if cs.tplMenuSelectedIdx == len(templates) && tplNavMoved {
+					design.ScrollMenuRowIntoView(c, blankEl, false)
+				}
 
 				// "+ New template" bottom action -> creates template immediately & opens Template Editor
 				newEl := design.NewMenuItem("col-tpl-new").
@@ -632,6 +805,9 @@ func (a *App) renderCollectionTemplatesPopover(
 				if newEl.Pressed() {
 					cs.peekTriggerPressed = true
 				}
+				if cs.tplMenuSelectedIdx == len(templates)+1 && tplNavMoved {
+					design.ScrollMenuRowIntoView(c, newEl, false)
+				}
 			}).
 			Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().Left(left).Top(top)
@@ -645,17 +821,25 @@ func (a *App) renderCollectionTemplatesPopover(
 				tplName = "Untitled"
 			}
 			const subW float32 = 192
-			const subEstH float32 = 148
+			const subEstH float32 = 212
 			subRow := cs.tplMenuActionRect
 			if subRow.H <= 0 {
 				subRow = ui.Rect{X: left, Y: top + design.MenuLabelH, W: popW, H: design.MenuRowH}
 			}
 			subLeft, subTop := placeFloatingSubmenu(c, left, popW, subRow, subW, subEstH)
+			canMoveUp := activeActionIdx > 0
+			canMoveDown := activeActionIdx >= 0 && activeActionIdx < len(templates)-1
 
 			design.NewPopover("col-tpl-actions-pop").
 				Menu().
 				Width(subW).
 				Render(c, func(c *ui.Context) {
+					if c.Shortcut(0, ui.KeyEscape) {
+						cs.tplMenuActionTplID = ""
+						cs.tplMenuActionRect = ui.Rect{}
+						a.st.Invalidate()
+						return
+					}
 					editEl := design.NewMenuItem("col-tpl-act-edit-" + tpl.ID).
 						Icon("pencil").
 						Label("Edit").
@@ -731,6 +915,26 @@ func (a *App) renderCollectionTemplatesPopover(
 							Render(c)
 					}
 
+					if len(templates) > 1 {
+						design.MenuSeparator(c)
+						design.NewMenuItem("col-tpl-act-up-" + tpl.ID).
+							Icon("arrow-up").
+							Label("Move up").
+							Disabled(!canMoveUp).
+							OnClick(func() {
+								a.moveCollectionTemplate(db.ID, templates, activeActionIdx, -1)
+							}).
+							Render(c)
+						design.NewMenuItem("col-tpl-act-down-" + tpl.ID).
+							Icon("arrow-down").
+							Label("Move down").
+							Disabled(!canMoveDown).
+							OnClick(func() {
+								a.moveCollectionTemplate(db.ID, templates, activeActionIdx, 1)
+							}).
+							Render(c)
+					}
+
 					design.MenuSeparator(c)
 
 					design.NewMenuItem("col-tpl-act-del-" + tpl.ID).
@@ -744,6 +948,7 @@ func (a *App) renderCollectionTemplatesPopover(
 						}).
 						Render(c)
 				}).
+				Modal().Focusable().FocusRing(false).AutoFocus().
 				Absolute().Left(subLeft).Top(subTop)
 		}
 	})
@@ -978,6 +1183,9 @@ func (a *App) stopTemplateSaveTimer() {
 		a.tplSaveTimer = nil
 	}
 	a.mu.Unlock()
+	tplFlushPendingMu.Lock()
+	delete(tplFlushPendingMap, a)
+	tplFlushPendingMu.Unlock()
 }
 
 func (a *App) scheduleTemplateEditorSave() {
@@ -997,8 +1205,12 @@ func (a *App) scheduleTemplateEditorSave() {
 		if closed {
 			return
 		}
-		a.flushTemplateEditor()
-		_ = a.st.Refresh(context.Background())
+		tplFlushPendingMu.Lock()
+		tplFlushPendingMap[a] = true
+		tplFlushPendingMu.Unlock()
+		if a.st != nil {
+			a.st.Invalidate()
+		}
 	})
 	a.mu.Unlock()
 }
@@ -1117,7 +1329,7 @@ func (a *App) flushTemplateEditor() bool {
 	if cs.tplEditLoadedID == "" {
 		return true
 	}
-	if a.peekEditor != nil && cs.tplEditDirty {
+	if a.peekEditor != nil && cs.peekLoadedID == "" {
 		a.peekEditor.Flush()
 		cs.tplEditContentJSON = a.peekEditor.GetDocumentJSON()
 	}
@@ -1129,7 +1341,7 @@ func (a *App) flushTemplateEditor() bool {
 	nameChanged := desiredName != cs.tplEditOrigName
 	patChanged := desiredPattern != cs.tplEditOrigPattern
 	tagsChanged := !slices.Equal(cs.tplEditTags, cs.tplEditOrigTags)
-	bodyChanged := cs.tplEditDirty && !bytes.Equal(bytes.TrimSpace(cs.tplEditContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON))
+	bodyChanged := !bytes.Equal(bytes.TrimSpace(cs.tplEditContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON))
 	if !nameChanged && !patChanged && !tagsChanged && !bodyChanged {
 		cs.tplEditDirty = false
 		return true
@@ -1166,7 +1378,11 @@ func (a *App) flushTemplateEditor() bool {
 			cs.tplEditOrigName = updated.Name
 			cs.tplEditOrigPattern = updated.TitlePattern
 			cs.tplEditOrigTags = append([]string(nil), updated.Tags...)
-			cs.tplEditOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+			if bodyChanged && len(bytes.TrimSpace(cs.tplEditContentJSON)) > 0 {
+				cs.tplEditOrigJSON = append(json.RawMessage(nil), cs.tplEditContentJSON...)
+			} else {
+				cs.tplEditOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+			}
 			cs.tplEditUpdatedAt = updated.UpdatedAt
 			cs.tplEditDirty = false
 		}
@@ -1295,28 +1511,30 @@ func (a *App) saveTemplateMultiSelectValue(tplID string, prop model.PropertyDefi
 	if ops == nil || tplID == "" || cs.tplEditDBID == "" || prop.ID == "" {
 		return
 	}
-	if cs.tplEditProps == nil {
-		cs.tplEditProps = make(map[string]model.TemplatePropertyDraft)
-	}
-	if len(ids) == 0 {
-		delete(cs.tplEditProps, prop.ID)
-	} else {
-		cs.tplEditProps[prop.ID] = model.TemplatePropertyDraft{
-			ValueType: "multi_select",
-			ValueJSON: encodeMultiSelectJSON(ids),
-		}
-	}
-	propsCopy := make(map[string]model.TemplatePropertyDraft, len(cs.tplEditProps))
+	propsCopy := make(map[string]model.TemplatePropertyDraft, len(cs.tplEditProps)+1)
 	for k, v := range cs.tplEditProps {
 		propsCopy[k] = v
 	}
-	if updated, err := ops.UpdateCollectionTemplate(context.Background(), cs.tplEditDBID, tplID, noteops.UpdateCollectionTemplateInput{
+	idsCopy := append([]string(nil), ids...)
+	if len(idsCopy) == 0 {
+		delete(propsCopy, prop.ID)
+	} else {
+		propsCopy[prop.ID] = model.TemplatePropertyDraft{
+			ValueType: "multi_select",
+			ValueJSON: encodeMultiSelectJSON(idsCopy),
+		}
+	}
+	updated, err := ops.UpdateCollectionTemplate(context.Background(), cs.tplEditDBID, tplID, noteops.UpdateCollectionTemplateInput{
 		Properties: &propsCopy,
-	}); err != nil {
+	})
+	if err != nil {
 		a.ToastError("Failed to save template property", err.Error())
 		return
-	} else if updated != nil {
+	}
+	if updated != nil {
 		cs.tplEditProps = updated.Properties
+	} else {
+		cs.tplEditProps = propsCopy
 	}
 	_ = a.st.Refresh(context.Background())
 }
@@ -1351,11 +1569,14 @@ func (a *App) renderTemplateSidePeek(
 	props []model.PropertyDefinition,
 	isCollection bool,
 ) {
+	a.drainPendingTemplateFlush()
 	cs := a.colState()
 	tplID := cs.editingTemplateID
 	if tplID == "" {
 		return
 	}
+	patMentionWasOpen := cs.tplPatMentionOpen
+	var renderDeferredPatMention func()
 	dbID := ""
 	if isCollection {
 		dbID = db.ID
@@ -1394,10 +1615,7 @@ func (a *App) renderTemplateSidePeek(
 		}
 	}
 
-	drawerW := float32(624)
-	if winW, _ := c.Size(); winW > 380 && drawerW > winW-32 {
-		drawerW = max(380, winW-32)
-	}
+	drawerW := a.collectionDrawerWidth(c, prefs, 624)
 
 	colLabel := strings.TrimSpace(db.Name)
 	if colLabel == "" {
@@ -1406,17 +1624,14 @@ func (a *App) renderTemplateSidePeek(
 
 	drawer := ui.Column(c).Key("col-tpl-peek").
 		Absolute().
-		Top(10).
-		Right(10).
-		Bottom(10).
+		Top(design.SurfaceHeaderBottom() + 10).
+		Right(14).
+		Bottom(14).
 		Width(drawerW).
 		ZIndex(20).
-		Radius(design.SurfaceRadiusPopover()).
-		Background(design.ColorSurfaceCard()).
-		Border(0.75, design.ColorCardBorder()).
 		Clip().
 		Transition(design.WithMotion(c, design.TransitionDrawerRight()))
-	design.ApplyShadows(drawer, design.ShadowDialog())
+	design.ApplyLiquidGlass(c, drawer, design.GlassDrawer, design.SurfaceRadiusDrawer)
 
 	recomputeTplDirty := func() {
 		dn := strings.TrimSpace(cs.tplEditName)
@@ -1685,8 +1900,8 @@ func (a *App) renderTemplateSidePeek(
 							if isCollection {
 								a.deleteCollectionTemplateWithUndo(db.ID, targetTpl)
 							} else {
-								a.closeCollectionTemplateEditor()
 								a.deleteNoteTemplateWithUndo(targetTpl)
+								a.clearNoteTemplateEditorIfDeleted(targetTpl.ID)
 							}
 						})
 					if delBtn.Hovered() {
@@ -1977,50 +2192,55 @@ func (a *App) renderTemplateSidePeek(
 							}
 
 							if cs.tplPatMentionOpen && len(mentionMatches) > 0 {
-								rep := tiptap.TemplateVariableReplacer(a.templateNow())
+								now := a.templateNow()
+								matchesCopy := append([]tplVarSpec(nil), mentionMatches...)
 								anchor := cs.tplPatMentionRect
 								if anchor.W <= 0 {
 									anchor = ui.Rect{X: 760, Y: 160, W: 260, H: 26}
 								}
-								mLeft, mTop, mFitH, _ := placePopover(c, anchor, design.AlignStart, 240, float32(28+len(mentionMatches)*36), 240)
-								ui.Overlay(c, func() {
-									design.NewPopover("tpl-pat-mention-pop").
-										Menu().
-										Width(240).
-										Fit(mFitH).
-										OnClickOutside(func() {
-											cs.tplPatMentionOpen = false
-											cs.tplPatMentionCancel = cs.tplEditTitlePattern
-											a.st.Invalidate()
-										}).
-										Render(c, func(c *ui.Context) {
-											design.MenuLabel(c, "Date & time")
-											for i, sp := range mentionMatches {
-												chosen := sp
-												idx := i
-												design.NewMenuItem("tpl-pat-m-" + chosen.token).
-													Icon(chosen.icon).
-													Label(chosen.token).
-													Shortcut(rep.Replace(chosen.token)).
-													Selected(idx == cs.tplPatMentionIdx).
-													KeepFocus().
-													OnClick(func() {
-														applyPatMention(chosen.token)
-													}).
-													Render(c)
-											}
-										}).
-										Absolute().Left(mLeft).Top(mTop).KeepFocus()
-								})
+								mLeft, mTop, mFitH, _ := placePopover(c, anchor, design.AlignStart, 272, float32(28+len(matchesCopy)*36), 240)
+								renderDeferredPatMention = func() {
+									ui.Overlay(c, func() {
+										design.NewPopover("tpl-pat-mention-pop").
+											Menu().
+											Width(272).
+											Fit(mFitH).
+											OnClickOutside(func() {
+												cs.tplPatMentionOpen = false
+												cs.tplPatMentionCancel = cs.tplEditTitlePattern
+												a.st.Invalidate()
+											}).
+											Render(c, func(c *ui.Context) {
+												design.MenuLabel(c, "Date & time")
+												for i, sp := range matchesCopy {
+													chosen := sp
+													idx := i
+													preview := formatTemplateVarPreview(chosen.token, now)
+													design.NewMenuItem("tpl-pat-m-" + chosen.token).
+														Icon(chosen.icon).
+														Label(chosen.token + " · " + preview).
+														Selected(idx == cs.tplPatMentionIdx).
+														KeepFocus().
+														OnClick(func() {
+															applyPatMention(chosen.token)
+														}).
+														Render(c)
+												}
+											}).
+											Absolute().Left(mLeft).Top(mTop).KeepFocus()
+									})
+								}
 							}
 
 							// Clickable @Today / @Now / @Time / @Weekday variable chips
+							chipNow := a.templateNow()
 							ui.Row(c).Key("tpl-var-chips-" + tplID).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
 								for _, spec := range chipSpecs {
 									s := spec
+									chipPreview := formatTemplateVarPreview(s.token, chipNow)
 									chipBtn := ui.ButtonBase(c.Key("tpl-var-chip-"+tplID+"-"+s.token)).
 										Label(s.token).
-										Tooltip(s.tooltip).
+										Tooltip(fmt.Sprintf("Insert %s (%s)", s.token, chipPreview)).
 										Height(22).
 										Padding(0, 8).
 										Radius(design.RadiusPill).
@@ -2226,8 +2446,11 @@ func (a *App) renderTemplateSidePeek(
 		})
 	})
 
-	if drawer.PressedOutside() && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() && !a.isNoteTagEditorOpen() && !a.commentsDrawerOpen {
+	if drawer.PressedOutside() && !patMentionWasOpen && !cs.tplPatMentionOpen && !cs.peekTriggerPressed && !a.hasOpenCollectionPopover() && !a.peekEditorHasActiveOrInteractedOverlay() && !a.isNoteTagEditorOpen() && !a.shouldSuppressCollectionDrawerDismiss() {
 		a.closeCollectionTemplateEditor()
+	}
+	if renderDeferredPatMention != nil {
+		renderDeferredPatMention()
 	}
 }
 
@@ -2388,7 +2611,7 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 	if !a.noteTplSubOpen {
 		return
 	}
-	templates := snap.NoteTemplates
+	templates := sortedTemplatesStable(snap.NoteTemplates)
 	const subW float32 = 252
 	estH := float32(96 + len(templates)*int(design.MenuRowH))
 	if len(templates) == 0 {
@@ -2403,11 +2626,13 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 	iconBtnR := design.InnerRadius(rowR, 3)
 
 	var activeActionTpl *model.Template
+	activeActionIdx := -1
 	if a.noteTplActionID != "" {
 		for i := range templates {
 			if templates[i].ID == a.noteTplActionID {
 				cp := templates[i]
 				activeActionTpl = &cp
+				activeActionIdx = i
 				break
 			}
 		}
@@ -2452,8 +2677,10 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 						Shrink(0).
 						Transition(design.WithMotion(c, design.TransitionColors()))
 					lit := rowBox.Hovered() || actionsOpen
-					if lit {
-						rowBox.Background(design.ColorAccent())
+					if actionsOpen {
+						rowBox.Background(design.ColorWashActive())
+					} else if rowBox.Hovered() {
+						rowBox.Background(design.ColorWashHover())
 					}
 					if rowBox.RightClicked() {
 						a.noteTplActionID = tpl.ID
@@ -2461,9 +2688,6 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 						a.st.Invalidate()
 					}
 					rowFg := design.ColorForeground()
-					if lit {
-						rowFg = design.ColorAccentForeground()
-					}
 					rowBox.Children(func() {
 						useBtn := ui.ButtonBase(c.Key("note-tpl-sub-use-" + tpl.ID)).
 							Label("Note template: " + tplName).
@@ -2536,21 +2760,34 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 		Absolute().Left(subLeft).Top(subTop)
 
 	if activeActionTpl != nil {
-		a.renderNoteTemplateActionsPopoverBody(c, *activeActionTpl, subLeft, subW, a.noteTplActionRect)
+		a.renderNoteTemplateActionsPopoverBody(c, templates, activeActionIdx, *activeActionTpl, subLeft, subW, a.noteTplActionRect)
 	}
 }
 
-func (a *App) renderNoteTemplateActionsPopoverBody(c *ui.Context, tpl model.Template, parentLeft, parentW float32, rowRect ui.Rect) {
+func (a *App) renderNoteTemplateActionsPopoverBody(c *ui.Context, templates []model.Template, activeIdx int, tpl model.Template, parentLeft, parentW float32, rowRect ui.Rect) {
 	const actW float32 = 180
-	const actH float32 = 116
+	actH := float32(116)
+	showReorder := len(templates) > 1 && activeIdx >= 0
+	if showReorder {
+		actH = 180
+	}
 	if rowRect.H <= 0 {
 		rowRect = ui.Rect{X: parentLeft, Y: 120, W: parentW, H: design.MenuRowH}
 	}
 	actLeft, actTop := placeFloatingSubmenu(c, parentLeft, parentW, rowRect, actW, actH)
+	closeActionsOnly := func() {
+		a.noteTplActionID = ""
+		a.noteTplActionRect = ui.Rect{}
+		a.st.Invalidate()
+	}
 	design.NewPopover("note-tpl-actions-pop").
 		Menu().
 		Width(actW).
 		Render(c, func(c *ui.Context) {
+			if c.Shortcut(0, ui.KeyEscape) {
+				closeActionsOnly()
+				return
+			}
 			design.NewMenuItem("ntpl-act-edit-" + tpl.ID).
 				Icon("pencil").
 				Label("Edit").
@@ -2577,6 +2814,25 @@ func (a *App) renderNoteTemplateActionsPopoverBody(c *ui.Context, tpl model.Temp
 					a.ToastSuccess("Template duplicated")
 				}).
 				Render(c)
+			if showReorder {
+				design.MenuSeparator(c)
+				design.NewMenuItem("ntpl-act-up-" + tpl.ID).
+					Icon("arrow-up").
+					Label("Move up").
+					Disabled(activeIdx <= 0).
+					OnClick(func() {
+						a.moveNoteTemplate(templates, activeIdx, -1)
+					}).
+					Render(c)
+				design.NewMenuItem("ntpl-act-down-" + tpl.ID).
+					Icon("arrow-down").
+					Label("Move down").
+					Disabled(activeIdx >= len(templates)-1).
+					OnClick(func() {
+						a.moveNoteTemplate(templates, activeIdx, 1)
+					}).
+					Render(c)
+			}
 			design.MenuSeparator(c)
 			design.NewMenuItem("ntpl-act-del-" + tpl.ID).
 				Icon("bin").
@@ -2586,9 +2842,11 @@ func (a *App) renderNoteTemplateActionsPopoverBody(c *ui.Context, tpl model.Temp
 					a.noteTplActionID = ""
 					a.noteTplActionRect = ui.Rect{}
 					a.deleteNoteTemplateWithUndo(tpl)
+					a.clearNoteTemplateEditorIfDeleted(tpl.ID)
 				}).
 				Render(c)
 		}).
+		Modal().Focusable().FocusRing(false).AutoFocus().
 		Absolute().Left(actLeft).Top(actTop)
 }
 
@@ -2623,6 +2881,11 @@ func (a *App) renderNoteTemplateActionMenus(c *ui.Context, snap state.WorkspaceS
 			Menu().
 			Width(180).
 			Render(c, func(c *ui.Context) {
+				if c.Shortcut(0, ui.KeyEscape) {
+					a.closeNoteTemplateMenus()
+					a.st.Invalidate()
+					return
+				}
 				tpl := *target
 				design.NewMenuItem("ntpl-act-edit-" + tpl.ID).
 					Icon("pencil").
@@ -2657,9 +2920,11 @@ func (a *App) renderNoteTemplateActionMenus(c *ui.Context, snap state.WorkspaceS
 					OnClick(func() {
 						a.closeNoteTemplateMenus()
 						a.deleteNoteTemplateWithUndo(tpl)
+						a.clearNoteTemplateEditorIfDeleted(tpl.ID)
 					}).
 					Render(c)
 			}).
+			Modal().Focusable().FocusRing(false).AutoFocus().
 			Absolute().Left(left).Top(top)
 	})
 }
@@ -2769,9 +3034,11 @@ func (a *App) renderTemplatePropertiesList(
 							if textVal == "" {
 								ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 							} else if isDynamicTodayTemplateVal(textVal) {
+								todayDisp := formatDisplayDate(a.templateNow().Format("2006-01-02"))
 								design.Icon(c, "calendar", 11.5, design.ColorBrandAccent())
 								ui.Text(c, "@Today").Font(theme.UIFamily()).FontSize(design.TextXS).FontWeight(600).TextColor(design.ColorBrandAccent()).SingleLine()
-								ui.Text(c, "when created").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
+								ui.Text(c, "when created").Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine()
+								ui.Text(c, "· "+todayDisp).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
 							} else {
 								design.Icon(c, "calendar", 11.5, design.ColorMutedForeground())
 								ui.Text(c, formatDisplayDate(textVal)).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
@@ -2780,39 +3047,58 @@ func (a *App) renderTemplatePropertiesList(
 					default:
 						editKey := prefix + ":" + rowKey
 						if cs.editingRowID == editKey && cs.editingPropID == prop.ID {
-							wrapRow := ui.Row(c).Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID).
-								Grow(1).Shrink(1).MinWidth(0).Height(26).Padding(0, 6).Radius(6).
-								AlignItems(ui.Center).
-								Cursor(ui.CursorText).
-								Transition(design.WithMotion(c, design.TransitionColors()))
-							design.ApplyFieldSurface(wrapRow, wrapRow.Hovered(), true, false)
-							var wrapInp ui.Element
-							wrapRow.Children(func() {
-								inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
-									Grow(1).FillHeight().MinWidth(0).
-									Font(theme.UIFamily()).FontSize(design.TextXS).
-									TextColor(design.ColorForeground()).
-									Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
-									CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
-									FocusRing(false)
-								wrapInp = inp
-								justFocused := false
-								if cs.editingFocus {
-									inp.Focus()
-									cs.editingFocus = false
-									justFocused = true
-								}
-								if inp.Shortcut(0, ui.KeyEscape) {
-									cs.editingRowID = ""
-									cs.editingPropID = ""
-								} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
-									v := cs.editingText
-									cs.editingRowID = ""
-									cs.editingPropID = ""
-									a.saveCollectionCellValue(rowKey, prop, v, false)
+							numInvalid := false
+							if prop.Type == "number" {
+								_, nErr := validateAndEncodeCellValueJSON(prop.Type, cs.editingText, false)
+								numInvalid = nErr != nil
+							}
+							ui.Column(c).Key(prefix + "-inp-col-" + tplID + "-" + prop.ID).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+								wrapRow := ui.Row(c).Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID).
+									FillWidth().Height(26).Padding(0, 6).Radius(6).
+									AlignItems(ui.Center).
+									Cursor(ui.CursorText).
+									Transition(design.WithMotion(c, design.TransitionColors()))
+								design.ApplyFieldSurface(wrapRow, wrapRow.Hovered(), true, numInvalid)
+								var wrapInp ui.Element
+								wrapRow.Children(func() {
+									inp := ui.TextInputBase(c.Key(prefix+"-inp-"+tplID+"-"+prop.ID), &cs.editingText).
+										Grow(1).FillHeight().MinWidth(0).
+										Font(theme.UIFamily()).FontSize(design.TextXS).
+										TextColor(design.ColorForeground()).
+										Placeholder(placeholderForPropType(prop.Type)).PlaceholderColor(design.ColorFieldPlaceholder()).
+										CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+										FocusRing(false)
+									wrapInp = inp
+									justFocused := false
+									if cs.editingFocus {
+										inp.Focus()
+										cs.editingFocus = false
+										justFocused = true
+									}
+									if inp.Shortcut(0, ui.KeyEscape) {
+										cs.editingRowID = ""
+										cs.editingPropID = ""
+									} else if inp.Submitted() || (!justFocused && inp.FocusLeft()) {
+										v := cs.editingText
+										if _, vErr := validateAndEncodeCellValueJSON(prop.Type, v, false); vErr != nil {
+											if inp.Submitted() {
+												cs.editingFocus = true
+											}
+											a.st.Invalidate()
+											return
+										}
+										cs.editingRowID = ""
+										cs.editingPropID = ""
+										a.saveCollectionCellValue(rowKey, prop, v, false)
+									}
+								})
+								design.AttachFieldFocus(wrapRow, wrapInp)
+								if numInvalid {
+									ui.Text(c, "Enter a valid number (Esc to cancel)").
+										Font(theme.UIFamily()).FontSize(10.5).
+										TextColor(design.ColorDestructive()).SingleLine()
 								}
 							})
-							design.AttachFieldFocus(wrapRow, wrapInp)
 						} else {
 							vBtn := ui.ButtonBase(c.Key(prefix+"-val-"+tplID+"-"+prop.ID)).
 								Label("Template property: "+prop.Name).

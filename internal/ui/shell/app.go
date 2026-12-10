@@ -74,10 +74,12 @@ type App struct {
 	unsubRefresh func()
 
 	// Route & navigation state
-	route           Route
-	lastNavTarget   state.NavTarget
-	settingsSection string
-	focusMode       bool
+	route                  Route
+	lastNavTarget          state.NavTarget
+	settingsSection        string
+	pendingSettingsSection string
+	focusMode              bool
+	globalHotkeyErr        string // guarded by a.mu
 
 	// Onboarding hook state (used by onboarding_view.go)
 	onboardingReplay    bool
@@ -117,7 +119,10 @@ type App struct {
 	noteBacklinksID      string
 	extReloadNote        *noteops.NoteDetail
 	noteFocusRequest     bool
+	noteFocusBodyRequest bool
 	ephemeralBlankNoteID string
+	ephemeralBlankWBID   string
+	ephemeralBlankColID  string
 
 	// Serialized background queue for non-blocking note-switch saves (preserves write order
 	// and read-your-writes via switchSaveLatest without stalling UI clicks on SQLite writes).
@@ -149,56 +154,75 @@ type App struct {
 	wbModalHandle      contracts.WhiteboardHandle
 
 	// --- Sidebar State ---
-	sidebarWidth         float32
-	sidebarPrefSynced    float32
-	sidebarResizing      bool
-	sidebarResizeStartX  float32
-	sidebarResizeStartW  float32
-	folderOpen           map[string]bool
-	selectedFolderID     string
-	sbTreeFilter         string // "" | "note" | "whiteboard" | "collection" | "favorites"
-	localServerURL       string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
-	wsIdx                *workspaceIndex
-	hiddenWsIdx          *workspaceIndex
-	colUI                *collectionViewState
-	frameSnap            state.WorkspaceSnapshot
-	framePrefs           state.UIPrefs
-	hasFrameSnap         bool
-	sbFilterMenuOpen     bool
-	sbFilterMenuRect     ui.Rect
-	sbAddMenuOpen        bool
-	sbAddMenuRect        ui.Rect
-	rowMenuKind          rowMenuTargetKind
-	rowMenuID            string
-	rowMenuTitle         string
-	rowMenuPinned        bool
-	rowMenuHasParent     bool
-	rowMenuFromHome      bool
-	rowMenuAnchorRect    ui.Rect
-	inlineRenameKind     rowMenuTargetKind
-	inlineRenameID       string
-	inlineRenameText     string
-	inlineRenameFocus    bool
-	inlineRenameHandle   ui.Handle
-	inlineRenameFromHome bool
+	sidebarWidth                   float32
+	sidebarPrefSynced              float32
+	sidebarResizing                bool
+	sidebarResizeStartX            float32
+	sidebarResizeStartW            float32
+	sidebarHoverOpen               bool
+	sidebarSuppressHoverUntilLeave bool
+	sidebarTriggerHovered          bool
+	sidebarTriggerFocused          bool
+	sidebarTriggerHitReady         bool
+	sidebarTriggerRect             ui.Rect
+	sidebarRenderingFloating       bool
+	sidebarDragging                bool
+	sidebarHoverCloseTimer         *time.Timer
+	sidebarHoverCloseGen           uint64
+	folderOpen                     map[string]bool
+	selectedFolderID               string
+	sbTreeFilter                   string // "" | "note" | "whiteboard" | "collection" | "favorites"
+	localServerURL                 string // optional runtime local HTTP/MCP base URL (defaults to http://127.0.0.1:5230)
+	wsIdx                          *workspaceIndex
+	hiddenWsIdx                    *workspaceIndex
+	colUI                          *collectionViewState
+	frameSnap                      state.WorkspaceSnapshot
+	framePrefs                     state.UIPrefs
+	hasFrameSnap                   bool
+	sbFilterMenuOpen               bool
+	sbFilterMenuRect               ui.Rect
+	sbAddMenuOpen                  bool
+	sbAddMenuRect                  ui.Rect
+	rowMenuKind                    rowMenuTargetKind
+	rowMenuID                      string
+	rowMenuTitle                   string
+	rowMenuPinned                  bool
+	rowMenuHasParent               bool
+	rowMenuFromHome                bool
+	rowMenuAnchorRect              ui.Rect
+	inlineRenameKind               rowMenuTargetKind
+	inlineRenameID                 string
+	inlineRenameText               string
+	inlineRenameFocus              bool
+	inlineRenameHandle             ui.Handle
+	inlineRenameFromHome           bool
+	inlineCreateFolderActive       bool
+	inlineCreateFolderParentID     *string
+	inlineCreateFolderText         string
+	inlineCreateFolderFocus        bool
+	inlineCreateFolderHandle       ui.Handle
 
 	// --- Topbar & DocMenu State ---
-	topNewMenuOpen     bool
-	topNewMenuRect     ui.Rect
-	topNewAllowDir     bool
-	colTopMoreOpen     bool
-	colTopMoreRect     ui.Rect
-	docMenuOpen        bool
-	docMenuRect        ui.Rect
-	docMenuSubWidth    bool
-	docMenuWidthRow    ui.Rect
-	noteTplSubOpen     bool
-	noteTplSubSource   string // "sb" | "tb" | "folder" | "blank"
-	noteTplSubRect     ui.Rect
-	noteTplSubFolderID *string
-	noteTplActionID    string
-	noteTplActionRect  ui.Rect
-	tplSaveTimer       *time.Timer
+	topNewMenuOpen        bool
+	topNewMenuRect        ui.Rect
+	topNewAllowDir        bool
+	colTopMoreOpen        bool
+	colTopMoreRect        ui.Rect
+	docMenuOpen           bool
+	docMenuRect           ui.Rect
+	docMenuSubWidth       bool
+	docMenuWidthRow       ui.Rect
+	noteTplSubOpen        bool
+	noteTplSubSource      string // "sb" | "tb" | "folder" | "blank"
+	noteTplSubRect        ui.Rect
+	noteTplSubFolderID    *string
+	noteTplActionID       string
+	noteTplActionRect     ui.Rect
+	folderMoreSubOpen     bool
+	folderMoreSubSource   string // "sb-folder" | "home-folder"
+	folderMoreSubRect     ui.Rect
+	folderMoreSubFolderID string
+	tplSaveTimer          *time.Timer
 
 	// --- Version History Slide-Over Drawer ---
 	historyOpen             bool
@@ -258,6 +282,7 @@ type App struct {
 	searchCacheRecentKey   string
 	searchCacheItems       []searchItem
 	searchCacheTruncated   bool
+	searchCacheErr         string
 
 	// --- Toast Esc Dismissal Tracking (UI-thread only) ---
 	toastDismissed int
@@ -384,6 +409,25 @@ func (a *App) State() *state.AppState { return a.st }
 
 // Toaster returns the global Mote Sonner-style Toaster mounted at the window root.
 func (a *App) Toaster() *design.Toaster { return a.toaster }
+
+// SetGlobalHotkeyError stores (or clears) the trimmed global hotkey registration error and invalidates the UI.
+func (a *App) SetGlobalHotkeyError(msg string) {
+	trimmed := strings.TrimSpace(msg)
+	a.mu.Lock()
+	a.globalHotkeyErr = trimmed
+	a.mu.Unlock()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+// GlobalHotkeyError returns the latest global hotkey registration error message, if any.
+func (a *App) GlobalHotkeyError() string {
+	a.mu.Lock()
+	msg := a.globalHotkeyErr
+	a.mu.Unlock()
+	return msg
+}
 
 // ToastSuccess pushes a success notification toast.
 func (a *App) ToastSuccess(title string, desc ...string) {
@@ -524,7 +568,7 @@ func (a *App) FocusPinnedNoteInMain(noteID string) {
 		return
 	}
 	if _, isHidden := a.st.FindHiddenNote(id); isHidden {
-		a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+		a.ToastInfo("This note is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 		return
 	}
 	a.closeAllMenus()
@@ -732,6 +776,12 @@ func (a *App) Close() {
 		a.tplSaveTimer.Stop()
 		a.tplSaveTimer = nil
 	}
+	if a.sidebarHoverCloseTimer != nil {
+		a.sidebarHoverCloseTimer.Stop()
+		a.sidebarHoverCloseTimer = nil
+	}
+	a.sidebarHoverCloseGen++
+	a.sidebarHoverOpen = false
 	if a.qnToaster != nil {
 		a.qnToaster.DismissWhere(func(design.ToastTone, string) bool { return true })
 		a.qnToaster = nil
@@ -795,11 +845,15 @@ func (a *App) flushAllWithErr(reloadComments bool) error {
 	if !a.flushPeekNote() {
 		recordErr(fmt.Errorf("failed to save side-peek note"))
 	}
-	a.flushTemplateEditor()
+	if !a.flushTemplateEditor() {
+		recordErr(fmt.Errorf("failed to save template"))
+	}
 	a.persistQuickNoteDraft()
 	for _, s := range a.snapshotPinnedSessions() {
 		s.Flush()
 	}
+	// Whiteboard Canvas.FlushSave returns errors without invoking onError internally,
+	// so explicit callers own emitting a single ToastError per failing board.
 	if a.wbHandle != nil {
 		if err := a.wbHandle.FlushSave(); err != nil {
 			a.ToastError("Save failed", err.Error())
@@ -830,15 +884,105 @@ func (a *App) FocusMode() bool { return a.focusMode }
 
 // ToggleFocusMode toggles distraction-free Focus Mode.
 func (a *App) ToggleFocusMode() {
+	a.closeAllMenus()
 	a.focusMode = !a.focusMode
 	a.st.Invalidate()
 }
 
-// ToggleSidebar collapses or expands the left sidebar and persists UIPrefs.
+const sidebarHoverCloseDelay = 220 * time.Millisecond
+
+func (a *App) isSidebarHoverOpen() bool {
+	a.mu.Lock()
+	open := a.sidebarHoverOpen
+	a.mu.Unlock()
+	return open
+}
+
+func (a *App) isSidebarVisible(prefs state.UIPrefs) bool {
+	return (!prefs.SidebarCollapsed || a.isSidebarHoverOpen()) && !a.focusMode
+}
+
+func (a *App) setSidebarHoverOpen(open bool) {
+	a.mu.Lock()
+	if a.sidebarHoverCloseTimer != nil {
+		a.sidebarHoverCloseTimer.Stop()
+		a.sidebarHoverCloseTimer = nil
+	}
+	a.sidebarHoverCloseGen++
+	changed := a.sidebarHoverOpen != open
+	a.sidebarHoverOpen = open
+	a.mu.Unlock()
+	if changed && a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) closeFloatingSidebar(suppressUntilLeave bool) {
+	if suppressUntilLeave {
+		a.sidebarSuppressHoverUntilLeave = true
+	}
+	a.setSidebarHoverOpen(false)
+}
+
+func (a *App) cancelSidebarHoverCloseTimer() {
+	a.mu.Lock()
+	if a.sidebarHoverCloseTimer != nil {
+		a.sidebarHoverCloseTimer.Stop()
+		a.sidebarHoverCloseTimer = nil
+		a.sidebarHoverCloseGen++
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) scheduleSidebarHoverClose() {
+	a.mu.Lock()
+	if !a.sidebarHoverOpen || a.sidebarHoverCloseTimer != nil || a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.sidebarHoverCloseGen++
+	gen := a.sidebarHoverCloseGen
+	a.sidebarHoverCloseTimer = time.AfterFunc(sidebarHoverCloseDelay, func() {
+		a.mu.Lock()
+		if a.closed || a.sidebarHoverCloseGen != gen {
+			a.mu.Unlock()
+			return
+		}
+		a.sidebarHoverCloseTimer = nil
+		if !a.sidebarHoverOpen {
+			a.mu.Unlock()
+			return
+		}
+		a.sidebarHoverOpen = false
+		st := a.st
+		a.mu.Unlock()
+		if st != nil {
+			st.Invalidate()
+		}
+	})
+	a.mu.Unlock()
+}
+
+func (a *App) sidebarHasActiveInteraction() bool {
+	return a.sbAddMenuOpen ||
+		a.sbFilterMenuOpen ||
+		(a.rowMenuKind != rowMenuNone && !a.rowMenuFromHome) ||
+		(a.noteTplSubOpen && a.noteTplSubSource == "sb") ||
+		(a.folderMoreSubOpen && a.folderMoreSubSource == "sb-folder") ||
+		(a.inlineRenameKind != rowMenuNone && !a.inlineRenameFromHome) ||
+		a.inlineCreateFolderActive ||
+		a.sidebarResizing ||
+		a.sidebarDragging
+}
+
+// ToggleSidebar pins (docks) or collapses (returns to hover-floating) the left sidebar and persists UIPrefs.
 func (a *App) ToggleSidebar() {
 	prefs := a.st.Prefs()
+	collapsing := !prefs.SidebarCollapsed
+	a.closeFloatingSidebar(collapsing)
 	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
-		p.SidebarCollapsed = !prefs.SidebarCollapsed
+		p.SidebarCollapsed = collapsing
+		p.SidebarHoverDefaultV1 = true
 	})
 }
 
@@ -1096,9 +1240,12 @@ func (a *App) CollapseAllFolders() {
 // SetHomeNote pins noteID as the user's custom Home starting page, or clears it when empty.
 func (a *App) SetHomeNote(noteID string) {
 	clean := strings.TrimSpace(noteID)
-	_ = a.st.UpdatePrefs(func(p *state.UIPrefs) {
+	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.HomeNoteID = clean
-	})
+	}); err != nil {
+		a.ToastError("Failed to update Home page", err.Error())
+		return
+	}
 	a.homeState().showAllBrowse = false
 	if clean != "" {
 		a.ToastSuccess("Set as Home page")
@@ -1174,7 +1321,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 				a.openHiddenItem("note", target.ID)
 				return
 			}
-			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			a.ToastInfo("This note is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 			return
 		}
 	case state.NavFolder:
@@ -1183,7 +1330,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 				a.openHiddenFolder(target.ID)
 				return
 			}
-			a.ToastInfo("This folder is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			a.ToastInfo("This folder is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 			return
 		}
 	case state.NavWhiteboard:
@@ -1192,7 +1339,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 				a.openHiddenItem("whiteboard", target.ID)
 				return
 			}
-			a.ToastInfo("This canvas is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			a.ToastInfo("This canvas is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 			return
 		}
 	case state.NavDatabase:
@@ -1201,7 +1348,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 				a.openHiddenItem("collection", target.ID)
 				return
 			}
-			a.ToastInfo("This collection is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			a.ToastInfo("This collection is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 			return
 		}
 	}
@@ -1305,8 +1452,14 @@ func (a *App) flushActiveWorkOpts(asyncNote bool) {
 		} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
 			flushNote()
 		}
-		if cur.Kind == state.NavWhiteboard && a.wbHandle != nil {
-			_ = a.wbHandle.FlushSave()
+		if cur.Kind == state.NavWhiteboard {
+			if a.wbHandle != nil {
+				_ = a.wbHandle.FlushSave()
+			}
+			a.maybeCleanupEphemeralBlankWhiteboard(cur.ID)
+		}
+		if cur.Kind == state.NavDatabase {
+			a.maybeCleanupEphemeralBlankCollection(cur.ID)
 		}
 	}
 	_ = a.flushPeekNote()
@@ -1358,6 +1511,166 @@ func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
 		}
 		a.mu.Unlock()
 		a.pruneNotePageWidth(noteID)
+		_ = a.st.Refresh(ctx)
+	}
+}
+
+func isDefaultUntitled(s string) bool {
+	t := strings.TrimSpace(s)
+	return t == "" || t == "Untitled"
+}
+
+func whiteboardSceneHasElements(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return false
+	}
+	var probe struct {
+		Elements []json.RawMessage `json:"elements"`
+		Nodes    []json.RawMessage `json:"nodes"`
+		Strokes  []json.RawMessage `json:"strokes"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return true
+	}
+	return len(probe.Elements) > 0 || len(probe.Nodes) > 0 || len(probe.Strokes) > 0
+}
+
+func (a *App) ephemeralDraftIDs() (noteID, wbID, colID string) {
+	a.mu.Lock()
+	noteID = a.ephemeralBlankNoteID
+	wbID = a.ephemeralBlankWBID
+	colID = a.ephemeralBlankColID
+	a.mu.Unlock()
+	return noteID, wbID, colID
+}
+
+func (a *App) clearEphemeralBlankWhiteboard(wbID string) {
+	if wbID == "" {
+		return
+	}
+	a.mu.Lock()
+	cleared := a.ephemeralBlankWBID == wbID
+	if cleared {
+		a.ephemeralBlankWBID = ""
+	}
+	a.mu.Unlock()
+	if cleared && a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) clearEphemeralBlankCollection(dbID string) {
+	if dbID == "" {
+		return
+	}
+	a.mu.Lock()
+	cleared := a.ephemeralBlankColID == dbID
+	if cleared {
+		a.ephemeralBlankColID = ""
+	}
+	a.mu.Unlock()
+	if cleared && a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) maybeCleanupEphemeralBlankWhiteboard(wbID string) {
+	a.mu.Lock()
+	ephID := a.ephemeralBlankWBID
+	saving := a.wbSavingCount > 0
+	liveTitle := ""
+	if a.wbID == wbID {
+		liveTitle = a.wbTitle
+	}
+	if ephID == "" || ephID != wbID {
+		a.mu.Unlock()
+		return
+	}
+	a.ephemeralBlankWBID = ""
+	a.mu.Unlock()
+
+	if saving || !isDefaultUntitled(liveTitle) {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	ctx := context.Background()
+	wb, err := ops.GetWhiteboard(ctx, wbID)
+	if err != nil || wb == nil {
+		return
+	}
+	if wb.IsEmbedded || wb.Pinned || wb.Hidden || !isDefaultUntitled(wb.Title) {
+		return
+	}
+	if wb.ElementCount > 0 || len(wb.AttachedNoteIDs) > 0 || whiteboardSceneHasElements(wb.SceneJSON) {
+		return
+	}
+	if _, err := ops.DeleteWhiteboard(ctx, wbID, true); err == nil {
+		if a.wbID == wbID {
+			a.wbID = ""
+			a.wbTitle = ""
+			a.wbPinned = false
+		}
+		_ = a.st.Refresh(ctx)
+	}
+}
+
+func (a *App) maybeCleanupEphemeralBlankCollection(dbID string) {
+	a.mu.Lock()
+	ephID := a.ephemeralBlankColID
+	if ephID == "" || ephID != dbID {
+		a.mu.Unlock()
+		return
+	}
+	a.ephemeralBlankColID = ""
+	a.mu.Unlock()
+
+	cs := a.colState()
+	if cs.titleDBID == dbID && !isDefaultUntitled(cs.collectionTitle) {
+		return
+	}
+	if sum, ok := a.st.FindDatabaseAny(dbID); ok && sum.HiddenAt != nil {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	ctx := context.Background()
+	detail, err := ops.GetCollection(ctx, dbID)
+	if err != nil || detail == nil {
+		return
+	}
+	if detail.IsEmbedded || !isDefaultUntitled(detail.Name) ||
+		strings.TrimSpace(detail.Icon) != "" || strings.TrimSpace(detail.Description) != "" ||
+		!detail.ContentEnabled || detail.RecordCount > 0 || len(detail.Templates) > 0 {
+		return
+	}
+	if len(detail.Views) != 1 || detail.Views[0].Name != "Table" || detail.Views[0].ViewType != "table" ||
+		detail.Views[0].GroupBy != "" || len(detail.Views[0].Filters) > 0 || len(detail.Views[0].Sorts) > 0 {
+		return
+	}
+	fj := strings.TrimSpace(detail.Views[0].FilterJSON)
+	sj := strings.TrimSpace(detail.Views[0].SortJSON)
+	if (fj != "" && fj != "{}") || (sj != "" && sj != "[]") {
+		return
+	}
+	if len(detail.Properties) != 1 || detail.Properties[0].Name != "Tags" || detail.Properties[0].Type != "select" {
+		return
+	}
+	if _, err := ops.DeleteDatabaseByID(ctx, dbID, true); err == nil {
+		if cs.activeDBID == dbID {
+			cs.activeDBID = ""
+			cs.activeViewID = ""
+		}
+		if cs.titleDBID == dbID {
+			cs.titleDBID = ""
+			cs.collectionTitle = ""
+			cs.lastSavedTitle = ""
+		}
 		_ = a.st.Refresh(ctx)
 	}
 }
@@ -1740,6 +2053,10 @@ func (a *App) closeAllMenus() bool {
 		a.noteTplActionRect = ui.Rect{}
 		closed = true
 	}
+	if a.folderMoreSubOpen {
+		a.closeFolderMoreSubmenu()
+		closed = true
+	}
 	if hs := a.homeState(); hs.sortMenuOpen || hs.cardMenuOpen || hs.tagMenuOpen {
 		hs.closeMenus()
 		closed = true
@@ -1766,6 +2083,7 @@ func (a *App) hasOpenMenus() bool {
 		a.colTopMoreOpen ||
 		a.noteTplSubOpen ||
 		a.noteTplActionID != "" ||
+		a.folderMoreSubOpen ||
 		a.hasHiddenOpenMenus() ||
 		a.hasOpenCollectionShellPopover() ||
 		a.isNoteTagEditorOpen() {
@@ -1797,7 +2115,10 @@ func (a *App) hasShellEscTargetFor(c *ui.Context, prefs state.UIPrefs) bool {
 	if a.hasOpenMenus() {
 		return true
 	}
-	if a.inlineRenameKind != rowMenuNone && (prefs.SidebarCollapsed || a.focusMode || a.route == RouteHidden) {
+	if a.inlineRenameKind != rowMenuNone || a.inlineCreateFolderActive {
+		return true
+	}
+	if a.isSidebarHoverOpen() {
 		return true
 	}
 	if a.hasDismissibleDialogForEsc() {
@@ -2014,6 +2335,11 @@ func (a *App) MainView(c *ui.Context) {
 	a.handleGlobalShortcuts(c, snap, prefs, target)
 	refreshTarget(true)
 
+	// Per-frame hover-sidebar trigger reset (re-populated by renderExpandSidebarBtn when hovered/focused).
+	a.sidebarTriggerHovered = false
+	a.sidebarTriggerFocused = false
+	a.sidebarTriggerHitReady = false
+
 	// Per-frame Collection interaction tracking reset (before RouteNote / RouteCollection render).
 	csFrame := a.colState()
 	csFrame.peekTriggerPressed = false
@@ -2027,78 +2353,29 @@ func (a *App) MainView(c *ui.Context) {
 		return
 	}
 
-	isGlass := theme.IsGlassSurface()
 	showSidebar := !prefs.SidebarCollapsed && !a.focusMode
-	if isGlass {
-		if c.Vibrancy() && !theme.OpaqueWindow() {
-			c.Root().Background(ui.Transparent)
-		} else {
-			c.Root().Background(design.ColorSurfaceWindowBackdrop())
-		}
+	if c.Vibrancy() && design.UseLiquidGlass(c) {
+		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(design.ColorSurfaceCanvas())
+		c.Root().Background(design.ColorSurfaceWindowBackdrop())
 	}
 
 	shellRow := ui.Row(c).Key("calm-shell").Fill().AlignItems(ui.Stretch)
-	if isGlass {
-		// Apple Glass: atmospheric mesh backdrop (sky-blue + lavender + mint radial blooms)
-		// rendered identically on real macOS vibrancy AND headless GPU so the two floating
-		// 18pt islands always have authentic translucent sky-glass depth.
-		// Gap between sidebar and workspace is driven smoothly by sbHost.Margin(0, sbP*10, 0, 0).
-		shellRow.Padding(10)
-		useVibrant := c.Vibrancy() && !theme.OpaqueWindow()
-		dark := theme.Dark()
-		alphaMul := float32(1.0)
-		if useVibrant {
-			alphaMul = 0.88
-		}
-		shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
-			if dark {
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 140,
-					Stops: []ui.GradientStop{
-						{Color: design.Alpha(theme.Hex(0x131d33), alphaMul), At: 0.0},
-						{Color: design.Alpha(theme.Hex(0x131524), alphaMul), At: 0.52},
-						{Color: design.Alpha(theme.Hex(0x0e1920), alphaMul), At: 1.0},
-					},
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					From:  theme.RGBF(58, 98, 176, 0.28),
-					To:    ui.Transparent,
-					Angle: 130,
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					From:  theme.RGBF(108, 78, 162, 0.20),
-					To:    ui.Transparent,
-					Angle: 225,
-				}, 0)
-			} else {
-				p.FillGradient(r, ui.LinearGradient{
-					Angle: 140,
-					Stops: []ui.GradientStop{
-						{Color: design.Alpha(theme.Hex(0xd4e2f4), alphaMul), At: 0.0},
-						{Color: design.Alpha(theme.Hex(0xe5e1f0), alphaMul), At: 0.52},
-						{Color: design.Alpha(theme.Hex(0xd7eae8), alphaMul), At: 1.0},
-					},
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					From:  theme.RGBF(152, 192, 238, 0.36),
-					To:    ui.Transparent,
-					Angle: 130,
-				}, 0)
-				p.FillGradient(r, ui.LinearGradient{
-					From:  theme.RGBF(206, 190, 234, 0.28),
-					To:    ui.Transparent,
-					Angle: 225,
-				}, 0)
-			}
-		})
+	// Apple Liquid Glass (macOS 26 Tahoe): continuous edge-to-edge Oklab prism-aurora stage
+	// spanning the entire window so every floating glass capsule, card, folder pocket, and
+	// sidebar lens refracts real luminous color & tonal gradients with zero boxy outer wall.
+	useVibrant := c.Vibrancy() && design.UseLiquidGlass(c)
+	alphaMul := float32(1.0)
+	if useVibrant {
+		alphaMul = 0.80
 	}
+	shellRow.Draw(func(p *ui.Painter, r ui.Rect) {
+		design.PaintGlassMeshBackdrop(p, r, alphaMul)
+	})
 
 	shellRow.Children(func() {
-		// Left pane: pre-layout animated host so sidebar width, Glass island gap, and workspace
-		// canvas resize in exact 1:1 lockstep with a single layout pass per frame (zero double-layout
-		// stutter, zero Glass border squish, zero 10pt gap snap).
+		// Left pane: freestanding floating 24pt Liquid Glass sidebar lens hovering inset 10pt
+		// above the continuous edge-to-edge aurora canvas, resizing in exact 1:1 lockstep on toggle.
 		sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0)
 		sbTarget := float32(0)
 		if showSidebar {
@@ -2106,15 +2383,12 @@ func (a *App) MainView(c *ui.Context) {
 		}
 		sbP := sbTarget
 		if !a.sidebarResizing && !c.Preferences().ReduceMotion && !c.Instant() {
-			sbP = sbHost.AnimateTo("sb-open", sbTarget, design.AnimPanel)
+			sbP = max(0, min(1, sbHost.AnimateTo("sb-open", sbTarget, design.AnimLayout)))
 		}
 		if !showSidebar && sbP <= 0.001 {
 			sbHost.Width(0)
 		} else {
-			sbHost.Width(sbP * a.sidebarWidth)
-			if isGlass {
-				sbHost.Margin(0, sbP*10, 0, 0)
-			}
+			sbHost.Width(sbP*(a.sidebarWidth+10)).Padding(10, 0, 10, sbP*10)
 			if sbP < 1 {
 				sbHost.ClipX()
 				if !showSidebar {
@@ -2122,39 +2396,54 @@ func (a *App) MainView(c *ui.Context) {
 				}
 			}
 			sbHost.Children(func() {
-				a.renderSidebar(c, snap, prefs, target, sbP)
+				a.renderSidebar(c, snap, prefs, target, sbP, false)
 				refreshTarget(true)
 			})
 		}
 
-		// Right pane: standalone floating 18pt glass canvas (Apple Glass) or flush pure paper (Crafted Minimal)
+		// Right pane: seamless edge-to-edge stage on browse/settings views so floating Liquid Glass
+		// cards and folders sit directly over the living aurora; gentle translucent frosted veil
+		// on Note & Collection views to preserve effortless long-form legibility.
 		workspaceBg := design.ColorSurfaceIslandCanvas()
-		if !isGlass {
-			workspaceBg = design.ColorSurfaceCanvas()
-		}
-		workspace := ui.Column(c).Key("calm-workspace").
+		useGlass := design.UseLiquidGlass(c)
+		effectiveBg := workspaceBg
+		workspace := ui.Box(c).Key("calm-workspace").
 			Grow(1).
 			Shrink(1).
 			MinWidth(0).
 			FillHeight().
-			Background(workspaceBg).
 			Transition(design.WithMotion(c, design.TransitionColors()))
-		if isGlass {
-			workspace.Radius(18).
-				Border(0.75, design.ColorSurfaceIslandRim()).
-				Clip()
-			design.ApplyShadows(workspace, design.ShadowIsland())
+		if a.route == RouteNote || a.route == RouteCollection {
+			if useGlass {
+				effectiveBg = workspaceBg
+			} else {
+				effectiveBg = design.ColorSurfaceCanvas()
+			}
+			workspace.Background(effectiveBg)
+		} else if useGlass {
+			effectiveBg = workspaceBg
+			workspace.Background(ui.Transparent)
+		} else {
+			effectiveBg = design.ColorSurfaceWindowBackdrop()
+			workspace.Background(effectiveBg)
 		}
 
 		workspace.Children(func() {
+			// Keep mote-topbar first in semantic/a11y tree order while ZIndex(4) floats it above
+			// the full-bleed scroll viewport (ZIndex 0) and progressive optical blur veil (ZIndex 3).
 			a.renderTopBar(c, snap, prefs, target)
 			refreshTarget(true)
 
-			content := ui.Box(c).Key("calm-content").
-				Grow(1).
-				Shrink(1).
-				MinHeight(0).
-				FillWidth()
+			if a.route != RouteWhiteboard {
+				edge := ui.Box(c).Key("mote-topbar-scroll-edge").
+					Absolute().Top(0).Left(0).Right(0).
+					Height(HeaderH + 28).
+					PassThrough().
+					ZIndex(3)
+				design.ApplyScrollEdge(c, edge, false, false, effectiveBg)
+			}
+
+			content := ui.Box(c).Key("calm-content").Fill()
 			// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) so Folder→Folder
 			// and Note→Note switches remain instant and never unmount scroll state, while coarse route
 			// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
@@ -2195,6 +2484,10 @@ func (a *App) MainView(c *ui.Context) {
 			a.renderSidebarResizer(c)
 		}
 	})
+
+	// Floating hover-revealed Liquid Glass sidebar card below the topbar (renders above workspace
+	// with 0pt reflow, and below sidebar popovers, drawers, and modal dialogs).
+	a.renderFloatingSidebarOverlay(c, snap, prefs, target, func() { refreshTarget(true) })
 
 	// Floating menus, slide-over drawers, and modal dialogs (pure-value Rect anchored)
 	a.renderSidebarMenus(c, snap, prefs)
@@ -2237,11 +2530,21 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		if a.closeAllMenus() {
 			return
 		}
-		if a.inlineRenameKind != rowMenuNone && (prefs.SidebarCollapsed || a.focusMode || a.route == RouteHidden) {
+		if a.inlineCreateFolderActive {
+			a.cancelInlineCreateFolder()
+			a.st.Invalidate()
+			return
+		}
+		if a.inlineRenameKind != rowMenuNone {
 			a.cancelInlineRename()
+			a.st.Invalidate()
 			return
 		}
 		if a.closeActiveDialog() {
+			return
+		}
+		if a.isSidebarHoverOpen() {
+			a.closeFloatingSidebar(true)
 			return
 		}
 		if (a.route == RouteHome || a.route == RouteFolder) && a.homeState().batchMode {
@@ -2412,8 +2715,8 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		}
 	}
 
-	// F2 triggers inline rename on the currently selected sidebar folder when visible.
-	if a.route != RouteHidden && !prefs.SidebarCollapsed && !a.focusMode &&
+	// F2 triggers inline rename on the currently selected sidebar folder when visible (docked or floating).
+	if a.route != RouteHidden && a.isSidebarVisible(prefs) &&
 		!c.FocusTakesText() && a.selectedFolderID != "" && a.inlineRenameKind == rowMenuNone && c.Shortcut(0, ui.KeyF2) {
 		for _, f := range snap.Folders {
 			if f.ID == a.selectedFolderID && f.DeletedAt == nil {
@@ -2486,11 +2789,13 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 	a.closeHistory()
 	a.CloseCommentsDrawer()
 	a.loadNoteDetailIntoEditor(created)
-	a.noteFocusRequest = true
+	isStandalone := databaseID == nil || strings.TrimSpace(*databaseID) == ""
+	a.noteFocusRequest = !isStandalone
+	a.noteFocusBodyRequest = isStandalone
 	a.route = RouteNote
 	a.st.Navigate(state.NavTarget{Kind: state.NavNote, ID: created.ID})
 	a.lastNavTarget = state.NavTarget{Kind: state.NavNote, ID: created.ID}
-	if databaseID == nil || strings.TrimSpace(*databaseID) == "" {
+	if isStandalone {
 		a.mu.Lock()
 		a.ephemeralBlankNoteID = created.ID
 		a.mu.Unlock()
@@ -2519,6 +2824,9 @@ func (a *App) CreateWhiteboardAndOpen(folderID *string) {
 	a.recordLastCreatedKind(state.DocKindWhiteboard)
 	a.syncWhiteboardHeader(wb.ID)
 	a.NavigateTo(state.NavTarget{Kind: state.NavWhiteboard, ID: wb.ID})
+	a.mu.Lock()
+	a.ephemeralBlankWBID = wb.ID
+	a.mu.Unlock()
 }
 
 // CreateFolder creates a new folder under parentID (nil for root).
@@ -2592,6 +2900,65 @@ func (a *App) MoveNoteToFolder(noteID string, folderID *string) {
 	a.moveNoteToFolderInternal(noteID, folderID, true)
 }
 
+func sameOptionalID(a, b *string) bool {
+	var sa, sb string
+	if a != nil {
+		sa = strings.TrimSpace(*a)
+	}
+	if b != nil {
+		sb = strings.TrimSpace(*b)
+	}
+	return sa == sb
+}
+
+func folderAncestorIDs(folders []noteops.FolderInfo, startID string) []string {
+	cur := strings.TrimSpace(startID)
+	if cur == "" {
+		return nil
+	}
+	byID := make(map[string]noteops.FolderInfo, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	var out []string
+	seen := make(map[string]bool, 4)
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		out = append(out, cur)
+		f, ok := byID[cur]
+		if !ok || f.ParentID == nil {
+			break
+		}
+		cur = strings.TrimSpace(*f.ParentID)
+	}
+	return out
+}
+
+func folderHasAncestor(folders []noteops.FolderInfo, folderID, ancestorID string) bool {
+	target := strings.TrimSpace(ancestorID)
+	if target == "" {
+		return false
+	}
+	for _, id := range folderAncestorIDs(folders, folderID) {
+		if id == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) navigateToNearestVisibleFolder(candidates []string) {
+	for _, id := range candidates {
+		if clean := strings.TrimSpace(id); clean != "" {
+			if _, ok := a.st.FindFolder(clean); ok {
+				a.OpenFolder(clean)
+				return
+			}
+		}
+	}
+	a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+}
+
 func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUndo bool) bool {
 	ops := a.st.NoteOps()
 	if ops == nil || strings.TrimSpace(noteID) == "" {
@@ -2607,6 +2974,9 @@ func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUnd
 		if sum.DatabaseID != nil && strings.TrimSpace(*sum.DatabaseID) != "" {
 			cp := *sum.DatabaseID
 			prevDBID = &cp
+		}
+		if prevDBID == nil && sameOptionalID(prevFolderID, folderID) {
+			return false
 		}
 	}
 	in := noteops.UpdateNoteInput{
@@ -2681,9 +3051,14 @@ func (a *App) moveWhiteboardToFolderInternal(wbID string, folderID *string, offe
 		return false
 	}
 	var prevFolderID *string
-	if wb, ok := a.st.FindWhiteboardAny(wbID); ok && wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
-		cp := *wb.FolderID
-		prevFolderID = &cp
+	if wb, ok := a.st.FindWhiteboardAny(wbID); ok {
+		if wb.FolderID != nil && strings.TrimSpace(*wb.FolderID) != "" {
+			cp := *wb.FolderID
+			prevFolderID = &cp
+		}
+		if sameOptionalID(prevFolderID, folderID) {
+			return false
+		}
 	}
 	in := noteops.UpdateWhiteboardInput{
 		FolderID:    folderID,
@@ -2721,9 +3096,14 @@ func (a *App) moveFolderToParentInternal(folderID string, parentID *string, offe
 		return false
 	}
 	var prevParentID *string
-	if fld, ok := a.st.FindFolderAny(folderID); ok && fld.ParentID != nil && strings.TrimSpace(*fld.ParentID) != "" {
-		cp := *fld.ParentID
-		prevParentID = &cp
+	if fld, ok := a.st.FindFolderAny(folderID); ok {
+		if fld.ParentID != nil && strings.TrimSpace(*fld.ParentID) != "" {
+			cp := *fld.ParentID
+			prevParentID = &cp
+		}
+		if sameOptionalID(prevParentID, parentID) {
+			return false
+		}
 	}
 	if _, err := ops.UpdateFolder(context.Background(), folderID, noteops.UpdateFolderInput{
 		ParentID:    parentID,
@@ -2860,6 +3240,10 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 	if ops == nil || noteID == "" {
 		return
 	}
+	var parentCandidates []string
+	if sum, ok := a.st.FindNote(noteID); ok && sum.FolderID != nil {
+		parentCandidates = folderAncestorIDs(a.st.Snapshot().Folders, *sum.FolderID)
+	}
 	if a.activeNoteID == noteID {
 		_ = a.flushActiveNoteForSwitch()
 	} else {
@@ -2871,7 +3255,7 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	if cur := a.st.History().Current(); cur.Kind == state.NavNote && cur.ID == noteID {
-		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+		a.navigateToNearestVisibleFolder(parentCandidates)
 	}
 	id := noteID
 	a.ToastUndo("Moved to Trash", func() { a.RestoreNote(id) })
@@ -2897,9 +3281,9 @@ func (a *App) DeleteWhiteboardToTrash(wbID string) {
 	if ops == nil || wbID == "" {
 		return
 	}
-	var parentFolderID string
+	var parentCandidates []string
 	if sum, ok := a.st.FindWhiteboard(wbID); ok && sum.FolderID != nil {
-		parentFolderID = strings.TrimSpace(*sum.FolderID)
+		parentCandidates = folderAncestorIDs(a.st.Snapshot().Folders, *sum.FolderID)
 	}
 	if a.wbID == wbID && a.wbHandle != nil {
 		_ = a.wbHandle.FlushSave()
@@ -2910,15 +3294,7 @@ func (a *App) DeleteWhiteboardToTrash(wbID string) {
 	}
 	_ = a.st.Refresh(context.Background())
 	if cur := a.st.History().Current(); cur.Kind == state.NavWhiteboard && cur.ID == wbID {
-		if parentFolderID != "" {
-			if _, ok := a.st.FindFolder(parentFolderID); ok {
-				a.NavigateTo(state.NavTarget{Kind: state.NavFolder, ID: parentFolderID})
-			} else {
-				a.NavigateTo(state.NavTarget{Kind: state.NavHome})
-			}
-		} else {
-			a.NavigateTo(state.NavTarget{Kind: state.NavHome})
-		}
+		a.navigateToNearestVisibleFolder(parentCandidates)
 	}
 	id := wbID
 	a.ToastUndo("Canvas moved to Trash", func() { a.RestoreWhiteboard(id) })
@@ -2944,13 +3320,42 @@ func (a *App) DeleteFolderToTrash(folderID string) {
 	if ops == nil || folderID == "" {
 		return
 	}
+	preSnap := a.st.Snapshot()
+	var parentCandidates []string
+	if fld, ok := a.st.FindFolder(folderID); ok && fld.ParentID != nil {
+		parentCandidates = folderAncestorIDs(preSnap.Folders, *fld.ParentID)
+	}
+	cur := a.st.History().Current()
+	navAffected := false
+	switch cur.Kind {
+	case state.NavFolder:
+		navAffected = folderHasAncestor(preSnap.Folders, cur.ID, folderID)
+	case state.NavNote:
+		if n, ok := a.st.FindNote(cur.ID); ok {
+			if n.FolderID != nil && folderHasAncestor(preSnap.Folders, *n.FolderID, folderID) {
+				navAffected = true
+			} else if n.DatabaseID != nil {
+				if db, ok := a.st.FindDatabase(strings.TrimSpace(*n.DatabaseID)); ok && db.FolderID != nil {
+					navAffected = folderHasAncestor(preSnap.Folders, *db.FolderID, folderID)
+				}
+			}
+		}
+	case state.NavWhiteboard:
+		if wb, ok := a.st.FindWhiteboard(cur.ID); ok && wb.FolderID != nil {
+			navAffected = folderHasAncestor(preSnap.Folders, *wb.FolderID, folderID)
+		}
+	case state.NavDatabase:
+		if db, ok := a.st.FindDatabase(cur.ID); ok && db.FolderID != nil {
+			navAffected = folderHasAncestor(preSnap.Folders, *db.FolderID, folderID)
+		}
+	}
 	if _, err := ops.DeleteFolder(context.Background(), folderID, false); err != nil {
 		a.ToastError("Failed to move to Trash", err.Error())
 		return
 	}
 	_ = a.st.Refresh(context.Background())
-	if cur := a.st.History().Current(); cur.Kind == state.NavFolder && cur.ID == folderID {
-		a.NavigateTo(state.NavTarget{Kind: state.NavHome})
+	if navAffected {
+		a.navigateToNearestVisibleFolder(parentCandidates)
 	}
 	id := folderID
 	a.ToastUndo("Folder moved to Trash", func() { a.RestoreFolder(id) })
@@ -3541,7 +3946,7 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 				a.openHiddenItem("note", id)
 				return
 			}
-			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			a.ToastInfo("This note is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 			return
 		}
 	}
@@ -3564,7 +3969,7 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 				a.openHiddenItem("note", n.ID)
 				return
 			}
-			a.ToastInfo("This note is in Hidden", "Open Hidden (⌘⇧H) to view it.")
+			a.ToastInfo("This note is in Hidden", fmt.Sprintf("Open Hidden (%s) to view it.", design.FormatShortcut("⌘⇧H")))
 			return
 		}
 	}

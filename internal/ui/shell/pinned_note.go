@@ -23,7 +23,9 @@ import (
 
 const (
 	pinnedNoteAutosaveDebounce         = 400 * time.Millisecond
-	pinnedNoteHeaderH          float32 = 42
+	pinnedNoteHeaderH          float32 = 46
+	pinnedNoteSavedToastTTL            = 2 * time.Second
+	pinnedNoteFlushWaitTimeout         = 3 * time.Second
 )
 
 // PinnedNoteHooks links an independent PinnedNoteSession to its hosting floating OS window
@@ -48,34 +50,38 @@ type PinnedNoteSession struct {
 	editor  contracts.BlockEditorHandle
 	toaster *design.Toaster
 
-	mu                sync.Mutex
-	closed            bool
-	unsubChanges      func()
-	note              *noteops.NoteDetail
-	trashed           bool
-	missing           bool
-	loadErr           string
-	title             string
-	lastSavedTitle    string
-	lastSavedJSON     json.RawMessage
-	pendingTitle      string
-	pendingJSON       json.RawMessage
-	savingTitle       string
-	savingJSON        json.RawMessage
-	dirty             bool
-	editSeq           uint64
-	savedSeq          uint64
-	saving            bool
-	savingCount       int
-	saveTimer         *time.Timer
-	lastSavedAt       time.Time
-	savedConfirmShow  bool
-	savedConfirmUntil time.Time
-	extReloadNote     *noteops.NoteDetail
-	extReloadTrashed  bool
-	extReloadMissing  bool
-	hasExtStateUpdate bool
-	lastWindowTitle   string
+	mu                 sync.Mutex
+	closed             bool
+	unsubChanges       func()
+	note               *noteops.NoteDetail
+	trashed            bool
+	missing            bool
+	deletedWithUnsaved bool
+	deletedIsMissing   bool
+	loadErr            string
+	title              string
+	lastSavedTitle     string
+	lastSavedJSON      json.RawMessage
+	pendingTitle       string
+	pendingJSON        json.RawMessage
+	savingTitle        string
+	savingJSON         json.RawMessage
+	dirty              bool
+	editSeq            uint64
+	savedSeq           uint64
+	inFlightSeq        uint64
+	saving             bool
+	savingCount        int
+	saveDone           chan struct{}
+	saveTimer          *time.Timer
+	lastSavedAt        time.Time
+	savedConfirmShow   bool
+	savedConfirmUntil  time.Time
+	extReloadNote      *noteops.NoteDetail
+	extReloadTrashed   bool
+	extReloadMissing   bool
+	hasExtStateUpdate  bool
+	lastWindowTitle    string
 
 	// UI-thread rendering & focus state
 	extVer                uint64
@@ -381,10 +387,14 @@ func (s *PinnedNoteSession) RequestClose() {
 
 // SaveNow flushes edits synchronously and shows a single calm "Saved" confirmation only when dirty.
 func (s *PinnedNoteSession) SaveNow() {
+	if s.editor != nil {
+		s.editor.Flush()
+	}
 	s.mu.Lock()
-	wasDirty := s.dirty || s.saving
+	wasDirty := s.dirty || s.saving || s.savingCount > 0 || (s.note != nil && s.title != s.lastSavedTitle)
+	deletedUnsaved := s.deletedWithUnsaved
 	s.mu.Unlock()
-	if !wasDirty {
+	if !wasDirty || deletedUnsaved {
 		return
 	}
 	if !s.flushAndReport() {
@@ -398,10 +408,17 @@ func (s *PinnedNoteSession) SaveNow() {
 }
 
 func (s *PinnedNoteSession) hasActiveToast() bool {
+	if s.toaster != nil && s.toaster.Count() > 0 {
+		return true
+	}
 	s.mu.Lock()
-	active := s.savedConfirmShow || !s.lastSavedAt.IsZero()
+	showConfirm := s.savedConfirmShow
+	lastSaved := s.lastSavedAt
 	s.mu.Unlock()
-	return active
+	if showConfirm {
+		return true
+	}
+	return !lastSaved.IsZero() && time.Since(lastSaved) < pinnedNoteSavedToastTTL
 }
 
 func (s *PinnedNoteSession) dismissToasts() {
@@ -484,6 +501,16 @@ func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessa
 	s.pendingJSON = jsonCopy
 	s.editSeq++
 	s.dirty = true
+	if s.deletedWithUnsaved {
+		if s.saveTimer != nil {
+			s.saveTimer.Stop()
+			s.saveTimer = nil
+		}
+		s.mu.Unlock()
+		s.syncWindowTitle(title)
+		s.invalidate()
+		return
+	}
 	if s.saveTimer != nil {
 		s.saveTimer.Stop()
 	}
@@ -492,6 +519,53 @@ func (s *PinnedNoteSession) scheduleSave(title string, contentJSON json.RawMessa
 
 	s.syncWindowTitle(title)
 	s.invalidate()
+}
+
+func (s *PinnedNoteSession) beginSaveLocked(seq uint64, title string, rawJSON []byte) {
+	if s.savingCount == 0 || s.saveDone == nil {
+		s.saveDone = make(chan struct{})
+	}
+	if seq > s.inFlightSeq {
+		s.inFlightSeq = seq
+	}
+	s.savingCount++
+	s.saving = true
+	s.savingTitle = title
+	s.savingJSON = append(json.RawMessage(nil), rawJSON...)
+}
+
+func (s *PinnedNoteSession) endSaveLocked() {
+	s.savingCount--
+	if s.savingCount <= 0 {
+		s.savingCount = 0
+		s.saving = false
+		s.inFlightSeq = 0
+		s.savingTitle = ""
+		s.savingJSON = nil
+		if s.saveDone != nil {
+			close(s.saveDone)
+			s.saveDone = nil
+		}
+	}
+}
+
+func (s *PinnedNoteSession) waitForInFlightSave(timeout time.Duration) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		s.mu.Lock()
+		ch := s.saveDone
+		active := s.savingCount > 0 && ch != nil
+		s.mu.Unlock()
+		if !active {
+			return
+		}
+		select {
+		case <-ch:
+		case <-deadline.C:
+			return
+		}
+	}
 }
 
 func (s *PinnedNoteSession) persistPending() {
@@ -504,7 +578,11 @@ func (s *PinnedNoteSession) persistPending() {
 	}
 
 	s.mu.Lock()
-	if s.closed || !s.dirty || s.trashed || s.missing || s.noteID == "" {
+	if s.closed || !s.dirty || s.trashed || s.missing || s.deletedWithUnsaved || s.noteID == "" {
+		s.mu.Unlock()
+		return
+	}
+	if s.savingCount > 0 && s.inFlightSeq >= s.editSeq {
 		s.mu.Unlock()
 		return
 	}
@@ -514,11 +592,7 @@ func (s *PinnedNoteSession) persistPending() {
 		rawJSON = tiptap.EmptyDocBytes()
 	}
 	seq := s.editSeq
-	s.dirty = false
-	s.savingCount++
-	s.saving = true
-	s.savingTitle = title
-	s.savingJSON = append(json.RawMessage(nil), rawJSON...)
+	s.beginSaveLocked(seq, title, rawJSON)
 	s.saveTimer = nil
 	s.mu.Unlock()
 	s.invalidate()
@@ -543,7 +617,8 @@ func (s *PinnedNoteSession) persistPending() {
 			s.lastSavedTitle = updated.Title
 			s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
 			s.lastSavedAt = time.Now()
-			if !s.dirty && s.editSeq == seq {
+			if s.editSeq <= s.savedSeq {
+				s.dirty = false
 				s.pendingTitle = updated.Title
 				s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
 			}
@@ -553,7 +628,7 @@ func (s *PinnedNoteSession) persistPending() {
 			s.hasExtStateUpdate = false
 		}
 	} else if err != nil {
-		// Restore dirty when autosave fails unless a newer save or reload has already superseded seq.
+		// Keep dirty set when autosave fails unless a newer save or discard superseded seq.
 		if s.savedSeq < seq && !s.trashed && !s.missing {
 			s.dirty = true
 			if s.editSeq == seq {
@@ -562,13 +637,7 @@ func (s *PinnedNoteSession) persistPending() {
 			}
 		}
 	}
-	s.savingCount--
-	if s.savingCount <= 0 {
-		s.savingCount = 0
-		s.saving = false
-		s.savingTitle = ""
-		s.savingJSON = nil
-	}
+	s.endSaveLocked()
 	s.mu.Unlock()
 
 	if err != nil {
@@ -599,28 +668,38 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 		s.saveTimer.Stop()
 		s.saveTimer = nil
 	}
-	if s.trashed || s.missing || s.noteID == "" {
-		s.dirty = false
+	if s.trashed || s.missing || s.deletedWithUnsaved || s.noteID == "" {
+		if !s.deletedWithUnsaved {
+			s.dirty = false
+		}
 		s.mu.Unlock()
 		return false
 	}
-	dirty := s.dirty
-	title := s.pendingTitle
-	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
 	if s.note != nil && s.title != s.lastSavedTitle {
-		if !s.dirty {
+		if !s.dirty || s.editSeq <= s.savedSeq {
 			s.editSeq++
 		}
-		dirty = true
-		title = s.title
-		if len(rawJSON) == 0 && s.editor != nil {
-			rawJSON = s.editor.GetDocumentJSON()
+		s.dirty = true
+		s.pendingTitle = s.title
+		if len(s.pendingJSON) == 0 && s.editor != nil {
+			s.pendingJSON = s.editor.GetDocumentJSON()
 		}
 	}
-	if !dirty {
+	if s.savingCount > 0 && (!s.dirty || s.inFlightSeq >= s.editSeq) {
+		s.mu.Unlock()
+		s.waitForInFlightSave(pinnedNoteFlushWaitTimeout)
+		s.mu.Lock()
+		if s.trashed || s.missing || s.deletedWithUnsaved || s.noteID == "" {
+			s.mu.Unlock()
+			return false
+		}
+	}
+	if !s.dirty {
 		s.mu.Unlock()
 		return true
 	}
+	title := s.pendingTitle
+	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
 	if len(bytes.TrimSpace(rawJSON)) == 0 {
 		if s.editor != nil {
 			rawJSON = s.editor.GetDocumentJSON()
@@ -630,11 +709,7 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 		}
 	}
 	seq := s.editSeq
-	s.dirty = false
-	s.savingCount++
-	s.saving = true
-	s.savingTitle = title
-	s.savingJSON = append(json.RawMessage(nil), rawJSON...)
+	s.beginSaveLocked(seq, title, rawJSON)
 	s.mu.Unlock()
 
 	var ops *noteops.Service
@@ -646,13 +721,7 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 		if s.savedSeq < seq && !s.trashed && !s.missing {
 			s.dirty = true
 		}
-		s.savingCount--
-		if s.savingCount <= 0 {
-			s.savingCount = 0
-			s.saving = false
-			s.savingTitle = ""
-			s.savingJSON = nil
-		}
+		s.endSaveLocked()
 		s.mu.Unlock()
 		return false
 	}
@@ -677,7 +746,8 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 			s.lastSavedTitle = updated.Title
 			s.lastSavedJSON = append(json.RawMessage(nil), savedJSON...)
 			s.lastSavedAt = time.Now()
-			if !s.dirty && s.editSeq == seq {
+			if s.editSeq <= s.savedSeq {
+				s.dirty = false
 				s.pendingTitle = updated.Title
 				s.pendingJSON = append(json.RawMessage(nil), savedJSON...)
 			}
@@ -695,13 +765,7 @@ func (s *PinnedNoteSession) flushAndReport() bool {
 			}
 		}
 	}
-	s.savingCount--
-	if s.savingCount <= 0 {
-		s.savingCount = 0
-		s.saving = false
-		s.savingTitle = ""
-		s.savingJSON = nil
-	}
+	s.endSaveLocked()
 	s.mu.Unlock()
 
 	if err != nil {
@@ -853,17 +917,28 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 			s.saveTimer.Stop()
 			s.saveTimer = nil
 		}
-		s.dirty = false
-		if err == nil && detail != nil && detail.DeletedAt != nil {
-			s.extReloadNote = detail
-			s.extReloadTrashed = true
-			s.extReloadMissing = false
-			s.hasExtStateUpdate = true
+		isTrashed := err == nil && detail != nil && detail.DeletedAt != nil
+		hasUnsaved := s.dirty || s.editSeq > s.savedSeq || (s.note != nil && s.title != s.lastSavedTitle)
+		if hasUnsaved {
+			s.deletedWithUnsaved = true
+			s.deletedIsMissing = !isTrashed
+			if isTrashed {
+				s.extReloadNote = detail
+			}
 		} else {
-			s.extReloadNote = nil
-			s.extReloadTrashed = false
-			s.extReloadMissing = true
-			s.hasExtStateUpdate = true
+			s.dirty = false
+			s.deletedWithUnsaved = false
+			if isTrashed {
+				s.extReloadNote = detail
+				s.extReloadTrashed = true
+				s.extReloadMissing = false
+				s.hasExtStateUpdate = true
+			} else {
+				s.extReloadNote = nil
+				s.extReloadTrashed = false
+				s.extReloadMissing = true
+				s.hasExtStateUpdate = true
+			}
 		}
 		s.mu.Unlock()
 		s.invalidate()
@@ -909,11 +984,19 @@ func (s *PinnedNoteSession) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 				s.saveTimer.Stop()
 				s.saveTimer = nil
 			}
-			s.dirty = false
-			s.extReloadNote = detail
-			s.extReloadTrashed = true
-			s.extReloadMissing = false
-			s.hasExtStateUpdate = true
+			hasUnsaved := s.dirty || s.editSeq > s.savedSeq || (s.note != nil && s.title != s.lastSavedTitle)
+			if hasUnsaved {
+				s.deletedWithUnsaved = true
+				s.deletedIsMissing = false
+				s.extReloadNote = detail
+			} else {
+				s.dirty = false
+				s.deletedWithUnsaved = false
+				s.extReloadNote = detail
+				s.extReloadTrashed = true
+				s.extReloadMissing = false
+				s.hasExtStateUpdate = true
+			}
 		}
 		s.mu.Unlock()
 		s.invalidate()
@@ -1072,9 +1155,16 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 			s.saveTimer.Stop()
 			s.saveTimer = nil
 		}
-		s.dirty = false
-		s.trashed = true
-		s.missing = false
+		hasUnsaved := s.dirty || s.editSeq > s.savedSeq || (s.note != nil && s.title != s.lastSavedTitle)
+		if hasUnsaved {
+			s.deletedWithUnsaved = true
+			s.deletedIsMissing = false
+		} else {
+			s.dirty = false
+			s.deletedWithUnsaved = false
+			s.trashed = true
+			s.missing = false
+		}
 		s.mu.Unlock()
 		if snap.Version > 0 {
 			s.lastReconciledSnapVer = snap.Version
@@ -1092,18 +1182,172 @@ func (s *PinnedNoteSession) reconcileTrashFromSnapshot(snap state.WorkspaceSnaps
 	}
 }
 
-// --- Calm Apple Glass / Crafted Minimal Sticky Window UI ---
+// --- Calm Apple Liquid Glass Sticky Window UI ---
 
-func pnHeaderLeftInset(c *ui.Context) float32 {
-	bar := c.TitleBar()
-	if bar.Left > 0 {
-		return bar.Left + 10
+func (s *PinnedNoteSession) restoreAndSaveUnsavedEdits() {
+	if s.st == nil || s.noteID == "" {
+		return
 	}
-	if theme.TrafficLightsW > 20 {
-		// Calibrated for compact macOS TrafficLightPosition{X: 16, Y: 18}.
-		return 78
+	ops := s.st.NoteOps()
+	if ops == nil {
+		return
 	}
-	return 14
+	if s.editor != nil {
+		s.editor.Flush()
+	}
+	if _, err := ops.RestoreNote(context.Background(), s.noteID); err != nil {
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to restore note").Description(err.Error()))
+		s.invalidate()
+		return
+	}
+	s.mu.Lock()
+	s.deletedWithUnsaved = false
+	s.deletedIsMissing = false
+	s.trashed = false
+	s.missing = false
+	s.dirty = true
+	if s.editSeq <= s.savedSeq {
+		s.editSeq++
+	}
+	s.pendingTitle = s.title
+	if s.editor != nil {
+		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
+			s.pendingJSON = append(json.RawMessage(nil), raw...)
+		}
+	}
+	s.mu.Unlock()
+	if s.flushAndReport() {
+		s.toaster.Show(design.NewToast(design.ToastSuccess, "Note restored and saved"))
+		s.st.RefreshAsync()
+		s.invalidate()
+	}
+}
+
+func (s *PinnedNoteSession) saveUnsavedCopy() {
+	if s.st == nil {
+		return
+	}
+	ops := s.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	if s.editor != nil {
+		s.editor.Flush()
+	}
+	s.mu.Lock()
+	title := s.title
+	rawJSON := append(json.RawMessage(nil), s.pendingJSON...)
+	wasMissing := s.deletedIsMissing
+	s.mu.Unlock()
+	if s.editor != nil {
+		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
+			rawJSON = append(json.RawMessage(nil), raw...)
+		}
+	}
+	if len(bytes.TrimSpace(rawJSON)) == 0 {
+		rawJSON = tiptap.EmptyDocBytes()
+	}
+	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+		Title:       title,
+		ContentJSON: rawJSON,
+	})
+	if err != nil || created == nil {
+		msg := "Could not save copy"
+		if err != nil {
+			msg = err.Error()
+		}
+		s.toaster.Show(design.NewToast(design.ToastError, "Failed to save copy").Description(msg))
+		s.invalidate()
+		return
+	}
+	s.mu.Lock()
+	s.deletedWithUnsaved = false
+	s.dirty = false
+	s.trashed = !wasMissing
+	s.missing = wasMissing
+	if wasMissing {
+		s.note = nil
+	}
+	s.mu.Unlock()
+	t := design.NewToast(design.ToastSuccess, "Saved copy to workspace")
+	if s.app != nil {
+		newID := created.ID
+		t.Action("Open", func() {
+			s.app.FocusPinnedNoteInMain(newID)
+		})
+	}
+	s.toaster.Show(t)
+	s.st.RefreshAsync()
+	s.invalidate()
+}
+
+func (s *PinnedNoteSession) discardDeletedUnsavedEdits() {
+	s.mu.Lock()
+	wasMissing := s.deletedIsMissing
+	s.deletedWithUnsaved = false
+	s.dirty = false
+	s.trashed = !wasMissing
+	s.missing = wasMissing
+	if wasMissing {
+		s.note = nil
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *PinnedNoteSession) renderDeletedUnsavedBanner(c *ui.Context, isMissing bool) {
+	msg := "Moved to Trash — unsaved edits kept here."
+	if isMissing {
+		msg = "Deleted elsewhere — unsaved edits kept here."
+	}
+	ui.Row(c).Key("pn-deleted-unsaved-wrap").
+		FillWidth().
+		Padding(4, 12, 4, 12).
+		Justify(ui.Center).
+		Shrink(0).
+		Children(func() {
+			banner := ui.Row(c).Key("pn-deleted-unsaved-banner").
+				FillWidth().
+				Padding(6, 8, 6, 10).
+				Gap(8).
+				Wrap().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween)
+			design.ApplyLiquidGlass(c, banner, design.GlassPopover, design.SurfaceRadiusControl())
+			banner.Children(func() {
+				design.InRaised(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						design.Icon(c, "triangle-alert", 13, design.ColorWarningIcon())
+						ui.Text(c, msg).
+							Font(theme.UIFamily()).
+							FontSize(11.5).
+							FontWeight(500).
+							TextColor(design.ColorForeground()).
+							Grow(1).
+							Shrink(1)
+					})
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if !isMissing {
+							design.PrimaryButton("pn-unsaved-restore-btn").
+								Size(design.ButtonXs).
+								Label("Restore & save").
+								OnClick(func() { s.restoreAndSaveUnsavedEdits() }).
+								Render(c)
+						}
+						design.OutlineButton("pn-unsaved-copy-btn").
+							Size(design.ButtonXs).
+							Label("Save copy").
+							OnClick(func() { s.saveUnsavedCopy() }).
+							Render(c)
+						design.GhostButton("pn-unsaved-discard-btn").
+							Size(design.ButtonXs).
+							Label("Discard").
+							OnClick(func() { s.discardDeletedUnsavedEdits() }).
+							Render(c)
+					})
+				})
+			})
+		})
 }
 
 // View renders this pinned sticky note window's complete UI frame.
@@ -1112,7 +1356,7 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 		s.st.ApplyTheme(c)
 	}
 	design.ApplyThemeScrollbar(c)
-	theme.SetNativeHeaderSupported(c.Vibrancy())
+	theme.SetNativeHeaderSupported(c.Vibrancy() && design.UseLiquidGlass(c))
 
 	s.applyPendingExternalReload()
 
@@ -1124,22 +1368,17 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 		s.reconcileTrashFromSnapshot(snap)
 	}
 
-	isGlass := theme.IsGlassSurface()
 	dark := theme.Dark()
 
-	// Root surface background matching Quick Note's Apple Glass vibrancy / Crafted Minimal editorial paper.
-	if isGlass {
-		if c.Vibrancy() && !theme.OpaqueWindow() {
-			c.Root().Background(ui.Transparent)
-		} else {
-			c.Root().Background(design.Pick(0xfbfcfe, 0x161a24))
-		}
+	// Root surface background with native Liquid Glass vibrancy.
+	if c.Vibrancy() && design.UseLiquidGlass(c) {
+		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(design.ColorBackground())
+		c.Root().Background(design.ColorSurfaceCompanionBackdrop())
 	}
 
 	root := ui.Column(c).Key("pn-root-" + s.noteID).Fill()
-	applySecondaryWindowBackdrop(c, root, isGlass, dark)
+	applySecondaryWindowBackdrop(c, root, dark)
 
 	savedThisFrame := false
 	triggerSave := func() {
@@ -1153,6 +1392,8 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 	s.mu.Lock()
 	trashed := s.trashed
 	missing := s.missing
+	deletedUnsaved := s.deletedWithUnsaved
+	deletedIsMissing := s.deletedIsMissing
 	dirty := s.dirty
 	saving := s.saving || s.savingCount > 0
 	lastSavedAt := s.lastSavedAt
@@ -1160,8 +1401,12 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 	s.mu.Unlock()
 
 	root.Children(func() {
-		// 1. Minimal 42pt Draggable Topbar (traffic-light cleared)
-		s.renderHeader(c, isGlass, trashed, missing, dirty, saving, lastSavedAt)
+		// 1. Unified Draggable Topbar (traffic-light and window-caption cleared)
+		s.renderHeader(c, trashed, missing, dirty, saving, lastSavedAt)
+
+		if deletedUnsaved && !trashed && !missing {
+			s.renderDeletedUnsavedBanner(c, deletedIsMissing)
+		}
 
 		// 2. Body: Trashed / Missing state OR Frameless Editing Canvas
 		switch {
@@ -1174,9 +1419,20 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 		}
 	})
 
-	// 3. Window keyboard shortcuts (⌘S immediate save, focus-less Undo/Redo fallback, Esc dismisses active toast)
+	// 3. Window keyboard shortcuts (Save, Find / Replace, Close, focus-less Undo/Redo fallback, Esc dismisses active toast)
 	if !savedThisFrame && !trashed && !missing && c.Shortcut(ui.Cmd, ui.KeyS) {
 		triggerSave()
+	}
+	if !trashed && !missing && s.editor != nil {
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+			s.editor.OpenFindReplace(true)
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyF) {
+			s.editor.OpenFindReplace(false)
+		}
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyW) {
+		s.RequestClose()
 	}
 	if !trashed && !missing && s.editor != nil && !c.FocusTakesText() {
 		if c.Shortcut(ui.Cmd, ui.KeyZ) || c.Shortcut(ui.Ctrl, ui.KeyZ) {
@@ -1197,7 +1453,6 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 
 func (s *PinnedNoteSession) renderHeader(
 	c *ui.Context,
-	isGlass bool,
 	trashed, missing, dirty, saving bool,
 	lastSavedAt time.Time,
 ) {
@@ -1254,15 +1509,13 @@ func (s *PinnedNoteSession) renderHeader(
 		statusText = "Saved"
 	}
 
-	iconR := design.SurfaceRadiusControl()
-	if isGlass {
-		iconR = design.RadiusPill
-	}
+	iconR := design.RadiusPill
+	hdrH, padLeft, padRight := companionTitleBarMetrics(c, pinnedNoteHeaderH, 14, 10)
 
 	ui.Row(c).Key("pn-header").
 		FillWidth().
-		Height(pinnedNoteHeaderH).
-		Padding(0, 10, 0, pnHeaderLeftInset(c)).
+		Height(hdrH).
+		Padding(0, padRight, 0, padLeft).
 		Gap(6).
 		AlignItems(ui.Center).
 		Shrink(0).

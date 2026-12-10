@@ -191,8 +191,16 @@ func TestTrackCLinkPopoverHintAndExistingNoteLinkPrepopulate(t *testing.T) {
 		t.Fatalf("click Link: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Replaces selection with note title") {
-		t.Fatalf("expected replace-selection hint in Link popover; texts=%v", tt.Texts())
+	if tt.HasText("Replaces selection with note title") {
+		t.Fatalf("did not expect replace-selection hint now that note link preserves anchor text; texts=%v", tt.Texts())
+	}
+	// Picking a note link preserves the user's selected anchor text ("docs").
+	if err := tt.Click("Design Spec"); err != nil {
+		t.Fatalf("click Design Spec note option: %v", err)
+	}
+	tt.Frame()
+	if got := InlinesDisplayPlainText(blk.Inlines); !strings.Contains(got, "docs") {
+		t.Fatalf("expected selected anchor text 'docs' preserved on noteLink, got %q", got)
 	}
 
 	// Editing an existing noteLink pre-populates target note title.

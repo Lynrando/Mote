@@ -1,10 +1,13 @@
 package shell
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -20,34 +23,244 @@ import (
 // CommentsDrawerW matches Mote's 320pt right-side slide-over drawer width (same as HistoryDrawerW).
 const CommentsDrawerW float32 = 320
 
+type docCommentAnchorCache struct {
+	noteID          string
+	contentVer      uint64
+	extVer          uint64
+	jsonLen         int
+	valid           bool
+	inlineThreadIDs map[string]bool
+	blockIDs        map[string]bool
+}
+
+type commentsDrawerExtraState struct {
+	draftsByNote    map[string]string
+	lastDraftNoteID string
+	lastSyncedDraft string
+	loadErrNoteID   string
+	loadErrMsg      string
+	toastedErrKey   string
+	focusDrawer     bool
+	anchors         docCommentAnchorCache
+}
+
+var (
+	commentsExtraMu  sync.Mutex
+	commentsExtraMap = make(map[*App]*commentsDrawerExtraState)
+)
+
+func (a *App) commentsExtra() *commentsDrawerExtraState {
+	commentsExtraMu.Lock()
+	defer commentsExtraMu.Unlock()
+	ex := commentsExtraMap[a]
+	if ex == nil {
+		ex = &commentsDrawerExtraState{
+			draftsByNote: make(map[string]string),
+		}
+		commentsExtraMap[a] = ex
+	}
+	return ex
+}
+
+func (a *App) switchDrawerCommentDraftNote(prevNoteID, nextNoteID string) {
+	if prevNoteID == nextNoteID {
+		return
+	}
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	defer commentsExtraMu.Unlock()
+	if prevNoteID != "" {
+		if a.drawerNewCommentDraft == "" {
+			delete(ex.draftsByNote, prevNoteID)
+		} else {
+			ex.draftsByNote[prevNoteID] = a.drawerNewCommentDraft
+		}
+	}
+	a.drawerNewCommentDraft = ex.draftsByNote[nextNoteID]
+	ex.lastDraftNoteID = nextNoteID
+	ex.lastSyncedDraft = a.drawerNewCommentDraft
+}
+
+func (a *App) prepareDrawerCommentDraft(noteID string) {
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	defer commentsExtraMu.Unlock()
+	if ex.lastDraftNoteID == "" {
+		ex.lastDraftNoteID = noteID
+		if a.drawerNewCommentDraft != "" {
+			ex.draftsByNote[noteID] = a.drawerNewCommentDraft
+		}
+		ex.lastSyncedDraft = a.drawerNewCommentDraft
+		return
+	}
+	if ex.lastDraftNoteID != noteID {
+		if a.drawerNewCommentDraft != ex.lastSyncedDraft {
+			if a.drawerNewCommentDraft == "" {
+				delete(ex.draftsByNote, noteID)
+			} else {
+				ex.draftsByNote[noteID] = a.drawerNewCommentDraft
+			}
+		} else {
+			a.drawerNewCommentDraft = ex.draftsByNote[noteID]
+		}
+		ex.lastDraftNoteID = noteID
+		ex.lastSyncedDraft = a.drawerNewCommentDraft
+	}
+}
+
+func (a *App) commitDrawerCommentDraft(noteID string) {
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	defer commentsExtraMu.Unlock()
+	if a.drawerNewCommentDraft == "" {
+		delete(ex.draftsByNote, noteID)
+	} else {
+		ex.draftsByNote[noteID] = a.drawerNewCommentDraft
+	}
+	ex.lastDraftNoteID = noteID
+	ex.lastSyncedDraft = a.drawerNewCommentDraft
+}
+
+func (a *App) setCommentsDrawerFocusPending(v bool) {
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	ex.focusDrawer = v
+	commentsExtraMu.Unlock()
+}
+
+func (a *App) consumeCommentsDrawerFocusPending() bool {
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	v := ex.focusDrawer
+	ex.focusDrawer = false
+	commentsExtraMu.Unlock()
+	return v
+}
+
+func walkCommentAnchorsJSON(v any, inlineIDs, blockIDs map[string]bool) {
+	switch node := v.(type) {
+	case map[string]any:
+		if id, ok := node["id"].(string); ok {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				blockIDs[trimmed] = true
+			}
+		}
+		if attrs, ok := node["attrs"].(map[string]any); ok {
+			if id, ok := attrs["id"].(string); ok {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					blockIDs[trimmed] = true
+				}
+			}
+		}
+		if marks, ok := node["marks"].([]any); ok {
+			for _, rawMark := range marks {
+				m, ok := rawMark.(map[string]any)
+				if !ok || m["type"] != "comment" {
+					continue
+				}
+				if attrs, ok := m["attrs"].(map[string]any); ok {
+					if tid, ok := attrs["threadId"].(string); ok {
+						if trimmed := strings.TrimSpace(tid); trimmed != "" {
+							inlineIDs[trimmed] = true
+						}
+					}
+				}
+			}
+		}
+		if content, ok := node["content"].([]any); ok {
+			for _, child := range content {
+				walkCommentAnchorsJSON(child, inlineIDs, blockIDs)
+			}
+		}
+	case []any:
+		for _, child := range node {
+			walkCommentAnchorsJSON(child, inlineIDs, blockIDs)
+		}
+	}
+}
+
+func (a *App) docCommentAnchorsForNote(noteID string) docCommentAnchorCache {
+	a.mu.Lock()
+	var (
+		liveJSON   json.RawMessage
+		contentVer uint64
+		extVer     uint64
+	)
+	if a.activeNoteID == noteID {
+		contentVer = a.noteContentVer
+		extVer = a.noteExtVer
+		liveJSON = a.notePendingJSON
+		if len(liveJSON) == 0 {
+			liveJSON = a.noteLastSavedJSON
+		}
+		if len(liveJSON) == 0 && a.activeNote != nil {
+			liveJSON = a.activeNote.ContentJSON
+		}
+	}
+	a.mu.Unlock()
+	if len(bytes.TrimSpace(liveJSON)) == 0 {
+		return docCommentAnchorCache{}
+	}
+
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	cached := ex.anchors
+	commentsExtraMu.Unlock()
+	if cached.valid &&
+		cached.noteID == noteID &&
+		contentVer > 0 &&
+		cached.contentVer == contentVer &&
+		cached.extVer == extVer &&
+		cached.jsonLen == len(liveJSON) {
+		return cached
+	}
+
+	var root any
+	if err := json.Unmarshal(liveJSON, &root); err != nil {
+		return docCommentAnchorCache{}
+	}
+	next := docCommentAnchorCache{
+		noteID:          noteID,
+		contentVer:      contentVer,
+		extVer:          extVer,
+		jsonLen:         len(liveJSON),
+		valid:           true,
+		inlineThreadIDs: make(map[string]bool),
+		blockIDs:        make(map[string]bool),
+	}
+	walkCommentAnchorsJSON(root, next.inlineThreadIDs, next.blockIDs)
+	commentsExtraMu.Lock()
+	ex.anchors = next
+	commentsExtraMu.Unlock()
+	return next
+}
+
+func isCommentThreadOrphaned(th model.CommentThread, anchors docCommentAnchorCache) bool {
+	if !anchors.valid || th.Scope == model.CommentScopePage {
+		return false
+	}
+	if th.Scope == model.CommentScopeBlock {
+		bid := strings.TrimSpace(th.BlockID)
+		return bid == "" || !anchors.blockIDs[bid]
+	}
+	return !anchors.inlineThreadIDs[strings.TrimSpace(th.ID)]
+}
+
+func measuredComposerWrapWidth(box ui.Element, padX, fallback float32) float32 {
+	w := fallback
+	if bw := box.Bounds().W - padX; bw > 0 {
+		w = bw
+	}
+	return max(160, min(1400, w))
+}
+
 // CommentsDrawerOpen reports whether the right-side Comments Drawer is currently open.
 func (a *App) CommentsDrawerOpen() bool { return a.commentsDrawerOpen }
-
-// CommentsDrawerTab returns the active tab ("open" or "resolved") of the Comments Drawer.
-func (a *App) CommentsDrawerTab() string {
-	if a.commentsDrawerTab == "resolved" {
-		return "resolved"
-	}
-	return "open"
-}
-
-// SetCommentsDrawerTab switches the Comments Drawer tab ("open" or "resolved").
-func (a *App) SetCommentsDrawerTab(tab string) {
-	if strings.EqualFold(strings.TrimSpace(tab), "resolved") {
-		a.commentsDrawerTab = "resolved"
-	} else {
-		a.commentsDrawerTab = "open"
-	}
-	a.st.Invalidate()
-}
 
 // OpenCommentsDrawer opens the 320pt right-side Comments Drawer for the active note.
 func (a *App) OpenCommentsDrawer() {
 	a.closeAllMenus()
 	a.closeHistory()
-	if a.commentsDrawerTab == "" {
-		a.commentsDrawerTab = "open"
-	}
 	if a.activeNoteID != "" {
 		a.reloadNoteComments(a.activeNoteID)
 	}
@@ -78,11 +291,20 @@ func (a *App) ToggleCommentsDrawer() {
 	}
 }
 
-// ActiveNoteComments returns a copy of all active (open + resolved) comment threads for the loaded note.
+// ActiveNoteComments returns a copy of all open, non-deleted comment threads for the loaded note.
 func (a *App) ActiveNoteComments() []model.CommentThread {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return cloneCommentThreads(a.activeNoteComments)
+	if len(a.activeNoteComments) == 0 {
+		return nil
+	}
+	var open []model.CommentThread
+	for _, th := range a.activeNoteComments {
+		if th.DeletedAt == nil && !th.Resolved {
+			open = append(open, th)
+		}
+	}
+	return cloneCommentThreads(open)
 }
 
 func cloneCommentThreads(in []model.CommentThread) []model.CommentThread {
@@ -110,9 +332,33 @@ func (a *App) reloadNoteComments(noteID string) {
 		return
 	}
 	threads, err := ops.ListComments(context.Background(), id, "all")
+	ex := a.commentsExtra()
 	if err != nil {
+		errMsg := err.Error()
+		errKey := id + "\x00" + errMsg
+		shouldToast := false
+		commentsExtraMu.Lock()
+		ex.loadErrNoteID = id
+		ex.loadErrMsg = errMsg
+		if ex.toastedErrKey != errKey {
+			ex.toastedErrKey = errKey
+			shouldToast = true
+		}
+		commentsExtraMu.Unlock()
+		if shouldToast {
+			a.ToastError("Failed to load comments", errMsg)
+		} else {
+			a.st.Invalidate()
+		}
 		return
 	}
+	commentsExtraMu.Lock()
+	if ex.loadErrNoteID == id {
+		ex.loadErrNoteID = ""
+		ex.loadErrMsg = ""
+		ex.toastedErrKey = ""
+	}
+	commentsExtraMu.Unlock()
 	stored := cloneCommentThreads(threads)
 	a.mu.Lock()
 	if a.activeNoteID == id {
@@ -146,6 +392,14 @@ func (a *App) commentsForNote(noteID string) []model.CommentThread {
 	}
 	a.mu.Unlock()
 
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	hasLoadErr := ex.loadErrNoteID == id
+	commentsExtraMu.Unlock()
+	if hasLoadErr {
+		return nil
+	}
+
 	a.reloadNoteComments(id)
 
 	a.mu.Lock()
@@ -168,7 +422,7 @@ func (a *App) openCommentCountForNote(snap state.WorkspaceSnapshot, noteID strin
 	if a.activeNoteCommentsID == id {
 		cnt := 0
 		for _, th := range a.activeNoteComments {
-			if th.DeletedAt == nil {
+			if th.DeletedAt == nil && !th.Resolved {
 				cnt++
 			}
 		}
@@ -187,7 +441,9 @@ func (a *App) openCommentCountForNote(snap state.WorkspaceSnapshot, noteID strin
 func (a *App) createCommentForNote(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error) {
 	ops := a.st.NoteOps()
 	if ops == nil {
-		return nil, fmt.Errorf("noteops unavailable")
+		err := fmt.Errorf("noteops unavailable")
+		a.ToastError("Failed to add comment", err.Error())
+		return nil, err
 	}
 	targetID := strings.TrimSpace(noteID)
 	if targetID == "" {
@@ -197,7 +453,9 @@ func (a *App) createCommentForNote(noteID string, in noteops.CreateCommentInput)
 		targetID = a.activeNoteID
 	}
 	if targetID == "" {
-		return nil, fmt.Errorf("note id is required")
+		err := fmt.Errorf("note id is required")
+		a.ToastError("Failed to add comment", err.Error())
+		return nil, err
 	}
 	// Synchronously flush pending editor document JSON first so inline `comment` marks attached
 	// by BlockEditor are persisted before CreateCommentThread runs.
@@ -443,7 +701,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 	}
 	var openPageThreads []model.CommentThread
 	for _, th := range threads {
-		if th.Scope == model.CommentScopePage && th.DeletedAt == nil {
+		if th.Scope == model.CommentScopePage && th.DeletedAt == nil && !th.Resolved {
 			openPageThreads = append(openPageThreads, th)
 		}
 	}
@@ -496,18 +754,13 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 								})
 
 							btnHovered := addBtn.Hovered()
-							fg := design.ColorMutedForeground()
-							// Calm whisper-quiet resting affordance (no invisible opacity==0 click trap);
-							// brightens to full opacity when hovering the header or when page comments exist.
-							targetOp := float32(0.45)
+							fg := design.Alpha(design.ColorMutedForeground(), 0.82)
 							if btnHovered {
 								addBtn.Background(design.ColorWashHover())
 								fg = design.ColorForeground()
-								targetOp = 1
 							} else if headerHovered || len(openPageThreads) > 0 {
-								targetOp = 1
+								fg = design.ColorMutedForeground()
 							}
-							design.AnimateOpacity(c, addBtn, targetOp)
 
 							addBtn.Children(func() {
 								design.Icon(c, "message-square", 12.5, fg)
@@ -560,7 +813,8 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					design.ApplyFieldSurface(composerRow, composerRow.Hovered(), composerRow.FocusWithin(), false)
 					composerRow.Children(func() {
 						shellAuthorAvatar(c, "You", 22)
-						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						pageInputBox := ui.Box(c).Grow(1).MinWidth(0)
+						pageInputBox.Children(func() {
 							pageRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
 								Key:          "page-comment-input-" + noteID,
 								Draft:        &a.pageCommentDraft,
@@ -570,7 +824,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 								LineHeight:   19,
 								MinLines:     1,
 								MaxLines:     6,
-								WrapWidth:    500,
+								WrapWidth:    measuredComposerWrapWidth(pageInputBox, 0, 500),
 								AutoFocus:    &a.pageCommentFocus,
 								ClearOnEsc:   true,
 								ShowFmtStrip: *pageFmtOpen,
@@ -715,7 +969,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 								LineHeight:   19,
 								MinLines:     1,
 								MaxLines:     6,
-								WrapWidth:    480,
+								WrapWidth:    measuredComposerWrapWidth(fieldBox, 12, 480),
 								PadX:         6,
 								PadY:         4,
 								AutoFocus:    &editSt.focus,
@@ -879,7 +1133,8 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				Gap(6).
 				AlignItems(ui.End)
 			replyRow.Children(func() {
-				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				replyInputBox := ui.Box(c).Grow(1).MinWidth(0)
+				replyInputBox.Children(func() {
 					replyRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
 						Key:          "page-thread-reply-input-" + th.ID,
 						Draft:        &a.pageReplyDraft,
@@ -889,7 +1144,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 						LineHeight:   18,
 						MinLines:     1,
 						MaxLines:     6,
-						WrapWidth:    500,
+						WrapWidth:    measuredComposerWrapWidth(replyInputBox, 0, 500),
 						AutoFocus:    &a.pageReplyFocus,
 						ClearOnEsc:   true,
 						OnSubmit:     submitReply,
@@ -913,24 +1168,48 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 		return
 	}
 	noteID := target.ID
+	a.prepareDrawerCommentDraft(noteID)
 	allThreads := a.commentsForNote(noteID)
 
+	ex := a.commentsExtra()
+	commentsExtraMu.Lock()
+	loadErr := ""
+	if ex.loadErrNoteID == noteID {
+		loadErr = ex.loadErrMsg
+	}
+	commentsExtraMu.Unlock()
+
 	var visibleThreads []model.CommentThread
+	hasAnchored := false
 	for _, th := range allThreads {
-		if th.DeletedAt != nil {
+		if th.DeletedAt != nil || th.Resolved {
 			continue
 		}
+		if th.Scope != model.CommentScopePage {
+			hasAnchored = true
+		}
 		visibleThreads = append(visibleThreads, th)
+	}
+	var anchors docCommentAnchorCache
+	if hasAnchored {
+		anchors = a.docCommentAnchorsForNote(noteID)
 	}
 
 	if a.drawerReplyDrafts == nil {
 		a.drawerReplyDrafts = make(map[string]*string)
 	}
 
+	justBlurredComposer := false
+	blurComposer := func() {
+		justBlurredComposer = true
+		a.setCommentsDrawerFocusPending(true)
+		a.st.Invalidate()
+	}
+
 	ui.Overlay(c, func() {
 		// Persistent docked right-side panel: never auto-closes when clicking/editing inside the
 		// referenced document (dismissible via explicit header ×, Topbar toggle, or Esc).
-		drawer := design.NewPopover("comments-drawer").
+		drawer := design.NewDrawer("comments-drawer").
 			Width(CommentsDrawerW).
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
@@ -977,6 +1256,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						Scope:  model.CommentScopePage,
 					}); err == nil {
 						a.drawerNewCommentDraft = ""
+						a.commitDrawerCommentDraft(noteID)
 					}
 				}
 				drawerAddRow := ui.Row(c).Key("comments-drawer-quick-add").
@@ -992,7 +1272,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 					var addRes editor.CommentComposerResult
 					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 						addRes = editor.RenderCommentRichComposer(c, editor.CommentComposerConfig{
-							Key:          "comments-drawer-add-input",
+							Key:          "comments-drawer-add-input-" + noteID,
 							Draft:        &a.drawerNewCommentDraft,
 							Label:        "Add a page comment…",
 							Placeholder:  "Add a page comment…",
@@ -1010,10 +1290,11 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 							},
 							OnEscape: func() {
 								*drawerAddFmt = false
-								a.CloseCommentsDrawer()
+								blurComposer()
 							},
 							OnInvalidate: a.st.Invalidate,
 						})
+						a.commitDrawerCommentDraft(noteID)
 					})
 					showAddFmt := addRes.Focused || addRes.HasDraft || *drawerAddFmt
 					addFmtOpacity := float32(0)
@@ -1048,8 +1329,36 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 					})
 				})
 
-				// 3. Scrollable list of all active comment threads
-				if len(visibleThreads) == 0 {
+				// 3. Inline load error indicator (retryable) + scrollable list of open comment threads
+				if loadErr != "" && len(visibleThreads) == 0 {
+					ui.Column(c).Key("comments-drawer-error").
+						FillWidth().
+						Grow(1).
+						Center().
+						Padding(24).
+						Gap(8).
+						Children(func() {
+							design.Icon(c, "triangle-alert", 24, design.ColorDestructive())
+							ui.Text(c, "Couldn't load comments").
+								Font(theme.UIFamily()).
+								FontSize(design.TextSM).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+							ui.Text(c, loadErr).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FixedLineHeight(17).
+								TextColor(design.ColorMutedForeground())
+							design.OutlineButton("comments-drawer-retry").
+								Size(design.ButtonSm).
+								Label("Retry").
+								OnClick(func() {
+									a.reloadNoteComments(noteID)
+									a.st.Invalidate()
+								}).
+								Render(c)
+						})
+				} else if len(visibleThreads) == 0 {
 					ui.Column(c).Key("comments-drawer-empty").
 						FillWidth().
 						Grow(1).
@@ -1070,6 +1379,36 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								TextColor(design.ColorMutedForeground())
 						})
 				} else {
+					if loadErr != "" {
+						ui.Row(c).Key("comments-drawer-error-bar").
+							FillWidth().
+							Padding(6, 12).
+							Gap(6).
+							AlignItems(ui.Center).
+							Background(design.ColorDestructiveSoft()).
+							BorderWidth(0, 0, 0.5, 0).
+							BorderColor(design.ColorBorder()).
+							Shrink(0).
+							Children(func() {
+								design.Icon(c, "triangle-alert", 13, design.ColorDestructive())
+								ui.Text(c, "Couldn't refresh comments").
+									SingleLine().
+									Grow(1).
+									MinWidth(0).
+									Tooltip(loadErr).
+									Font(theme.UIFamily()).
+									FontSize(11.5).
+									TextColor(design.ColorForeground())
+								design.GhostButton("comments-drawer-retry").
+									Size(design.ButtonXs).
+									Label("Retry").
+									OnClick(func() {
+										a.reloadNoteComments(noteID)
+										a.st.Invalidate()
+									}).
+									Render(c)
+							})
+					}
 					type drawerVirtState struct {
 						scroll  ui.ScrollState
 						heights map[string]float32
@@ -1098,7 +1437,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						ui.Column(c).FillWidth().Padding(8, 8, 14, 8).Gap(colGap).Children(func() {
 							if !virtualized {
 								for _, th := range visibleThreads {
-									if a.renderDrawerThreadCard(c, th) {
+									if a.renderDrawerThreadCard(c, th, isCommentThreadOrphaned(th, anchors), blurComposer) {
 										nextHoveredID = th.ID
 									}
 								}
@@ -1191,7 +1530,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								}
 								wrap := ui.Box(c).Key("drawer-virt-wrap-"+th.ID).FillWidth().Padding(0, 0, padBot, 0).Shrink(0)
 								wrap.Children(func() {
-									if a.renderDrawerThreadCard(c, th) {
+									if a.renderDrawerThreadCard(c, th, isCommentThreadOrphaned(th, anchors), blurComposer) {
 										nextHoveredID = th.ID
 									}
 								})
@@ -1219,11 +1558,18 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 			Top(drawerTop).
 			Right(drawerEdge).
 			Bottom(drawerEdge).
-			Clip()
+			Clip().
+			Focusable().
+			FocusRing(false)
+		if a.consumeCommentsDrawerFocusPending() {
+			drawer.Focus()
+		} else if !justBlurredComposer && drawer.Shortcut(0, ui.KeyEscape) {
+			a.CloseCommentsDrawer()
+		}
 	})
 }
 
-func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool {
+func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orphaned bool, blurComposer func()) bool {
 	isSelected := a.activeCommentThreadID == th.ID || a.hoveredDrawerCommentID == th.ID
 	editingInThread := false
 	if a.drawerEditMsgID != "" {
@@ -1244,10 +1590,10 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 		Border(1, design.ColorBorder()).
 		Transition(design.WithMotion(c, design.TransitionColors()))
 	cardHovered := card.Hovered()
-	if isSelected || cardHovered {
+	if !orphaned && (isSelected || cardHovered) {
 		card.Border(1, design.ColorCommentAmberStroke())
 	}
-	if th.Scope != model.CommentScopePage && !editingInThread {
+	if th.Scope != model.CommentScopePage && !orphaned && !editingInThread {
 		card.Cursor(ui.CursorPointer).HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 				a.focusCommentThreadInEditor(th)
@@ -1284,13 +1630,33 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 							FontWeight(500).
 							TextColor(design.ColorMutedForeground())
 					})
+				if orphaned {
+					ui.Box(c).
+						Key("drawer-thread-orphan-"+th.ID).
+						Padding(1, 6).
+						Radius(design.RadiusPill).
+						Background(design.ColorMuted()).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, "Source text removed").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(10).
+								FontWeight(500).
+								TextColor(design.ColorMutedForeground())
+						})
+				}
 				if quote != "" {
+					quoteStripe := design.ColorCommentAmberStroke()
+					if orphaned {
+						quoteStripe = design.ColorBorder()
+					}
 					ui.Box(c).
 						Grow(1).
 						MinWidth(0).
 						Padding(0, 0, 0, 6).
 						BorderWidth(0, 0, 0, 2).
-						BorderColor(design.ColorCommentAmberStroke()).
+						BorderColor(quoteStripe).
 						Children(func() {
 							ui.Text(c, truncateRunes(quote, 64)).
 								SingleLine().
@@ -1423,7 +1789,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 							a.drawerEditMsgDraft = ""
 							a.st.Invalidate()
 						}
-					} else if th.Scope == model.CommentScopePage {
+					} else if th.Scope == model.CommentScopePage || orphaned {
 						ui.Box(c).Key("drawer-msg-body-"+m.ID).
 							Label(truncateRunes(editor.CommentBodyPlainPreview(m.Body), 80)).
 							FillWidth().
@@ -1508,7 +1874,9 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread) bool
 						},
 						OnEscape: func() {
 							*replyFmt = false
-							a.CloseCommentsDrawer()
+							if blurComposer != nil {
+								blurComposer()
+							}
 						},
 						OnInvalidate: a.st.Invalidate,
 					})

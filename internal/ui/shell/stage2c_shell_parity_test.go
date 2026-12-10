@@ -302,12 +302,12 @@ func TestStage2CGeometryBlockingDialogAndAttachmentPicker(t *testing.T) {
 		t.Fatalf("Glass tiny viewport popoverMinTop = %.0f, want MenuEdge (%.0f)", got, design.MenuEdge)
 	}
 
-	theme.SetSurface(theme.SurfaceMinimal)
-	if top, edge := floatingDrawerInsets(); top != 64 || edge != 10 {
-		t.Fatalf("Minimal drawer insets = (%.0f, %.0f), want (64, 10)", top, edge)
+	theme.SetSurface("minimal")
+	if top, edge := floatingDrawerInsets(); top != 74 || edge != 18 {
+		t.Fatalf("Normalized minimal drawer insets = (%.0f, %.0f), want (74, 18)", top, edge)
 	}
-	if got := popoverMinTop(800, 220); got != 58 {
-		t.Fatalf("Minimal popoverMinTop(800, 220) = %.0f, want 58", got)
+	if got := popoverMinTop(800, 220); got != 68 {
+		t.Fatalf("Normalized minimal popoverMinTop(800, 220) = %.0f, want 68", got)
 	}
 
 	// hasBlockingDialog tracks home batchMoveOpen.

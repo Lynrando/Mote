@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -67,7 +70,43 @@ func (e *BlockEditor) closeTableMenu() {
 	e.tableMenuKind = tableMenuAll
 	e.tableMenuRow = 0
 	e.tableMenuCol = 0
+	e.tableMenuIdx = 0
 	e.tableMenuAnchorRect = ui.Rect{}
+}
+
+func stepMenuNavIndex(cur, delta int, disabled []bool) int {
+	n := len(disabled)
+	if n == 0 {
+		return 0
+	}
+	if delta == 0 {
+		delta = 1
+	}
+	idx := cur
+	for range n {
+		idx = ((idx+delta)%n + n) % n
+		if !disabled[idx] {
+			return idx
+		}
+	}
+	return clampInt(cur, 0, n-1)
+}
+
+func clampEnabledMenuIndex(cur int, disabled []bool) int {
+	n := len(disabled)
+	if n == 0 {
+		return 0
+	}
+	cur = clampInt(cur, 0, n-1)
+	if !disabled[cur] {
+		return cur
+	}
+	for i := range n {
+		if !disabled[i] {
+			return i
+		}
+	}
+	return 0
 }
 
 func (e *BlockEditor) tableScrollState(tableID string) *ui.ScrollState {
@@ -329,29 +368,198 @@ func ToggleTableHeaderRow(tbl *BlockNode) {
 // ToggleTableHeaderColumn switches column 0 across every row between tableHeader and tableCell nodes,
 // preserving cell (0,0) as tableHeader when Header Row is active on multi-column tables.
 func ToggleTableHeaderColumn(tbl *BlockNode) {
+	toggleTableHeaderColumnChanged(tbl)
+}
+
+func toggleTableHeaderColumnChanged(tbl *BlockNode) bool {
 	if tbl == nil || tbl.Type != "table" || len(tbl.Children) == 0 {
-		return
+		return false
 	}
 	hadRow := TableHasHeaderRow(tbl)
 	hadCol := TableHasHeaderColumn(tbl)
+	changed := false
 	if hadCol {
 		for rIdx, row := range tbl.Children {
 			if row == nil || len(row.Children) == 0 || row.Children[0] == nil {
 				continue
 			}
+			nextType := "tableCell"
 			if rIdx == 0 && hadRow && len(row.Children) > 1 {
-				row.Children[0].Type = "tableHeader"
-			} else {
-				row.Children[0].Type = "tableCell"
+				nextType = "tableHeader"
+			}
+			if row.Children[0].Type != nextType {
+				row.Children[0].Type = nextType
+				changed = true
 			}
 		}
-		return
+		return changed
 	}
 	for _, row := range tbl.Children {
 		if row != nil && len(row.Children) > 0 && row.Children[0] != nil {
-			row.Children[0].Type = "tableHeader"
+			if row.Children[0].Type != "tableHeader" {
+				row.Children[0].Type = "tableHeader"
+				changed = true
+			}
 		}
 	}
+	return changed
+}
+
+// TableSortState returns the currently recorded sort column index and direction on tbl.
+func TableSortState(tbl *BlockNode) (col int, asc bool, ok bool) {
+	if tbl == nil || tbl.Type != "table" || tbl.Attrs == nil {
+		return -1, true, false
+	}
+	dir := strings.ToLower(strings.TrimSpace(tbl.AttrString("sortDir")))
+	if dir != "asc" && dir != "desc" {
+		return -1, true, false
+	}
+	col = tbl.AttrInt("sortCol", -1)
+	if col < 0 || col >= tableColumnCount(tbl) {
+		return -1, true, false
+	}
+	return col, dir == "asc", true
+}
+
+func tableCellSortText(row *BlockNode, colIdx int) string {
+	if row == nil || colIdx < 0 || colIdx >= len(row.Children) || row.Children[colIdx] == nil {
+		return ""
+	}
+	return strings.TrimSpace(row.Children[colIdx].PlainText())
+}
+
+// SortTableByColumn stably sorts data rows of tbl by colIdx (preserving row 0 when TableHasHeaderRow is true).
+func SortTableByColumn(tbl *BlockNode, colIdx int, asc bool) bool {
+	if tbl == nil || tbl.Type != "table" || colIdx < 0 || colIdx >= tableColumnCount(tbl) {
+		return false
+	}
+	startRow := 0
+	if TableHasHeaderRow(tbl) {
+		startRow = 1
+	}
+	if len(tbl.Children)-startRow < 2 {
+		return false
+	}
+	rows := slices.Clone(tbl.Children[startRow:])
+	keys := make([]string, len(rows))
+	nums := make([]float64, len(rows))
+	isNum := make([]bool, len(rows))
+	idxOf := make(map[*BlockNode]int, len(rows))
+	for i, r := range rows {
+		idxOf[r] = i
+		k := tableCellSortText(r, colIdx)
+		keys[i] = k
+		if k != "" {
+			if f, err := strconv.ParseFloat(strings.ReplaceAll(k, ",", ""), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+				nums[i] = f
+				isNum[i] = true
+			}
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ai, bi := idxOf[rows[i]], idxOf[rows[j]]
+		ka, kb := keys[ai], keys[bi]
+		if ka == "" && kb == "" {
+			return false
+		}
+		if ka == "" {
+			return false
+		}
+		if kb == "" {
+			return true
+		}
+		var cmp int
+		if isNum[ai] && isNum[bi] {
+			switch {
+			case nums[ai] < nums[bi]:
+				cmp = -1
+			case nums[ai] > nums[bi]:
+				cmp = 1
+			}
+		} else {
+			la, lb := strings.ToLower(ka), strings.ToLower(kb)
+			switch {
+			case la < lb:
+				cmp = -1
+			case la > lb:
+				cmp = 1
+			}
+		}
+		if asc {
+			return cmp < 0
+		}
+		return cmp > 0
+	})
+	dirStr := "desc"
+	if asc {
+		dirStr = "asc"
+	}
+	prevCol, prevAsc, hasPrev := TableSortState(tbl)
+	orderChanged := false
+	for i, r := range rows {
+		if tbl.Children[startRow+i] != r {
+			orderChanged = true
+			break
+		}
+	}
+	if !orderChanged && hasPrev && prevCol == colIdx && prevAsc == asc {
+		return false
+	}
+	copy(tbl.Children[startRow:], rows)
+	tbl.SetAttr("sortCol", colIdx)
+	tbl.SetAttr("sortDir", dirStr)
+	return true
+}
+
+// TableColumnAlign returns the persisted alignment ("left", "center", or "right") for colIdx.
+func TableColumnAlign(tbl *BlockNode, colIdx int) string {
+	if tbl == nil || tbl.Type != "table" || colIdx < 0 {
+		return "left"
+	}
+	for _, row := range tbl.Children {
+		if row == nil || colIdx >= len(row.Children) || row.Children[colIdx] == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(row.Children[colIdx].AttrString("textAlign"))) {
+		case "center":
+			return "center"
+		case "right":
+			return "right"
+		}
+	}
+	return "left"
+}
+
+// SetTableColumnAlign stores column alignment ("left", "center", or "right") on every cell in colIdx.
+func SetTableColumnAlign(tbl *BlockNode, colIdx int, align string) bool {
+	if tbl == nil || tbl.Type != "table" || colIdx < 0 || colIdx >= tableColumnCount(tbl) {
+		return false
+	}
+	norm := strings.ToLower(strings.TrimSpace(align))
+	if norm != "center" && norm != "right" {
+		norm = ""
+	}
+	changed := false
+	for _, row := range tbl.Children {
+		if row == nil || colIdx >= len(row.Children) || row.Children[colIdx] == nil {
+			continue
+		}
+		cell := row.Children[colIdx]
+		cur := strings.ToLower(strings.TrimSpace(cell.AttrString("textAlign")))
+		if cur != "center" && cur != "right" {
+			cur = ""
+		}
+		if cur == norm {
+			continue
+		}
+		if norm == "" {
+			delete(cell.Attrs, "textAlign")
+		} else {
+			cell.SetAttr("textAlign", norm)
+		}
+		changed = true
+	}
+	return changed
 }
 
 // InsertTableRowAt inserts a new row at idx (clamped to [0..len(tbl.Children)]),
@@ -888,6 +1096,20 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 	if gridOuterW <= availGridW+0.5 {
 		scrollSt.X = 0
 	}
+	if e.pendingTableScrollID == blk.ID && e.pendingTableScrollCol >= 0 && numCols > 0 {
+		tc := clampInt(e.pendingTableScrollCol, 0, numCols-1)
+		colL := colLefts[tc]
+		colR := colL + colWidths[tc] + 2
+		maxX := max(float32(0), gridOuterW-viewportW)
+		if colL < scrollSt.X {
+			scrollSt.X = colL
+		} else if colR > scrollSt.X+viewportW {
+			scrollSt.X = colR - viewportW
+		}
+		scrollSt.X = clampFloat32(scrollSt.X, 0, maxX)
+		e.pendingTableScrollID = ""
+		e.pendingTableScrollCol = -1
+	}
 
 	menuOpenThis := e.tableMenuID == blk.ID
 	outerHovered := outer.Hovered()
@@ -1063,34 +1285,89 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 									}
 									padLeft := float32(10)
 									if cIdx == 0 {
-										padLeft = 11 // extra 1pt breathing room beside left-border row grip pill
+										padLeft = 14 // breathing room beside shifted left-border row grip pill
+									}
+									colAlign := TableColumnAlign(blk, cIdx)
+									sortCol, sortAsc, hasSort := TableSortState(blk)
+									isSortedCol := hasSort && sortCol == cIdx
+									canSortCol := !props.Compact && rIdx == 0 && isHeader && len(blk.Children) > 1
+									padRight := float32(10)
+									if canSortCol {
+										padRight = 24 // reserved slot for hover/active sort button (0pt reflow)
 									}
 									cellEl := ui.Column(c).
 										Width(cw).
 										Shrink(0).
-										Padding(6, 10, 6, padLeft)
+										Padding(6, padRight, 6, padLeft)
 									if isHeader {
 										cellEl.Background(headerBg)
 									}
 									if cIdx > 0 {
 										cellEl.BorderWidth(0, 0, 0, 1).BorderColor(lineCol)
 									}
-									if cellEl.Hovered() {
+									cellHovered := cellEl.Hovered()
+									if cellHovered {
 										hoveredRow = rIdx
 										hoveredCol = cIdx
 									}
+									colIdxCopy := cIdx
 									cellEl.Children(func() {
 										prevInnerW := e.curPaperInnerW
-										e.curPaperInnerW = max(float32(40), cw-padLeft-10)
+										e.curPaperInnerW = max(float32(40), cw-padLeft-padRight)
 										if len(cell.Children) == 0 {
 											cell.Children = []*BlockNode{NewParagraphBlock("")}
 										}
 										for _, ch := range cell.Children {
 											if ch.Type == "paragraph" {
-												e.renderTableCellParagraph(c, ch, props, isHeader)
+												e.renderTableCellParagraphAligned(c, ch, props, isHeader, colAlign)
 											} else {
 												e.renderBlockContent(c, ch, props, depth+1)
 											}
+										}
+										if canSortCol && (isSortedCol || (!props.ReadOnly && cellHovered)) {
+											sortIcon := "arrow-up-down"
+											sortTip := "Sort ascending"
+											nextAsc := true
+											if isSortedCol {
+												if sortAsc {
+													sortIcon = "arrow-up"
+													sortTip = "Sort descending"
+													nextAsc = false
+												} else {
+													sortIcon = "arrow-down"
+													sortTip = "Sort ascending"
+													nextAsc = true
+												}
+											}
+											sortBtn := ui.ButtonBase(c.Key("tbl-sort-"+blk.ID+"-"+itoa(colIdxCopy))).
+												Absolute().
+												Right(4).
+												Top(6).
+												ZIndex(4).
+												Size(18, 18).
+												Radius(4).
+												Center().
+												FocusRing(false).
+												KeepFocus().
+												Label("Sort column").
+												Tooltip(sortTip)
+											if !props.ReadOnly {
+												sortBtn.Cursor(ui.CursorPointer).OnClick(func() {
+													e.mutateStructural(props, func() bool {
+														return SortTableByColumn(blk, colIdxCopy, nextAsc)
+													})
+												})
+												if sortBtn.Hovered() {
+													sortBtn.Background(design.ColorWashHover())
+												}
+											}
+											iconCol := design.ColorMutedForeground()
+											if isSortedCol {
+												iconCol = design.ColorBrandAccent()
+											}
+											sortBtn.Children(func() {
+												design.Icon(c, sortIcon, 11, iconCol)
+											})
 										}
 										e.curPaperInnerW = prevInnerW
 									})
@@ -1217,6 +1494,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 										return true
 									}
 									e.closeTableMenu()
+									e.flushPendingEditsToHistory(false)
 									startW := slices.Clone(colWidths)
 									e.tableResize = tableColResizeState{
 										active:      true,
@@ -1256,9 +1534,13 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 										for i, w := range drag.liveWidths {
 											intW[i] = clampInt(int(math.Round(float64(w))), int(tableMinColWidth), int(tableMaxColWidth))
 										}
+										if e.flushPendingEditsToHistory(false) {
+											drag.beforeDoc = e.doc.Clone()
+										}
 										if SetTableColumnWidths(blk, intW) {
 											if drag.beforeDoc != nil {
 												e.history.PushOwned(drag.beforeDoc, e.focusedBlockID, 0, 0, "", e.now())
+												e.history.BreakCoalescing()
 											}
 											e.emitChange(props)
 										}
@@ -1302,10 +1584,13 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						}
 						addColBtn.OnClick(func() {
 							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
+							if e.mutateStructural(props, func() bool {
 								AddTableColumn(blk)
 								return true
-							})
+							}) {
+								e.pendingTableScrollID = blk.ID
+								e.pendingTableScrollCol = max(0, tableColumnCount(blk)-1)
+							}
 						})
 						addColBtn.Children(func() {
 							design.Icon(c, "plus", 11, iconCol)
@@ -1391,7 +1676,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 				}
 				rowPill := ui.ButtonBase(c.Key("tbl-row-handle-" + blk.ID)).
 					Absolute().
-					Left(-tableRowPillW / 2).
+					Left(-3).
 					Top(rowTop).
 					Width(tableRowPillW).
 					Height(tableRowPillH).
@@ -1418,6 +1703,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						e.tableMenuID = blk.ID
 						e.tableMenuKind = tableMenuRow
 						e.tableMenuRow = activeRow
+						e.tableMenuIdx = 0
 						e.tableMenuCol = activeCol
 						e.tableMenuAnchorRect = rowPillRect
 					}
@@ -1507,7 +1793,14 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 					return false
 				})
 				if e.tableMenuID == blk.ID && e.tableMenuKind == tableMenuRow && e.tableMenuRow == activeRow && (rowPillRect.W > 0 || rowPillRect.H > 0) {
-					e.tableMenuAnchorRect = rowPillRect
+					anchorRect := rowPillRect
+					if outerBounds.H > 0 {
+						wantY := outerBounds.Y + rowTop
+						if absFloat32(anchorRect.Y-wantY) > 1.0 {
+							anchorRect.Y = wantY
+						}
+					}
+					e.tableMenuAnchorRect = anchorRect
 				}
 			}
 
@@ -1555,6 +1848,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						e.tableMenuKind = tableMenuCol
 						e.tableMenuRow = activeRow
 						e.tableMenuCol = activeCol
+						e.tableMenuIdx = 0
 						e.tableMenuAnchorRect = colPillRect
 					}
 					e.invalidate()
@@ -1773,9 +2067,130 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 	case tableMenuRow:
 		targetRow := clampInt(e.tableMenuRow, 0, numRows-1)
 		targetCol := clampInt(e.tableMenuCol, 0, numCols-1)
+		targetNoteID := e.noteID
+		type rowMenuAct struct {
+			id          string
+			icon        string
+			label       string
+			isSwitch    bool
+			switchOn    bool
+			disabled    bool
+			destructive bool
+			sepBefore   bool
+			run         func()
+		}
+		rowActions := []rowMenuAct{
+			{
+				id: "tbl-row-hdr", icon: "header-row", label: "Header row (first row)",
+				isSwitch: true, switchOn: hasHeaderRow,
+				run: func() {
+					e.mutateStructural(props, func() bool {
+						ToggleTableHeaderRow(blk)
+						return true
+					})
+				},
+			},
+			{
+				id: "tbl-row-ins-above", icon: "arrow-up", label: "Insert above", sepBefore: true,
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return InsertTableRowAt(blk, targetRow)
+					})
+					e.focusTableCell(blk, targetRow, targetCol, false)
+				},
+			},
+			{
+				id: "tbl-row-ins-below", icon: "arrow-down", label: "Insert below",
+				run: func() {
+					e.closeTableMenu()
+					nextRow := targetRow + 1
+					e.mutateStructural(props, func() bool {
+						return InsertTableRowAt(blk, nextRow)
+					})
+					e.focusTableCell(blk, nextRow, targetCol, false)
+				},
+			},
+			{
+				id: "tbl-row-move-up", icon: "arrow-up", label: "Move row up", disabled: targetRow <= 0,
+				run: func() {
+					e.closeTableMenu()
+					dst := targetRow - 1
+					if e.mutateStructural(props, func() bool {
+						return MoveTableRow(blk, targetRow, dst)
+					}) {
+						e.focusTableCell(blk, dst, targetCol, false)
+					}
+				},
+			},
+			{
+				id: "tbl-row-move-down", icon: "arrow-down", label: "Move row down", disabled: targetRow >= numRows-1,
+				run: func() {
+					e.closeTableMenu()
+					dst := targetRow + 1
+					if e.mutateStructural(props, func() bool {
+						return MoveTableRow(blk, targetRow, dst)
+					}) {
+						e.focusTableCell(blk, dst, targetCol, false)
+					}
+				},
+			},
+			{
+				id: "tbl-row-dup", icon: "copy", label: "Duplicate row",
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return DuplicateTableRow(blk, targetRow)
+					})
+					e.focusTableCell(blk, targetRow+1, targetCol, false)
+				},
+			},
+			{
+				id: "tbl-row-clear", icon: "eraser", label: "Clear contents",
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return e.clearTableRowWithCleanup(blk, targetRow)
+					})
+					e.focusTableCell(blk, targetRow, targetCol, false)
+				},
+			},
+		}
+		if numRows > 1 {
+			rowActions = append(rowActions, rowMenuAct{
+				id: "tbl-row-del", icon: "trash-2", label: "Delete row", destructive: true, sepBefore: true,
+				run: func() {
+					e.closeTableMenu()
+					deleted := e.mutateStructural(props, func() bool {
+						return e.deleteTableRowWithCleanup(blk, targetRow)
+					})
+					survivingRow := min(targetRow, max(0, len(blk.Children)-1))
+					e.focusTableCell(blk, survivingRow, targetCol, true)
+					if deleted {
+						e.notifyDeleteUndo(props, "Row deleted", "Table row", func() {
+							if e.noteID == targetNoteID {
+								e.Undo()
+							}
+						})
+					}
+				},
+			})
+		} else {
+			rowActions = append(rowActions, rowMenuAct{
+				id: "tbl-row-del-table", icon: "trash-2", label: "Delete table", destructive: true, sepBefore: true,
+				run: func() {
+					e.deleteWholeTable(blk, props)
+				},
+			})
+		}
+		rowDisabled := make([]bool, len(rowActions))
+		for i, a := range rowActions {
+			rowDisabled[i] = a.disabled
+		}
+		e.tableMenuIdx = clampEnabledMenuIndex(e.tableMenuIdx, rowDisabled)
 		ui.Overlay(c, func() {
 			const menuW float32 = 244
-			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, 344, 420)
+			left, top, fitH, _ := e.placePopover(c, anchor, design.AlignStart, menuW, 344, 420)
 			pop := design.NewPopover("table-row-popover").
 				Menu().
 				Width(menuW).
@@ -1784,133 +2199,54 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					e.closeTableMenu()
 				}).
 				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("tbl-row-hdr").
-						Icon("header-row").
-						Label("Header row (first row)").
-						Switch(hasHeaderRow).
-						KeepFocus().
-						OnClick(func() {
-							e.mutateStructural(props, func() bool {
-								ToggleTableHeaderRow(blk)
-								return true
-							})
-						}).
-						Render(c)
-
-					design.MenuSeparator(c)
-
-					design.NewMenuItem("tbl-row-ins-above").
-						Icon("arrow-up").
-						Label("Insert above").
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
-								return InsertTableRowAt(blk, targetRow)
-							})
-							e.focusTableCell(blk, targetRow, targetCol, false)
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-row-ins-below").
-						Icon("arrow-down").
-						Label("Insert below").
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							nextRow := targetRow + 1
-							e.mutateStructural(props, func() bool {
-								return InsertTableRowAt(blk, nextRow)
-							})
-							e.focusTableCell(blk, nextRow, targetCol, false)
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-row-move-up").
-						Icon("arrow-up").
-						Label("Move row up").
-						Disabled(targetRow <= 0).
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							dst := targetRow - 1
-							if e.mutateStructural(props, func() bool {
-								return MoveTableRow(blk, targetRow, dst)
-							}) {
-								e.focusTableCell(blk, dst, targetCol, false)
+					e.bindEditorMenuNav(c, design.MenuNav{
+						Count:      len(rowActions),
+						Index:      e.tableMenuIdx,
+						KeepFocus:  true,
+						ScrollAnim: true,
+						OnIndex: func(next int) {
+							delta := 1
+							if (e.tableMenuIdx == 0 && next == len(rowActions)-1) || (next < e.tableMenuIdx && !(e.tableMenuIdx == len(rowActions)-1 && next == 0)) {
+								delta = -1
 							}
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-row-move-down").
-						Icon("arrow-down").
-						Label("Move row down").
-						Disabled(targetRow >= numRows-1).
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							dst := targetRow + 1
-							if e.mutateStructural(props, func() bool {
-								return MoveTableRow(blk, targetRow, dst)
-							}) {
-								e.focusTableCell(blk, dst, targetCol, false)
+							e.tableMenuIdx = stepMenuNavIndex(e.tableMenuIdx, delta, rowDisabled)
+							e.invalidate()
+						},
+						OnSelect: func(idx int) {
+							if idx >= 0 && idx < len(rowActions) && !rowActions[idx].disabled {
+								rowActions[idx].run()
 							}
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-row-dup").
-						Icon("copy").
-						Label("Duplicate row").
-						KeepFocus().
-						OnClick(func() {
+						},
+						OnClose: func() {
 							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
-								return DuplicateTableRow(blk, targetRow)
-							})
-							e.focusTableCell(blk, targetRow+1, targetCol, false)
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-row-clear").
-						Icon("eraser").
-						Label("Clear contents").
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
-								return e.clearTableRowWithCleanup(blk, targetRow)
-							})
-							e.focusTableCell(blk, targetRow, targetCol, false)
-						}).
-						Render(c)
-
-					design.MenuSeparator(c)
-
-					if numRows > 1 {
-						design.NewMenuItem("tbl-row-del").
-							Icon("trash-2").
-							Label("Delete row").
-							Destructive(true).
+							e.invalidate()
+						},
+					})
+					for i, act := range rowActions {
+						idx := i
+						item := act
+						if item.sepBefore {
+							design.MenuSeparator(c)
+						}
+						mb := design.NewMenuItem(item.id).
+							Icon(item.icon).
+							Label(item.label).
+							Disabled(item.disabled).
+							Destructive(item.destructive).
+							Selected(idx == e.tableMenuIdx).
 							KeepFocus().
-							OnClick(func() {
-								e.closeTableMenu()
-								e.mutateStructural(props, func() bool {
-									return e.deleteTableRowWithCleanup(blk, targetRow)
-								})
-								survivingRow := min(targetRow, max(0, len(blk.Children)-1))
-								e.focusTableCell(blk, survivingRow, targetCol, true)
-							}).
-							Render(c)
-					} else {
-						design.NewMenuItem("tbl-row-del-table").
-							Icon("trash-2").
-							Label("Delete table").
-							Destructive(true).
-							KeepFocus().
-							OnClick(func() {
-								e.deleteWholeTable(blk, props)
-							}).
-							Render(c)
+							OnClick(item.run)
+						if item.isSwitch {
+							mb.Switch(item.switchOn)
+						}
+						el := mb.Render(c)
+						if idx == e.tableMenuIdx && e.menuNavScrollPending {
+							design.ScrollMenuRowIntoView(c, el, true)
+							e.menuNavScrollPending = false
+						}
+						if el.Hovered() && !item.disabled && e.tableMenuIdx != idx {
+							e.tableMenuIdx = idx
+						}
 					}
 				})
 			pop.Absolute().Left(left).Top(top).KeepFocus()
@@ -1920,14 +2256,194 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 	case tableMenuCol:
 		targetRow := clampInt(e.tableMenuRow, 0, numRows-1)
 		targetCol := clampInt(e.tableMenuCol, 0, numCols-1)
+		targetNoteID := e.noteID
 		hasCustomW := TableHasCustomColumnWidths(blk)
+		colAlign := TableColumnAlign(blk, targetCol)
+		canSort := (numRows > 2) || (numRows > 1 && !hasHeaderRow)
+		type colMenuAct struct {
+			id          string
+			icon        string
+			label       string
+			isSwitch    bool
+			switchOn    bool
+			checked     bool
+			disabled    bool
+			destructive bool
+			sepBefore   bool
+			run         func()
+		}
+		colActions := []colMenuAct{
+			{
+				id: "tbl-col-hdr", icon: "header-col", label: "Header column (first column)",
+				isSwitch: true, switchOn: hasHeaderCol,
+				disabled: numRows <= 1 && hasHeaderRow && numCols > 1,
+				run: func() {
+					e.mutateStructural(props, func() bool {
+						return toggleTableHeaderColumnChanged(blk)
+					})
+				},
+			},
+			{
+				id: "tbl-col-sort-asc", icon: "arrow-up", label: "Sort ascending",
+				disabled: !canSort, sepBefore: true,
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return SortTableByColumn(blk, targetCol, true)
+					})
+				},
+			},
+			{
+				id: "tbl-col-sort-desc", icon: "arrow-down", label: "Sort descending",
+				disabled: !canSort,
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return SortTableByColumn(blk, targetCol, false)
+					})
+				},
+			},
+			{
+				id: "tbl-col-align-left", icon: "align-left", label: "Align left",
+				checked: colAlign == "left", sepBefore: true,
+				run: func() {
+					e.mutateStructural(props, func() bool {
+						return SetTableColumnAlign(blk, targetCol, "left")
+					})
+				},
+			},
+			{
+				id: "tbl-col-align-center", icon: "align-center", label: "Align center",
+				checked: colAlign == "center",
+				run: func() {
+					e.mutateStructural(props, func() bool {
+						return SetTableColumnAlign(blk, targetCol, "center")
+					})
+				},
+			},
+			{
+				id: "tbl-col-align-right", icon: "align-right", label: "Align right",
+				checked: colAlign == "right",
+				run: func() {
+					e.mutateStructural(props, func() bool {
+						return SetTableColumnAlign(blk, targetCol, "right")
+					})
+				},
+			},
+			{
+				id: "tbl-col-ins-left", icon: "arrow-left", label: "Insert left", sepBefore: true,
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return InsertTableColumnAt(blk, targetCol)
+					})
+					e.focusTableCell(blk, targetRow, targetCol, false)
+				},
+			},
+			{
+				id: "tbl-col-ins-right", icon: "arrow-right", label: "Insert right",
+				run: func() {
+					e.closeTableMenu()
+					nextCol := targetCol + 1
+					e.mutateStructural(props, func() bool {
+						return InsertTableColumnAt(blk, nextCol)
+					})
+					e.focusTableCell(blk, targetRow, nextCol, false)
+				},
+			},
+			{
+				id: "tbl-col-move-left", icon: "arrow-left", label: "Move column left", disabled: targetCol <= 0,
+				run: func() {
+					e.closeTableMenu()
+					dst := targetCol - 1
+					if e.mutateStructural(props, func() bool {
+						return MoveTableColumn(blk, targetCol, dst)
+					}) {
+						e.focusTableCell(blk, targetRow, dst, false)
+					}
+				},
+			},
+			{
+				id: "tbl-col-move-right", icon: "arrow-right", label: "Move column right", disabled: targetCol >= numCols-1,
+				run: func() {
+					e.closeTableMenu()
+					dst := targetCol + 1
+					if e.mutateStructural(props, func() bool {
+						return MoveTableColumn(blk, targetCol, dst)
+					}) {
+						e.focusTableCell(blk, targetRow, dst, false)
+					}
+				},
+			},
+			{
+				id: "tbl-col-dup", icon: "copy", label: "Duplicate column",
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return DuplicateTableColumn(blk, targetCol)
+					})
+					e.focusTableCell(blk, targetRow, targetCol+1, false)
+				},
+			},
+			{
+				id: "tbl-col-clear", icon: "eraser", label: "Clear contents",
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return e.clearTableColumnWithCleanup(blk, targetCol)
+					})
+					e.focusTableCell(blk, targetRow, targetCol, false)
+				},
+			},
+		}
+		if hasCustomW {
+			colActions = append(colActions, colMenuAct{
+				id: "tbl-col-reset-w", icon: "distribute-cols", label: "Equalize widths",
+				run: func() {
+					e.closeTableMenu()
+					e.mutateStructural(props, func() bool {
+						return ClearTableColumnWidths(blk)
+					})
+				},
+			})
+		}
+		if numCols > 1 {
+			colActions = append(colActions, colMenuAct{
+				id: "tbl-col-del", icon: "trash-2", label: "Delete column", destructive: true, sepBefore: true,
+				run: func() {
+					e.closeTableMenu()
+					deleted := e.mutateStructural(props, func() bool {
+						return e.deleteTableColumnWithCleanup(blk, targetCol)
+					})
+					remCols := tableColumnCount(blk)
+					survivingCol := min(targetCol, max(0, remCols-1))
+					e.focusTableCell(blk, targetRow, survivingCol, true)
+					if deleted {
+						e.notifyDeleteUndo(props, "Column deleted", "Table column", func() {
+							if e.noteID == targetNoteID {
+								e.Undo()
+							}
+						})
+					}
+				},
+			})
+		} else {
+			colActions = append(colActions, colMenuAct{
+				id: "tbl-col-del-table", icon: "trash-2", label: "Delete table", destructive: true, sepBefore: true,
+				run: func() {
+					e.deleteWholeTable(blk, props)
+				},
+			})
+		}
+		colDisabled := make([]bool, len(colActions))
+		for i, a := range colActions {
+			colDisabled[i] = a.disabled
+		}
+		e.tableMenuIdx = clampEnabledMenuIndex(e.tableMenuIdx, colDisabled)
 		ui.Overlay(c, func() {
 			const menuW float32 = 256
-			estH := float32(344)
-			if hasCustomW {
-				estH = 378
-			}
-			left, top, fitH, _ := placePopover(c, anchor, design.AlignStart, menuW, estH, 440)
+			estH := float32(len(colActions))*design.MenuRowH + 40
+			left, top, fitH, _ := e.placePopover(c, anchor, design.AlignStart, menuW, estH, 480)
 			pop := design.NewPopover("table-col-popover").
 				Menu().
 				Width(menuW).
@@ -1936,148 +2452,55 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 					e.closeTableMenu()
 				}).
 				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("tbl-col-hdr").
-						Icon("header-col").
-						Label("Header column (first column)").
-						Switch(hasHeaderCol).
-						KeepFocus().
-						OnClick(func() {
-							e.mutateStructural(props, func() bool {
-								ToggleTableHeaderColumn(blk)
-								return true
-							})
-						}).
-						Render(c)
-
-					design.MenuSeparator(c)
-
-					design.NewMenuItem("tbl-col-ins-left").
-						Icon("arrow-left").
-						Label("Insert left").
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
-								return InsertTableColumnAt(blk, targetCol)
-							})
-							e.focusTableCell(blk, targetRow, targetCol, false)
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-col-ins-right").
-						Icon("arrow-right").
-						Label("Insert right").
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							nextCol := targetCol + 1
-							e.mutateStructural(props, func() bool {
-								return InsertTableColumnAt(blk, nextCol)
-							})
-							e.focusTableCell(blk, targetRow, nextCol, false)
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-col-move-left").
-						Icon("arrow-left").
-						Label("Move column left").
-						Disabled(targetCol <= 0).
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							dst := targetCol - 1
-							if e.mutateStructural(props, func() bool {
-								return MoveTableColumn(blk, targetCol, dst)
-							}) {
-								e.focusTableCell(blk, targetRow, dst, false)
+					e.bindEditorMenuNav(c, design.MenuNav{
+						Count:      len(colActions),
+						Index:      e.tableMenuIdx,
+						KeepFocus:  true,
+						ScrollAnim: true,
+						OnIndex: func(next int) {
+							delta := 1
+							if (e.tableMenuIdx == 0 && next == len(colActions)-1) || (next < e.tableMenuIdx && !(e.tableMenuIdx == len(colActions)-1 && next == 0)) {
+								delta = -1
 							}
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-col-move-right").
-						Icon("arrow-right").
-						Label("Move column right").
-						Disabled(targetCol >= numCols-1).
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							dst := targetCol + 1
-							if e.mutateStructural(props, func() bool {
-								return MoveTableColumn(blk, targetCol, dst)
-							}) {
-								e.focusTableCell(blk, targetRow, dst, false)
+							e.tableMenuIdx = stepMenuNavIndex(e.tableMenuIdx, delta, colDisabled)
+							e.invalidate()
+						},
+						OnSelect: func(idx int) {
+							if idx >= 0 && idx < len(colActions) && !colActions[idx].disabled {
+								colActions[idx].run()
 							}
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-col-dup").
-						Icon("copy").
-						Label("Duplicate column").
-						KeepFocus().
-						OnClick(func() {
+						},
+						OnClose: func() {
 							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
-								return DuplicateTableColumn(blk, targetCol)
-							})
-							e.focusTableCell(blk, targetRow, targetCol+1, false)
-						}).
-						Render(c)
-
-					design.NewMenuItem("tbl-col-clear").
-						Icon("eraser").
-						Label("Clear contents").
-						KeepFocus().
-						OnClick(func() {
-							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
-								return e.clearTableColumnWithCleanup(blk, targetCol)
-							})
-							e.focusTableCell(blk, targetRow, targetCol, false)
-						}).
-						Render(c)
-
-					if hasCustomW {
-						design.NewMenuItem("tbl-col-reset-w").
-							Icon("distribute-cols").
-							Label("Equalize widths").
+							e.invalidate()
+						},
+					})
+					for i, act := range colActions {
+						idx := i
+						item := act
+						if item.sepBefore {
+							design.MenuSeparator(c)
+						}
+						mb := design.NewMenuItem(item.id).
+							Icon(item.icon).
+							Label(item.label).
+							Checked(item.checked).
+							Disabled(item.disabled).
+							Destructive(item.destructive).
+							Selected(idx == e.tableMenuIdx).
 							KeepFocus().
-							OnClick(func() {
-								e.closeTableMenu()
-								e.mutateStructural(props, func() bool {
-									return ClearTableColumnWidths(blk)
-								})
-							}).
-							Render(c)
-					}
-
-					design.MenuSeparator(c)
-
-					if numCols > 1 {
-						design.NewMenuItem("tbl-col-del").
-							Icon("trash-2").
-							Label("Delete column").
-							Destructive(true).
-							KeepFocus().
-							OnClick(func() {
-								e.closeTableMenu()
-								e.mutateStructural(props, func() bool {
-									return e.deleteTableColumnWithCleanup(blk, targetCol)
-								})
-								remCols := tableColumnCount(blk)
-								survivingCol := min(targetCol, max(0, remCols-1))
-								e.focusTableCell(blk, targetRow, survivingCol, true)
-							}).
-							Render(c)
-					} else {
-						design.NewMenuItem("tbl-col-del-table").
-							Icon("trash-2").
-							Label("Delete table").
-							Destructive(true).
-							KeepFocus().
-							OnClick(func() {
-								e.deleteWholeTable(blk, props)
-							}).
-							Render(c)
+							OnClick(item.run)
+						if item.isSwitch {
+							mb.Switch(item.switchOn)
+						}
+						el := mb.Render(c)
+						if idx == e.tableMenuIdx && e.menuNavScrollPending {
+							design.ScrollMenuRowIntoView(c, el, true)
+							e.menuNavScrollPending = false
+						}
+						if el.Hovered() && !item.disabled && e.tableMenuIdx != idx {
+							e.tableMenuIdx = idx
+						}
 					}
 				})
 			pop.Absolute().Left(left).Top(top).KeepFocus()
@@ -2106,7 +2529,7 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 
 		ui.Overlay(c, func() {
 			const menuW float32 = 256
-			left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, menuW, 348, 420)
+			left, top, fitH, _ := e.placePopover(c, anchor, design.AlignEnd, menuW, 348, 420)
 			pop := design.NewPopover("table-actions-popover").
 				Menu().
 				Width(menuW).
@@ -2132,11 +2555,11 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Icon("header-col").
 						Label("Header column (first column)").
 						Switch(hasHeaderCol).
+						Disabled(numRows <= 1 && hasHeaderRow && numCols > 1).
 						KeepFocus().
 						OnClick(func() {
 							e.mutateStructural(props, func() bool {
-								ToggleTableHeaderColumn(blk)
-								return true
+								return toggleTableHeaderColumnChanged(blk)
 							})
 						}).
 						Render(c)
@@ -2206,12 +2629,20 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Destructive(true).
 						KeepFocus().
 						OnClick(func() {
+							targetNoteID := e.noteID
 							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
+							deleted := e.mutateStructural(props, func() bool {
 								return e.deleteTableRowWithCleanup(blk, activeRow)
 							})
 							survivingRow := min(activeRow, max(0, len(blk.Children)-1))
 							e.focusTableCell(blk, survivingRow, activeCol, true)
+							if deleted {
+								e.notifyDeleteUndo(props, "Row deleted", "Table row", func() {
+									if e.noteID == targetNoteID {
+										e.Undo()
+									}
+								})
+							}
 						}).
 						Render(c)
 
@@ -2222,13 +2653,21 @@ func (e *BlockEditor) renderTablePopoverOverlay(c *ui.Context, props contracts.B
 						Destructive(true).
 						KeepFocus().
 						OnClick(func() {
+							targetNoteID := e.noteID
 							e.closeTableMenu()
-							e.mutateStructural(props, func() bool {
+							deleted := e.mutateStructural(props, func() bool {
 								return e.deleteTableColumnWithCleanup(blk, activeCol)
 							})
 							remCols := tableColumnCount(blk)
 							survivingCol := min(activeCol, max(0, remCols-1))
 							e.focusTableCell(blk, activeRow, survivingCol, true)
+							if deleted {
+								e.notifyDeleteUndo(props, "Column deleted", "Table column", func() {
+									if e.noteID == targetNoteID {
+										e.Undo()
+									}
+								})
+							}
 						}).
 						Render(c)
 

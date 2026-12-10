@@ -13,14 +13,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func saveRetinaPNG(t *testing.T, outDir, filename string, img *image.RGBA) {
@@ -96,6 +96,7 @@ func TestRetinaV11ShowcaseVisualAudit(t *testing.T) {
 
 	app := NewApp(st)
 	defer app.Close()
+	_ = st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = false })
 
 	// Verify 220pt compact default sidebar width on fresh app.
 	if app.sidebarWidth != 220 {

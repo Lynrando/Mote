@@ -189,8 +189,8 @@ func TestInRaisedScopingAndPanicSafety(t *testing.T) {
 				t.Fatal("IsRaised() should be true inside InRaised")
 			}
 			hIn, onIn := ghostFills(false)
-			assertColor(t, "dark raised ghost hover", hIn, ColorAccentHover())
-			assertColor(t, "dark raised ghost on", onIn, ColorAccent())
+			assertColor(t, "dark raised ghost hover", hIn, ColorWashHover())
+			assertColor(t, "dark raised ghost on", onIn, ColorWashActive())
 
 			InRaised(func() {
 				if !IsRaised() {
@@ -857,7 +857,7 @@ func TestSegmentedAutoWidthEqualWidthAndDarkRaisedTrack(t *testing.T) {
 		assertColor(t, "dark unraised track", segmentedTrackBg(), ColorMuted())
 		InRaised(func() {
 			track := segmentedTrackBg()
-			assertColor(t, "dark raised track", track, ColorBackground())
+			assertColor(t, "dark raised track", track, theme.Hex(0x101522))
 			if track == ColorCard() {
 				t.Errorf("dark raised track (%v) must differ from ColorCard (%v)", track, ColorCard())
 			}
@@ -981,20 +981,16 @@ func TestSegmentedAutoWidthEqualWidthAndDarkRaisedTrack(t *testing.T) {
 
 		co := img.PixOffset(cardX, cardY)
 		to := img.PixOffset(trackX, trackY)
-		cardR, cardG, cardB := img.Pix[co], img.Pix[co+1], img.Pix[co+2]
+		cardR := img.Pix[co]
 		trackR, trackG, trackB := img.Pix[to], img.Pix[to+1], img.Pix[to+2]
 
-		wantCard := ColorCard()
-		wantTrack := ColorBackground()
-		if int(cardR) < int(wantCard.R)-2 || int(cardR) > int(wantCard.R)+2 {
-			t.Errorf("card surface pixel rgb(%d,%d,%d) != ColorCard rgb(%d,%d,%d)",
-				cardR, cardG, cardB, wantCard.R, wantCard.G, wantCard.B)
-		}
-		if int(trackR) < int(wantTrack.R)-2 || int(trackR) > int(wantTrack.R)+2 {
-			t.Errorf("dark raised segmented track pixel rgb(%d,%d,%d) != recessed ColorBackground rgb(%d,%d,%d)",
+		var wantTrack ui.Color
+		InRaised(func() { wantTrack = segmentedTrackBg() })
+		if int(trackR) < int(wantTrack.R)-3 || int(trackR) > int(wantTrack.R)+3 {
+			t.Errorf("dark raised segmented track pixel rgb(%d,%d,%d) != recessed track rgb(%d,%d,%d)",
 				trackR, trackG, trackB, wantTrack.R, wantTrack.G, wantTrack.B)
 		}
-		if trackR >= cardR-4 {
+		if trackR >= cardR-8 {
 			t.Errorf("dark raised segmented track (%d) should be visibly recessed below dark Card (%d)", trackR, cardR)
 		}
 	})
@@ -1315,7 +1311,7 @@ func TestToasterReduceMotionAndTopbarClearance(t *testing.T) {
 		wantTop      float32
 	}{
 		{"Glass", theme.SurfaceGlass, 64, 74},
-		{"Minimal", theme.SurfaceMinimal, 54, 64},
+		{"LegacyMinimalNormalized", theme.SurfacePreset("minimal"), 64, 74},
 	}
 
 	for _, tc := range cases {
@@ -1385,7 +1381,6 @@ func TestIssue36SegmentedMatchedPillRendersLabelAboveSurface(t *testing.T) {
 		s    theme.SurfacePreset
 	}{
 		{"Glass", theme.SurfaceGlass},
-		{"Minimal", theme.SurfaceMinimal},
 	}
 
 	for _, sf := range surfaces {
@@ -1496,14 +1491,10 @@ func TestStage1FoundationsTokensBadgesCompactSegSwatchAndToastIcon(t *testing.T)
 		t.Fatalf("chrome line heights = (%v, %v, %v, %v), want (14, 16, 18, 20)", TextXXSLine, TextXSLine, TextCompactLine, TextSMLine)
 	}
 
-	// 2. SurfaceRadiusBlock across presets.
+	// 2. SurfaceRadiusBlock resolves to Apple Liquid Glass block radius.
 	theme.SetSurface(theme.SurfaceGlass)
 	if got := SurfaceRadiusBlock(); got != 12 {
 		t.Errorf("Glass SurfaceRadiusBlock() = %v, want 12", got)
-	}
-	theme.SetSurface(theme.SurfaceMinimal)
-	if got := SurfaceRadiusBlock(); got != 10 {
-		t.Errorf("Minimal SurfaceRadiusBlock() = %v, want 10", got)
 	}
 
 	// 3. Semantic status, comment amber, and recessed-on-raised tokens.
@@ -1580,7 +1571,7 @@ func TestStage1FoundationsTokensBadgesCompactSegSwatchAndToastIcon(t *testing.T)
 	})
 
 	// 5. Compact Segmented (24pt track matching ButtonXs) + click handling.
-	for _, sf := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+	for _, sf := range []theme.SurfacePreset{theme.SurfaceGlass} {
 		theme.SetSurface(sf)
 		picked := 0
 		var trackBounds ui.Rect

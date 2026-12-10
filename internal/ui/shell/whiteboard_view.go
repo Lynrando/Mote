@@ -24,6 +24,9 @@ type wbModalTitleState struct {
 	titleOrig      string
 	escCanceled    bool
 	focusContainer bool
+	menuOpen       bool
+	menuIdx        int
+	menuRect       ui.Rect
 }
 
 var (
@@ -123,6 +126,9 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 
 			updated, err := ops.UpdateWhiteboard(context.Background(), wbID, in)
 			if err == nil {
+				if updated != nil && (updated.ElementCount > 0 || !isDefaultUntitled(updated.Title) || whiteboardSceneHasElements(updated.SceneJSON)) {
+					a.clearEphemeralBlankWhiteboard(wbID)
+				}
 				a.st.RefreshAsync()
 			}
 			return updated, err
@@ -238,6 +244,9 @@ func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts
 		Typography:      prefs.Typography,
 		Renderer:        a.renderer,
 		OnChange:        params.OnChange,
+		OnToastUndo: func(msg, undoLabel string, undo func()) {
+			a.showToastUndoWithLabel(msg, undoLabel, undo)
+		},
 	})
 }
 
@@ -260,12 +269,42 @@ func (a *App) syncWhiteboardHeader(wbID string) {
 	a.wbPinned = false
 }
 
+func (a *App) showToastUndoWithLabel(msg, undoLabel string, undo func()) {
+	if a.toaster == nil {
+		return
+	}
+	t := design.NewToast(design.ToastInfo, msg)
+	if undo != nil {
+		label := strings.TrimSpace(undoLabel)
+		if label == "" {
+			label = "Undo"
+		}
+		t.Action(label, undo)
+	}
+	a.toaster.Show(t)
+	a.st.Invalidate()
+}
+
 func (a *App) wireWhiteboardErrorCallback(h contracts.WhiteboardHandle) {
 	if s, ok := h.(interface {
 		SetOnError(func(title, detail string))
 	}); ok {
 		s.SetOnError(func(title, detail string) {
 			a.ToastError(title, detail)
+		})
+	}
+	if s, ok := h.(interface {
+		SetOnToastInfo(func(string))
+	}); ok {
+		s.SetOnToastInfo(func(msg string) {
+			a.ToastInfo(msg)
+		})
+	}
+	if s, ok := h.(interface {
+		SetOnToastUndo(func(string, string, func()))
+	}); ok {
+		s.SetOnToastUndo(func(msg, undoLabel string, undo func()) {
+			a.showToastUndoWithLabel(msg, undoLabel, undo)
 		})
 	}
 }
@@ -318,6 +357,9 @@ func (a *App) saveWhiteboardTitle(wbID, nextTitle string) {
 		}
 		a.ToastError("Failed to update canvas title", err.Error())
 		return
+	}
+	if !isDefaultUntitled(clean) {
+		a.clearEphemeralBlankWhiteboard(wbID)
 	}
 	if a.wbID == wbID {
 		a.wbTitle = clean
@@ -408,6 +450,9 @@ func (a *App) openWhiteboardModal(wbID string) {
 	st.titleOrig = a.wbModalTitle
 	st.escCanceled = false
 	st.focusContainer = false
+	st.menuOpen = false
+	st.menuIdx = 0
+	st.menuRect = ui.Rect{}
 	wbModalTitleMu.Unlock()
 	a.wbModalHandle = a.newWhiteboardCanvas()
 	a.wbModalOpen = true
@@ -432,6 +477,9 @@ func (a *App) closeWhiteboardModal() {
 	st.titleOrig = ""
 	st.escCanceled = false
 	st.focusContainer = false
+	st.menuOpen = false
+	st.menuIdx = 0
+	st.menuRect = ui.Rect{}
 	wbModalTitleMu.Unlock()
 	a.st.RefreshAsync()
 	a.st.Invalidate()
@@ -441,14 +489,8 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 	if !a.wbModalOpen || a.wbModalHandle == nil {
 		return
 	}
-	isGlass := theme.IsGlassSurface()
-	panelRadius := design.SurfaceRadiusCard()
-	pillRadius := design.SurfaceRadiusControl()
-	pillBg := design.ColorPopover()
-	if isGlass {
-		pillRadius = design.RadiusPill
-		pillBg = design.ColorSurfaceGlassPill()
-	}
+	panelRadius := design.SurfaceRadiusSheet
+	pillRadius := design.RadiusPill
 
 	ui.Overlay(c, func() {
 		design.Scrim(c, "wb-modal-scrim", func() { a.closeWhiteboardModal() }, func(c *ui.Context) {
@@ -462,6 +504,9 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 			titleFocusedBefore := c.FocusTakesText()
 			titleState := a.wbModalTitleUI()
 			escHandledInTitle := false
+			wbModalTitleMu.Lock()
+			menuWasOpen := titleState.menuOpen
+			wbModalTitleMu.Unlock()
 
 			panel := ui.Box(c).Key("wb-modal-panel").
 				Role(ui.RoleDialog).
@@ -476,6 +521,11 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				FocusRing(false).
 				OnClick(func() {})
 			design.ApplyShadows(panel, design.ShadowDialog())
+			if design.UseLiquidGlass(c) {
+				design.ApplyGlassSpecularRim(panel, 0.9, false)
+			} else {
+				panel.Border(0.75, design.ColorSurfaceRim())
+			}
 
 			wbModalTitleMu.Lock()
 			if titleState.focusContainer {
@@ -511,19 +561,12 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 					Padding(0, 12).
 					Gap(7).
 					AlignItems(ui.Center).
-					Radius(pillRadius).
-					Background(pillBg).
-					Border(0.5, design.ColorSurfaceRim()).
 					ZIndex(35).
 					OnClick(func() {}).
 					HandleInput(func(ev ui.InputEvent) bool {
 						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
 					})
-				if isGlass {
-					design.ApplyShadows(titlePill, design.ShadowGlassPill())
-				} else {
-					design.ApplyShadows(titlePill, design.ShadowFrame())
-				}
+				design.ApplyLiquidGlass(c, titlePill, design.GlassPill, pillRadius)
 				titlePill.Children(func() {
 					design.Icon(c, "board", 14, design.ColorBrandAccent())
 					inp := ui.TextInputBase(c.Key("wb-modal-title-input"), &a.wbModalTitle).
@@ -580,17 +623,49 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 					}
 				})
 
-				// Top-right compact [Done] pill button
-				doneWrap := ui.Box(c).Key("wb-modal-done-wrap").
+				// Top-right compact [...] options pill + [Done] pill button
+				doneWrap := ui.Row(c).Key("wb-modal-done-wrap").
 					Absolute().
 					Right(16).
 					Top(14).
+					Gap(8).
+					AlignItems(ui.Center).
 					ZIndex(35).
 					OnClick(func() {}).
 					HandleInput(func(ev ui.InputEvent) bool {
 						return ev.Kind == ui.InputScroll || ev.Kind == ui.InputZoom
 					})
 				doneWrap.Children(func() {
+					wbModalTitleMu.Lock()
+					isMenuOpen := titleState.menuOpen
+					wbModalTitleMu.Unlock()
+
+					var moreBtn ui.Element
+					moreBtn = ui.ButtonBase(c.Key("wb-modal-more-btn")).
+						Label("Canvas options").
+						Tooltip("Canvas options").
+						Size(32, 32).
+						Radius(pillRadius).
+						Center().
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors())).
+						OnClick(func() {
+							wbModalTitleMu.Lock()
+							titleState.menuOpen = !titleState.menuOpen
+							titleState.menuIdx = 0
+							titleState.menuRect = moreBtn.Bounds()
+							wbModalTitleMu.Unlock()
+							a.st.Invalidate()
+						})
+					design.ApplyLiquidGlass(c, moreBtn, design.GlassPill, pillRadius)
+					if moreBtn.Hovered() || isMenuOpen {
+						moreBtn.Background(design.ColorWashHover())
+					}
+					moreBtn.Children(func() {
+						design.Icon(c, "ellipsis", 15, design.ColorForeground())
+					})
+
 					design.PrimaryButton("wb-modal-done").
 						Size(design.ButtonSm).
 						Height(32).
@@ -600,6 +675,87 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 						OnClick(func() { a.closeWhiteboardModal() }).
 						Render(c)
 				})
+
+				wbModalTitleMu.Lock()
+				renderMenu := titleState.menuOpen
+				menuRect := titleState.menuRect
+				menuIdx := titleState.menuIdx
+				wbModalTitleMu.Unlock()
+				if renderMenu {
+					const popW float32 = 188
+					const popH float32 = 122
+					if menuRect.W <= 0 {
+						pRect := panel.Bounds()
+						menuRect = ui.Rect{X: pRect.X + pRect.W - 120, Y: pRect.Y + 14, W: 32, H: 32}
+					}
+					mLeft, mTop, mFitH, _ := placePopover(c, menuRect, design.AlignEnd, popW, popH, 240)
+					closeMenu := func() {
+						wbModalTitleMu.Lock()
+						titleState.menuOpen = false
+						wbModalTitleMu.Unlock()
+						a.st.Invalidate()
+					}
+					runAction := func(idx int) {
+						h := a.wbModalHandle
+						title := a.wbModalTitle
+						wbID := a.wbModalID
+						closeMenu()
+						switch idx {
+						case 0:
+							if exp, ok := h.(interface{ ExportPNG() ([]byte, error) }); ok {
+								a.exportWhiteboardPNG(exp, title)
+							}
+						case 1:
+							if exp, ok := h.(interface{ ExportSVG() string }); ok {
+								a.exportWhiteboardSVG(exp, title)
+							}
+						case 2:
+							a.closeWhiteboardModal()
+							a.OpenWhiteboard(wbID)
+						}
+					}
+					ui.Overlay(c, func() {
+						design.NewPopover("wb-modal-more-pop").
+							Menu().
+							Width(popW).
+							Fit(mFitH).
+							MenuNav(design.MenuNav{
+								Count: 3,
+								Index: menuIdx,
+								OnIndex: func(next int) {
+									wbModalTitleMu.Lock()
+									titleState.menuIdx = next
+									wbModalTitleMu.Unlock()
+									a.st.Invalidate()
+								},
+								OnSelect: runAction,
+								OnClose:  closeMenu,
+							}).
+							OnClickOutside(closeMenu).
+							Render(c, func(c *ui.Context) {
+								design.NewMenuItem("wb-modal-export-png").
+									Icon("image").
+									Label("Export PNG…").
+									Selected(menuIdx == 0).
+									OnClick(func() { runAction(0) }).
+									Render(c)
+								design.NewMenuItem("wb-modal-export-svg").
+									Icon("download").
+									Label("Export SVG…").
+									Selected(menuIdx == 1).
+									OnClick(func() { runAction(1) }).
+									Render(c)
+								design.MenuSeparator(c)
+								design.NewMenuItem("wb-modal-open-full").
+									Icon("maximize").
+									Label("Open full page").
+									Selected(menuIdx == 2).
+									OnClick(func() { runAction(2) }).
+									Render(c)
+							}).
+							Absolute().Left(mLeft).Top(mTop)
+					})
+				}
 			})
 
 			wbModalTitleMu.Lock()
@@ -608,9 +764,10 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				escHandledInTitle = true
 				panel.Focus()
 			}
+			menuNowOpen := titleState.menuOpen
 			wbModalTitleMu.Unlock()
 
-			if !hasCanvasEsc && !escHandledInTitle && !titleFocusedBefore && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
+			if !hasCanvasEsc && !escHandledInTitle && !menuWasOpen && !menuNowOpen && !titleFocusedBefore && !c.FocusTakesText() && c.Shortcut(0, ui.KeyEscape) {
 				a.closeWhiteboardModal()
 			}
 		})

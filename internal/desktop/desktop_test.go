@@ -17,8 +17,8 @@ import (
 
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/desktop"
-	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
 func TestNativeWindowOptionsZeroWebView(t *testing.T) {
@@ -41,17 +41,17 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	if got := desktop.MainWindowTrafficLightPosition(theme.SurfaceGlass); got != (mygo.Point{X: 26, Y: 31}) {
 		t.Errorf("MainWindowTrafficLightPosition(Glass) = %+v, want {X:26 Y:31}", got)
 	}
-	if got := desktop.MainWindowTrafficLightPosition(theme.SurfaceMinimal); got != (mygo.Point{X: 16, Y: 21}) {
-		t.Errorf("MainWindowTrafficLightPosition(Minimal) = %+v, want {X:16 Y:21}", got)
+	if got := desktop.MainWindowTrafficLightPosition("minimal"); got != (mygo.Point{X: 26, Y: 31}) {
+		t.Errorf("MainWindowTrafficLightPosition(minimal) = %+v, want unified Glass {X:26 Y:31}", got)
 	}
 	if got := desktop.MainWindowTrafficLightPosition("unknown"); got != (mygo.Point{X: 26, Y: 31}) {
 		t.Errorf("MainWindowTrafficLightPosition(unknown) = %+v, want default Glass {X:26 Y:31}", got)
 	}
-	if mainOpts.Vibrancy != mygo.VibrancySidebar {
-		t.Errorf("Vibrancy = %q, want %q", mainOpts.Vibrancy, mygo.VibrancySidebar)
+	if mainOpts.Vibrancy != mygo.VibrancyGlass {
+		t.Errorf("Vibrancy = %q, want %q", mainOpts.Vibrancy, mygo.VibrancyGlass)
 	}
-	if mainOpts.BackgroundColor != "light-dark(#eff0f1, #1c1c1c)" {
-		t.Errorf("BackgroundColor = %q, want %q", mainOpts.BackgroundColor, "light-dark(#eff0f1, #1c1c1c)")
+	if mainOpts.BackgroundColor != "light-dark(#d8e6f8, #0f172a)" {
+		t.Errorf("BackgroundColor = %q, want %q", mainOpts.BackgroundColor, "light-dark(#d8e6f8, #0f172a)")
 	}
 	if mainOpts.Width != 1240 || mainOpts.Height != 820 || mainOpts.StateKey != "main" {
 		t.Errorf("unexpected main window geometry/state: %+v", mainOpts)
@@ -77,17 +77,17 @@ func TestNativeWindowOptionsZeroWebView(t *testing.T) {
 	if quickOpts.TrafficLightPosition == nil || quickOpts.TrafficLightPosition.X != 16 || quickOpts.TrafficLightPosition.Y != 18 {
 		t.Errorf("quick TrafficLightPosition = %+v, want {X:16 Y:18}", quickOpts.TrafficLightPosition)
 	}
-	if quickOpts.CornerRadius != 16 {
-		t.Errorf("quick CornerRadius = %d, want 16", quickOpts.CornerRadius)
+	if quickOpts.CornerRadius != 20 {
+		t.Errorf("quick CornerRadius = %d, want 20", quickOpts.CornerRadius)
 	}
 	if quickOpts.StateKey != "quick-note" {
 		t.Errorf("quick StateKey = %q, want %q", quickOpts.StateKey, "quick-note")
 	}
-	if quickOpts.Vibrancy != mygo.VibrancySidebar {
-		t.Errorf("quick Vibrancy = %q, want %q", quickOpts.Vibrancy, mygo.VibrancySidebar)
+	if quickOpts.Vibrancy != mygo.VibrancyGlass {
+		t.Errorf("quick Vibrancy = %q, want %q", quickOpts.Vibrancy, mygo.VibrancyGlass)
 	}
-	if quickOpts.BackgroundColor != "light-dark(#ffffff, #1c1c1c)" {
-		t.Errorf("quick BackgroundColor = %q, want %q", quickOpts.BackgroundColor, "light-dark(#ffffff, #1c1c1c)")
+	if quickOpts.BackgroundColor != "light-dark(#f5f9ff, #141a28)" {
+		t.Errorf("quick BackgroundColor = %q, want %q", quickOpts.BackgroundColor, "light-dark(#f5f9ff, #141a28)")
 	}
 }
 

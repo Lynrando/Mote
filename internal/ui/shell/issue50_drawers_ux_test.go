@@ -12,9 +12,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/editor"
-	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 func TestIssue50NonClosingDrawersHistoryUndoAndDeduplicatedButtons(t *testing.T) {
@@ -222,15 +222,20 @@ func TestIssue50CommentsDrawerNonClosingUndoMultiLineEscAndHoverStability(t *tes
 		t.Fatalf("expected Undo to restore thread %q with 2 messages, got %+v (texts=%v)", th.ID, restored, tt.Texts())
 	}
 
-	// 7. Esc in Comments Drawer reply input closes the drawer cleanly!
+	// 7. Layered Esc in Comments Drawer reply input: first exits/blurs the composer, second closes the drawer.
 	if err := tt.Click("Reply…"); err != nil {
 		t.Fatalf("click Reply… in Comments Drawer failed: %v", err)
 	}
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
+	if !fx.app.CommentsDrawerOpen() {
+		t.Fatal("expected first Esc in Comments Drawer reply input to exit composer without closing drawer")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 	if fx.app.CommentsDrawerOpen() {
-		t.Fatal("expected Esc in Comments Drawer reply input to close drawer")
+		t.Fatal("expected second Esc in Comments Drawer to close drawer")
 	}
 }
 

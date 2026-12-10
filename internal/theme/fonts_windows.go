@@ -3,10 +3,10 @@
 package theme
 
 const (
-	// SystemFont is the platform UI sans-serif family.
-	SystemFont = ".SystemUIFont"
-	// NumeralFont is the numeral font family.
-	NumeralFont = "Helvetica Neue"
+	// SystemFont is left empty so the renderer resolves Windows' native UI sans-serif fallback.
+	SystemFont = ""
+	// NumeralFont is left empty to inherit the platform UI sans-serif numeral metrics.
+	NumeralFont = ""
 	// MonoFont is the platform monospace font family.
 	MonoFont = "Consolas"
 

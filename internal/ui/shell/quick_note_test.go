@@ -14,9 +14,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 func writeQuickNotePreviewPNG(t *testing.T, dir, name string, img *image.RGBA) {
@@ -118,15 +118,7 @@ func TestQuickNoteVisualRenderAndRetinaPreviews(t *testing.T) {
 	ttGlassDark := newQNTester(true, theme.SurfaceGlass)
 	writeQuickNotePreviewPNG(t, previewDir, "quick_note_dark.png", ttGlassDark.Image())
 
-	// 4. Crafted Minimal Light (2x Retina)
-	ttMinLight := newQNTester(false, theme.SurfaceMinimal)
-	writeQuickNotePreviewPNG(t, previewDir, "quick_note_minimal_light.png", ttMinLight.Image())
-
-	// 5. Crafted Minimal Dark (2x Retina)
-	ttMinDark := newQNTester(true, theme.SurfaceMinimal)
-	writeQuickNotePreviewPNG(t, previewDir, "quick_note_minimal_dark.png", ttMinDark.Image())
-
-	// 6. Destination Popover open in Apple Glass Light
+	// 4. Destination Popover open in Apple Glass Light
 	ttPop := newQNTester(false, theme.SurfaceGlass)
 	if err := ttPop.Click("Destination: Engineering"); err != nil {
 		t.Fatalf("click destination pill: %v", err)

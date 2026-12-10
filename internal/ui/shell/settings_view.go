@@ -23,9 +23,9 @@ import (
 const (
 	settingsContentMaxW float32 = 780
 
-	settingsPreviewThumbW float32 = 168
-	settingsPreviewThumbH float32 = 84
-	settingsPreviewThumbR float32 = 10
+	settingsPreviewThumbH float32 = 104
+	settingsPreviewCardR  float32 = 14
+	settingsPreviewCardP  float32 = 6
 
 	settingsSecAppear    = "appearance"
 	settingsSecSyncData  = "sync_data"
@@ -139,13 +139,68 @@ func (a *App) resetSettingsTransientUI() {
 }
 
 func (a *App) SetSurfaceMaterial(preset theme.SurfacePreset) {
-	theme.SetSurface(preset)
+	norm := theme.NormalizeSurface(string(preset))
+	theme.SetSurface(norm)
 	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
-		p.SurfaceMaterial = string(preset)
+		p.SurfaceMaterial = string(norm)
 	}); err != nil {
 		a.ToastError("Failed to save appearance setting", err.Error())
 	}
 	a.st.Invalidate()
+}
+
+// SetOpaqueWindow toggles Mote's accessible reduced-transparency solid window surface immediately.
+func (a *App) SetOpaqueWindow(on bool) {
+	theme.SetOpaqueWindow(on)
+	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.OpaqueWindow = on
+	}); err != nil {
+		a.ToastError("Failed to save appearance setting", err.Error())
+	}
+	a.st.Invalidate()
+}
+
+// SetUIFontScale applies and persists Mote's interface text scale ("small" | "default" | "large") immediately.
+func (a *App) SetUIFontScale(scale string) {
+	norm := state.NormalizeUIFontScale(scale)
+	if norm == state.UIFontScaleDefault {
+		theme.SetUIFontScale("")
+	} else {
+		theme.SetUIFontScale(norm)
+	}
+	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.UIFontScale = norm
+	}); err != nil {
+		a.ToastError("Failed to save text size", err.Error())
+	}
+	a.st.Invalidate()
+}
+
+// SetTypography applies and persists Mote's document reading typography preset ("feishu" | "craft") immediately.
+func (a *App) SetTypography(preset contracts.TypographyPreset) {
+	norm := contracts.ParseTypographyPreset(string(preset))
+	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.Typography = norm
+	}); err != nil {
+		a.ToastError("Failed to save reading style", err.Error())
+	}
+	a.st.Invalidate()
+}
+
+// updateQuickNoteHotkeyQuiet persists a Quick Note hotkey patch without firing a duplicate Toast,
+// for callers (Settings → Shortcuts and Onboarding Step 1) that already surface errors inline.
+func (a *App) updateQuickNoteHotkeyQuiet(acc string) error {
+	store := a.st.Settings()
+	if store == nil {
+		return nil
+	}
+	val := acc
+	if _, err := store.Update(config.DesktopSettingsPatch{QuickNoteHotkey: &val}); err != nil {
+		return err
+	}
+	a.SetGlobalHotkeyError("")
+	_ = a.st.Refresh(context.Background())
+	return nil
 }
 
 // RestoreDatabase restores a soft-deleted Collection from Trash.
@@ -283,6 +338,16 @@ func defaultSyncDirPlaceholder() string {
 // renderSettingsView renders the 4-tab Settings view (Appearance / Sync & Data / Shortcuts / Trash)
 // inside the main workspace canvas — preserving the main workspace sidebar with a direct Back button.
 func (a *App) renderSettingsView(c *ui.Context) {
+	a.mu.Lock()
+	pendingSec := strings.TrimSpace(a.pendingSettingsSection)
+	a.pendingSettingsSection = ""
+	a.mu.Unlock()
+	if pendingSec == "sync" || pendingSec == settingsSecSyncData {
+		a.SetSettingsSection(settingsSecSyncData)
+	} else if pendingSec != "" {
+		a.SetSettingsSection(normalizeSettingsSectionKey(pendingSec))
+	}
+
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
 	st := a.settingsUI()
@@ -297,11 +362,15 @@ func (a *App) renderSettingsView(c *ui.Context) {
 	}
 	settingsStateMu.Unlock()
 	syncSt := a.SyncStatus()
-	syncNeedsAttention := syncSt.State == syncfolder.StateError ||
-		(syncSt.Enabled && (syncSt.Locked || syncSt.State == syncfolder.StateLocked)) ||
+	syncHasError := syncSt.State == syncfolder.StateError
+	syncHasWarning := (syncSt.Enabled && (syncSt.Locked || syncSt.State == syncfolder.StateLocked)) ||
 		strings.TrimSpace(syncSt.PendingRecoveryKey) != ""
-	syncBadgeCol := design.ColorDestructive()
-	if syncSt.State != syncfolder.StateError {
+	updateAvailable := a.sidebarUpdateBadge() != ""
+	syncNeedsAttention := syncHasError || syncHasWarning || updateAvailable
+	syncBadgeCol := design.ColorBrandAccent()
+	if syncHasError {
+		syncBadgeCol = design.ColorDestructive()
+	} else if syncHasWarning {
 		_, _, syncBadgeCol = syncLockedColors()
 	}
 
@@ -328,7 +397,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 		ui.Column(c).Key("mote-settings-root").
 			FillWidth().
 			AlignItems(ui.Center).
-			Padding(16, 32, 36, 32).
+			Padding(HeaderH+26, 32, 36, 32).
 			Children(func() {
 				ui.Column(c).Key("settings-content").
 					FillWidth().
@@ -337,109 +406,113 @@ func (a *App) renderSettingsView(c *ui.Context) {
 					Children(func() {
 						// Header row: "Settings" (24pt bold) on left + clean pill tabs on right
 						// (Topbar already provides the single "← Back > Settings" navigation pill.)
-						ui.Row(c).Key("settings-header").
+						// Fade smoothly 1:1 with scroll before the tab pill meets mote-topbar.
+						settingsHdr := ui.Row(c).Key("settings-header").
 							FillWidth().
 							AlignItems(ui.Center).
 							Justify(ui.SpaceBetween).
-							Gap(16).
-							Children(func() {
-								ui.Text(c, "Settings").
-									SingleLine().
-									Font(theme.UIFamily()).
-									FontSize(24).
-									FontWeight(700).
-									FixedLineHeight(30).
-									TextColor(design.ColorForeground())
+							Gap(16)
+						if st.scroll.Y > 2 {
+							fade := max(float32(0), min(float32(1), 1-(st.scroll.Y-2)/24))
+							settingsHdr.Opacity(fade)
+							if fade < 0.15 {
+								settingsHdr.IgnoreInput(true)
+							}
+						}
+						settingsHdr.Children(func() {
+							ui.Text(c, "Settings").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(24).
+								FontWeight(700).
+								FixedLineHeight(30).
+								TextColor(design.ColorForeground())
 
-								type tabSpec struct {
-									key   string
-									label string
-								}
-								tabs := []tabSpec{
-									{key: settingsSecAppear, label: "Appearance"},
-									{key: settingsSecSyncData, label: "Sync & Data"},
-									{key: settingsSecShortcuts, label: "Shortcuts"},
-									{key: settingsSecTrash, label: "Trash"},
-								}
-								tabR := design.SurfaceRadiusControl()
-								if theme.IsGlassSurface() {
-									tabR = design.RadiusPill
-								}
-								ui.Row(c).Key("settings-tabs").Gap(4).AlignItems(ui.Center).Children(func() {
-									for _, tab := range tabs {
-										t := tab
-										active := sec == t.key
-										btn := ui.ButtonBase(c.Key("settings-nav-"+t.key)).
-											Label(t.label).
-											Height(30).
-											Padding(0, 14).
-											Radius(tabR).
-											Row().
-											Center().
-											Gap(5).
-											FocusRing(false).
-											Cursor(ui.CursorPointer).
-											Transition(design.WithMotion(c, design.TransitionColors())).
-											OnClick(func() {
-												settingsStateMu.Lock()
-												st.confirmEmptyTrash = false
-												st.hotkeyRecording = false
-												st.hotkeyNeedFocus = false
-												st.hotkeyErr = ""
-												st.editingSyncDir = false
-												st.syncDirFocus = false
-												st.syncDirErr = ""
-												st.syncMoreMenuOpen = false
-												st.syncMoreMenuIdx = -1
-												st.syncAuth.Reset()
-												settingsStateMu.Unlock()
-												a.SetSettingsSection(t.key)
-											})
-										fg := design.ColorMutedForeground()
-										weight := 500
-										if active {
+							type tabSpec struct {
+								key   string
+								label string
+							}
+							tabs := []tabSpec{
+								{key: settingsSecAppear, label: "Appearance"},
+								{key: settingsSecSyncData, label: "Sync & Data"},
+								{key: settingsSecShortcuts, label: "Shortcuts"},
+								{key: settingsSecTrash, label: "Trash"},
+							}
+							tabR := design.RadiusPill
+							tabBar := ui.Row(c).Key("settings-tabs").Height(36).Padding(3).Gap(2).AlignItems(ui.Center)
+							design.ApplyLiquidGlass(c, tabBar, design.GlassPill, tabR)
+							tabBar.Children(func() {
+								for _, tab := range tabs {
+									t := tab
+									active := sec == t.key
+									btn := ui.ButtonBase(c.Key("settings-nav-"+t.key)).
+										Label(t.label).
+										Height(30).
+										Padding(0, 14).
+										Radius(tabR).
+										Row().
+										Center().
+										Gap(5).
+										FocusRing(false).
+										Cursor(ui.CursorPointer).
+										Transition(design.WithMotion(c, design.TransitionColors())).
+										OnClick(func() {
+											settingsStateMu.Lock()
+											st.confirmEmptyTrash = false
+											st.hotkeyRecording = false
+											st.hotkeyNeedFocus = false
+											st.hotkeyErr = ""
+											st.editingSyncDir = false
+											st.syncDirFocus = false
+											st.syncDirErr = ""
+											st.syncMoreMenuOpen = false
+											st.syncMoreMenuIdx = -1
+											st.syncAuth.Reset()
+											settingsStateMu.Unlock()
+											a.SetSettingsSection(t.key)
+										})
+									fg := design.ColorMutedForeground()
+									weight := 500
+									if active {
+										fg = design.ColorForeground()
+									} else {
+										btn.ZIndex(1)
+										if btn.Hovered() {
 											fg = design.ColorForeground()
-										} else {
-											btn.ZIndex(1)
-											if btn.Hovered() {
-												fg = design.ColorForeground()
-												btn.Background(design.ColorWashHover())
-											}
+											btn.Background(design.ColorWashHover())
 										}
-										btn.Children(func() {
-											if active {
-												pill := ui.Box(c).Key("settings-tab-active-pill").
-													Absolute().Top(0).Right(0).Bottom(0).Left(0).
-													ZIndex(-1).
-													PassThrough().
-													Radius(tabR).
-													Background(design.ColorSidebarActivePill()).
-													Transition(design.WithMotion(c, design.TransitionMatchedIndicator("settings-tabs")))
-												if theme.IsGlassSurface() && !theme.Dark() {
-													pill.Border(0.5, design.ColorCardBorder())
-													design.ApplyShadows(pill, design.ShadowXs())
-												}
-											}
-											ui.Text(c, t.label).
+									}
+									btn.Children(func() {
+										if active {
+											pill := ui.Box(c).Key("settings-tab-active-pill").
+												Absolute().Top(0).Right(0).Bottom(0).Left(0).
+												ZIndex(-1).
+												PassThrough().
+												Radius(tabR).
+												Background(design.ColorSidebarActivePill()).
+												Transition(design.WithMotion(c, design.TransitionMatchedIndicator("settings-tabs")))
+											design.ApplyGlassBubblePillFor(c, pill)
+										}
+										ui.Text(c, t.label).
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(design.TextXS).
+											FontWeight(weight).
+											TextColor(fg)
+										if t.key == settingsSecSyncData && syncNeedsAttention {
+											ui.Box(c).Size(6, 6).Radius(3).Background(syncBadgeCol)
+										}
+										if t.key == settingsSecTrash && trashCount > 0 {
+											ui.Text(c, fmt.Sprintf("%d", trashCount)).
 												SingleLine().
 												Font(theme.UIFamily()).
-												FontSize(design.TextXS).
-												FontWeight(weight).
-												TextColor(fg)
-											if t.key == settingsSecSyncData && syncNeedsAttention {
-												ui.Box(c).Size(6, 6).Radius(3).Background(syncBadgeCol)
-											}
-											if t.key == settingsSecTrash && trashCount > 0 {
-												ui.Text(c, fmt.Sprintf("%d", trashCount)).
-													SingleLine().
-													Font(theme.UIFamily()).
-													FontSize(10.5).
-													TextColor(design.ColorMutedForeground())
-											}
-										})
-									}
-								})
+												FontSize(10.5).
+												TextColor(design.ColorMutedForeground())
+										}
+									})
+								}
 							})
+						})
 
 						// Active Settings Card (soft 55%->100% settle synced with tab pill glide, zero blank flash)
 						ui.Column(c).Key("settings-stage-" + sec).
@@ -467,61 +540,22 @@ func (a *App) renderSettingsView(c *ui.Context) {
 func renderSettingsCardShell(c *ui.Context, id string, body func()) {
 	card := ui.Column(c).Key(id).
 		FillWidth().
-		Radius(design.SurfaceRadiusCard()).
-		Background(design.ColorSurfaceCard()).
-		Border(0.75, design.ColorCardBorder()).
 		Clip()
-	design.ApplyShadows(card, design.ShadowCardRest())
+	design.ApplyLiquidGlass(c, card, design.GlassCard, design.SurfaceRadiusIsland)
 	card.Children(func() {
 		design.InRaised(body)
 	})
 }
 
-// --- Appearance: Visual Preview Cards (Surface style / Theme / Page width) ---
+// --- Appearance: Visual Preview Cards (Theme / Page width) ---
 
 func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
-	isGlass := theme.IsGlassSurface()
 	isDark := theme.Dark()
 	curMode := contracts.ParseThemeMode(string(prefs.ThemeMode))
 	curWidth := state.NormalizePageWidth(prefs.PageWidth)
 
 	renderSettingsCardShell(c, "settings-card-appearance", func() {
-		// Section 1: Surface style (Apple Glass | Crafted Minimal)
-		ui.Column(c).Key("settings-row-surface").
-			FillWidth().
-			Padding(13, 20).
-			Gap(10).
-			Children(func() {
-				ui.Text(c, "Surface style").
-					SingleLine().
-					Font(theme.UIFamily()).
-					FontSize(13.5).
-					FontWeight(500).
-					TextColor(design.ColorForeground())
-
-				ui.Row(c).Key("settings-surface-cards").
-					FillWidth().
-					Gap(14).
-					AlignItems(ui.Start).
-					Children(func() {
-						renderAppearancePreviewCard(c, "settings-surface-glass", "Apple Glass", isGlass,
-							func() { a.SetSurfaceMaterial(theme.SurfaceGlass) },
-							func(p *ui.Painter, r ui.Rect) {
-								drawSurfacePreviewGlass(p, r, isDark)
-							},
-						)
-						renderAppearancePreviewCard(c, "settings-surface-minimal", "Crafted Minimal", !isGlass,
-							func() { a.SetSurfaceMaterial(theme.SurfaceMinimal) },
-							func(p *ui.Painter, r ui.Rect) {
-								drawSurfacePreviewMinimal(p, r, isDark)
-							},
-						)
-					})
-			})
-
-		design.Separator(c)
-
-		// Section 2: Theme (System | Light | Dark)
+		// Section 1: Theme (System | Light | Dark)
 		ui.Column(c).Key("settings-row-theme").
 			FillWidth().
 			Padding(13, 20).
@@ -542,19 +576,19 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 						renderAppearancePreviewCard(c, "settings-theme-system", "System", curMode == contracts.ThemeSystem,
 							func() { a.SetThemeMode(contracts.ThemeSystem) },
 							func(p *ui.Painter, r ui.Rect) {
-								drawThemePreviewSystem(p, r, isGlass)
+								drawThemePreviewSystem(p, r)
 							},
 						)
 						renderAppearancePreviewCard(c, "settings-theme-light", "Light", curMode == contracts.ThemeLight,
 							func() { a.SetThemeMode(contracts.ThemeLight) },
 							func(p *ui.Painter, r ui.Rect) {
-								drawThemeMiniWindow(p, r, false, isGlass)
+								drawThemeMiniWindow(p, r, false)
 							},
 						)
 						renderAppearancePreviewCard(c, "settings-theme-dark", "Dark", curMode == contracts.ThemeDark,
 							func() { a.SetThemeMode(contracts.ThemeDark) },
 							func(p *ui.Painter, r ui.Rect) {
-								drawThemeMiniWindow(p, r, true, isGlass)
+								drawThemeMiniWindow(p, r, true)
 							},
 						)
 					})
@@ -590,21 +624,226 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 						renderAppearancePreviewCard(c, "settings-width-standard", "Standard", curWidth == state.PageWidthStandard,
 							func() { a.SetPageWidth(state.PageWidthStandard) },
 							func(p *ui.Painter, r ui.Rect) {
-								drawPageWidthPreview(p, r, isDark, isGlass, state.PageWidthStandard)
+								drawPageWidthPreview(p, r, isDark, true, state.PageWidthStandard)
 							},
 						)
 						renderAppearancePreviewCard(c, "settings-width-wide", "Wide", curWidth == state.PageWidthWide,
 							func() { a.SetPageWidth(state.PageWidthWide) },
 							func(p *ui.Painter, r ui.Rect) {
-								drawPageWidthPreview(p, r, isDark, isGlass, state.PageWidthWide)
+								drawPageWidthPreview(p, r, isDark, true, state.PageWidthWide)
 							},
 						)
 						renderAppearancePreviewCard(c, "settings-width-full", "Full", curWidth == state.PageWidthFull,
 							func() { a.SetPageWidth(state.PageWidthFull) },
 							func(p *ui.Painter, r ui.Rect) {
-								drawPageWidthPreview(p, r, isDark, isGlass, state.PageWidthFull)
+								drawPageWidthPreview(p, r, isDark, true, state.PageWidthFull)
 							},
 						)
+					})
+			})
+
+		design.Separator(c)
+
+		// Section 3: Text size (Small | Default | Large)
+		curScale := state.NormalizeUIFontScale(prefs.UIFontScale)
+		ui.Row(c).Key("settings-row-text-size").
+			FillWidth().
+			Padding(14, 20).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			Children(func() {
+				ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, "Text size").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					ui.Text(c, "Adjust interface controls and sidebar scale.").
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorMutedForeground())
+				})
+
+				type scaleOpt struct {
+					val   string
+					label string
+				}
+				scaleOpts := []scaleOpt{
+					{val: state.UIFontScaleSmall, label: "Small"},
+					{val: state.UIFontScaleDefault, label: "Default"},
+					{val: state.UIFontScaleLarge, label: "Large"},
+				}
+				seg := ui.Row(c).Key("settings-text-size-seg").
+					Height(32).
+					Padding(2.5).
+					Gap(2).
+					Radius(design.RadiusPill).
+					Background(design.ColorSurfaceSubtle()).
+					Border(0.5, design.ColorBorder()).
+					AlignItems(ui.Center).
+					Shrink(0)
+				seg.Children(func() {
+					for _, opt := range scaleOpts {
+						o := opt
+						active := curScale == o.val
+						btn := ui.ButtonBase(c.Key("settings-font-scale-"+o.val)).
+							Label(o.label).
+							Height(27).
+							Padding(0, 12).
+							Radius(design.RadiusPill).
+							Center().
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() { a.SetUIFontScale(o.val) })
+						fg := design.ColorMutedForeground()
+						fw := 500
+						if active {
+							fg = design.ColorForeground()
+							fw = 600
+						} else if btn.Hovered() {
+							fg = design.ColorForeground()
+							btn.Background(design.ColorWashHover())
+						}
+						btn.Children(func() {
+							if active {
+								pill := ui.Box(c).Key("settings-text-size-active-pill").
+									Absolute().Top(0).Right(0).Bottom(0).Left(0).
+									ZIndex(-1).
+									PassThrough().
+									Radius(design.RadiusPill).
+									Background(design.ColorSidebarActivePill()).
+									Transition(design.WithMotion(c, design.TransitionMatchedIndicator("settings-text-size-seg")))
+								design.ApplyGlassBubblePillFor(c, pill)
+							}
+							ui.Text(c, o.label).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(fw).
+								TextColor(fg)
+						})
+					}
+				})
+			})
+
+		design.Separator(c)
+
+		// Section 4: Reading style (feishu -> "Clean Sans" | craft -> "Editorial")
+		curTypo := contracts.ParseTypographyPreset(string(prefs.Typography))
+		ui.Row(c).Key("settings-row-typography").
+			FillWidth().
+			Padding(14, 20).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			Children(func() {
+				ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, "Reading style").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					ui.Text(c, "Choose heading rhythm and paragraph spacing inside notes.").
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorMutedForeground())
+				})
+
+				type typoOpt struct {
+					val      contracts.TypographyPreset
+					label    string
+					sampleFW int
+					sampleLS float32
+				}
+				typoOpts := []typoOpt{
+					{val: state.TypographyFeishu, label: "Clean Sans", sampleFW: 500, sampleLS: 0},
+					{val: state.TypographyCraft, label: "Editorial", sampleFW: 700, sampleLS: -0.35},
+				}
+				ui.Row(c).Key("settings-typography-seg").Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+					for _, opt := range typoOpts {
+						o := opt
+						active := curTypo == o.val
+						btn := ui.ButtonBase(c.Key("settings-typography-"+string(o.val))).
+							Label(o.label).
+							Height(32).
+							Padding(0, 11).
+							Radius(design.RadiusPill).
+							Row().
+							Gap(6).
+							AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() { a.SetTypography(o.val) })
+						fg := design.ColorMutedForeground()
+						if active {
+							fg = design.ColorForeground()
+							btn.Background(design.ColorBrandAccentSoft()).Border(1, design.ColorBrandAccent())
+						} else if btn.Hovered() {
+							fg = design.ColorForeground()
+							btn.Background(design.ColorWashHover()).Border(1, design.ColorBorder())
+						} else {
+							btn.Background(design.ColorSurfaceSubtle()).Border(1, design.ColorBorder())
+						}
+						btn.Children(func() {
+							ui.Text(c, "Aa").
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(12.5).
+								FontWeight(o.sampleFW).
+								LetterSpacing(o.sampleLS).
+								TextColor(fg)
+							ui.Text(c, o.label).
+								SingleLine().
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(fg)
+						})
+					}
+				})
+			})
+
+		design.Separator(c)
+
+		// Section 5: Accessibility — Reduce transparency (binds directly to prefs.OpaqueWindow)
+		opaqueOn := prefs.OpaqueWindow
+		ui.Row(c).Key("settings-row-reduce-transparency").
+			FillWidth().
+			Padding(14, 20).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			Children(func() {
+				ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, "Reduce transparency").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(design.ColorForeground())
+					ui.Text(c, "Use solid window backgrounds instead of translucent glass.").
+						Font(theme.UIFamily()).
+						FontSize(11.5).
+						TextColor(design.ColorMutedForeground())
+				})
+
+				ui.ButtonBase(c.Key("settings-reduce-transparency-toggle")).
+					Label("Reduce transparency").
+					Role(ui.RoleSwitch).
+					Checked(opaqueOn).
+					Padding(2).
+					Radius(design.RadiusPill).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Shrink(0).
+					OnClick(func() { a.SetOpaqueWindow(!opaqueOn) }).
+					Children(func() {
+						design.Switch(c, "settings-reduce-transparency-switch", opaqueOn)
 					})
 			})
 	})
@@ -733,6 +972,29 @@ func (a *App) renderSettingsSyncDataCard(c *ui.Context, snap state.WorkspaceSnap
 					a.renderSettingsCLIMCPSections(c)
 				})
 			})
+
+		design.Separator(c)
+
+		// Section 7: Subtle entry point to revisit the initial welcome setup guide
+		ui.Row(c).Key("settings-row-replay-onboarding").
+			FillWidth().
+			Padding(12, 20).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(16).
+			Children(func() {
+				ui.Text(c, "Welcome setup").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(13).
+					FontWeight(500).
+					TextColor(design.ColorMutedForeground())
+				design.GhostButton("settings-replay-onboarding").
+					Size(design.ButtonSm).
+					Label("Replay welcome setup").
+					OnClick(func() { a.ReplayOnboarding() }).
+					Render(c)
+			})
 	})
 }
 
@@ -754,6 +1016,8 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 	syncSt := a.SyncStatus()
 	syncEnabled := syncSt.Enabled && strings.TrimSpace(syncSt.SyncDir) != ""
 	syncLocked := syncEnabled && (syncSt.Locked || syncSt.State == syncfolder.StateLocked)
+	syncPaused := syncEnabled && !syncLocked && a.IsSyncPaused()
+	recentConflicts := a.RecentSyncConflictNoteIDs()
 	if !syncEnabled && moreOpen {
 		settingsStateMu.Lock()
 		st.syncMoreMenuOpen = false
@@ -764,6 +1028,8 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 	_, amberFg, amberDot := syncLockedColors()
 	dotCol := design.ColorSuccess()
 	lockCol := design.ColorMutedForeground()
+	pillIcon := "lock"
+	pillLabel := formatSettingsSyncPillLabel(syncSt)
 	switch {
 	case syncSt.State == syncfolder.StateError:
 		dotCol = design.ColorDestructive()
@@ -772,6 +1038,10 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 		lockCol = amberFg
 	case syncSt.State == syncfolder.StateSyncing:
 		dotCol = design.ColorBrandAccent()
+	case syncPaused:
+		dotCol = design.ColorMutedForeground()
+		pillIcon = "pause"
+		pillLabel = "Paused"
 	}
 
 	ui.Column(c).Key("settings-row-syncdir").
@@ -809,8 +1079,8 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 								}
 								pillEl.Children(func() {
 									ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
-									design.Icon(c, "lock", 10.5, lockCol)
-									ui.Text(c, formatSettingsSyncPillLabel(syncSt)).
+									design.Icon(c, pillIcon, 10.5, lockCol)
+									ui.Text(c, pillLabel).
 										SingleLine().
 										Font(theme.UIFamily()).
 										FontSize(11).
@@ -821,30 +1091,46 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						})
 
 						if syncEnabled {
-							pathBtn := ui.ButtonBase(c.Key("settings-syncdir-reveal")).
-								Label(compactOnboardingPath(syncSt.SyncDir)).
-								Row().
-								Justify(ui.Start).
-								AlignItems(ui.Center).
-								Gap(5).
-								Padding(2, 6, 2, 0).
-								Radius(6).
-								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								Tooltip(revealInFinderLabel()).
-								OnClick(func() {
-									a.revealSettingsFolder(syncSt.SyncDir)
+							inlineDetail := formatSettingsSyncInlineDetail(syncSt, syncPaused, time.Now())
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+								pathBtn := ui.ButtonBase(c.Key("settings-syncdir-reveal")).
+									Label(compactOnboardingPath(syncSt.SyncDir)).
+									Row().
+									Justify(ui.Start).
+									AlignItems(ui.Center).
+									Gap(5).
+									Padding(2, 6, 2, 0).
+									Radius(6).
+									FocusRing(false).
+									Cursor(ui.CursorPointer).
+									Tooltip(revealInFinderLabel()).
+									OnClick(func() {
+										a.revealSettingsFolder(syncSt.SyncDir)
+									})
+								if pathBtn.Hovered() {
+									pathBtn.Background(design.ColorWashHover())
+								}
+								pathBtn.Children(func() {
+									design.Icon(c, "folder", 12, design.ColorMutedForeground())
+									ui.Text(c, compactOnboardingPath(syncSt.SyncDir)).
+										SingleLine().
+										Font(theme.MonoFamily()).
+										FontSize(11.5).
+										TextColor(design.ColorMutedForeground())
 								})
-							if pathBtn.Hovered() {
-								pathBtn.Background(design.ColorWashHover())
-							}
-							pathBtn.Children(func() {
-								design.Icon(c, "folder", 12, design.ColorMutedForeground())
-								ui.Text(c, compactOnboardingPath(syncSt.SyncDir)).
-									SingleLine().
-									Font(theme.MonoFamily()).
-									FontSize(11.5).
-									TextColor(design.ColorMutedForeground())
+								if inlineDetail != "" {
+									ui.Text(c, "·").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11.5).
+										TextColor(design.ColorMutedForeground())
+									ui.Text(c, inlineDetail).
+										Key("settings-sync-inline-detail").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11.5).
+										TextColor(design.ColorMutedForeground())
+								}
 							})
 						} else {
 							ui.Text(c, "End-to-end encrypted sync via Google Drive, iCloud, or any folder.").
@@ -912,7 +1198,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			if strings.TrimSpace(syncSt.LastError) != "" {
 				ui.Row(c).Key("settings-sync-error").
 					FillWidth().
-					Gap(6).
+					Gap(8).
 					AlignItems(ui.Center).
 					Children(func() {
 						design.Icon(c, "triangle-alert", 13, design.ColorDestructive())
@@ -922,6 +1208,98 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 							TextColor(design.ColorDestructive()).
 							Grow(1).
 							Shrink(1)
+						if syncEnabled && !syncLocked {
+							design.OutlineButton("settings-sync-retry-btn").
+								Size(design.ButtonXs).
+								Icon("rotate-cw").
+								Label("Retry").
+								OnClick(func() {
+									a.TriggerSyncNow()
+								}).
+								Render(c)
+						}
+					})
+			}
+
+			if syncEnabled && (len(recentConflicts) > 0 || syncSt.LastConflicts > 0) {
+				ui.Column(c).Key("settings-sync-conflicts").
+					FillWidth().
+					Padding(8, 10).
+					Gap(5).
+					Radius(design.SurfaceRadiusControl()).
+					Background(design.ColorSurfaceSubtle()).
+					Border(0.5, design.ColorBorder()).
+					Children(func() {
+						if len(recentConflicts) > 0 {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+									design.Icon(c, "history", 12, design.ColorWarningIcon())
+									ui.Text(c, "Recent conflict copies").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(11.5).
+										FontWeight(500).
+										TextColor(design.ColorForeground())
+								})
+								design.GhostButton("settings-sync-conflicts-clear").
+									Size(design.ButtonXs).
+									Height(20).
+									Label("Dismiss").
+									OnClick(func() { a.ClearRecentSyncConflicts() }).
+									Render(c)
+							})
+							ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+								for _, cid := range recentConflicts {
+									noteID := cid
+									label := truncateRunes(noteID, 20)
+									if a.st != nil {
+										if meta, ok := a.st.FindNote(noteID); ok {
+											label = truncateRunes(noteDisplayTitle(meta.Title, meta.Excerpt), 28)
+										}
+									}
+									itemBtn := ui.ButtonBase(c.Key("settings-sync-conflict-"+noteID)).
+										Label(label).
+										Height(24).
+										Padding(0, 8).
+										Radius(design.RadiusPill).
+										Row().
+										Gap(5).
+										AlignItems(ui.Center).
+										Background(design.ColorWashSubtle()).
+										Border(0.5, design.ColorBorder()).
+										FocusRing(false).
+										Cursor(ui.CursorPointer).
+										Tooltip("Open Version History for " + label).
+										OnClick(func() {
+											a.OpenNote(noteID)
+											a.OpenHistory(noteID)
+										})
+									if itemBtn.Hovered() {
+										itemBtn.Background(design.ColorWashHover())
+									}
+									itemBtn.Children(func() {
+										design.Icon(c, "file-text", 11, design.ColorMutedForeground())
+										ui.Text(c, label).
+											SingleLine().
+											Font(theme.UIFamily()).
+											FontSize(11.5).
+											TextColor(design.ColorForeground())
+									})
+								}
+							})
+						} else {
+							msg := fmt.Sprintf("%d conflict copies saved in Version History during the last sync.", syncSt.LastConflicts)
+							if syncSt.LastConflicts == 1 {
+								msg = "1 conflict copy saved in Version History during the last sync."
+							}
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								design.Icon(c, "history", 12, design.ColorWarningIcon())
+								ui.Text(c, msg).
+									Font(theme.UIFamily()).
+									FontSize(11.5).
+									TextColor(design.ColorMutedForeground())
+							})
+						}
 					})
 			}
 
@@ -1045,6 +1423,16 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			a.TriggerSyncNow()
 			a.ToastInfo("Syncing folder…")
 		}
+		runTogglePause := func() {
+			closeMenu()
+			if syncPaused {
+				a.ResumeSync()
+				a.ToastInfo("Sync resumed")
+			} else {
+				a.PauseSync()
+				a.ToastInfo("Sync paused")
+			}
+		}
 		openChangePass := func() {
 			settingsStateMu.Lock()
 			st.syncMoreMenuOpen = false
@@ -1065,12 +1453,18 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			a.confirmDisconnectSync(st)
 		}
 
-		const itemCount = 4
+		const itemCount = 5
 		if moreIdx < 0 || moreIdx >= itemCount {
 			moreIdx = 0
 		}
+		pauseIcon := "pause"
+		pauseLabel := "Pause sync"
+		if syncPaused {
+			pauseIcon = "play"
+			pauseLabel = "Resume sync"
+		}
 
-		left, top, fitH, _ := placePopover(c, moreRect, design.AlignEnd, design.MenuWSM, 168, 260)
+		left, top, fitH, _ := placePopover(c, moreRect, design.AlignEnd, design.MenuWSM, 204, 280)
 		ui.Overlay(c, func() {
 			pop := design.NewPopover("settings-sync-more-popover").
 				Menu().
@@ -1103,31 +1497,39 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						case 0:
 							runSyncNow()
 						case 1:
-							openChangePass()
+							runTogglePause()
 						case 2:
-							runLock()
+							openChangePass()
 						case 3:
+							runLock()
+						case 4:
 							runDisconnect()
 						}
 						return
 					}
 
 					design.NewMenuItem("settings-sync-menu-now").
-						Icon("refresh-cw").
+						Icon("rotate-cw").
 						Label("Sync now").
 						Selected(moreIdx == 0).
 						OnClick(runSyncNow).
 						Render(c)
-					design.NewMenuItem("settings-sync-menu-pass").
-						Icon("lock").
-						Label("Change passphrase…").
+					design.NewMenuItem("settings-sync-menu-pause").
+						Icon(pauseIcon).
+						Label(pauseLabel).
 						Selected(moreIdx == 1).
+						OnClick(runTogglePause).
+						Render(c)
+					design.NewMenuItem("settings-sync-menu-pass").
+						Icon("pencil").
+						Label("Change passphrase…").
+						Selected(moreIdx == 2).
 						OnClick(openChangePass).
 						Render(c)
 					design.NewMenuItem("settings-sync-menu-lock").
 						Icon("lock").
 						Label("Lock sync").
-						Selected(moreIdx == 2).
+						Selected(moreIdx == 3).
 						OnClick(runLock).
 						Render(c)
 					design.MenuSeparator(c)
@@ -1135,7 +1537,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 						Icon("x").
 						Label("Disconnect…").
 						Destructive(true).
-						Selected(moreIdx == 3).
+						Selected(moreIdx == 4).
 						OnClick(runDisconnect).
 						Render(c)
 				})
@@ -1523,7 +1925,7 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 		Gap(8).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				design.Icon(c, "lock", 13, design.ColorBrandAccent())
+				design.Icon(c, "pencil", 13, design.ColorBrandAccent())
 				ui.Text(c, "Change passphrase").
 					SingleLine().
 					Font(theme.UIFamily()).
@@ -1648,8 +2050,8 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 		})
 }
 
-// renderAppearancePreviewCard renders an Apple-style visual preview card with reserved ring
-// geometry (0pt hover/active reflow), active Brand Accent ring, and crisp label beneath.
+// renderAppearancePreviewCard renders an equal-width visual preview card with concentric rounded
+// framing matching Onboarding, reserved 1.5pt border geometry (0pt hover/active reflow), and label beneath.
 func renderAppearancePreviewCard(
 	c *ui.Context,
 	key string,
@@ -1658,22 +2060,32 @@ func renderAppearancePreviewCard(
 	onClick func(),
 	paintFn func(p *ui.Painter, r ui.Rect),
 ) {
+	innerR := design.InnerRadius(settingsPreviewCardR, settingsPreviewCardP)
 	btn := ui.ButtonBase(c.Key(key)).
 		Label(label).
+		Grow(1).
+		Shrink(1).
+		MinWidth(0).
+		Padding(settingsPreviewCardP).
+		Radius(settingsPreviewCardR).
 		Column().
 		AlignItems(ui.Center).
 		Gap(7).
-		Shrink(0).
 		FocusRing(false).
 		Cursor(ui.CursorPointer).
+		Transition(design.WithMotion(c, design.TransitionCardHover())).
 		OnClick(onClick)
 
 	hovered := btn.Hovered()
-	ringCol := ui.Transparent
 	if active {
-		ringCol = design.ColorBrandAccent()
-	} else if hovered {
-		ringCol = design.Alpha(design.ColorForeground(), 0.24)
+		btn.Background(design.ColorBrandAccentSoft()).
+			Border(1.5, design.ColorBrandAccent())
+		design.ApplyShadows(btn, []design.ShadowSpec{
+			design.ShadowRing(design.Alpha(design.ColorBrandAccent(), 0.18), 2),
+		})
+	} else {
+		btn.Background(design.ColorSurfaceSubtle())
+		design.ApplyGlassSpecularRim(btn, 1.5, hovered)
 	}
 
 	labelCol := design.ColorMutedForeground()
@@ -1686,37 +2098,25 @@ func renderAppearancePreviewCard(
 	}
 
 	btn.Children(func() {
-		// Outer selection ring shell (always reserves 2pt border + 2.5pt gap -> 0pt reflow)
-		ring := ui.Box(c).
-			Padding(2.5).
-			Radius(settingsPreviewThumbR+3).
-			Border(2, ringCol).
-			Transition(design.WithMotion(c, design.TransitionColors()))
-		if active {
-			design.ApplyShadows(ring, []design.ShadowSpec{
-				design.ShadowRing(design.Alpha(design.ColorBrandAccent(), 0.20), 2),
+		thumb := ui.Box(c).
+			FillWidth().
+			Height(settingsPreviewThumbH).
+			Radius(innerR).
+			Clip()
+		if !theme.Dark() {
+			design.ApplyShadows(thumb, []design.ShadowSpec{
+				{X: 0, Y: 1, Blur: 3, Spread: 0, Color: theme.RGBF(15, 23, 42, 0.08)},
 			})
 		}
-		ring.Children(func() {
-			thumb := ui.Box(c).
-				Size(settingsPreviewThumbW, settingsPreviewThumbH).
-				Radius(settingsPreviewThumbR).
-				Clip()
-			if !theme.Dark() {
-				design.ApplyShadows(thumb, []design.ShadowSpec{
-					{X: 0, Y: 1, Blur: 3, Spread: 0, Color: theme.RGBF(15, 23, 42, 0.08)},
-				})
-			}
-			thumb.Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Clip(r, settingsPreviewThumbR, func() {
-					paintFn(p, r)
-				})
-				borderCol := theme.RGBF(0, 0, 0, 0.11)
-				if theme.Dark() {
-					borderCol = theme.RGBF(255, 255, 255, 0.13)
-				}
-				p.Stroke(r, borderCol, settingsPreviewThumbR, 0.75)
+		thumb.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Clip(r, innerR, func() {
+				paintFn(p, r)
 			})
+			borderCol := theme.RGBF(0, 0, 0, 0.11)
+			if theme.Dark() {
+				borderCol = theme.RGBF(255, 255, 255, 0.13)
+			}
+			p.Stroke(r, borderCol, innerR, 0.75)
 		})
 
 		ui.Text(c, label).
@@ -1856,70 +2256,13 @@ func drawSurfacePreviewGlass(p *ui.Painter, r ui.Rect, dark bool) {
 	}
 }
 
-// drawSurfacePreviewMinimal renders the miniature Crafted Minimal workspace preview:
-// crisp neutral flat sidebar + clean hairline divider + warm/minimal paper pane.
-func drawSurfacePreviewMinimal(p *ui.Painter, r ui.Rect, dark bool) {
-	sbBg := theme.Hex(0xf5f5f2)
-	paperBg := theme.Hex(0xffffff)
-	dividerCol := theme.Hex(0xe4e4df)
-	activePill := theme.RGBF(24, 24, 27, 0.08)
-	activeInk := theme.Hex(0x18181b)
-	sbBar := theme.RGBF(24, 24, 27, 0.17)
-	titleCol := theme.Hex(0x18181b)
-	lineCol := theme.RGBF(24, 24, 27, 0.15)
-	accentRule := theme.Hex(0x27272a)
-
-	if dark {
-		sbBg = theme.Hex(0x141416)
-		paperBg = theme.Hex(0x1b1b1e)
-		dividerCol = theme.RGBF(255, 255, 255, 0.10)
-		activePill = theme.RGBF(255, 255, 255, 0.10)
-		activeInk = theme.Hex(0xf4f4f5)
-		sbBar = theme.RGBF(255, 255, 255, 0.22)
-		titleCol = theme.Hex(0xf4f4f5)
-		lineCol = theme.RGBF(255, 255, 255, 0.17)
-		accentRule = theme.Hex(0xd4d4d8)
-	}
-
-	sbW := float32(48)
-	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: sbW, H: r.H}, sbBg, 0)
-	p.Fill(ui.Rect{X: r.X + sbW, Y: r.Y, W: r.W - sbW, H: r.H}, paperBg, 0)
-	// Crisp hairline divider between sidebar & paper
-	p.Line(r.X+sbW, r.Y, r.X+sbW, r.Y+r.H, 0.8, dividerCol)
-
-	drawTrafficLights(p, r.X+8, r.Y+8, true)
-
-	// Flat sidebar items
-	p.Fill(ui.Rect{X: r.X + 6, Y: r.Y + 21, W: sbW - 12, H: 11}, activePill, 3)
-	p.Fill(ui.Rect{X: r.X + 10, Y: r.Y + 25, W: 20, H: 3}, activeInk, 1.5)
-	for i, w := range []float32{24, 19, 22} {
-		p.Fill(ui.Rect{X: r.X + 10, Y: r.Y + 38 + float32(i)*10, W: w, H: 2.8}, sbBar, 1.4)
-	}
-
-	// Minimal paper top hairline & editorial typography bars
-	px := r.X + sbW + 12
-	pw := r.W - sbW - 24
-	p.Line(r.X+sbW, r.Y+18, r.X+r.W, r.Y+18, 0.6, dividerCol)
-	p.Fill(ui.Rect{X: px, Y: r.Y + 7.5, W: 22, H: 3}, sbBar, 1.5)
-
-	p.Fill(ui.Rect{X: px, Y: r.Y + 27, W: 54, H: 5.5}, titleCol, 2)
-	p.Fill(ui.Rect{X: px, Y: r.Y + 37, W: 18, H: 2.5}, accentRule, 1.2)
-	for i, frac := range []float32{0.96, 0.86, 0.91, 0.64} {
-		p.Fill(ui.Rect{X: px, Y: r.Y + 46 + float32(i)*9, W: pw * frac, H: 3}, lineCol, 1.5)
-	}
+// drawThemeMiniWindow renders a refined Light or Dark Apple Liquid Glass miniature app window.
+func drawThemeMiniWindow(p *ui.Painter, r ui.Rect, dark bool) {
+	drawSurfacePreviewGlass(p, r, dark)
 }
 
-// drawThemeMiniWindow renders a refined Light or Dark miniature app window for the Theme cards.
-func drawThemeMiniWindow(p *ui.Painter, r ui.Rect, dark bool, glass bool) {
-	if glass {
-		drawSurfacePreviewGlass(p, r, dark)
-		return
-	}
-	drawSurfacePreviewMinimal(p, r, dark)
-}
-
-// drawThemePreviewSystem renders a crisp split Light / Dark miniature window preview.
-func drawThemePreviewSystem(p *ui.Painter, r ui.Rect, glass bool) {
+// drawThemePreviewSystem renders a crisp split Light / Dark miniature Liquid Glass window preview.
+func drawThemePreviewSystem(p *ui.Painter, r ui.Rect) {
 	splitTop := r.X + r.W*0.56
 	splitBot := r.X + r.W*0.44
 
@@ -1930,7 +2273,7 @@ func drawThemePreviewSystem(p *ui.Painter, r ui.Rect, glass bool) {
 	leftClip.LineTo(r.X, r.Y+r.H)
 	leftClip.Close()
 	p.ClipPath(&leftClip, func() {
-		drawThemeMiniWindow(p, r, false, glass)
+		drawThemeMiniWindow(p, r, false)
 	})
 
 	var rightClip ui.Path
@@ -1940,7 +2283,7 @@ func drawThemePreviewSystem(p *ui.Painter, r ui.Rect, glass bool) {
 	rightClip.LineTo(splitBot, r.Y+r.H)
 	rightClip.Close()
 	p.ClipPath(&rightClip, func() {
-		drawThemeMiniWindow(p, r, true, glass)
+		drawThemeMiniWindow(p, r, true)
 	})
 
 	// Subtle crisp seam along the light/dark diagonal split
@@ -2109,31 +2452,32 @@ func buildUnifiedShortcutGroups(snap state.WorkspaceSnapshot) []shortcutGroup {
 	if len(qnTokens) > 0 {
 		qnGroups = [][]string{qnTokens}
 	}
+	sc := design.FormatShortcutTokens
 	return []shortcutGroup{
 		{
 			title: "Global & Navigation",
 			items: []shortcutEntry{
 				{id: "quick-note", label: "Global Quick Note", keyGroups: qnGroups, rebindable: true},
-				{id: "hidden-space", label: "Open Hidden Space", keyGroups: [][]string{{"⌘", "⇧", "H"}}},
-				{id: "command-palette", label: "Command Palette", keyGroups: [][]string{{"⌘", "K"}}},
-				{id: "new-note", label: "New Note", keyGroups: [][]string{{"⌘", "N"}}},
-				{id: "toggle-sidebar", label: "Toggle Sidebar", keyGroups: [][]string{{"⌘", "\\"}}},
-				{id: "focus-mode", label: "Focus Mode", keyGroups: [][]string{{"⌘", "."}}},
-				{id: "save-now", label: "Save Now", keyGroups: [][]string{{"⌘", "S"}}},
-				{id: "nav-history", label: "Navigate Back / Forward", keyGroups: [][]string{{"⌘", "["}, {"⌘", "]"}}},
-				{id: "toggle-dark", label: "Toggle Dark Mode", keyGroups: [][]string{{"⌃", "⌘", "D"}}},
-				{id: "open-settings", label: "Settings", keyGroups: [][]string{{"⌘", ","}}},
-				{id: "open-shortcuts", label: "Shortcuts", keyGroups: [][]string{{"⌘", "/"}}},
+				{id: "hidden-space", label: "Open Hidden Space", keyGroups: [][]string{sc("⌘⇧H")}},
+				{id: "command-palette", label: "Command Palette", keyGroups: [][]string{sc("⌘K")}},
+				{id: "new-note", label: "New Note", keyGroups: [][]string{sc("⌘N")}},
+				{id: "toggle-sidebar", label: "Toggle Sidebar", keyGroups: [][]string{sc("⌘\\")}},
+				{id: "focus-mode", label: "Focus Mode", keyGroups: [][]string{sc("⌘.")}},
+				{id: "save-now", label: "Save Now", keyGroups: [][]string{sc("⌘S")}},
+				{id: "nav-history", label: "Navigate Back / Forward", keyGroups: [][]string{sc("⌘["), sc("⌘]")}},
+				{id: "toggle-dark", label: "Toggle Dark Mode", keyGroups: [][]string{sc("⌃⌘D")}},
+				{id: "open-settings", label: "Settings", keyGroups: [][]string{sc("⌘,")}},
+				{id: "open-shortcuts", label: "Shortcuts", keyGroups: [][]string{sc("⌘/")}},
 			},
 		},
 		{
 			title: "Editing",
 			items: []shortcutEntry{
-				{id: "find-in-page", label: "Find in Page", keyGroups: [][]string{{"⌘", "F"}}},
-				{id: "find-replace", label: "Find & Replace", keyGroups: [][]string{{"⌘", "⌥", "F"}}},
-				{id: "undo-redo", label: "Undo / Redo", keyGroups: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
-				{id: "add-comment", label: "Add Comment", keyGroups: [][]string{{"⌘", "⇧", "M"}}},
-				{id: "delete-block", label: "Delete Selected Block", keyGroups: [][]string{{"⌫ ×2"}}},
+				{id: "find-in-page", label: "Find in Page", keyGroups: [][]string{sc("⌘F")}},
+				{id: "find-replace", label: "Find & Replace", keyGroups: [][]string{sc("⌘⌥F")}},
+				{id: "undo-redo", label: "Undo / Redo", keyGroups: [][]string{sc("⌘Z"), sc("⌘⇧Z")}},
+				{id: "add-comment", label: "Add Comment", keyGroups: [][]string{sc("⌘⇧M")}},
+				{id: "delete-block", label: "Delete Selected Block", keyGroups: [][]string{{design.FormatShortcut("⌫") + " ×2"}}},
 				{id: "slash-cmd", label: "Slash Commands", keyGroups: [][]string{{"/"}}},
 				{id: "note-link", label: "Note Link", keyGroups: [][]string{{"[["}}},
 				{id: "rename-folder", label: "Rename Selected Folder", keyGroups: [][]string{{"F2"}}},
@@ -2148,7 +2492,7 @@ func buildUnifiedShortcutGroups(snap state.WorkspaceSnapshot) []shortcutGroup {
 				{id: "canvas-draw-text", label: "Draw / Text / Sticky Note", keyGroups: [][]string{{"P"}, {"T"}, {"S"}}},
 				{id: "canvas-attach", label: "Attach Note", keyGroups: [][]string{{"N"}}},
 				{id: "canvas-pan-temp", label: "Temporary Pan", keyGroups: [][]string{{"Space", "Drag"}}},
-				{id: "canvas-fit", label: "Fit to Canvas", keyGroups: [][]string{{"⇧", "1"}}},
+				{id: "canvas-fit", label: "Fit to Canvas", keyGroups: [][]string{sc("⇧1")}},
 				{id: "canvas-help", label: "All Canvas Shortcuts", keyGroups: [][]string{{"?"}}},
 			},
 		},
@@ -2193,7 +2537,7 @@ func (a *App) renderSettingsShortcutsCard(c *ui.Context, snap state.WorkspaceSna
 
 	if pendingSet {
 		acc := pendingAcc
-		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &acc}); err != nil {
+		if err := a.updateQuickNoteHotkeyQuiet(acc); err != nil {
 			settingsStateMu.Lock()
 			st.hotkeyErr = err.Error()
 			settingsStateMu.Unlock()
@@ -2270,10 +2614,15 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 
 	isCustom := !strings.EqualFold(strings.TrimSpace(curAcc), config.DefaultQuickNoteHotkey)
 	hasShortcut := strings.TrimSpace(curAcc) != ""
+	globalErr := strings.TrimSpace(a.GlobalHotkeyError())
+	showInactive := !recording && hasShortcut && globalErr != ""
+	displayErr := hkErr
+	if displayErr == "" && showInactive {
+		displayErr = "Shortcut inactive: " + globalErr
+	}
 
 	clearHotkey := func() {
-		empty := ""
-		if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &empty}); err != nil {
+		if err := a.updateQuickNoteHotkeyQuiet(""); err != nil {
 			settingsStateMu.Lock()
 			st.hotkeyErr = err.Error()
 			settingsStateMu.Unlock()
@@ -2298,12 +2647,34 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 				Justify(ui.SpaceBetween).
 				Gap(12).
 				Children(func() {
-					ui.Text(c, entry.label).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(13).
-						FontWeight(500).
-						TextColor(design.ColorForeground())
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, entry.label).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(13).
+							FontWeight(500).
+							TextColor(design.ColorForeground())
+						if showInactive {
+							warnBg, warnFg, warnDot := syncLockedColors()
+							ui.Row(c).Key("settings-qn-hotkey-inactive").
+								Height(20).
+								Padding(0, 7).
+								Radius(design.RadiusPill).
+								Background(warnBg).
+								AlignItems(ui.Center).
+								Gap(4).
+								Tooltip(globalErr).
+								Children(func() {
+									ui.Box(c).Size(5, 5).Radius(design.RadiusPill).Background(warnDot)
+									ui.Text(c, "Inactive").
+										SingleLine().
+										Font(theme.UIFamily()).
+										FontSize(10.5).
+										FontWeight(500).
+										TextColor(warnFg)
+								})
+						}
+					})
 
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 						if isCustom && !recording {
@@ -2312,7 +2683,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								Label("Reset").
 								OnClick(func() {
 									def := config.DefaultQuickNoteHotkey
-									if err := a.UpdateDesktopSettings(config.DesktopSettingsPatch{QuickNoteHotkey: &def}); err != nil {
+									if err := a.updateQuickNoteHotkeyQuiet(def); err != nil {
 										settingsStateMu.Lock()
 										st.hotkeyErr = err.Error()
 										settingsStateMu.Unlock()
@@ -2375,7 +2746,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
 								Transition(design.WithMotion(c, design.TransitionColors())).
-								Tooltip("Click to change (⌫ to remove)").
+								Tooltip("Click to change (" + design.FormatShortcut("⌫") + " to remove)").
 								OnClick(func() {
 									settingsStateMu.Lock()
 									st.hotkeyRecording = true
@@ -2487,24 +2858,25 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 			hkSlot := ui.Box(c).Key("settings-qn-hotkey-status-slot").FillWidth().Shrink(0)
 			lastHkErr := ui.Local(hkSlot, "err", func() string { return "" })
 			lastHkRec := ui.Local(hkSlot, "rec", func() bool { return false })
-			if hkErr != "" {
-				*lastHkErr = hkErr
+			if displayErr != "" {
+				*lastHkErr = displayErr
 				*lastHkRec = false
 			} else if recording {
 				*lastHkErr = ""
 				*lastHkRec = true
 			}
 			hkSlot.Children(func() {
-				design.Disclosure(c, "settings-qn-hotkey-status", hkErr != "" || recording, func() {
+				design.Disclosure(c, "settings-qn-hotkey-status", displayErr != "" || recording, func() {
 					if *lastHkErr != "" {
-						ui.Row(c).Key("settings-qn-hotkey-err").Gap(6).AlignItems(ui.Center).
+						ui.Row(c).Key("settings-qn-hotkey-err").FillWidth().Gap(6).AlignItems(ui.Center).
 							Children(func() {
 								design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
 								ui.Text(c, *lastHkErr).
-									SingleLine().
 									Font(theme.UIFamily()).
 									FontSize(design.TextXS).
-									TextColor(design.ColorDestructive())
+									TextColor(design.ColorDestructive()).
+									Grow(1).
+									Shrink(1)
 							})
 					} else if *lastHkRec {
 						ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).
@@ -2514,7 +2886,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 									Font(theme.UIFamily()).
 									FontSize(design.TextXS).
 									TextColor(design.ColorMutedForeground())
-								design.Kbd(c, "⌫")
+								design.Kbd(c, design.FormatShortcut("⌫"))
 								ui.Text(c, "to clear, or").
 									SingleLine().
 									Font(theme.UIFamily()).

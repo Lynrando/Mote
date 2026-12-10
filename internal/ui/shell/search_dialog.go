@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -147,18 +148,97 @@ type searchItem struct {
 	iconColor ui.Color
 	keys      []string
 	isCommand bool
+	score     int
 	run       func()
 }
 
+// matchSearchScore checks whether every whitespace-separated lowercase token appears in
+// title or extra, returning a relevance score favoring exact, prefix, word-boundary, and
+// title-contained hits.
+func matchSearchScore(title, extra, q string, tokens []string) (int, bool) {
+	if len(tokens) == 0 {
+		return 1, true
+	}
+	tl := strings.ToLower(strings.TrimSpace(title))
+	el := strings.ToLower(extra)
+	combined := tl
+	if el != "" {
+		combined = tl + " " + el
+	}
+	for _, tok := range tokens {
+		if !strings.Contains(combined, tok) {
+			return 0, false
+		}
+	}
+	score := 120
+	if q != "" {
+		switch {
+		case tl == q:
+			score = 1000
+		case strings.HasPrefix(tl, q):
+			score = 760
+		case strings.Contains(tl, q):
+			score = 540
+		}
+	}
+	allInTitle := true
+	titleWords := strings.Fields(tl)
+	for _, tok := range tokens {
+		if strings.Contains(tl, tok) {
+			score += 45
+			for _, w := range titleWords {
+				if strings.HasPrefix(w, tok) {
+					score += 30
+					break
+				}
+			}
+		} else {
+			allInTitle = false
+			score += 10
+		}
+	}
+	if allInTitle && score < 400 {
+		score += 200
+	}
+	return score, true
+}
+
+func sortSearchSectionByScore(section []searchItem) []searchItem {
+	if len(section) > 1 {
+		sort.SliceStable(section, func(i, j int) bool {
+			return section[i].score > section[j].score
+		})
+	}
+	return section
+}
+
+func estimateSearchRowH(it searchItem) float32 {
+	if strings.TrimSpace(it.subtitle) != "" {
+		return 48
+	}
+	return 36
+}
+
 func (a *App) buildSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) []searchItem {
-	items, _ := a.buildSearchItemsWithMeta(snap, prefs)
+	items, _, _ := a.buildSearchItemsDetailed(snap, prefs)
 	return items
 }
 
 func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool) {
+	items, truncated, _ := a.buildSearchItemsDetailed(snap, prefs)
+	return items, truncated
+}
+
+func (a *App) buildSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool, string) {
 	truncated := false
+	queryErr := ""
 	qRaw := strings.TrimSpace(a.searchQuery)
+	commandsOnly := strings.HasPrefix(qRaw, ">")
+	if commandsOnly {
+		qRaw = strings.TrimSpace(strings.TrimPrefix(qRaw, ">"))
+	}
 	q := strings.ToLower(qRaw)
+	tokens := strings.Fields(q)
 	curFolder := a.activeContextFolderID()
 
 	_, hasPinnedHome := a.validHomeNote(snap, prefs)
@@ -170,8 +250,13 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 	createActions := []searchItem{
 		{
 			key: "act-new-note", section: "Create", title: "New Note", subtitle: "Create a blank note in the current location",
-			icon: "file-plus", keys: []string{"⌘", "N"}, isCommand: true,
+			icon: "file-plus", keys: design.FormatShortcutTokens("⌘N"), isCommand: true,
 			run: func() { a.CreateNoteAndOpen(curFolder) },
+		},
+		{
+			key: "act-new-folder", section: "Create", title: "New Folder", subtitle: "Organize notes, canvases, and collections",
+			icon: "folder-plus", isCommand: true,
+			run: func() { a.BeginCreateFolder(curFolder) },
 		},
 		{
 			key: "act-new-wb", section: "Create", title: "New Canvas", subtitle: "Create an infinite canvas",
@@ -182,11 +267,6 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			key: "act-new-col", section: "Create", title: "New Collection", subtitle: "Create a multi-view structured collection",
 			icon: "layers", isCommand: true,
 			run: func() { a.OpenCreateCollectionDialog(curFolder) },
-		},
-		{
-			key: "act-new-folder", section: "Create", title: "New Folder", subtitle: "Organize notes, canvases, and collections",
-			icon: "folder-plus", isCommand: true,
-			run: func() { a.OpenCreateFolderDialog(curFolder) },
 		},
 	}
 
@@ -242,7 +322,7 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		},
 		{
 			key: "act-settings", section: "Navigate", title: "Open Settings",
-			icon: "settings", keys: []string{"⌘", ","},
+			icon: "settings", keys: design.FormatShortcutTokens("⌘,"),
 			run: func() { a.OpenSettings() },
 		},
 	}
@@ -250,17 +330,17 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 	utilityActions := []searchItem{
 		{
 			key: "act-dark", section: "Actions", title: "Toggle Dark / Light Mode",
-			icon: "moon", keys: []string{"⌃", "⌘", "D"}, isCommand: true,
+			icon: "moon", keys: design.FormatShortcutTokens("⌃⌘D"), isCommand: true,
 			run: func() { a.ToggleDarkMode() },
 		},
 		{
 			key: "act-sidebar", section: "Actions", title: "Toggle Sidebar",
-			icon: "sidebar", keys: []string{"⌘", "\\"}, isCommand: true,
+			icon: "sidebar", keys: design.FormatShortcutTokens("⌘\\"), isCommand: true,
 			run: func() { a.ToggleSidebar() },
 		},
 		{
 			key: "act-focus", section: "Actions", title: "Toggle Focus Mode",
-			icon: "maximize", keys: []string{"⌘", "."}, isCommand: true,
+			icon: "maximize", keys: design.FormatShortcutTokens("⌘."), isCommand: true,
 			run: func() { a.ToggleFocusMode() },
 		},
 		{
@@ -280,12 +360,26 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		},
 		{
 			key: "act-shortcuts", section: "Actions", title: "Keyboard Shortcuts",
-			icon: "keyboard", keys: []string{"⌘", "/"}, isCommand: true,
+			icon: "keyboard", keys: design.FormatShortcutTokens("⌘/"), isCommand: true,
 			run: func() { a.OpenShortcuts() },
 		},
 	}
 
 	var items []searchItem
+
+	if commandsOnly {
+		for _, group := range [][]searchItem{createActions, templateActions, navActions, utilityActions} {
+			var matched []searchItem
+			for _, act := range group {
+				if score, ok := matchSearchScore(act.title, act.subtitle, q, tokens); ok {
+					act.score = score
+					matched = append(matched, act)
+				}
+			}
+			items = append(items, sortSearchSectionByScore(matched)...)
+		}
+		return items, false, ""
+	}
 
 	if q == "" {
 		// Empty state: Recently viewed docs (notes, whiteboards, & collections) + quick actions.
@@ -389,25 +483,29 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		items = append(items, templateActions...)
 		items = append(items, navActions...)
 		items = append(items, utilityActions...)
-		return items, false
+		return items, false, ""
 	}
 
 	folderPaths := buildSearchFolderPathMap(snap)
 	colCounts := buildSearchColRowCounts(snap)
 
-	// 1. Notes (FTS via noteops.SearchDetailed + local unified docs fallback) & Whiteboards
+	// 1. Notes (FTS via noteops.SearchDetailed + local active notes including Collection records) & Whiteboards
 	seenNote := make(map[string]bool)
+	var docItems []searchItem
 	var headingCandidates []struct {
 		id    string
 		title string
 	}
 
 	if ops := a.st.NoteOps(); ops != nil {
-		if res, err := ops.SearchDetailedWithVisibility(context.Background(), qRaw, 12, noteops.VisibilityExcludeHidden); err == nil && res != nil {
-			if len(res.Results) >= 12 {
+		res, err := ops.SearchDetailedWithVisibility(context.Background(), qRaw, maxSearchDocItems, noteops.VisibilityExcludeHidden)
+		if err != nil {
+			queryErr = "Full-text search unavailable — showing local matches"
+		} else if res != nil {
+			if len(res.Results) >= maxSearchDocItems {
 				truncated = true
 			}
-			for _, hit := range res.Results {
+			for rank, hit := range res.Results {
 				seenNote[hit.ID] = true
 				nid := hit.ID
 				title := noteDisplayTitle(hit.Title, hit.Excerpt)
@@ -419,15 +517,22 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 						sub = truncateRunes(sn, 52)
 					}
 				}
-				items = append(items, searchItem{
+				score, ok := matchSearchScore(title, hit.FolderPath+" "+hit.Excerpt+" "+hit.Snippet, q, tokens)
+				if !ok {
+					score = max(100, 320-rank*4)
+				} else {
+					score += max(0, 120-rank*2)
+				}
+				docItems = append(docItems, searchItem{
 					key:      "fts-note-" + nid,
 					section:  "Documents",
 					title:    title,
 					subtitle: sub,
 					icon:     "doc",
+					score:    score,
 					run:      func() { a.OpenNote(nid) },
 				})
-				if len(headingCandidates) < 6 {
+				if len(headingCandidates) < 16 {
 					headingCandidates = append(headingCandidates, struct {
 						id    string
 						title string
@@ -437,31 +542,54 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		}
 	}
 
-	docItemsAdded := len(items)
-	allDocs := state.BuildUnifiedDocs(snap)
-	matchedDocs := state.FilterUnifiedDocs(allDocs, state.DocFilterOptions{Query: qRaw})
-	state.SortUnifiedDocs(matchedDocs, state.SortModeUpdated, nil)
-	for _, doc := range matchedDocs {
-		d := doc
+	// Merge all active notes (including Collection records) with standalone whiteboards for local fallback.
+	allDocs := state.BuildAllActiveNoteDocs(snap)
+	for _, d := range state.BuildUnifiedDocs(snap) {
+		if d.Kind == state.DocKindWhiteboard {
+			allDocs = append(allDocs, d)
+		}
+	}
+	type scoredDoc struct {
+		doc   state.DocItem
+		score int
+	}
+	var matchedDocs []scoredDoc
+	for _, d := range allDocs {
 		if d.Kind == state.DocKindNote && seenNote[d.ID] {
 			continue
 		}
-		if docItemsAdded >= maxSearchDocItems {
+		extra := d.FolderPath + " " + d.Excerpt
+		if len(d.Tags) > 0 {
+			extra += " " + strings.Join(d.Tags, " ")
+		}
+		if score, ok := matchSearchScore(d.DisplayTitle(), extra, q, tokens); ok {
+			matchedDocs = append(matchedDocs, scoredDoc{doc: d, score: score})
+		}
+	}
+	sort.SliceStable(matchedDocs, func(i, j int) bool {
+		if matchedDocs[i].score != matchedDocs[j].score {
+			return matchedDocs[i].score > matchedDocs[j].score
+		}
+		return matchedDocs[i].doc.UpdatedAt > matchedDocs[j].doc.UpdatedAt
+	})
+	for _, md := range matchedDocs {
+		d := md.doc
+		if len(docItems) >= maxSearchDocItems {
 			truncated = true
 			break
 		}
 		if d.Kind == state.DocKindNote {
 			seenNote[d.ID] = true
-			docItemsAdded++
-			items = append(items, searchItem{
+			docItems = append(docItems, searchItem{
 				key:      "doc-note-" + d.ID,
 				section:  "Documents",
 				title:    d.DisplayTitle(),
 				subtitle: d.FolderPath,
 				icon:     "doc",
+				score:    md.score,
 				run:      func() { a.OpenNote(d.ID) },
 			})
-			if len(headingCandidates) < 6 {
+			if len(headingCandidates) < 16 {
 				headingCandidates = append(headingCandidates, struct {
 					id    string
 					title string
@@ -469,61 +597,61 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			}
 			continue
 		}
-		docItemsAdded++
 		sub := formatElementCount(d.ElementCount)
 		if d.FolderPath != "" {
 			sub = d.FolderPath + " · " + sub
 		}
-		items = append(items, searchItem{
+		docItems = append(docItems, searchItem{
 			key:      "doc-wb-" + d.ID,
 			section:  "Documents",
 			title:    d.DisplayTitle(),
 			subtitle: sub,
 			icon:     "board",
+			score:    md.score,
 			run:      func() { a.OpenWhiteboard(d.ID) },
 		})
 	}
+	items = append(items, sortSearchSectionByScore(docItems)...)
 
 	// 2. Collections (excluding soft-deleted and unnamed DefaultDatabaseID, matching Sidebar)
 	colNameByID := make(map[string]string, len(snap.Databases))
-	colItemsAdded := 0
+	var colItems []searchItem
 	for _, db := range snap.Databases {
 		if !isVisibleCollection(db) {
 			continue
 		}
 		title := collectionDisplayTitle(db)
 		colNameByID[db.ID] = title
-		if colItemsAdded >= maxSearchColItems && truncated {
-			continue
-		}
 		fp := ""
 		if db.FolderID != nil {
 			fp = folderPaths[strings.TrimSpace(*db.FolderID)]
 		}
-		hay := strings.ToLower(title + " " + fp + " " + db.Description)
-		if strings.Contains(hay, q) {
-			if colItemsAdded >= maxSearchColItems {
-				truncated = true
-				continue
-			}
+		if score, ok := matchSearchScore(title, fp+" "+db.Description, q, tokens); ok {
 			dbID := db.ID
-			colItemsAdded++
-			items = append(items, searchItem{
+			colItems = append(colItems, searchItem{
 				key:      "col-" + dbID,
 				section:  "Collections",
 				title:    title,
 				subtitle: collectionSearchSubtitleFast(folderPaths, colCounts, db),
 				icon:     "layers",
+				score:    score,
 				run:      func() { a.OpenCollection(dbID) },
 			})
 		}
 	}
+	sortSearchSectionByScore(colItems)
+	if len(colItems) > maxSearchColItems {
+		colItems = colItems[:maxSearchColItems]
+		truncated = true
+	}
+	items = append(items, colItems...)
 
 	// 2b. Templates (create from / edit existing Note Templates or Collection Templates directly via ⌘K)
+	var tplItems []searchItem
 	for _, act := range templateActions {
-		hay := strings.ToLower(act.title + " " + act.subtitle)
-		if strings.Contains(hay, q) {
-			items = append(items, act)
+		if score, ok := matchSearchScore(act.title, act.subtitle, q, tokens); ok {
+			act.score = score
+			tplItems = append(tplItems, act)
 		}
 	}
 	for _, tpl := range snap.NoteTemplates {
@@ -532,14 +660,14 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		if name == "" {
 			name = "Untitled"
 		}
-		hay := strings.ToLower("template edit " + name + " " + t.TitlePattern)
-		if strings.Contains(hay, q) {
-			items = append(items, searchItem{
+		if score, ok := matchSearchScore("Edit template: "+name, "note template "+t.TitlePattern, q, tokens); ok {
+			tplItems = append(tplItems, searchItem{
 				key:      "edit-ntpl-" + t.ID,
 				section:  "Templates",
 				title:    "Edit template: " + name,
 				subtitle: "Note template",
 				icon:     "template",
+				score:    score,
 				run:      func() { a.openNoteTemplateEditor(t.ID, false) },
 			})
 		}
@@ -558,14 +686,14 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 		if name == "" {
 			name = "Untitled"
 		}
-		hay := strings.ToLower("template edit " + name + " " + colName + " " + t.TitlePattern)
-		if strings.Contains(hay, q) {
-			items = append(items, searchItem{
+		if score, ok := matchSearchScore("Edit template: "+name, colName+" template "+t.TitlePattern, q, tokens); ok {
+			tplItems = append(tplItems, searchItem{
 				key:      "edit-ctpl-" + t.ID,
 				section:  "Templates",
 				title:    "Edit template: " + name,
 				subtitle: colName + " template",
 				icon:     "template",
+				score:    score,
 				run: func() {
 					a.OpenCollection(dbID)
 					a.openCollectionTemplateEditor(dbID, t.ID, false)
@@ -573,71 +701,81 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			})
 		}
 	}
+	items = append(items, sortSearchSectionByScore(tplItems)...)
 
 	// 3. Folders
 	wsIdx := a.workspaceIdx(snap)
-	folderItemsAdded := 0
+	var folderItems []searchItem
 	for _, f := range snap.Folders {
 		if f.DeletedAt != nil {
 			continue
 		}
-		hay := strings.ToLower(f.Name + " " + f.Path)
-		if strings.Contains(hay, q) {
-			if folderItemsAdded >= maxSearchFolderItems {
-				truncated = true
-				break
-			}
+		if score, ok := matchSearchScore(f.Name, f.Path, q, tokens); ok {
 			fid := f.ID
 			sub := f.Path
 			if sub == "" || sub == f.Name {
 				sub = folderDisplayCountLabel(wsIdx, fid)
 			}
-			folderItemsAdded++
-			items = append(items, searchItem{
+			folderItems = append(folderItems, searchItem{
 				key:      "folder-" + fid,
 				section:  "Folders",
 				title:    f.Name,
 				subtitle: sub,
 				icon:     "folder",
+				score:    score,
 				run:      func() { a.OpenFolder(fid) },
 			})
 		}
 	}
+	sortSearchSectionByScore(folderItems)
+	if len(folderItems) > maxSearchFolderItems {
+		folderItems = folderItems[:maxSearchFolderItems]
+		truncated = true
+	}
+	items = append(items, folderItems...)
 
 	// 3b. Tags (matches "#tag" or plain tag name query; hides unused 0-count tags)
 	tagQuery := strings.TrimLeft(q, "#")
-	tagItemsAdded := 0
+	tagTokens := strings.Fields(tagQuery)
+	var tagItems []searchItem
 	for _, ti := range snap.Tags {
 		name := strings.TrimSpace(ti.Label)
 		if name == "" || ti.Count <= 0 {
 			continue
 		}
-		if strings.HasPrefix(q, "#") && tagQuery == "" || (tagQuery != "" && strings.Contains(strings.ToLower(name), tagQuery)) {
-			if tagItemsAdded >= maxSearchTagItems {
-				truncated = true
-				break
-			}
+		score := 100
+		matched := strings.HasPrefix(q, "#") && tagQuery == ""
+		if !matched && tagQuery != "" {
+			score, matched = matchSearchScore(name, "", tagQuery, tagTokens)
+		}
+		if matched {
 			tagName := name
 			_, _, tagDot := design.TagColors(tagName, ti.Color)
-			tagItemsAdded++
-			items = append(items, searchItem{
+			tagItems = append(tagItems, searchItem{
 				key:       "tag-" + tagName,
 				section:   "Tags",
 				title:     tagName,
 				subtitle:  formatItemCount(ti.Count),
 				icon:      "hash",
 				iconColor: tagDot,
+				score:     score,
 				run:       func() { a.OpenTag(tagName) },
 			})
 		}
 	}
+	sortSearchSectionByScore(tagItems)
+	if len(tagItems) > maxSearchTagItems {
+		tagItems = tagItems[:maxSearchTagItems]
+		truncated = true
+	}
+	items = append(items, tagItems...)
 
-	// 3. Headings (active note first, plus candidate hits; cached per (ops, snap.Version, noteID))
+	// 3c. Headings (active note first, plus candidate hits; cached per (ops, snap.Version, noteID))
 	if ops := a.st.NoteOps(); ops != nil {
 		checkedHeadings := make(map[string]bool)
-		headingItemsAdded := 0
+		var headingItems []searchItem
 		checkNoteHeadings := func(noteID, noteTitle string) {
-			if noteID == "" || checkedHeadings[noteID] || (headingItemsAdded >= maxSearchHeadingItems && truncated) {
+			if noteID == "" || checkedHeadings[noteID] || (len(headingItems) >= maxSearchHeadingItems && truncated) {
 				return
 			}
 			checkedHeadings[noteID] = true
@@ -647,26 +785,30 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			}
 			for hi, h := range hs {
 				ht := strings.TrimSpace(h.Text)
-				if ht == "" || !strings.Contains(strings.ToLower(ht), q) {
+				if ht == "" {
 					continue
 				}
-				if headingItemsAdded >= maxSearchHeadingItems {
+				score, matched := matchSearchScore(ht, "", q, tokens)
+				if !matched {
+					continue
+				}
+				if len(headingItems) >= maxSearchHeadingItems {
 					truncated = true
 					return
 				}
 				nid := noteID
 				headingText := ht
-				headingItemsAdded++
 				headingIcon := "heading-1"
 				if h.Level >= 1 && h.Level <= 6 {
 					headingIcon = fmt.Sprintf("heading-%d", h.Level)
 				}
-				items = append(items, searchItem{
+				headingItems = append(headingItems, searchItem{
 					key:      fmt.Sprintf("heading-%s-%d", nid, hi),
 					section:  "Headings",
 					title:    headingText,
 					subtitle: noteTitle,
 					icon:     headingIcon,
+					score:    score,
 					run: func() {
 						if a.activeNoteID == nid && a.route == RouteNote && a.noteEditor != nil {
 							a.noteEditor.ScrollToHeading(headingText)
@@ -691,27 +833,35 @@ func (a *App) buildSearchItemsWithMeta(snap state.WorkspaceSnapshot, prefs state
 			if n.DeletedAt != nil || checkedHeadings[n.ID] {
 				continue
 			}
-			if len(checkedHeadings) >= 8 {
+			if len(checkedHeadings) >= 32 {
 				break
 			}
 			checkNoteHeadings(n.ID, noteDisplayTitle(n.Title, n.Excerpt))
 		}
+		items = append(items, sortSearchSectionByScore(headingItems)...)
 	}
 
 	// 4. Grouped Commands (Create / Navigate / Actions; Templates already matched in section 2b)
 	for _, group := range [][]searchItem{createActions, navActions, utilityActions} {
+		var matched []searchItem
 		for _, act := range group {
-			hay := strings.ToLower(act.title + " " + act.subtitle)
-			if strings.Contains(hay, q) {
-				items = append(items, act)
+			if score, ok := matchSearchScore(act.title, act.subtitle, q, tokens); ok {
+				act.score = score
+				matched = append(matched, act)
 			}
 		}
+		items = append(items, sortSearchSectionByScore(matched)...)
 	}
 
-	return items, truncated
+	return items, truncated, queryErr
 }
 
 func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool) {
+	items, truncated, _ := a.cachedSearchItemsDetailed(snap, prefs)
+	return items, truncated
+}
+
+func (a *App) cachedSearchItemsDetailed(snap state.WorkspaceSnapshot, prefs state.UIPrefs) ([]searchItem, bool, string) {
 	recentKey := strings.Join(prefs.RecentNoteIDs, ",") + "|" + strings.TrimSpace(prefs.HomeNoteID)
 	a.mu.Lock()
 	activeID := a.activeNoteID
@@ -724,9 +874,9 @@ func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPref
 		a.searchCacheTheme == string(prefs.ThemeMode) &&
 		a.searchCacheSidebarCol == prefs.SidebarCollapsed &&
 		a.searchCacheRecentKey == recentKey {
-		return a.searchCacheItems, a.searchCacheTruncated
+		return a.searchCacheItems, a.searchCacheTruncated, a.searchCacheErr
 	}
-	items, truncated := a.buildSearchItemsWithMeta(snap, prefs)
+	items, truncated, queryErr := a.buildSearchItemsDetailed(snap, prefs)
 	a.searchCacheValid = true
 	a.searchCacheQuery = a.searchQuery
 	a.searchCacheSnapVer = snap.Version
@@ -737,7 +887,8 @@ func (a *App) cachedSearchItems(snap state.WorkspaceSnapshot, prefs state.UIPref
 	a.searchCacheRecentKey = recentKey
 	a.searchCacheItems = items
 	a.searchCacheTruncated = truncated
-	return items, truncated
+	a.searchCacheErr = queryErr
+	return items, truncated, queryErr
 }
 
 // renderSearchDialog renders Mote's ⌘K / ⌘J Command & Search Palette built strictly on
@@ -753,7 +904,8 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		a.searchScrollToSelected = true
 	}
 
-	items, truncated := a.cachedSearchItems(snap, prefs)
+	items, truncated, queryErr := a.cachedSearchItemsDetailed(snap, prefs)
+	commandsOnly := strings.HasPrefix(strings.TrimSpace(a.searchQuery), ">")
 	if a.searchIndex >= len(items) {
 		a.searchIndex = max(0, len(items)-1)
 	}
@@ -814,10 +966,14 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		a.OpenWhiteboard(created.ID)
 	}
 	runSelected := func() {
-		curItems, _ := a.cachedSearchItems(snap, prefs)
+		if !a.searchOpen {
+			return
+		}
+		curItems, _, _ := a.cachedSearchItemsDetailed(snap, prefs)
 		if len(curItems) == 0 {
-			if q := strings.TrimSpace(a.searchQuery); q != "" {
-				createNoteFromQuery(q)
+			qTrim := strings.TrimSpace(a.searchQuery)
+			if qTrim != "" && !strings.HasPrefix(qTrim, ">") {
+				createNoteFromQuery(qTrim)
 			}
 			return
 		}
@@ -858,19 +1014,60 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 				OnEscape(closeDlg).
 				OnEnter(runSelected).
 				Render(c, func(c *ui.Context) {
-					// Top search input
+					if theme.Dark() && design.UseLiquidGlass(c) {
+						// Subtle neutral tint veil preserves dark legibility over vivid backdrop folders
+						// without disabling the sheet's native Liquid Glass backdrop material.
+						ui.Box(c).Key("search-dark-veil").
+							Absolute().Top(0).Right(0).Bottom(0).Left(0).
+							ZIndex(-1).
+							PassThrough().
+							Radius(design.SurfaceRadiusSheet).
+							Background(theme.RGBF(14, 20, 34, 0.30))
+					}
+
+					// Frameless embedded Spotlight search header above a single calm bottom divider.
 					prevQ := a.searchQuery
 					wantFocus := a.searchFocus
 					a.searchFocus = false
-					design.TextField(c, "search-input", &a.searchQuery, "Search notes, #tags, or commands…",
-						design.WithLeadingIcon("search"),
-						design.WithClearable(true),
-						design.WithClearTooltip("Clear search"),
-						design.WithFieldHandle(&a.searchInputHandle),
-						design.WithAutoFocus(wantFocus),
-						design.WithSelectAll(true),
-						design.WithOnSubmit(func(string) { runSelected() }),
-					)
+					const searchPlaceholder = "Search notes, #tags, or > commands…"
+					var searchIn ui.Element
+					searchRow := ui.Row(c).Key("search-input").
+						FillWidth().
+						Height(38).
+						Padding(0, 10).
+						Gap(10).
+						AlignItems(ui.Center).
+						Children(func() {
+							design.Icon(c, "search", 16, design.ColorMutedForeground())
+							searchIn = ui.TextInputBase(c.Key("search-input:input"), &a.searchQuery).
+								Label(searchPlaceholder).
+								Grow(1).
+								FillHeight().
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(15).
+								TextColor(design.ColorForeground()).
+								Placeholder(searchPlaceholder).
+								PlaceholderColor(design.ColorFieldPlaceholder()).
+								CaretColor(theme.Caret()).
+								SelectionColor(theme.Selection()).
+								FocusRing(false).
+								Bind(&a.searchInputHandle).
+								OnSubmit(func() { runSelected() })
+							if wantFocus {
+								design.FocusSelectAll(c, &a.searchInputHandle, searchIn)
+							}
+							if a.searchQuery != "" {
+								design.FieldClearButton(c, "search-input:clear", "Clear search", func() {
+									a.searchQuery = ""
+									a.searchLastQuery = ""
+									a.searchIndex = 0
+									a.searchScrollToSelected = true
+									searchIn.Focus()
+								})
+							}
+						})
+					design.AttachFieldFocus(searchRow, searchIn)
 					if a.searchQuery != prevQ {
 						a.searchLastQuery = a.searchQuery
 						a.searchIndex = 0
@@ -878,6 +1075,22 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					}
 
 					design.Separator(c)
+
+					if queryErr != "" {
+						ui.Row(c).Key("search-query-err").
+							FillWidth().
+							Padding(2, 10).
+							Gap(6).
+							AlignItems(ui.Center).
+							Children(func() {
+								design.Icon(c, "triangle-alert", 12, design.ColorMutedForeground())
+								ui.Text(c, queryErr).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+							})
+					}
 
 					// Scrollable results area (fixed height so typing never jumps the dialog vertically)
 					sc := ui.Scroll(c).Key("search-results-scroll").FillWidth().Height(340).TrackScroll(&a.searchScroll)
@@ -888,8 +1101,12 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 							if len(items) == 0 {
 								a.searchScrollToSelected = false
 								ui.Column(c).FillWidth().Padding(28, 12).Center().Gap(10).Children(func() {
-									design.MutedLabel(c, "No matching results")
-									if q := strings.TrimSpace(a.searchQuery); q != "" {
+									emptyMsg := "No matching results"
+									if commandsOnly {
+										emptyMsg = "No matching commands"
+									}
+									design.MutedLabel(c, emptyMsg)
+									if q := strings.TrimSpace(a.searchQuery); q != "" && !commandsOnly {
 										ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 											design.PrimaryButton("search-create-note").
 												Size(design.ButtonSm).
@@ -909,9 +1126,9 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 								return
 							}
 
-							// Virtualize long result lists while always keeping the selected index mounted for ScrollIntoView.
+							// Virtualize long result lists using per-row 1-line vs 2-line height estimates while
+							// always keeping the selected index mounted for ScrollIntoView.
 							const (
-								estSearchRowH     float32 = 34
 								estSearchSectionH float32 = 24
 								estSearchOverscan float32 = 240
 							)
@@ -925,7 +1142,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 								prevSec := ""
 								foundStart := false
 								for i, it := range items {
-									rowH := estSearchRowH
+									rowH := estimateSearchRowH(it)
 									if it.section != prevSec {
 										prevSec = it.section
 										rowH += estSearchSectionH
@@ -949,7 +1166,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									var tailY float32
 									tailSec := items[endIdx-1].section
 									for i := endIdx; i < len(items); i++ {
-										tailY += estSearchRowH
+										tailY += estimateSearchRowH(items[i])
 										if items[i].section != tailSec {
 											tailSec = items[i].section
 											tailY += estSearchSectionH
@@ -966,6 +1183,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 							if startIdx > 0 {
 								lastSection = items[startIdx-1].section
 							}
+							dark := theme.Dark()
 							for idx := startIdx; idx < endIdx; idx++ {
 								it := items[idx]
 								item := it
@@ -980,6 +1198,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									FillWidth().
 									Padding(7, 10).
 									Radius(design.G.MenuRowR).
+									Border(0.75, ui.Transparent).
 									Row().
 									Gap(10).
 									AlignItems(ui.Center).
@@ -993,7 +1212,13 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 										}
 									})
 								if selected {
-									row.Background(design.ColorAccent())
+									if dark {
+										row.Background(design.Alpha(design.ColorBrandAccent(), 0.24)).
+											Border(0.75, design.Alpha(theme.Hex(0x93c5fd), 0.26))
+									} else {
+										row.Background(design.ColorBrandAccentSoft()).
+											Border(0.75, design.Alpha(design.ColorBrandAccent(), 0.20))
+									}
 									if a.searchScrollToSelected {
 										if i == 0 {
 											topAnchor.ScrollIntoView(ui.ScrollIntoViewOptions{
@@ -1009,7 +1234,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 										a.searchScrollToSelected = false
 									}
 								} else if row.Hovered() {
-									row.Background(design.ColorAccentHover())
+									row.Background(design.ColorWashHover())
 								}
 								row.Children(func() {
 									icCol := design.ColorMutedForeground()
@@ -1027,11 +1252,19 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 											FontWeight(500).
 											TextColor(design.ColorForeground())
 										if strings.TrimSpace(item.subtitle) != "" {
+											subCol := design.ColorMutedForeground()
+											if selected {
+												if dark {
+													subCol = theme.RGBF(226, 232, 240, 0.88)
+												} else {
+													subCol = design.Alpha(design.ColorForeground(), 0.72)
+												}
+											}
 											ui.Text(c, item.subtitle).
 												SingleLine().
 												Font(theme.UIFamily()).
 												FontSize(design.TextXS).
-												TextColor(design.ColorMutedForeground())
+												TextColor(subCol)
 										}
 									})
 									if len(item.keys) > 0 {
@@ -1060,21 +1293,21 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 
 					design.Separator(c)
 
-					// Keyboard hints footer
+					// Keyboard hints footer (10pt horizontal padding aligns with section headings and row icons).
 					enterHint := "Open"
-					if len(items) == 0 && strings.TrimSpace(a.searchQuery) != "" {
+					if len(items) == 0 && strings.TrimSpace(a.searchQuery) != "" && !commandsOnly {
 						enterHint = "New Note"
 					} else if a.searchIndex >= 0 && a.searchIndex < len(items) && items[a.searchIndex].isCommand {
 						enterHint = "Run"
 					}
-					ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Padding(0, 10).Gap(16).AlignItems(ui.Center).Children(func() {
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 							design.Kbd(c, "↑")
 							design.Kbd(c, "↓")
 							ui.Text(c, "Navigate").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-							design.Kbd(c, "↵")
+							design.Kbd(c, design.FormatShortcut("↵"))
 							ui.Text(c, enterHint).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 						})
 						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {

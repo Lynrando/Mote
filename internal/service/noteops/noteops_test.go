@@ -850,6 +850,58 @@ func TestNoteRevisionsThrottlePruneAndRestore(t *testing.T) {
 	}
 }
 
+func TestRestoreNoteRevisionWithBackupAndCreateManualRevision(t *testing.T) {
+	ops, _, _ := setupNoteOpsWithStore(t)
+	ctx := context.Background()
+
+	note, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Draft Alpha",
+		Content: "Alpha body",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	manual, err := ops.CreateNoteRevision(ctx, note.ID)
+	if err != nil {
+		t.Fatalf("CreateNoteRevision: %v", err)
+	}
+	if manual.ID == "" || manual.Reason != "manual" || manual.Title != "Draft Alpha" {
+		t.Fatalf("unexpected manual revision summary: %+v", manual)
+	}
+
+	nextTitle := "Draft Beta"
+	nextDoc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Beta body"}]}]}`)
+	if _, err := ops.UpdateNote(ctx, note.ID, noteops.UpdateNoteInput{Title: &nextTitle, ContentJSON: &nextDoc}); err != nil {
+		t.Fatalf("UpdateNote: %v", err)
+	}
+
+	restored, backupID, err := ops.RestoreNoteRevisionWithBackup(ctx, note.ID, manual.ID)
+	if err != nil {
+		t.Fatalf("RestoreNoteRevisionWithBackup: %v", err)
+	}
+	if restored.Title != "Draft Alpha" || !strings.Contains(restored.PlainText, "Alpha body") {
+		t.Fatalf("expected Draft Alpha restored, got %+v", restored)
+	}
+	if backupID == "" {
+		t.Fatal("expected non-empty backupRevisionID")
+	}
+	backupRev, err := ops.GetNoteRevision(ctx, note.ID, backupID)
+	if err != nil {
+		t.Fatalf("GetNoteRevision(backupID): %v", err)
+	}
+	if backupRev.Reason != "before_restore" || backupRev.Title != "Draft Beta" {
+		t.Fatalf("unexpected backup revision: %+v", backupRev)
+	}
+
+	reverted, err := ops.RestoreNoteRevision(ctx, note.ID, backupID)
+	if err != nil {
+		t.Fatalf("undo via RestoreNoteRevision(backupID): %v", err)
+	}
+	if reverted.Title != "Draft Beta" || !strings.Contains(reverted.PlainText, "Beta body") {
+		t.Fatalf("expected Draft Beta after undo, got %+v", reverted)
+	}
+}
+
 func makeSmallPNGBytes(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 16, 12))
@@ -891,7 +943,7 @@ func TestImportMarkdownAndZipObsidianVault(t *testing.T) {
 				}, "\n"),
 			},
 			{
-				Path: "Engineering/Architecture.md",
+				Path:    "Engineering/Architecture.md",
 				Content: "---\ntags: [sqlite, cas]\n---\n## Database\n\n回链到 [[System Overview]]。",
 			},
 		},

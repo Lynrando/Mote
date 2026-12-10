@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -80,6 +81,15 @@ func (a *App) startNoteTagEditing(noteID string) {
 	st.blurRequested = false
 	noteTagsStateMu.Unlock()
 	a.st.Invalidate()
+}
+
+func hasTagDelimiter(s string) bool {
+	for _, r := range s {
+		if r == ',' || r == '，' || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseTagInputTokens(raw string) []string {
@@ -472,18 +482,13 @@ func (a *App) renderNoteTagsInlineItems(
 				a.startNoteTagEditing(noteID)
 			})
 		tagHovered := tagBtn.Hovered()
-		tagFg := design.ColorMutedForeground()
-		// Keep a calm whisper-quiet resting affordance (instead of an invisible opacity==0 click trap)
-		// matching the "+ Tag" pill on tagged notes; full opacity on hover.
-		targetOp := float32(0.45)
+		tagFg := design.Alpha(design.ColorMutedForeground(), 0.82)
 		if tagHovered {
 			tagBtn.Background(design.ColorWashHover())
 			tagFg = design.ColorForeground()
-			targetOp = 1
 		} else if headerHovered {
-			targetOp = 1
+			tagFg = design.ColorMutedForeground()
 		}
-		design.AnimateOpacity(c, tagBtn, targetOp)
 		tagBtn.Children(func() {
 			design.Icon(c, "hash", 12, tagFg)
 			ui.Text(c, "Add tag").
@@ -496,15 +501,10 @@ func (a *App) renderNoteTagsInlineItems(
 		return
 	}
 
-	isGlass := theme.IsGlassSurface()
-
 	for idx, tg := range tags {
 		tagName := tg
 		chipBg, chipFg, chipDot := a.resolveTagColors(snap, tagName)
-		chipBorder := ui.Transparent
-		if isGlass {
-			chipBorder = design.Alpha(chipDot, 0.22)
-		}
+		chipBorder := design.Alpha(chipDot, 0.22)
 		pill := ui.Row(c).Key(fmt.Sprintf("note-tag-%s-%d", noteID, idx)).
 			Height(22).
 			Padding(0, 4, 0, 8).
@@ -554,12 +554,12 @@ func (a *App) renderNoteTagsInlineItems(
 				OnClick(func() {
 					a.removeNoteTagWithUndo(noteID, tagName)
 				})
-			rmIconCol := design.Alpha(chipFg, 0.55)
+			rmIconCol := design.Alpha(chipFg, 0.76)
 			if rmBtn.Hovered() {
 				rmBtn.Background(design.Alpha(chipDot, 0.22))
 				rmIconCol = chipFg
 			} else if pill.Hovered() {
-				rmIconCol = design.Alpha(chipFg, 0.85)
+				rmIconCol = design.Alpha(chipFg, 0.90)
 			}
 			rmBtn.Children(func() {
 				design.Icon(c, "x", 10, rmIconCol)
@@ -626,7 +626,7 @@ func (a *App) renderNoteTagsInlineItems(
 				justFocused = true
 			}
 
-			if strings.Contains(draft, ",") || strings.Contains(draft, "，") {
+			if hasTagDelimiter(draft) {
 				tokens := parseTagInputTokens(draft)
 				noteTagsStateMu.Lock()
 				st.draft = ""
@@ -652,8 +652,6 @@ func (a *App) renderNoteTagsInlineItems(
 				st.navigated = true
 				noteTagsStateMu.Unlock()
 				a.st.Invalidate()
-			} else if draft == "" && len(tags) > 0 && tagInp.Shortcut(0, ui.KeyBackspace) {
-				a.removeNoteTagWithUndo(noteID, tags[len(tags)-1])
 			} else if tagInp.Submitted() {
 				if len(suggestions) > 0 && selIdx >= 0 && selIdx < len(suggestions) && (strings.TrimSpace(draft) != "" || navigated) {
 					chosen := suggestions[selIdx].Name
@@ -705,7 +703,7 @@ func (a *App) renderNoteTagsInlineItems(
 			OnClick(func() {
 				a.startNoteTagEditing(noteID)
 			})
-		fg := design.Alpha(design.ColorMutedForeground(), 0.55)
+		fg := design.Alpha(design.ColorMutedForeground(), 0.82)
 		if addBtn.Hovered() {
 			addBtn.Background(design.ColorWashHover())
 			fg = design.ColorForeground()
@@ -759,9 +757,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 	suggestions := buildNoteTagSuggestions(snap.Tags, existingTags, draft)
 	if len(suggestions) == 0 || anchor.W <= 0 || anchor.H <= 0 {
 		if blurReq || editorPressedOut {
-			if strings.TrimSpace(draft) != "" {
-				a.addNoteTags(editingNoteID, draft)
-			}
+			// Discard uncommitted filter text on blur/click-outside instead of creating partial tags.
 			a.closeNoteTagEditor()
 		}
 		return
@@ -782,7 +778,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 	}
 	top := anchor.Y + anchor.H + 4
 	if top+estH > winH-16 {
-		top = max(HeaderH+8, anchor.Y-estH-4)
+		top = max(design.SurfaceHeaderBottom()+4, anchor.Y-estH-4)
 	}
 
 	ui.Overlay(c, func() {
@@ -793,103 +789,100 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 			Width(popW).
 			Padding(5).
 			Gap(2).
-			Radius(design.SurfaceRadiusPopover()).
-			Background(design.ColorPopover()).
-			Border(0.5, design.ColorBorder()).
 			Transition(design.WithMotion(c, design.TransitionPopover()))
-		design.ApplyShadows(pop, design.ShadowPopover())
+		design.ApplyLiquidGlass(c, pop, design.GlassPopover, design.SurfaceRadiusPopover())
 
 		clickedRow := false
 		pop.Children(func() {
-			for i, sug := range suggestions {
-				item := sug
-				idx := i
-				active := idx == selIdx && (strings.TrimSpace(draft) != "" || navigated)
-				a11yLabel := "Add #" + item.Name
-				createDisplay := "Create #" + item.Name
-				if item.Create {
-					if parts := parseTagInputTokens(item.Name); len(parts) > 1 {
-						formatted := make([]string, len(parts))
-						for pi, p := range parts {
-							formatted[pi] = "#" + p
+			design.InRaised(func() {
+				for i, sug := range suggestions {
+					item := sug
+					idx := i
+					active := idx == selIdx && (strings.TrimSpace(draft) != "" || navigated)
+					a11yLabel := "Add #" + item.Name
+					createDisplay := "Create #" + item.Name
+					if item.Create {
+						if parts := parseTagInputTokens(item.Name); len(parts) > 1 {
+							formatted := make([]string, len(parts))
+							for pi, p := range parts {
+								formatted[pi] = "#" + p
+							}
+							createDisplay = "Create " + strings.Join(formatted, ", ")
 						}
-						createDisplay = "Create " + strings.Join(formatted, ", ")
+						a11yLabel = createDisplay
 					}
-					a11yLabel = createDisplay
-				}
-				row := ui.ButtonBase(c.Key(fmt.Sprintf("note-tag-sug-%d-%s", idx, item.Name))).
-					Label(a11yLabel).
-					FillWidth().
-					Height(28).
-					Padding(0, 8).
-					Radius(design.G.MenuRowR).
-					Row().
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(8).
-					KeepFocus().
-					FocusRing(false).
-					Cursor(ui.CursorPointer).
-					Transition(design.WithMotion(c, design.TransitionColors())).
-					OnClick(func() {
-						clickedRow = true
-						noteTagsStateMu.Lock()
-						st.draft = ""
-						st.selectedIdx = 0
-						st.navigated = false
-						st.needFocus = true
-						st.blurRequested = false
-						st.editorPressedOut = false
-						noteTagsStateMu.Unlock()
-						a.addNoteTags(editingNoteID, item.Name)
-					})
-				if row.Hovered() {
-					row.Background(design.ColorWashHover())
-					if idx != selIdx || !navigated {
-						noteTagsStateMu.Lock()
-						st.selectedIdx = idx
-						st.navigated = true
-						noteTagsStateMu.Unlock()
-					}
-				} else if active {
-					row.Background(design.ColorSurfaceSubtle())
-				}
-				row.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-						icon := "hash"
-						_, _, iconCol := design.TagColors(item.Name, item.Color)
-						label := item.Name
-						if item.Create {
-							icon = "plus"
-							iconCol = design.ColorBrandAccent()
-							label = createDisplay
+					row := ui.ButtonBase(c.Key(fmt.Sprintf("note-tag-sug-%d-%s", idx, item.Name))).
+						Label(a11yLabel).
+						FillWidth().
+						Height(28).
+						Padding(0, 8).
+						Radius(design.G.MenuRowR).
+						Row().
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(8).
+						KeepFocus().
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors())).
+						OnClick(func() {
+							clickedRow = true
+							noteTagsStateMu.Lock()
+							st.draft = ""
+							st.selectedIdx = 0
+							st.navigated = false
+							st.needFocus = true
+							st.blurRequested = false
+							st.editorPressedOut = false
+							noteTagsStateMu.Unlock()
+							a.addNoteTags(editingNoteID, item.Name)
+						})
+					if row.Hovered() {
+						row.Background(design.ColorWashHover())
+						if idx != selIdx || !navigated {
+							noteTagsStateMu.Lock()
+							st.selectedIdx = idx
+							st.navigated = true
+							noteTagsStateMu.Unlock()
 						}
-						design.Icon(c, icon, 12, iconCol)
-						ui.Text(c, label).
-							SingleLine().
-							Shrink(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(12.5).
-							FontWeight(500).
-							TextColor(design.ColorForeground())
-					})
-					if !item.Create && item.Count > 0 {
-						ui.Text(c, fmt.Sprintf("%d", item.Count)).
-							SingleLine().
-							Shrink(0).
-							Font(theme.UIFamily()).
-							FontSize(11).
-							TextColor(design.ColorMutedForeground())
+					} else if active {
+						row.Background(design.ColorWashActive())
 					}
-				})
-			}
+					row.Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+							icon := "hash"
+							_, _, iconCol := design.TagColors(item.Name, item.Color)
+							label := item.Name
+							if item.Create {
+								icon = "plus"
+								iconCol = design.ColorBrandAccent()
+								label = createDisplay
+							}
+							design.Icon(c, icon, 12, iconCol)
+							ui.Text(c, label).
+								SingleLine().
+								Shrink(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(12.5).
+								FontWeight(500).
+								TextColor(design.ColorForeground())
+						})
+						if !item.Create && item.Count > 0 {
+							ui.Text(c, fmt.Sprintf("%d", item.Count)).
+								SingleLine().
+								Shrink(0).
+								Font(theme.UIFamily()).
+								FontSize(11).
+								TextColor(design.ColorMutedForeground())
+						}
+					})
+				}
+			})
 		})
 
 		if !clickedRow && ((editorPressedOut && pop.PressedOutside()) || (blurReq && !pop.Hovered())) {
-			if strings.TrimSpace(draft) != "" {
-				a.addNoteTags(editingNoteID, draft)
-			}
+			// Discard uncommitted filter text on blur/click-outside instead of creating partial tags.
 			a.closeNoteTagEditor()
 		}
 	})

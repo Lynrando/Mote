@@ -7,8 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 func TestIssue26BubbleMenuEquationLinkNoteAndTurnInto(t *testing.T) {
@@ -166,13 +166,13 @@ func TestIssue26BubbleMenuEquationLinkNoteAndTurnInto(t *testing.T) {
 
 	var foundNoteLink bool
 	for _, in := range mainBlk.Inlines {
-		if in.Type == "noteLink" && attrStr(in.Attrs, "targetId") == "note_spec" && attrStr(in.Attrs, "label") == "Architecture Spec" {
+		if in.Type == "noteLink" && attrStr(in.Attrs, "targetId") == "note_spec" && attrStr(in.Attrs, "label") == "docs" {
 			foundNoteLink = true
 			break
 		}
 	}
 	if !foundNoteLink {
-		t.Fatalf("expected resolved noteLink to 'note_spec' ('Architecture Spec'), got inlines=%+v", mainBlk.Inlines)
+		t.Fatalf("expected resolved noteLink to 'note_spec' preserving anchor label 'docs', got inlines=%+v", mainBlk.Inlines)
 	}
 
 	// 4. Select "site" -> apply standard https:// URL link, then re-open Link -> verify "Remove link" clears it!

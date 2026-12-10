@@ -1,23 +1,26 @@
 package editor
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 type mouseSelMode uint8
 
 const (
-	mouseSelNone mouseSelMode = iota
-	mouseSelMarquee    // rubber-band drag starting from blank margin / gutter / tail
-	mouseSelCrossBlock // drag starting inside a block and crossing into another unit
+	mouseSelNone       mouseSelMode = iota
+	mouseSelMarquee                 // rubber-band drag starting from blank margin / gutter / tail
+	mouseSelCrossBlock              // drag starting inside a block and crossing into another unit
 )
 
 type mouseSelState struct {
@@ -33,6 +36,7 @@ type mouseSelState struct {
 	curContentY         float32
 	movedPastThreshold  bool
 	clickedBlankTail    bool
+	lastAutoScrollAt    time.Time
 }
 
 // isFlatListContainer reports whether blkType is a flat list container whose direct
@@ -59,7 +63,22 @@ func (e *BlockEditor) selectableUnits() []selectableUnit {
 	if e.doc == nil || len(e.doc.Blocks) == 0 {
 		return nil
 	}
-	units := make([]selectableUnit, 0, len(e.doc.Blocks))
+	n := len(e.doc.Blocks)
+	var firstID, lastID string
+	if e.doc.Blocks[0] != nil {
+		firstID = e.doc.Blocks[0].ID
+	}
+	if e.doc.Blocks[n-1] != nil {
+		lastID = e.doc.Blocks[n-1].ID
+	}
+	if e.cachedUnitsDoc == e.doc &&
+		e.cachedUnitsVer == e.docVersion &&
+		e.cachedUnitsDocLen == n &&
+		e.cachedUnitsFirstID == firstID &&
+		e.cachedUnitsLastID == lastID {
+		return e.cachedUnits
+	}
+	units := make([]selectableUnit, 0, n)
 	for i, b := range e.doc.Blocks {
 		if b == nil {
 			continue
@@ -88,6 +107,22 @@ func (e *BlockEditor) selectableUnits() []selectableUnit {
 			ItemIdx:  -1,
 		})
 	}
+	idxByID := e.cachedUnitIdxByID
+	if idxByID == nil {
+		idxByID = make(map[string]int, len(units))
+	} else {
+		clear(idxByID)
+	}
+	for i, u := range units {
+		idxByID[u.ID] = i
+	}
+	e.cachedUnitsDoc = e.doc
+	e.cachedUnitsVer = e.docVersion
+	e.cachedUnitsDocLen = n
+	e.cachedUnitsFirstID = firstID
+	e.cachedUnitsLastID = lastID
+	e.cachedUnits = units
+	e.cachedUnitIdxByID = idxByID
 	return units
 }
 
@@ -179,19 +214,14 @@ func (e *BlockEditor) selectableUnitForID(id string) (unit selectableUnit, idx i
 	if len(units) == 0 || id == "" {
 		return selectableUnit{}, -1, false
 	}
-	for i, u := range units {
-		if u.ID == id {
-			return u, i, true
-		}
+	if ui, exists := e.cachedUnitIdxByID[id]; exists && ui < len(units) && units[ui].ID == id {
+		return units[ui], ui, true
 	}
 	loc, found := e.doc.FindBlock(id)
 	if !found || loc.Block == nil {
 		return selectableUnit{}, -1, false
 	}
-	unitIdxByID := make(map[string]int, len(units))
-	for i, u := range units {
-		unitIdxByID[u.ID] = i
-	}
+	unitIdxByID := e.cachedUnitIdxByID
 	if ui, exists := unitIdxByID[loc.Block.ID]; exists {
 		return units[ui], ui, true
 	}
@@ -295,6 +325,16 @@ func (e *BlockEditor) setNestedListRange(subList *BlockNode, anchorID, headID st
 		return false
 	}
 	lo, hi := min(aIdx, hIdx), max(aIdx, hIdx)
+	if subList.Children[aIdx] != nil && subList.Children[hIdx] != nil &&
+		subList.Children[lo] != nil && subList.Children[hi] != nil &&
+		e.selectedBlockID == "" &&
+		e.multiSelAnchorID == subList.Children[aIdx].ID &&
+		e.multiSelHeadID == subList.Children[hIdx].ID &&
+		len(e.selectedBlockIDs) == hi-lo+1 &&
+		e.selectedBlockIDs[subList.Children[lo].ID] &&
+		e.selectedBlockIDs[subList.Children[hi].ID] {
+		return false
+	}
 	e.collapseActiveIntraBlockSelection()
 	e.selectedBlockID = ""
 	clear(e.selectedBlockIDs)
@@ -335,6 +375,14 @@ func (e *BlockEditor) setMultiBlockRange(anchorID, headID string) bool {
 		return false
 	}
 	lo, hi := min(aIdx, hIdx), max(aIdx, hIdx)
+	if e.selectedBlockID == "" &&
+		e.multiSelAnchorID == aUnit.ID &&
+		e.multiSelHeadID == hUnit.ID &&
+		len(e.selectedBlockIDs) == hi-lo+1 &&
+		e.selectedBlockIDs[units[lo].ID] &&
+		e.selectedBlockIDs[units[hi].ID] {
+		return false
+	}
 	e.collapseActiveIntraBlockSelection()
 	e.selectedBlockID = ""
 	clear(e.selectedBlockIDs)
@@ -1073,12 +1121,18 @@ func (e *BlockEditor) handleMultiSelectionKey(c *ui.Context, key ui.Key, mods ui
 			}
 			return true
 		case ui.KeyTab:
+			if !props.ReadOnly {
+				e.indentSelectedBlocks(1, props)
+			}
 			return true
 		case ui.KeyEscape:
 			return e.handleEscape(props)
 		}
 	}
 	if mods == ui.Shift && key == ui.KeyTab {
+		if !props.ReadOnly {
+			e.indentSelectedBlocks(-1, props)
+		}
 		return true
 	}
 	if mods == ui.Cmd && key == ui.KeyA {
@@ -1092,8 +1146,9 @@ func (e *BlockEditor) handleMultiSelectionKey(c *ui.Context, key ui.Key, mods ui
 		return true
 	}
 	if !props.ReadOnly && mods == ui.Cmd && key == ui.KeyX {
-		e.copySelectedBlocks(c)
-		e.deleteSelectedBlocks(props)
+		if e.copySelectedBlocks(c) {
+			e.deleteSelectedBlocks(props)
+		}
 		return true
 	}
 	if !props.ReadOnly && key == ui.KeyV {
@@ -1113,11 +1168,29 @@ func (e *BlockEditor) handleMultiSelectionKey(c *ui.Context, key ui.Key, mods ui
 	if !props.ReadOnly && mods == (ui.Cmd|ui.Shift) && key == ui.KeyDown {
 		return e.moveSelectedBlocksByShortcut(+1, props)
 	}
-	// Do not let single-block inline formatting shortcuts mutate only one block inside a multi-block selection.
-	if mods == ui.Cmd && (key == ui.KeyB || key == ui.KeyI || key == ui.KeyU || key == ui.KeyE) {
+	// Batch inline formatting mark toggles across all selected rich-text blocks (preserving block selection).
+	if !props.ReadOnly && mods == ui.Cmd {
+		switch key {
+		case ui.KeyB:
+			e.toggleInlineMarkOnSelectedBlocks("bold", props)
+			return true
+		case ui.KeyI:
+			e.toggleInlineMarkOnSelectedBlocks("italic", props)
+			return true
+		case ui.KeyU:
+			e.toggleInlineMarkOnSelectedBlocks("underline", props)
+			return true
+		case ui.KeyE:
+			e.toggleInlineMarkOnSelectedBlocks("code", props)
+			return true
+		}
+	} else if mods == ui.Cmd && (key == ui.KeyB || key == ui.KeyI || key == ui.KeyU || key == ui.KeyE) {
 		return true
 	}
 	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyS {
+		if !props.ReadOnly {
+			e.toggleInlineMarkOnSelectedBlocks("strike", props)
+		}
 		return true
 	}
 	return false
@@ -1168,17 +1241,34 @@ func (e *BlockEditor) armCrossBlockMouseDrag(unitID, pressBlockID string, ev ui.
 
 func (e *BlockEditor) autoScrollEdgeForMouseSel(c *ui.Context, scBounds ui.Rect, scPtrY float32) {
 	if scBounds.H <= 64 {
+		e.mouseSel.lastAutoScrollAt = time.Time{}
 		return
 	}
 	const edgeBand float32 = 28
-	if scPtrY < edgeBand && e.scroll.Y > 0 {
+	inTop := scPtrY < edgeBand && e.scroll.Y > 0
+	inBot := scPtrY > scBounds.H-edgeBand && e.scroll.Y < e.scroll.MaxY
+	if !inTop && !inBot {
+		e.mouseSel.lastAutoScrollAt = time.Time{}
+		return
+	}
+	now := e.now()
+	if c != nil && !c.Now().IsZero() {
+		now = c.Now()
+	}
+	dtScale := float32(1.0)
+	if !e.mouseSel.lastAutoScrollAt.IsZero() {
+		dt := clampFloat64(now.Sub(e.mouseSel.lastAutoScrollAt).Seconds(), 0.002, 0.050)
+		dtScale = float32(dt / (1.0 / 60.0))
+	}
+	e.mouseSel.lastAutoScrollAt = now
+	if inTop {
 		t := clampFloat32((edgeBand-scPtrY)/edgeBand, 0, 1)
-		step := 8 + 10*t
+		step := (8 + 10*t) * dtScale
 		e.scroll.Y = max(0, e.scroll.Y-step)
 		c.AnimationFrame()
-	} else if scPtrY > scBounds.H-edgeBand && e.scroll.Y < e.scroll.MaxY {
+	} else {
 		t := clampFloat32((scPtrY-(scBounds.H-edgeBand))/edgeBand, 0, 1)
-		step := 8 + 10*t
+		step := (8 + 10*t) * dtScale
 		e.scroll.Y = min(e.scroll.MaxY, e.scroll.Y+step)
 		c.AnimationFrame()
 	}
@@ -1236,13 +1326,23 @@ func (e *BlockEditor) updateMarqueeSelection(c *ui.Context, scBounds ui.Rect, sc
 	if e.mouseSel.curContentY < e.mouseSel.startContentY {
 		anchorIdx, headIdx = maxIdx, minIdx
 	}
+	nextAnchor := units[anchorIdx].ID
+	nextHead := units[headIdx].ID
+	if e.selectedBlockID == "" &&
+		e.multiSelAnchorID == nextAnchor &&
+		e.multiSelHeadID == nextHead &&
+		len(e.selectedBlockIDs) == maxIdx-minIdx+1 &&
+		e.selectedBlockIDs[units[minIdx].ID] &&
+		e.selectedBlockIDs[units[maxIdx].ID] {
+		return
+	}
 	e.selectedBlockID = ""
 	clear(e.selectedBlockIDs)
 	for i := minIdx; i <= maxIdx; i++ {
 		e.selectedBlockIDs[units[i].ID] = true
 	}
-	e.multiSelAnchorID = units[anchorIdx].ID
-	e.multiSelHeadID = units[headIdx].ID
+	e.multiSelAnchorID = nextAnchor
+	e.multiSelHeadID = nextHead
 	e.toolbarDropdown = tbDropNone
 	e.closeInlineMenus()
 }
@@ -1473,4 +1573,330 @@ func (e *BlockEditor) isCaretOnVisualLineEdge(blk *BlockNode, st *blockRichState
 		return !strings.ContainsRune(plain[:byteOff], '\n')
 	}
 	return !strings.ContainsRune(plain[byteOff:], '\n')
+}
+
+func (e *BlockEditor) collectSelectedRichTextBlocks() []*BlockNode {
+	if e.doc == nil || len(e.selectedBlockIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(e.selectedBlockIDs))
+	var out []*BlockNode
+	var walkSubtree func(b *BlockNode)
+	walkSubtree = func(b *BlockNode) {
+		if b == nil || seen[b.ID] {
+			return
+		}
+		seen[b.ID] = true
+		if isRichTextBlock(b.Type) {
+			out = append(out, b)
+		}
+		for _, ch := range b.Children {
+			walkSubtree(ch)
+		}
+	}
+	var walkDoc func(list []*BlockNode)
+	walkDoc = func(list []*BlockNode) {
+		for _, b := range list {
+			if b == nil {
+				continue
+			}
+			if e.selectedBlockIDs[b.ID] {
+				walkSubtree(b)
+				continue
+			}
+			if len(b.Children) > 0 {
+				walkDoc(b.Children)
+			}
+		}
+	}
+	walkDoc(e.doc.Blocks)
+	return out
+}
+
+func inlineHasMark(in InlineNode, markType string) bool {
+	for _, m := range in.Marks {
+		if m.Type == markType {
+			return true
+		}
+	}
+	return false
+}
+
+// toggleInlineMarkOnSelectedBlocks applies or removes markType across every selected rich-text
+// block in a single undo step while preserving the active multi-block selection.
+func (e *BlockEditor) toggleInlineMarkOnSelectedBlocks(markType string, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || len(e.selectedBlockIDs) == 0 {
+		return false
+	}
+	targets := e.collectSelectedRichTextBlocks()
+	if len(targets) == 0 {
+		return false
+	}
+	hasAnyText := false
+	allMarked := true
+	for _, blk := range targets {
+		for _, in := range blk.Inlines {
+			if in.Type == "text" && in.Text != "" {
+				hasAnyText = true
+				if !inlineHasMark(in, markType) {
+					allMarked = false
+				}
+			}
+		}
+	}
+	if !hasAnyText {
+		return false
+	}
+	addMark := !allMarked
+	changed := e.mutateStructural(props, func() bool {
+		didMut := false
+		for _, blk := range targets {
+			blkMut := false
+			for i := range blk.Inlines {
+				in := &blk.Inlines[i]
+				if in.Type != "text" || in.Text == "" {
+					continue
+				}
+				has := inlineHasMark(*in, markType)
+				if addMark && !has {
+					in.Marks = append(in.Marks, Mark{Type: markType})
+					blkMut = true
+				} else if !addMark && has {
+					filtered := make([]Mark, 0, len(in.Marks)-1)
+					for _, m := range in.Marks {
+						if m.Type != markType {
+							filtered = append(filtered, m)
+						}
+					}
+					in.Marks = filtered
+					blkMut = true
+				}
+			}
+			if blkMut {
+				e.rebuildRichStateFromAST(blk, -1)
+				didMut = true
+			}
+		}
+		return didMut
+	})
+	if changed {
+		e.requestMultiSelFocus = true
+		e.invalidate()
+	}
+	return changed
+}
+
+// indentSelectedBlocks indents (delta > 0) or outdents (delta < 0) selected listItem/taskItem
+// blocks inside their owning flat list containers in a single undo step.
+func (e *BlockEditor) indentSelectedBlocks(delta int, props contracts.BlockEditorProps) bool {
+	if props.ReadOnly || e.doc == nil || len(e.selectedBlockIDs) == 0 || delta == 0 {
+		return false
+	}
+	changed := e.mutateStructural(props, func() bool {
+		didMut := false
+		if delta > 0 {
+			var indentInList func(listNode *BlockNode)
+			indentInList = func(listNode *BlockNode) {
+				if listNode == nil {
+					return
+				}
+				if isFlatListContainer(listNode.Type) {
+					i := 0
+					for i < len(listNode.Children) {
+						item := listNode.Children[i]
+						if item != nil && e.selectedBlockIDs[item.ID] && (item.Type == "listItem" || item.Type == "taskItem") && i > 0 {
+							prev := listNode.Children[i-1]
+							if prev != nil && (prev.Type == "listItem" || prev.Type == "taskItem") {
+								var subList *BlockNode
+								if n := len(prev.Children); n > 0 && prev.Children[n-1] != nil && isFlatListContainer(prev.Children[n-1].Type) {
+									subList = prev.Children[n-1]
+								} else {
+									subList = &BlockNode{
+										ID:    nextBlockID(),
+										Type:  listNode.Type,
+										Attrs: cloneAttrMap(listNode.Attrs),
+									}
+									prev.Children = append(prev.Children, subList)
+								}
+								listNode.Children = slices.Delete(listNode.Children, i, i+1)
+								subList.Children = append(subList.Children, item)
+								didMut = true
+								continue
+							}
+						}
+						indentInList(item)
+						i++
+					}
+					return
+				}
+				for _, ch := range listNode.Children {
+					indentInList(ch)
+				}
+			}
+			for _, b := range e.doc.Blocks {
+				indentInList(b)
+			}
+		} else {
+			// Outdent selected list items sitting inside a nested list container back to the parent list.
+			if subList, firstIdx, lastIdx, ok := e.selectedNestedListScope(); ok && subList != nil {
+				if subLoc, okS := e.doc.FindBlock(subList.ID); okS && subLoc.Parent != nil && (subLoc.Parent.Type == "listItem" || subLoc.Parent.Type == "taskItem") {
+					if parentItemLoc, okP := e.doc.FindBlock(subLoc.Parent.ID); okP && parentItemLoc.List != nil {
+						var lifted []*BlockNode
+						for i := firstIdx; i <= lastIdx; i++ {
+							if ch := subList.Children[i]; ch != nil && e.selectedBlockIDs[ch.ID] {
+								lifted = append(lifted, ch)
+							}
+						}
+						if len(lifted) > 0 {
+							liftedSet := make(map[string]bool, len(lifted))
+							for _, it := range lifted {
+								liftedSet[it.ID] = true
+							}
+							subList.Children = slices.DeleteFunc(subList.Children, func(ch *BlockNode) bool {
+								return ch != nil && liftedSet[ch.ID]
+							})
+							if len(subList.Children) == 0 && subLoc.List != nil {
+								*subLoc.List = slices.Delete(*subLoc.List, subLoc.Index, subLoc.Index+1)
+							}
+							*parentItemLoc.List = slices.Insert(*parentItemLoc.List, parentItemLoc.Index+1, lifted...)
+							didMut = true
+						}
+					}
+				}
+			}
+		}
+		return didMut
+	})
+	if changed {
+		e.requestMultiSelFocus = true
+		e.invalidate()
+	}
+	return changed
+}
+
+func (e *BlockEditor) renderMultiBlockToolbarOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if props.ReadOnly || len(e.selectedBlockIDs) == 0 || e.hasActiveOverlay() || e.mouseSel.active {
+		return
+	}
+	var topY, minX, maxX float32
+	foundRect := false
+	for id := range e.selectedBlockIDs {
+		r, ok := e.selectableRects[id]
+		if !ok || (r.W <= 0 && r.H <= 0) {
+			continue
+		}
+		wx := r.X + e.outerContentOrigin.X
+		wy := r.Y + e.outerContentOrigin.Y
+		if !foundRect {
+			topY = wy
+			minX = wx
+			maxX = wx + r.W
+			foundRect = true
+		} else {
+			if wy < topY {
+				topY = wy
+			}
+			if wx < minX {
+				minX = wx
+			}
+			if wx+r.W > maxX {
+				maxX = wx + r.W
+			}
+		}
+	}
+	if !foundRect {
+		return
+	}
+	hasListItems := false
+	for id := range e.selectedBlockIDs {
+		if loc, ok := e.doc.FindBlock(id); ok && loc.Block != nil && (loc.Block.Type == "listItem" || loc.Block.Type == "taskItem") {
+			hasListItems = true
+			break
+		}
+	}
+	count := len(e.selectedBlockIDs)
+	barEstW := float32(210)
+	if hasListItems {
+		barEstW = 266
+	}
+	_, winH, minTop, availRight := e.popoverBounds(c, props)
+	centerX := (minX + maxX) * 0.5
+	left := centerX - barEstW*0.5
+	if left+barEstW > availRight {
+		left = availRight - barEstW
+	}
+	if left < design.MenuEdge {
+		left = design.MenuEdge
+	}
+	top := topY - design.ToolbarH - 8
+	if top < minTop {
+		top = minTop
+	}
+	if top+design.ToolbarH > winH-design.MenuEdge {
+		top = max(minTop, winH-design.ToolbarH-design.MenuEdge)
+	}
+
+	btnR := design.InnerRadius(design.SurfaceRadiusPopover(), design.ToolbarPad)
+	ui.Overlay(c, func() {
+		tb := design.NewToolbar("multisel-toolbar").Render(c, func(c *ui.Context) {
+			ui.Box(c).Padding(0, 8, 0, 6).Center().Children(func() {
+				ui.Text(c, fmt.Sprintf("%d selected", count)).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(500).
+					TextColor(design.ColorMutedForeground())
+			})
+			design.ButtonGroupSeparator(c)
+			if hasListItems {
+				design.GhostButton("ms-outdent").
+					Size(design.ButtonXs).
+					Radius(btnR).
+					Icon("list-indent-decrease").
+					Tooltip("Outdent (⇧Tab)").
+					KeepFocus().
+					OnClick(func() {
+						e.indentSelectedBlocks(-1, props)
+					}).
+					Render(c).
+					Label("Outdent selected")
+				design.GhostButton("ms-indent").
+					Size(design.ButtonXs).
+					Radius(btnR).
+					Icon("list-indent-increase").
+					Tooltip("Indent (Tab)").
+					KeepFocus().
+					OnClick(func() {
+						e.indentSelectedBlocks(1, props)
+					}).
+					Render(c).
+					Label("Indent selected")
+				design.ButtonGroupSeparator(c)
+			}
+			design.GhostButton("ms-dup").
+				Size(design.ButtonXs).
+				Radius(btnR).
+				Icon("copy").
+				Tooltip("Duplicate (⌘D)").
+				KeepFocus().
+				OnClick(func() {
+					e.duplicateSelectedBlocks(props)
+				}).
+				Render(c).
+				Label("Duplicate selected")
+			design.GhostButton("ms-del").
+				Size(design.ButtonXs).
+				Radius(btnR).
+				Icon("trash-2").
+				Tooltip("Delete (⌫)").
+				KeepFocus().
+				OnClick(func() {
+					e.deleteSelectedBlocks(props)
+				}).
+				Render(c).
+				Label("Delete selected")
+		})
+		tb.Absolute().Left(left).Top(top).KeepFocus()
+		e.trackOverlay(tb)
+	})
 }

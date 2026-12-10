@@ -108,10 +108,16 @@ func TestIssue52SelectionMiniBarVisualControlsZoomPillAndShortcutsModal(t *testi
 	if _, ok := tt.Access("Expand card"); !ok {
 		t.Fatalf("expected 'Expand card' icon action button for compact NoteCard; access=%+v", tt.AccessAll())
 	}
-	// Compact NoteCard has no card header button, so mini-bar exposes Open note.
-	if err := tt.Click("Open note"); err != nil {
-		t.Fatalf("click 'Open note' on compact NoteCard: %v", err)
+	// Compact NoteCard exposes open-note on the card header icon and context menu (not duplicated in the selection mini-bar).
+	if _, dup := tt.Access("Open note"); dup {
+		t.Fatalf("expected compact NoteCard selection mini-bar to omit duplicate 'Open note' button")
 	}
+	cv.openContextMenu(Point{X: 800, Y: 400}, "note_compact_1")
+	tt.Frame()
+	if err := tt.Click("Open note"); err != nil {
+		t.Fatalf("click 'Open note' in compact NoteCard context menu: %v", err)
+	}
+	tt.Frame()
 	if openedNote != "note-1" {
 		t.Fatalf("expected OpenNote('note-1'), got %q", openedNote)
 	}
@@ -856,7 +862,7 @@ func TestStage2BWhiteboardPaletteTokensSingleNoteCardDeleteAndFlushErr(t *testin
 	// 1. PaletteFor uses design.ColorBrandAccent() and ColorBrandAccentForeground() across surfaces & schemes.
 	prevSurface := theme.Surface()
 	defer theme.SetSurface(prevSurface)
-	for _, surf := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+	for _, surf := range []theme.SurfacePreset{theme.SurfaceGlass} {
 		theme.SetSurface(surf)
 		for _, dark := range []bool{false, true} {
 			pal := PaletteFor(dark)
@@ -911,7 +917,7 @@ func TestStage2BWhiteboardPaletteTokensSingleNoteCardDeleteAndFlushErr(t *testin
 		t.Fatalf("expected single 'Remove from canvas' in context menu (2) + mini-bar button (1) = 3, got %d; texts=%v", removeCount, tt.Texts())
 	}
 
-	// 3. Switching away from a dirty whiteboard whose FlushSave fails preserves SaveError and reports error once.
+	// 3. Switching away from a dirty whiteboard whose FlushSave fails scopes SaveError away from the newly opened board and reports error once.
 	var errTitles []string
 	cvSwitch := New(contracts.WhiteboardDeps{
 		LoadWhiteboard: func(id string) (*model.Whiteboard, error) {
@@ -930,8 +936,8 @@ func TestStage2BWhiteboardPaletteTokensSingleNoteCardDeleteAndFlushErr(t *testin
 	cvSwitch.mu.Unlock()
 
 	cvSwitch.ensureWhiteboardLoaded("wb-b")
-	if !strings.Contains(cvSwitch.SaveError(), "disk full") {
-		t.Fatalf("expected failed FlushSave on switch to retain 'disk full' in SaveError, got %q", cvSwitch.SaveError())
+	if cvSwitch.SaveError() != "" {
+		t.Fatalf("expected failed FlushSave on wb-a not to leak SaveError onto wb-b, got %q", cvSwitch.SaveError())
 	}
 	if len(errTitles) != 1 {
 		t.Fatalf("expected exactly 1 error report for failed FlushSave on switch, got %d (%v)", len(errTitles), errTitles)
@@ -1047,6 +1053,8 @@ func TestTrackDWhiteboardSimplificationAndPolish(t *testing.T) {
 	cv.openContextMenu(Point{X: 200, Y: 200}, "txt1")
 	tt.Frame()
 	tt.Frame()
+	tt.Key(0, ui.KeyDown) // Copy
+	tt.Frame()
 	tt.Key(0, ui.KeyDown) // Duplicate
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
@@ -1055,7 +1063,7 @@ func TestTrackDWhiteboardSimplificationAndPolish(t *testing.T) {
 		t.Fatal("expected Enter on highlighted context menu item to close menu")
 	}
 	if len(cv.Scene().Elements) != 2 {
-		t.Fatalf("expected Enter on first item (Duplicate) to duplicate element, got %d", len(cv.Scene().Elements))
+		t.Fatalf("expected Enter on second item (Duplicate) to duplicate element, got %d", len(cv.Scene().Elements))
 	}
 	cv.openContextMenu(Point{X: 200, Y: 200}, "txt1")
 	tt.Frame()

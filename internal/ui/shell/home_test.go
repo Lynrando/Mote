@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -263,6 +264,9 @@ func newHomeGalleryFixture(t *testing.T) *homeGalleryFixture {
 		p.ThemeMode = contracts.ThemeLight
 		p.HomeViewMode = state.HomeViewGrid
 		p.HomeSortMode = state.SortModeUpdated
+		// Pin sidebar docked for legacy two-pane gallery tests; default collapsed + hover-floating
+		// behavior is verified directly in TestFloatingHoverSidebarDefaultPeekGraceAndPin.
+		p.SidebarCollapsed = false
 	})
 	if err := st.Refresh(ctx); err != nil {
 		t.Fatalf("st.Refresh: %v", err)
@@ -630,13 +634,24 @@ func TestHomeCardAndFolderContextMenus(t *testing.T) {
 		t.Fatalf("RightClick folder card failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"New Note", "New from template", "New Canvas", "New Collection", "New Subfolder", "Rename", "Move to…", "Move to Trash"} {
+	for _, want := range []string{"New Note", "More", "Rename", "Move to…", "Hide", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected folder context menu item %q, texts=%v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("Open") {
-		t.Fatalf("expected redundant 'Open' omitted from folder context menu, texts=%v", tt.Texts())
+	for _, hidden := range []string{"Open", "New from template", "New Canvas", "New Collection", "New Subfolder"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("expected %q folded/omitted from slim folder context menu, texts=%v", hidden, tt.Texts())
+		}
+	}
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("click folder More submenu: %v", err)
+	}
+	tt.Frame()
+	for _, sub := range []string{"Subfolder", "Canvas", "Collection"} {
+		if !tt.HasText(sub) {
+			t.Fatalf("expected folder More submenu item %q, texts=%v", sub, tt.Texts())
+		}
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -1082,8 +1097,8 @@ func TestHomeFolderPreviewDeterministicTonesStackAndContentTypes(t *testing.T) {
 	var sampleIDs []string
 	for i := 0; i < 32 && len(distinct) < 6; i++ {
 		id := fmt.Sprintf("fld-tone-sample-%d", i)
-		t1 := folderToneForID(id, false, true)
-		t2 := folderToneForID(id, false, true)
+		t1 := folderToneForID(id, false)
+		t2 := folderToneForID(id, false)
 		if t1.backFrom != t2.backFrom || t1.frontTop != t2.frontTop {
 			t.Fatalf("folderToneForID must be deterministic for %s", id)
 		}
@@ -1233,8 +1248,8 @@ func TestTrackAShellAndHomeSimplicityContracts(t *testing.T) {
 			t.Fatalf("formatEmptyCodePreviewLabel(%q, %q) = %q, want %q", tc.norm, tc.raw, got, tc.want)
 		}
 	}
-	if got := homeSortButtonLabel(state.SortModeManual); got != "Manual" {
-		t.Fatalf("homeSortButtonLabel(manual) = %q, want Manual", got)
+	if got := homeSortButtonLabel(state.SortModeManual); got != "Last edited" {
+		t.Fatalf("homeSortButtonLabel(manual) = %q, want Last edited", got)
 	}
 
 	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
@@ -1331,12 +1346,19 @@ func TestTrackAShellAndHomeSimplicityContracts(t *testing.T) {
 	if _, ok := tt.Find("Search"); !ok {
 		t.Fatal("expected topbar Search visible on Collection view when sidebar is collapsed")
 	}
-	if err := tt.Click("New"); err != nil {
-		t.Fatalf("click collapsed topbar New: %v", err)
+	topNew, ok := tt.Access("New")
+	if !ok {
+		t.Fatal("expected topbar New button on Collection view when sidebar is collapsed")
 	}
+	tt.ClickAt(topNew.Bounds.X+topNew.Bounds.W/2, topNew.Bounds.Y+topNew.Bounds.H/2)
 	tt.Frame()
-	if !tt.HasText("Import") {
-		t.Fatalf("expected Import in collapsed topbar '+' menu; texts=%v", tt.Texts())
+	for _, want := range []string{"New Note", "Folder", "Canvas", "Collection"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in collapsed topbar '+' menu; texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Import") || tt.HasText("From template") {
+		t.Fatalf("expected Import and empty-state From template omitted from collapsed topbar '+' menu; texts=%v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	fx.app.ToggleSidebar()
@@ -1369,4 +1391,656 @@ func TestTrackAShellAndHomeSimplicityContracts(t *testing.T) {
 	}
 	fx.app.ToggleFocusMode()
 	tt.Frame()
+}
+
+func TestQuickCreateMenuAndFolderHoverMenus(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	longFolder, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{
+		Name: "Very Long Architecture & Quarterly Planning Folder",
+	})
+	if err != nil {
+		t.Fatalf("CreateFolder longFolder: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	fx.app.OpenHome()
+	tt := ui.NewTesterWith(fx.app.MainView, 1360, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// 1. "+" quick-create menu with 0 templates: primary New Note + 3 compact tiles, no Import, no From template.
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("click Sidebar + New: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"New Note", design.FormatShortcut("⌘N"), "Folder", "Canvas", "Collection"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in quick-create menu, texts=%v", want, tt.Texts())
+		}
+	}
+	for _, omit := range []string{"Import", "From template", "New from template", "New Folder", "New Canvas", "New Collection"} {
+		if tt.HasText(omit) {
+			t.Fatalf("expected %q omitted from quick-create menu when 0 templates, texts=%v", omit, tt.Texts())
+		}
+	}
+
+	// Pressing Enter immediately creates and opens a blank note inside the current context.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if fx.app.CurrentRoute() != RouteNote {
+		t.Fatalf("expected Enter in quick-create menu to create & open a blank note, got route=%v", fx.app.CurrentRoute())
+	}
+	if fx.app.sbAddMenuOpen {
+		t.Fatal("expected quick-create menu closed after Enter")
+	}
+
+	// 2. Sidebar folder hover reveals [ + | … ] with exact 0.0pt title layout shift.
+	fx.app.OpenHome()
+	tt.Frame()
+	tt.Frame()
+	restRect, ok := tt.Find("产品研发")
+	if !ok {
+		t.Fatalf("missing sidebar folder '产品研发'; texts=%v", tt.Texts())
+	}
+	tt.Move(restRect.X+12, restRect.Y+restRect.H/2)
+	tt.Frame()
+	tt.Frame()
+	hovRect, ok := tt.Find("产品研发")
+	if !ok {
+		t.Fatal("missing sidebar folder '产品研发' on hover")
+	}
+	if hovRect != restRect {
+		t.Fatalf("expected 0.0pt folder title shift on hover: rest=%+v hover=%+v", restRect, hovRect)
+	}
+	if _, ok := tt.Access("New note in 产品研发"); !ok {
+		t.Fatalf("expected hovered sidebar folder quick '+' button; access=%+v", tt.AccessAll())
+	}
+	if err := tt.Click("New note in 产品研发"); err != nil {
+		t.Fatalf("click folder quick '+': %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if fx.app.CurrentRoute() != RouteNote {
+		t.Fatalf("expected clicking folder hover '+' to open new note, got route=%v", fx.app.CurrentRoute())
+	}
+	created, err := fx.ops.GetNote(ctx, fx.app.CurrentTarget().ID)
+	if err != nil {
+		t.Fatalf("GetNote created via folder hover '+': %v", err)
+	}
+	if created.FolderID == nil || *created.FolderID != fx.folderMainID {
+		t.Fatalf("expected new note inside folder %s, got %+v", fx.folderMainID, created.FolderID)
+	}
+
+	// 3. Create a saved note template -> "+" reveals "From template ›", folder "More ›" flattens Templates inline.
+	tpl, err := fx.ops.CreateTemplate(ctx, noteops.CreateTemplateInput{
+		Name:         "Weekly Sync",
+		Scope:        "note",
+		TitlePattern: "Weekly Sync — @Today",
+		Content:      "Agenda",
+	})
+	if err != nil {
+		t.Fatalf("CreateTemplate Weekly Sync: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after template: %v", err)
+	}
+	fx.app.OpenHome()
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("click Sidebar + New with template: %v", err)
+	}
+	tt.Frame()
+	tplRect, ok := tt.Find("From template")
+	if !ok {
+		t.Fatalf("expected 'From template' when >=1 note template exists; texts=%v", tt.Texts())
+	}
+	// Hover-open submenu without click-fight (hover then click keeps submenu open).
+	tt.Move(tplRect.X+tplRect.W/2, tplRect.Y+tplRect.H/2)
+	tt.Frame()
+	tt.Frame()
+	if !fx.app.noteTplSubOpen || !tt.HasText("Weekly Sync") {
+		t.Fatalf("expected hovering 'From template' to open submenu with 'Weekly Sync'; open=%v texts=%v", fx.app.noteTplSubOpen, tt.Texts())
+	}
+	if err := tt.Click("From template"); err != nil {
+		t.Fatalf("click 'From template' after hover preview: %v", err)
+	}
+	tt.Frame()
+	if !fx.app.noteTplSubOpen {
+		t.Fatal("expected clicking 'From template' right after hover preview to keep submenu open")
+	}
+	// Layered Esc: first dismisses the open "From template" submenu, second closes the quick-create menu.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if fx.app.noteTplSubOpen {
+		t.Fatal("expected first Esc to dismiss 'From template' submenu")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 4. Sidebar folder "…" opens slim 6-row menu; hovering "More" reveals Subfolder / Canvas / Collection + flat Templates.
+	rowRect, ok := tt.Find(longFolder.Name)
+	if !ok {
+		t.Fatalf("missing longFolder in sidebar; texts=%v", tt.Texts())
+	}
+	tt.Move(rowRect.X+12, rowRect.Y+rowRect.H/2)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Folder actions"); err != nil {
+		t.Fatalf("click sidebar folder '…': %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"New Note", "More", "Rename", "F2", "Move to…", "Hide", "Move to Trash"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected slim sidebar folder menu item %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, omit := range []string{"New from template", "New Subfolder", "New Canvas", "New Collection"} {
+		if tt.HasText(omit) {
+			t.Fatalf("expected %q folded out of slim sidebar folder menu; texts=%v", omit, tt.Texts())
+		}
+	}
+	moreRect, ok := tt.Find("More")
+	if !ok {
+		t.Fatalf("missing 'More' row in sidebar folder menu")
+	}
+	tt.Move(moreRect.X+moreRect.W/2, moreRect.Y+moreRect.H/2)
+	tt.Frame()
+	tt.Frame()
+	for _, sub := range []string{"Subfolder", "Canvas", "Collection", "Templates", tpl.Name} {
+		if !tt.HasText(sub) {
+			t.Fatalf("expected flat folder More submenu item %q; texts=%v", sub, tt.Texts())
+		}
+	}
+	// Clicking template inside More instantiates inside that folder (zero 3-level nesting!).
+	if err := tt.Click(tpl.Name); err != nil {
+		t.Fatalf("click flat template inside folder More submenu: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if fx.app.CurrentRoute() != RouteNote {
+		t.Fatalf("expected RouteNote after instantiating template from folder More, got %v", fx.app.CurrentRoute())
+	}
+	inst, err := fx.ops.GetNote(ctx, fx.app.CurrentTarget().ID)
+	if err != nil {
+		t.Fatalf("GetNote instantiated from folder More: %v", err)
+	}
+	if inst.FolderID == nil || *inst.FolderID != longFolder.ID {
+		t.Fatalf("expected instantiated note inside longFolder %s, got %+v", longFolder.ID, inst.FolderID)
+	}
+
+	// 5. Home folder card context menu: clicking outside BOTH parent and open More submenu dismisses both.
+	fx.app.OpenHome()
+	tt.Frame()
+	tt.Frame()
+	if err := tt.RightClick("3 items"); err != nil {
+		t.Fatalf("RightClick Home folder card ('3 items'): %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("click Home folder More: %v", err)
+	}
+	tt.Frame()
+	if !fx.app.folderMoreSubOpen || !tt.HasText(tpl.Name) {
+		t.Fatalf("expected Home folder More submenu open with %q", tpl.Name)
+	}
+	tt.ClickAt(12, 12)
+	tt.Frame()
+	if fx.app.homeState().cardMenuOpen || fx.app.folderMoreSubOpen {
+		t.Fatalf("expected clicking outside both Home folder popovers to close them (card=%v more=%v)",
+			fx.app.homeState().cardMenuOpen, fx.app.folderMoreSubOpen)
+	}
+
+	// Optional 2x Retina visual verification capture (skipped unless MOTE_CREATE_MENUS_SNAP_DIR is set).
+	outDir := os.Getenv("MOTE_CREATE_MENUS_SNAP_DIR")
+	if outDir == "" {
+		return
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir snap dir: %v", err)
+	}
+	saveShot := func(st *ui.Tester, name string) {
+		st.Frame()
+		st.Frame()
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, st.Image()); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+	}
+	for _, mode := range []struct {
+		name  string
+		theme contracts.ThemeMode
+		dark  bool
+	}{
+		{"light", contracts.ThemeLight, false},
+		{"dark", contracts.ThemeDark, true},
+	} {
+		fx.app.SetThemeMode(mode.theme)
+		fx.app.OpenHome()
+		st := ui.NewTesterWith(fx.app.MainView, 1280, 800, ui.TesterOptions{
+			Dark:        mode.dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		st.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		st.SetScale(2.0)
+		st.Frame()
+		st.Frame()
+
+		// a) "+" menu WITH saved template
+		if err := st.Click("New"); err != nil {
+			t.Fatalf("[%s] snap click New: %v", mode.name, err)
+		}
+		st.Move(4, 4)
+		saveShot(st, "01_plus_menu_with_tpl_"+mode.name+".png")
+		fx.app.closeAllMenus()
+		st.Frame()
+
+		// b) Sidebar long folder hover [ + | … ] (check zero bleed & fade)
+		lr, ok := st.Find(longFolder.Name)
+		if !ok {
+			t.Fatalf("[%s] snap find longFolder failed", mode.name)
+		}
+		st.Move(lr.X+14, lr.Y+lr.H/2)
+		saveShot(st, "02_folder_hover_long_"+mode.name+".png")
+
+		// c) Active short folder hover [ + | … ]
+		fx.app.OpenFolder(fx.folderMainID)
+		st.Frame()
+		st.Frame()
+		sr, ok := st.Find("产品研发")
+		if !ok {
+			t.Fatalf("[%s] snap find active folder failed", mode.name)
+		}
+		st.Move(sr.X+14, sr.Y+sr.H/2)
+		saveShot(st, "03_folder_hover_active_"+mode.name+".png")
+
+		// d) Slim 6-row folder "…" menu + expanded flat More › submenu
+		if err := st.Click("Folder actions"); err != nil {
+			t.Fatalf("[%s] snap click Folder actions: %v", mode.name, err)
+		}
+		st.Frame()
+		mr, ok := st.Find("More")
+		if !ok {
+			t.Fatalf("[%s] snap find More failed", mode.name)
+		}
+		st.Move(mr.X+mr.W/2, mr.Y+mr.H/2)
+		saveShot(st, "04_folder_menu_more_"+mode.name+".png")
+		fx.app.closeAllMenus()
+		st.Frame()
+	}
+
+	// e) "+" menu with 0 templates (delete Weekly Sync template first)
+	if _, err := fx.ops.DeleteTemplate(ctx, tpl.ID, false); err != nil {
+		t.Fatalf("DeleteTemplate for 0-tpl shot: %v", err)
+	}
+	_ = fx.st.Refresh(ctx)
+	for _, mode := range []struct {
+		name  string
+		theme contracts.ThemeMode
+		dark  bool
+	}{
+		{"light", contracts.ThemeLight, false},
+		{"dark", contracts.ThemeDark, true},
+	} {
+		fx.app.SetThemeMode(mode.theme)
+		fx.app.OpenHome()
+		st := ui.NewTesterWith(fx.app.MainView, 1280, 800, ui.TesterOptions{
+			Dark:        mode.dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		st.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		st.SetScale(2.0)
+		st.Frame()
+		st.Frame()
+		if err := st.Click("New"); err != nil {
+			t.Fatalf("[%s] snap 0-tpl click New: %v", mode.name, err)
+		}
+		st.Move(4, 4)
+		saveShot(st, "05_plus_menu_no_tpl_"+mode.name+".png")
+		fx.app.closeAllMenus()
+		st.Frame()
+	}
+}
+
+func TestZeroFrictionCreationDraftsInlineFolderAndBodyFocus(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+
+	ctx := context.Background()
+	fx.app.OpenFolder(fx.folderMainID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 800, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Spatial contract: Sidebar "Workspace +" always targets Workspace root (no misleading "In <Folder>" label
+	//    even while viewing a folder), whereas collapsed-sidebar Topbar "+" reflects activeContextFolderID().
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("click Sidebar Workspace + while viewing folder: %v", err)
+	}
+	tt.Frame()
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, "In ") {
+			t.Fatalf("expected Sidebar Workspace '+' to target root without 'In <Folder>' label, got %q", txt)
+		}
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	rootCreated, err := fx.ops.GetNote(ctx, fx.app.CurrentTarget().ID)
+	if err != nil {
+		t.Fatalf("GetNote from Sidebar Workspace +: %v", err)
+	}
+	if rootCreated.FolderID != nil && *rootCreated.FolderID != "" {
+		t.Fatalf("expected Sidebar Workspace '+' to create note at root (nil), got folder %q", *rootCreated.FolderID)
+	}
+
+	// Collapsed-sidebar Topbar "+" targets the active folder cleanly without an "In <Folder>" header label.
+	fx.app.OpenFolder(fx.folderMainID)
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("click collapsed Topbar + inside folder: %v", err)
+	}
+	tt.Frame()
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, "In ") {
+			t.Fatalf("expected no redundant 'In <Folder>' label in collapsed Topbar '+' menu, got %q", txt)
+		}
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	folderCreated, err := fx.ops.GetNote(ctx, fx.app.CurrentTarget().ID)
+	if err != nil {
+		t.Fatalf("GetNote from collapsed Topbar +: %v", err)
+	}
+	if folderCreated.FolderID == nil || *folderCreated.FolderID != fx.folderMainID {
+		t.Fatalf("expected collapsed Topbar '+' to create note in active folder %q, got %+v", fx.folderMainID, folderCreated.FolderID)
+	}
+	fx.app.OpenHome()
+	fx.app.ToggleSidebar()
+	tt.Frame()
+
+	// 2. Item 1 + Item 5a: Creating a blank note in a folder keeps sidebar tree & folder count unchanged
+	//    while untouched, focuses the editor body directly (so typing writes body, not title),
+	//    and promotes the note into the sidebar immediately on first keystroke.
+	fid := fx.folderMainID
+	fx.app.CreateNoteAndOpen(&fid)
+	tt.Frame()
+	tt.Frame()
+	blankNoteID := fx.app.CurrentTarget().ID
+	if blankNoteID == "" || fx.app.CurrentRoute() != RouteNote {
+		t.Fatalf("expected RouteNote for blank note, route=%v id=%q", fx.app.CurrentRoute(), blankNoteID)
+	}
+	// Sidebar folder count remains 3 (not 4) while untouched.
+	ephNote, _, _ := fx.app.effectiveHiddenEphemeralIDs()
+	if ephNote != blankNoteID {
+		t.Fatalf("expected blankNoteID %q tracked as hidden ephemeral draft, got %q", blankNoteID, ephNote)
+	}
+	if tt.HasText("4") {
+		t.Fatalf("expected folder count to exclude untouched blank draft note; texts=%v", tt.Texts())
+	}
+	// Typing writes directly into the note body (leaving Title empty for noteDisplayTitle fallback).
+	tt.Type("Quick capture straight to body")
+	tt.Frame()
+	tt.Frame()
+	if strings.TrimSpace(fx.app.noteTitle) != "" {
+		t.Fatalf("expected typing in brand-new blank note to go to body, not title (got noteTitle=%q)", fx.app.noteTitle)
+	}
+	if ephAfter, _, _ := fx.app.effectiveHiddenEphemeralIDs(); ephAfter != "" {
+		t.Fatalf("expected ephemeral blank note promoted immediately on first keystroke, still %q", ephAfter)
+	}
+	fx.app.flushActiveNote()
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh after typing body: %v", err)
+	}
+	savedNote, err := fx.ops.GetNote(ctx, blankNoteID)
+	if err != nil {
+		t.Fatalf("GetNote after typing body: %v", err)
+	}
+	if !strings.Contains(savedNote.PlainText, "Quick capture straight to body") {
+		t.Fatalf("expected body text saved from default body focus, got PlainText=%q", savedNote.PlainText)
+	}
+	// ArrowUp at start of body moves focus up to Title input.
+	tt.Key(0, ui.KeyHome)
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	tt.Frame()
+	tt.Type("Added Title")
+	tt.Frame()
+	if !strings.Contains(fx.app.noteTitle, "Added Title") {
+		t.Fatalf("expected ArrowUp from start of body to move focus into Title, got noteTitle=%q", fx.app.noteTitle)
+	}
+	// Navigating away leaves the edited note intact.
+	fx.app.OpenHome()
+	tt.Frame()
+	if _, err := fx.ops.GetNote(ctx, blankNoteID); err != nil {
+		t.Fatalf("expected edited note preserved after navigation: %v", err)
+	}
+
+	// 3. Item 2 (Canvas): untouched blank Canvas is hidden from sidebar while open and silently hard-deleted on leave.
+	fx.app.CreateWhiteboardAndOpen(nil)
+	tt.Frame()
+	tt.Frame()
+	blankWBID := fx.app.CurrentTarget().ID
+	if fx.app.CurrentRoute() != RouteWhiteboard || blankWBID == "" {
+		t.Fatalf("expected RouteWhiteboard, got route=%v id=%q", fx.app.CurrentRoute(), blankWBID)
+	}
+	if _, ephWB, _ := fx.app.effectiveHiddenEphemeralIDs(); ephWB != blankWBID {
+		t.Fatalf("expected blank Canvas %q hidden while untouched, got %q", blankWBID, ephWB)
+	}
+	fx.app.OpenHome()
+	tt.Frame()
+	if _, err := fx.ops.GetWhiteboard(ctx, blankWBID); err == nil {
+		t.Fatalf("expected untouched blank Canvas %q permanently cleaned up on leave", blankWBID)
+	}
+	// Renamed Canvas MUST be preserved on leave.
+	fx.app.CreateWhiteboardAndOpen(nil)
+	tt.Frame()
+	keptWBID := fx.app.CurrentTarget().ID
+	fx.app.saveWhiteboardTitle(keptWBID, "System Flow")
+	tt.Frame()
+	if _, ephWB, _ := fx.app.effectiveHiddenEphemeralIDs(); ephWB != "" {
+		t.Fatalf("expected renamed Canvas cleared from ephemeral state, got %q", ephWB)
+	}
+	fx.app.OpenHome()
+	tt.Frame()
+	if wb, err := fx.ops.GetWhiteboard(ctx, keptWBID); err != nil || wb == nil {
+		t.Fatalf("expected renamed Canvas %q preserved on leave, err=%v", keptWBID, err)
+	}
+
+	// 4. Item 2 (Collection): untouched blank Collection is hidden from sidebar while open and silently hard-deleted on leave.
+	fx.app.OpenCreateCollectionDialog(nil)
+	tt.Frame()
+	tt.Frame()
+	blankColID := fx.app.CurrentTarget().ID
+	if fx.app.CurrentRoute() != RouteCollection || blankColID == "" {
+		t.Fatalf("expected RouteCollection, got route=%v id=%q", fx.app.CurrentRoute(), blankColID)
+	}
+	if _, _, ephCol := fx.app.effectiveHiddenEphemeralIDs(); ephCol != blankColID {
+		t.Fatalf("expected blank Collection %q hidden while untouched, got %q", blankColID, ephCol)
+	}
+	fx.app.OpenHome()
+	tt.Frame()
+	if _, err := fx.ops.GetCollection(ctx, blankColID); err == nil {
+		t.Fatalf("expected untouched blank Collection %q permanently cleaned up on leave", blankColID)
+	}
+	// Renamed Collection MUST be preserved on leave.
+	fx.app.OpenCreateCollectionDialog(nil)
+	tt.Frame()
+	keptColID := fx.app.CurrentTarget().ID
+	fx.app.RenameCollection(keptColID, "Reading List")
+	tt.Frame()
+	if _, _, ephCol := fx.app.effectiveHiddenEphemeralIDs(); ephCol != "" {
+		t.Fatalf("expected renamed Collection cleared from ephemeral state, got %q", ephCol)
+	}
+	fx.app.OpenHome()
+	tt.Frame()
+	if col, err := fx.ops.GetCollection(ctx, keptColID); err != nil || col == nil {
+		t.Fatalf("expected renamed Collection %q preserved on leave, err=%v", keptColID, err)
+	}
+
+	// 5. Item 3: Creating a folder with visible sidebar opens inline draft row (zero modal, zero DB write on Esc).
+	beforeFolders := len(fx.st.Snapshot().Folders)
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("click Sidebar + for inline folder: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Folder"); err != nil {
+		t.Fatalf("click Folder in '+' menu: %v", err)
+	}
+	tt.Frame()
+	if fx.app.createFolderOpen {
+		t.Fatal("expected inline sidebar folder input instead of blocking modal dialog when sidebar is visible")
+	}
+	if !fx.app.inlineCreateFolderActive {
+		t.Fatal("expected inlineCreateFolderActive=true after clicking Folder")
+	}
+	if got := len(fx.st.Snapshot().Folders); got != beforeFolders {
+		t.Fatalf("expected zero SQLite folder inserted before Enter (before=%d now=%d)", beforeFolders, got)
+	}
+	tt.Type("Aborted Draft")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if fx.app.inlineCreateFolderActive {
+		t.Fatal("expected Escape to cancel inline folder creation")
+	}
+	if got := len(fx.st.Snapshot().Folders); got != beforeFolders {
+		t.Fatalf("expected zero folder created after Esc (before=%d now=%d)", beforeFolders, got)
+	}
+
+	// Typing a name and pressing Enter commits the inline folder cleanly.
+	if err := tt.Click("New"); err != nil {
+		t.Fatalf("reopen Sidebar + for inline folder commit: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Folder"); err != nil {
+		t.Fatalf("click Folder in '+' menu (commit): %v", err)
+	}
+	tt.Frame()
+	tt.Type("Sprint Notes")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if fx.app.inlineCreateFolderActive {
+		t.Fatal("expected inline folder creation closed after Enter")
+	}
+	foundSprint := false
+	for _, f := range fx.st.Snapshot().Folders {
+		if f.Name == "Sprint Notes" && f.ParentID == nil {
+			foundSprint = true
+			break
+		}
+	}
+	if !foundSprint {
+		t.Fatalf("expected root folder 'Sprint Notes' created via inline input; folders=%+v", fx.st.Snapshot().Folders)
+	}
+
+	// Subfolder inline creation inside a folder lands with matching ParentID.
+	fx.app.BeginCreateFolder(&fid)
+	tt.Frame()
+	tt.Type("RFCs")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	foundRFC := false
+	for _, f := range fx.st.Snapshot().Folders {
+		if f.Name == "RFCs" && f.ParentID != nil && *f.ParentID == fid {
+			foundRFC = true
+			break
+		}
+	}
+	if !foundRFC {
+		t.Fatalf("expected subfolder 'RFCs' inside %s; folders=%+v", fid, fx.st.Snapshot().Folders)
+	}
+
+	// Collapsed sidebar cleanly falls back to the modal Create Folder dialog.
+	fx.app.ToggleSidebar()
+	tt.Frame()
+	fx.app.BeginCreateFolder(nil)
+	tt.Frame()
+	if !fx.app.createFolderOpen {
+		t.Fatal("expected modal New Folder dialog fallback when sidebar is collapsed")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	fx.app.ToggleSidebar()
+	tt.Frame()
+
+	// Optional 2x Retina screenshots of the new zero-friction states.
+	outDir := os.Getenv("MOTE_CREATE_MENUS_SNAP_DIR")
+	if outDir == "" {
+		return
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir snap dir: %v", err)
+	}
+	saveShot := func(st *ui.Tester, name string) {
+		st.Frame()
+		st.Frame()
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, st.Image()); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+	}
+	for _, mode := range []struct {
+		name  string
+		theme contracts.ThemeMode
+		dark  bool
+	}{
+		{"light", contracts.ThemeLight, false},
+		{"dark", contracts.ThemeDark, true},
+	} {
+		fx.app.SetThemeMode(mode.theme)
+		fx.app.OpenFolder(fx.folderMainID)
+		st := ui.NewTesterWith(fx.app.MainView, 1280, 800, ui.TesterOptions{
+			Dark:        mode.dark,
+			Preferences: ui.Preferences{ReduceMotion: true},
+		})
+		st.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+		st.SetScale(2.0)
+		st.Frame()
+		st.Frame()
+
+		// a) Collapsed-sidebar Topbar "+" menu inside a subfolder showing subtle "In 产品研发" hint
+		fx.app.ToggleSidebar()
+		st.Frame()
+		st.Frame()
+		if err := st.Click("New"); err != nil {
+			t.Fatalf("[%s] snap click collapsed Topbar New in folder: %v", mode.name, err)
+		}
+		st.Move(4, 4)
+		saveShot(st, "06_plus_menu_in_folder_"+mode.name+".png")
+		fx.app.closeAllMenus()
+		fx.app.ToggleSidebar()
+		st.Frame()
+
+		// b) Inline folder draft row inside sidebar (zero modal)
+		fx.app.BeginCreateFolder(&fid)
+		saveShot(st, "07_inline_folder_create_"+mode.name+".png")
+		fx.app.cancelInlineCreateFolder()
+		st.Frame()
+
+		// c) Fresh blank note: caret in body & zero "Untitled" draft row polluting sidebar
+		fx.app.CreateNoteAndOpen(&fid)
+		saveShot(st, "08_blank_note_hidden_sidebar_"+mode.name+".png")
+		fx.app.OpenHome()
+		st.Frame()
+	}
 }

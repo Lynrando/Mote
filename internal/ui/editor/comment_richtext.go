@@ -294,7 +294,7 @@ func commentRichThemeCached(padX, padY float32) *richtext.Theme {
 		dark:     theme.Dark(),
 		uiFont:   theme.UIFamily(),
 		monoFont: theme.MonoFamily(),
-		glass:    theme.IsGlassSurface(),
+		glass:    true,
 		fg:       design.ColorForeground(),
 		muted:    design.ColorPlaceholder(),
 		link:     theme.Link(),
@@ -1139,127 +1139,126 @@ func renderCommentFloatingFormatBar(
 			Top(top).
 			Height(estH).
 			Padding(0, 5).
-			Radius(design.SurfaceRadiusControl()).
-			Background(design.ColorPopover()).
-			Border(0.75, design.ColorBorder()).
 			AlignItems(ui.Center).
 			Gap(4).
 			ZIndex(90).
 			KeepFocus()
-		design.ApplyShadows(bar, design.ShadowPopover())
+		design.ApplyLiquidGlass(c, bar, design.GlassPopover, design.SurfaceRadiusPopover())
 		bar.Children(func() {
-			if !st.linkOpen {
-				renderCommentFormatButtonsRow(c, key+"-btns", st, syncDoc, openLink, invalidate, true, false)
-				return
-			}
+			design.InRaised(func() {
+				if !st.linkOpen {
+					renderCommentFormatButtonsRow(c, key+"-btns", st, syncDoc, openLink, invalidate, true, false)
+					return
+				}
 
-			applyLink := func() {
-				raw := strings.TrimSpace(st.linkDraft)
-				if raw == "" {
+				applyLink := func() {
+					raw := strings.TrimSpace(st.linkDraft)
+					if raw == "" {
+						st.doc.SetSelection(st.linkLo, st.linkHi)
+						st.doc.SetLink("")
+						syncDoc()
+						st.linkOpen = false
+						st.linkDraft = ""
+						st.returnFocus = true
+						invalidate()
+						return
+					}
+					norm, ok := NormalizeCommentLinkURL(raw)
+					if !ok {
+						return
+					}
 					st.doc.SetSelection(st.linkLo, st.linkHi)
-					st.doc.SetLink("")
+					if st.linkLo == st.linkHi {
+						st.doc.InsertText(norm)
+						end := st.linkLo + len([]rune(norm))
+						st.doc.SetSelection(st.linkLo, end)
+						st.doc.SetLink(norm)
+						st.doc.SetSelection(end, end)
+					} else {
+						st.doc.SetLink(norm)
+					}
 					syncDoc()
 					st.linkOpen = false
 					st.linkDraft = ""
 					st.returnFocus = true
 					invalidate()
-					return
 				}
-				norm, ok := NormalizeCommentLinkURL(raw)
-				if !ok {
-					return
+				cancelLink := func() {
+					st.linkOpen = false
+					st.linkDraft = ""
+					st.returnFocus = true
+					invalidate()
 				}
-				st.doc.SetSelection(st.linkLo, st.linkHi)
-				if st.linkLo == st.linkHi {
-					st.doc.InsertText(norm)
-					end := st.linkLo + len([]rune(norm))
-					st.doc.SetSelection(st.linkLo, end)
-					st.doc.SetLink(norm)
-					st.doc.SetSelection(end, end)
-				} else {
-					st.doc.SetLink(norm)
-				}
-				syncDoc()
-				st.linkOpen = false
-				st.linkDraft = ""
-				st.returnFocus = true
-				invalidate()
-			}
-			cancelLink := func() {
-				st.linkOpen = false
-				st.linkDraft = ""
-				st.returnFocus = true
-				invalidate()
-			}
 
-			_, validURL := NormalizeCommentLinkURL(st.linkDraft)
-			isInvalid := strings.TrimSpace(st.linkDraft) != "" && !validURL
-			box := ui.Row(c).Key(key+"-url-wrap").Width(166).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center)
-			var inp ui.Element
-			box.Children(func() {
-				inp = ui.TextInputBase(c.Key(key+"-url-in"), &st.linkDraft).
-					Label("Comment link URL").
-					Placeholder("https://…").
-					PlaceholderColor(design.ColorFieldPlaceholder()).
-					FillWidth().
-					Height(20).
-					Font(theme.UIFamily()).
-					FontSize(12).
-					TextColor(design.ColorForeground()).
-					CaretColor(theme.Caret()).
-					SelectionColor(theme.Selection()).
-					FocusRing(false).
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEscape {
-							cancelLink()
-							return true
-						}
-						if k.Key == ui.KeyEnter {
-							st.linkDraft = k.Text()
-							applyLink()
-							return true
-						}
-						return false
-					})
-				inp.Bind(&st.linkHandle)
-				if st.linkFocus {
-					design.FocusSelectAll(c, &st.linkHandle, inp)
-					st.linkFocus = false
-				}
-				if inp.Shortcut(0, ui.KeyEscape) {
-					cancelLink()
-				}
-			})
-			design.ApplyFieldSurface(box, box.Hovered(), inp.Focused(), isInvalid)
-			design.AttachFieldFocus(box, inp)
+				_, validURL := NormalizeCommentLinkURL(st.linkDraft)
+				isInvalid := strings.TrimSpace(st.linkDraft) != "" && !validURL
+				box := ui.Row(c).Key(key+"-url-wrap").Width(166).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center)
+				var inp ui.Element
+				box.Children(func() {
+					inp = ui.TextInputBase(c.Key(key+"-url-in"), &st.linkDraft).
+						Label("Comment link URL").
+						Placeholder("https://…").
+						PlaceholderColor(design.ColorFieldPlaceholder()).
+						FillWidth().
+						Height(20).
+						Font(theme.UIFamily()).
+						FontSize(12).
+						TextColor(design.ColorForeground()).
+						CaretColor(theme.Caret()).
+						SelectionColor(theme.Selection()).
+						FocusRing(false).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								cancelLink()
+								return true
+							}
+							if k.Key == ui.KeyEnter {
+								st.linkDraft = k.Text()
+								applyLink()
+								return true
+							}
+							return false
+						})
+					inp.Bind(&st.linkHandle)
+					if st.linkFocus {
+						design.FocusSelectAll(c, &st.linkHandle, inp)
+						st.linkFocus = false
+					}
+					if inp.Shortcut(0, ui.KeyEscape) {
+						cancelLink()
+					}
+				})
+				design.ApplyFieldSurface(box, box.Hovered(), inp.Focused(), isInvalid)
+				design.AttachFieldFocus(box, inp)
 
-			design.GhostButton(key + "-url-apply").
-				Size(design.ButtonXs).
-				Width(24).
-				Height(24).
-				Icon("check").
-				Disabled(strings.TrimSpace(st.linkDraft) != "" && !validURL).
-				Tooltip("Apply link (Enter)").
-				KeepFocus().
-				OnClick(applyLink).
-				Render(c).
-				Label("Apply link")
-
-			if st.doc.Formatting().Link != "" {
-				design.GhostButton(key + "-url-remove").
+				design.GhostButton(key + "-url-apply").
 					Size(design.ButtonXs).
 					Width(24).
 					Height(24).
-					Icon("unlink").
-					Tooltip("Remove link").
+					Icon("check").
+					Disabled(strings.TrimSpace(st.linkDraft) != "" && !validURL).
+					Tooltip("Apply link (Enter)").
 					KeepFocus().
-					OnClick(func() {
-						st.linkDraft = ""
-						applyLink()
-					}).
+					OnClick(applyLink).
 					Render(c).
-					Label("Remove link")
-			}
+					Label("Apply link")
+
+				if st.doc.Formatting().Link != "" {
+					design.GhostButton(key + "-url-remove").
+						Size(design.ButtonXs).
+						Width(24).
+						Height(24).
+						Icon("unlink").
+						Tooltip("Remove link").
+						KeepFocus().
+						OnClick(func() {
+							st.linkDraft = ""
+							applyLink()
+						}).
+						Render(c).
+						Label("Remove link")
+				}
+			})
 		})
 		if st.linkOpen && bar.PressedOutside() {
 			st.linkOpen = false

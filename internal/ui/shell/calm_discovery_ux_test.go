@@ -105,6 +105,7 @@ func TestCalmDiscoverySidebarTagsCLIMCPAndCustomHome(t *testing.T) {
 		return ttr
 	}
 
+	_ = st.UpdatePrefs(func(p *state.UIPrefs) { p.SidebarCollapsed = false })
 	tt := newTester(false)
 
 	// 1. Sidebar top Search… ⌘K trigger opens Command Palette.

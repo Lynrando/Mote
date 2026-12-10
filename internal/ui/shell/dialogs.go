@@ -161,6 +161,7 @@ func (a *App) renderConfirmDialog(c *ui.Context) {
 			dlg := design.NewAlertDialog("confirm-dialog").
 				Title(a.confirmDlg.title).
 				Description(a.confirmDlg.description).
+				Destructive(a.confirmDlg.destructive).
 				OnEscape(closeDlg)
 			// Destructive safety: bare Enter must never accidentally trigger permanent deletion.
 			if !a.confirmDlg.destructive {
@@ -179,8 +180,7 @@ func (a *App) renderConfirmDialog(c *ui.Context) {
 							Size(design.ButtonSm).
 							Label(a.confirmDlg.confirmLabel).
 							OnClick(confirm).
-							Render(c).
-							TabStop(false)
+							Render(c)
 					} else {
 						design.PrimaryButton("confirm-ok").
 							Size(design.ButtonSm).

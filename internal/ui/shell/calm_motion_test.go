@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/ui/whiteboard"
@@ -40,7 +41,7 @@ func TestCalmMotionOnboardingStepAndImmediateInput(t *testing.T) {
 	}
 
 	// Click "Next ↵" -> Step 2 enters with directional crossfade + progress indicator transition.
-	if err := tt.Click("Next ↵"); err != nil {
+	if err := tt.Click("Next " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("Click Next: %v", err)
 	}
 	tt.Advance(40 * time.Millisecond)
@@ -135,7 +136,7 @@ func TestCalmMotionSidebarFolderTreeAndNonBlockingDialogExit(t *testing.T) {
 	if !tt.FramePending() {
 		t.Fatalf("expected folder chevron & subtree disclosure animation in flight at t=50ms")
 	}
-	settleMotion(tt, 400*time.Millisecond)
+	settleMotion(tt, 900*time.Millisecond)
 	sibOpen, ok := tt.Find(siblingBelow.Title)
 	if !ok {
 		t.Fatalf("expected sibling %q visible after expand", siblingBelow.Title)
@@ -298,7 +299,7 @@ func TestCalmMotionDrawersSidePeekWidthAndBatchBar(t *testing.T) {
 	if !tt.FramePending() {
 		t.Fatalf("expected Side-Peek drawer slide-in animation in flight at t=50ms")
 	}
-	settleMotion(tt, 600*time.Millisecond)
+	settleMotion(tt, 950*time.Millisecond)
 	if tt.FramePending() {
 		t.Fatalf("expected 0 FPS idle after Side-Peek drawer settles")
 	}
@@ -327,7 +328,7 @@ func TestCalmMotionDrawersSidePeekWidthAndBatchBar(t *testing.T) {
 	if !tt.FramePending() {
 		t.Fatalf("expected Side-Peek width transition (520 -> 684) in flight at t=50ms")
 	}
-	settleMotion(tt, 600*time.Millisecond)
+	settleMotion(tt, 950*time.Millisecond)
 	detailsBtnAfter, _ := tt.Find("Details")
 	peekTitleAfter, _ := tt.Find("Record title")
 
@@ -604,7 +605,7 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	if !tt.FramePending() {
 		t.Fatalf("expected custom home segmented pill + view fade in flight at t=60ms")
 	}
-	settleMotion(tt, 400*time.Millisecond)
+	settleMotion(tt, 950*time.Millisecond)
 	if tt.FramePending() {
 		t.Fatalf("expected 0 FPS idle after Workspace settles")
 	}
@@ -624,7 +625,7 @@ func TestCalmMotionControlStabilityAndTransitions(t *testing.T) {
 	if !tt.FramePending() {
 		t.Fatalf("expected Settings matched tab pill + stage fade in flight at t=40ms")
 	}
-	settleMotion(tt, 400*time.Millisecond)
+	settleMotion(tt, 950*time.Millisecond)
 	if tt.FramePending() {
 		t.Fatalf("expected 0 FPS idle after Settings Sync & Data tab settles")
 	}

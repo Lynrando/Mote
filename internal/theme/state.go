@@ -6,27 +6,17 @@ import (
 	"sync/atomic"
 )
 
-// SurfacePreset selects Mote's visual surface material (sharing one semantic token system).
+// SurfacePreset identifies Mote's unified Apple Liquid Glass visual material.
 type SurfacePreset string
 
 const (
-	// SurfaceGlass is the default macOS Tahoe translucent frosted glass aesthetic.
+	// SurfaceGlass is Mote's sole macOS Tahoe Apple Liquid Glass aesthetic.
 	SurfaceGlass SurfacePreset = "glass"
-	// SurfaceMinimal is the warm Things 3 / Linear / Mote minimal surface aesthetic.
-	SurfaceMinimal SurfacePreset = "minimal"
 )
 
-// NormalizeSurface validates and normalizes a surface preset string, defaulting to SurfaceGlass.
-func NormalizeSurface(raw string) SurfacePreset {
-	if raw == string(SurfaceGlass) {
-		return SurfaceGlass
-	}
-	if raw == string(SurfaceMinimal) {
-		return SurfaceMinimal
-	}
-	if strings.EqualFold(strings.TrimSpace(raw), string(SurfaceMinimal)) {
-		return SurfaceMinimal
-	}
+// NormalizeSurface always resolves to SurfaceGlass so legacy preferences referencing removed
+// surface styles migrate seamlessly without error.
+func NormalizeSurface(string) SurfacePreset {
 	return SurfaceGlass
 }
 
@@ -253,12 +243,13 @@ func SetNativeHeaderSupported(on bool) {
 	stateMu.Unlock()
 }
 
-// Surface returns the active Mote surface material preset (SurfaceGlass or SurfaceMinimal).
+// Surface returns Mote's unified surface material preset (always SurfaceGlass).
 func Surface() SurfacePreset {
-	return currentState.Load().surfacePreset
+	return SurfaceGlass
 }
 
-// SetSurface switches the active surface preset; returns true when it changed.
+// SetSurface normalizes preset to Mote's sole Apple Liquid Glass surface (SurfaceGlass)
+// and reports whether the stored surface preset changed (false once initialized to SurfaceGlass).
 func SetSurface(preset SurfacePreset) bool {
 	norm := NormalizeSurface(string(preset))
 	if currentState.Load().surfacePreset == norm {
@@ -277,11 +268,11 @@ func SetSurface(preset SurfacePreset) bool {
 	return true
 }
 
-// IsGlassSurface reports whether Apple Glass is the active surface preset.
-func IsGlassSurface() bool { return Surface() == SurfaceGlass }
+// IsGlassSurface always reports true since Apple Liquid Glass is Mote's sole surface style.
+func IsGlassSurface() bool { return true }
 
-// IsMinimalSurface reports whether Crafted Minimal is the active surface preset.
-func IsMinimalSurface() bool { return Surface() == SurfaceMinimal }
+// IsMinimalSurface always reports false since Crafted Minimal has been retired.
+func IsMinimalSurface() bool { return false }
 
 // UIFont returns the active UI font size in points ("small" -> 12, default -> 13, "large" -> 15).
 func UIFont() float32 {

@@ -33,10 +33,19 @@ const (
 )
 
 const (
-	qnHeaderH              float32 = 44
+	qnHeaderH              float32 = 46
 	qnFooterH              float32 = 44
 	quickNoteDraftFilename         = "quick_note_draft.json"
 	quickNoteDraftDebounce         = 400 * time.Millisecond
+)
+
+type qnDraftStatus uint8
+
+const (
+	qnDraftIdle qnDraftStatus = iota
+	qnDraftSaving
+	qnDraftSaved
+	qnDraftError
 )
 
 type quickNoteDraftFile struct {
@@ -60,6 +69,8 @@ type qnDraftSyncState struct {
 	lastRemoteAt  int64
 	hadRemote     bool
 	localDirty    bool
+	status        qnDraftStatus
+	lastErr       string
 
 	debounceTimer  *time.Timer
 	pendingSeq     uint64
@@ -148,19 +159,23 @@ func canonicalQuickNoteDraftJSON(p quickNoteDraftFile) string {
 	return string(raw)
 }
 
-func writeQuickNoteDraftFile(path string, payload quickNoteDraftFile) {
+func writeQuickNoteDraftFile(path string, payload quickNoteDraftFile) error {
 	if path == "" {
-		return
+		return nil
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("encode draft: %w", err)
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
+		return fmt.Errorf("write draft temp file: %w", err)
 	}
-	_ = os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("commit draft file: %w", err)
+	}
+	return nil
 }
 
 func readLocalQuickNoteDraft(path string) (quickNoteDraftFile, int64, bool) {
@@ -302,6 +317,8 @@ func (a *App) writeQuickNoteDraftSynced(
 			qs.lastLocalJSON = ""
 			qs.lastLocalAt = 0
 			qs.localDirty = false
+			qs.status = qnDraftIdle
+			qs.lastErr = ""
 			if dbCleared {
 				qs.hadRemote = false
 				qs.lastRemoteRaw = ""
@@ -309,11 +326,24 @@ func (a *App) writeQuickNoteDraftSynced(
 			}
 		}
 		qs.mu.Unlock()
+		if asyncSeq != 0 && a.st != nil {
+			a.st.Invalidate()
+		}
 		return
 	}
 
 	canon := canonicalQuickNoteDraftJSON(payload)
 	if canon == "" {
+		qs.mu.Lock()
+		if asyncSeq == 0 || qs.pendingSeq == asyncSeq {
+			qs.localDirty = true
+			qs.status = qnDraftError
+			qs.lastErr = "could not serialize quick note draft"
+		}
+		qs.mu.Unlock()
+		if asyncSeq != 0 && a.st != nil {
+			a.st.Invalidate()
+		}
 		return
 	}
 
@@ -322,6 +352,9 @@ func (a *App) writeQuickNoteDraftSynced(
 	prevLocalAt := qs.lastLocalAt
 	prevHadRemote := qs.hadRemote
 	prevRemoteRaw := qs.lastRemoteRaw
+	if asyncSeq == 0 || qs.pendingSeq == asyncSeq {
+		qs.status = qnDraftSaving
+	}
 	qs.mu.Unlock()
 
 	nowMs := time.Now().UnixMilli()
@@ -329,6 +362,11 @@ func (a *App) writeQuickNoteDraftSynced(
 		nowMs = prevLocalAt
 	}
 
+	var (
+		diskOK             bool
+		diskAlreadyDurable bool
+		diskErr            error
+	)
 	if path != "" {
 		needDisk := canon != prevLocalJSON
 		if !needDisk {
@@ -339,22 +377,38 @@ func (a *App) writeQuickNoteDraftSynced(
 		if needDisk {
 			filePayload := payload
 			filePayload.UpdatedAt = nowMs
-			writeQuickNoteDraftFile(path, filePayload)
+			diskErr = writeQuickNoteDraftFile(path, filePayload)
+			diskOK = diskErr == nil
+		} else {
+			diskAlreadyDurable = true
 		}
 	}
 
-	pushedRemote := false
-	if ops != nil && (!prevHadRemote || prevRemoteRaw != canon) {
-		if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), []model.WorkspacePref{
-			{
-				Key:       model.PrefKeyQuickNoteDraft,
-				ValueJSON: canon,
-				UpdatedAt: nowMs,
-			},
-		}, nil); err == nil {
-			pushedRemote = true
+	var (
+		pushedRemote         bool
+		remoteAlreadyDurable bool
+		remoteErr            error
+	)
+	if ops != nil {
+		if !prevHadRemote || prevRemoteRaw != canon {
+			if _, err := ops.ApplyWorkspacePrefChanges(context.Background(), []model.WorkspacePref{
+				{
+					Key:       model.PrefKeyQuickNoteDraft,
+					ValueJSON: canon,
+					UpdatedAt: nowMs,
+				},
+			}, nil); err == nil {
+				pushedRemote = true
+			} else {
+				remoteErr = err
+			}
+		} else {
+			remoteAlreadyDurable = true
 		}
 	}
+
+	durableDisk := diskOK || diskAlreadyDurable
+	durableOK := durableDisk || pushedRemote || remoteAlreadyDurable
 
 	qs.mu.Lock()
 	if pushedRemote {
@@ -363,11 +417,31 @@ func (a *App) writeQuickNoteDraftSynced(
 		qs.lastRemoteAt = nowMs
 	}
 	if asyncSeq == 0 || qs.pendingSeq == asyncSeq {
-		qs.lastLocalJSON = canon
-		qs.lastLocalAt = nowMs
-		qs.localDirty = false
+		if durableDisk {
+			qs.lastLocalJSON = canon
+			qs.lastLocalAt = nowMs
+		}
+		if durableOK {
+			qs.localDirty = false
+			qs.status = qnDraftSaved
+			qs.lastErr = ""
+		} else {
+			qs.localDirty = true
+			qs.status = qnDraftError
+			switch {
+			case diskErr != nil:
+				qs.lastErr = diskErr.Error()
+			case remoteErr != nil:
+				qs.lastErr = remoteErr.Error()
+			default:
+				qs.lastErr = "no storage destination available"
+			}
+		}
 	}
 	qs.mu.Unlock()
+	if asyncSeq != 0 && a.st != nil {
+		a.st.Invalidate()
+	}
 }
 
 func (a *App) scheduleQuickNoteDraftSync(overrideContent json.RawMessage) {
@@ -383,6 +457,13 @@ func (a *App) scheduleQuickNoteDraftSync(overrideContent json.RawMessage) {
 	qs := a.qnDraftSync()
 	qs.mu.Lock()
 	qs.localDirty = true
+	if empty {
+		qs.status = qnDraftIdle
+		qs.lastErr = ""
+	} else {
+		qs.status = qnDraftSaving
+		qs.lastErr = ""
+	}
 	qs.pendingSeq++
 	qs.pendingHasData = true
 	qs.pendingPath = path
@@ -477,6 +558,8 @@ func (a *App) clearQuickNoteDraft() {
 	qs.lastLocalJSON = ""
 	qs.lastLocalAt = 0
 	qs.localDirty = false
+	qs.status = qnDraftIdle
+	qs.lastErr = ""
 	if dbCleared {
 		qs.hadRemote = false
 		qs.lastRemoteRaw = ""
@@ -522,23 +605,30 @@ func (a *App) loadQuickNoteDraft() {
 		qs.lastRemoteRaw = remotePref.ValueJSON
 		qs.lastRemoteAt = remotePref.UpdatedAt
 		qs.localDirty = false
+		qs.status = qnDraftIdle
+		qs.lastErr = ""
 		qs.mu.Unlock()
 
 	case !hasLocal && hasRemote:
 		canon := canonicalQuickNoteDraftJSON(remotePayload)
 		a.applyQuickNoteDraftPayload(remotePayload, false)
+		diskSeeded := path == ""
 		if path != "" {
 			filePayload := remotePayload
 			filePayload.UpdatedAt = remoteAt
-			writeQuickNoteDraftFile(path, filePayload)
+			diskSeeded = writeQuickNoteDraftFile(path, filePayload) == nil
 		}
 		qs.mu.Lock()
-		qs.lastLocalJSON = canon
-		qs.lastLocalAt = remoteAt
+		if diskSeeded {
+			qs.lastLocalJSON = canon
+			qs.lastLocalAt = remoteAt
+		}
 		qs.hadRemote = true
 		qs.lastRemoteRaw = remotePref.ValueJSON
 		qs.lastRemoteAt = remotePref.UpdatedAt
 		qs.localDirty = false
+		qs.status = qnDraftSaved
+		qs.lastErr = ""
 		qs.mu.Unlock()
 
 	case hasLocal && !hasRemote:
@@ -574,6 +664,8 @@ func (a *App) loadQuickNoteDraft() {
 			qs.lastRemoteAt = remotePref.UpdatedAt
 		}
 		qs.localDirty = false
+		qs.status = qnDraftSaved
+		qs.lastErr = ""
 		qs.mu.Unlock()
 
 	default: // both present
@@ -593,22 +685,29 @@ func (a *App) loadQuickNoteDraft() {
 			qs.lastRemoteRaw = remotePref.ValueJSON
 			qs.lastRemoteAt = remotePref.UpdatedAt
 			qs.localDirty = false
+			qs.status = qnDraftSaved
+			qs.lastErr = ""
 			qs.mu.Unlock()
 
 		case remoteAt > localAt || localAt <= 0:
 			a.applyQuickNoteDraftPayload(remotePayload, false)
+			diskSynced := path == ""
 			if path != "" {
 				filePayload := remotePayload
 				filePayload.UpdatedAt = remoteAt
-				writeQuickNoteDraftFile(path, filePayload)
+				diskSynced = writeQuickNoteDraftFile(path, filePayload) == nil
 			}
 			qs.mu.Lock()
-			qs.lastLocalJSON = remoteCanon
-			qs.lastLocalAt = remoteAt
+			if diskSynced {
+				qs.lastLocalJSON = remoteCanon
+				qs.lastLocalAt = remoteAt
+			}
 			qs.hadRemote = true
 			qs.lastRemoteRaw = remotePref.ValueJSON
 			qs.lastRemoteAt = remotePref.UpdatedAt
 			qs.localDirty = false
+			qs.status = qnDraftSaved
+			qs.lastErr = ""
 			qs.mu.Unlock()
 
 		default: // local is newer (localAt >= remoteAt && localAt > 0)
@@ -637,6 +736,8 @@ func (a *App) loadQuickNoteDraft() {
 				qs.lastRemoteAt = remotePref.UpdatedAt
 			}
 			qs.localDirty = false
+			qs.status = qnDraftSaved
+			qs.lastErr = ""
 			qs.mu.Unlock()
 		}
 	}
@@ -692,18 +793,23 @@ func (a *App) reconcileRemoteQuickNoteDraft(snap state.WorkspaceSnapshot) {
 		}
 		if prevLocalJSON == "" || remoteAt > prevLocalAt {
 			a.applyQuickNoteDraftPayload(remotePayload, true)
+			diskSynced := path == ""
 			if path != "" {
 				filePayload := remotePayload
 				filePayload.UpdatedAt = remoteAt
-				writeQuickNoteDraftFile(path, filePayload)
+				diskSynced = writeQuickNoteDraftFile(path, filePayload) == nil
 			}
 			qs.mu.Lock()
-			qs.lastLocalJSON = remoteCanon
-			qs.lastLocalAt = remoteAt
+			if diskSynced {
+				qs.lastLocalJSON = remoteCanon
+				qs.lastLocalAt = remoteAt
+			}
 			qs.hadRemote = true
 			qs.lastRemoteRaw = remotePref.ValueJSON
 			qs.lastRemoteAt = remotePref.UpdatedAt
 			qs.localDirty = false
+			qs.status = qnDraftSaved
+			qs.lastErr = ""
 			qs.mu.Unlock()
 			return
 		}
@@ -736,6 +842,8 @@ func (a *App) reconcileRemoteQuickNoteDraft(snap state.WorkspaceSnapshot) {
 		qs.lastRemoteRaw = ""
 		qs.lastRemoteAt = 0
 		qs.localDirty = false
+		qs.status = qnDraftIdle
+		qs.lastErr = ""
 		qs.mu.Unlock()
 	}
 }
@@ -830,18 +938,6 @@ func (a *App) ensureQuickNoteEditor() contracts.BlockEditorHandle {
 		a.qnFocusBody = true
 	}
 	return a.qnEditor
-}
-
-func qnHeaderLeftInset(c *ui.Context) float32 {
-	bar := c.TitleBar()
-	if bar.Left > 0 {
-		return bar.Left + 10
-	}
-	if theme.TrafficLightsW > 20 {
-		// Calibrated for Quick Note's compact macOS TrafficLightPosition{X: 16, Y: 18}.
-		return 78
-	}
-	return 16
 }
 
 type qnDestInfo struct {
@@ -942,18 +1038,17 @@ func collectQuickNoteCollections(snap state.WorkspaceSnapshot) []model.Database 
 	return out
 }
 
-// QuickNoteView renders the redesigned frameless Apple Glass / Crafted Minimal floating
+// QuickNoteView renders the frameless Apple Liquid Glass floating
 // Quick Note capture scratchpad with a borderless 22pt title, native rich BlockEditor body,
 // destination picker (Home / Folder / Collection), inline tag chips, and frosted footer.
 func (a *App) QuickNoteView(c *ui.Context) {
 	a.st.ApplyTheme(c)
 	design.ApplyThemeScrollbar(c)
-	theme.SetNativeHeaderSupported(c.Vibrancy())
+	theme.SetNativeHeaderSupported(c.Vibrancy() && design.UseLiquidGlass(c))
 
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
 	a.reconcileRemoteQuickNoteDraft(snap)
-	isGlass := theme.IsGlassSurface()
 	dark := theme.Dark()
 	ed := a.ensureQuickNoteEditor()
 
@@ -974,35 +1069,30 @@ func (a *App) QuickNoteView(c *ui.Context) {
 		a.handleQuickNoteEscape()
 	}
 
-	// Root surface background (supports translucent macOS vibrancy in Apple Glass
-	// and pure warm editorial paper in Crafted Minimal).
-	if isGlass {
-		if c.Vibrancy() && !theme.OpaqueWindow() {
-			c.Root().Background(ui.Transparent)
-		} else {
-			c.Root().Background(design.Pick(0xfbfcfe, 0x161a24))
-		}
+	// Root surface background with native Liquid Glass vibrancy.
+	if c.Vibrancy() && design.UseLiquidGlass(c) {
+		c.Root().Background(ui.Transparent)
 	} else {
-		c.Root().Background(design.ColorBackground())
+		c.Root().Background(design.ColorSurfaceCompanionBackdrop())
 	}
 
 	root := ui.Column(c).Key("qn-root").Fill()
-	applySecondaryWindowBackdrop(c, root, isGlass, dark)
+	applySecondaryWindowBackdrop(c, root, dark)
 
 	dest := a.resolveQuickNoteDestination(snap)
 
 	root.Children(func() {
-		// 1. Minimal Draggable Header (44pt, hairline-free calm chrome)
-		a.renderQuickNoteHeader(c, isGlass, dest)
+		// 1. Minimal Draggable Header (unified 46pt baseline, hairline-free calm chrome)
+		a.renderQuickNoteHeader(c, dest)
 
 		// 2. Frameless Writing Surface (22pt Bold Title + Compact Rich BlockEditor in unified scroll)
 		a.renderQuickNoteEditorCanvas(c, snap, prefs, ed, triggerSave, triggerEscape)
 
 		// 3. Calm Inline Tag Bar (compact #tag pills + borderless inline + Tag trigger/input)
-		a.renderQuickNoteTagsBar(c, isGlass, triggerSave, triggerEscape)
+		a.renderQuickNoteTagsBar(c, triggerSave, triggerEscape)
 
 		// 4. Understated Frosted Footer (44pt, 0.5pt top rim)
-		a.renderQuickNoteFooter(c, isGlass, dark, triggerSave)
+		a.renderQuickNoteFooter(c, dark, triggerSave)
 	})
 
 	// 5. Floating Destination Selector Popover & Inline Tag Suggestions (pure-value Rect anchored)
@@ -1019,6 +1109,17 @@ func (a *App) QuickNoteView(c *ui.Context) {
 	if !submittedThisFrame && (saveEnter || saveCmdS) {
 		triggerSave(true)
 	}
+	if !a.qnDestMenuOpen && ed != nil {
+		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+			ed.OpenFindReplace(true)
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyF) {
+			ed.OpenFindReplace(false)
+		}
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyW) {
+		a.closeQuickNoteWindow()
+	}
 	if !escapedThisFrame && c.Shortcut(0, ui.KeyEscape) {
 		triggerEscape()
 	}
@@ -1026,29 +1127,25 @@ func (a *App) QuickNoteView(c *ui.Context) {
 	a.quickNoteToaster().Render(c)
 }
 
-func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo) {
+func (a *App) renderQuickNoteHeader(c *ui.Context, dest qnDestInfo) {
 	a.mu.Lock()
 	hasDesktopPin := a.onPinNoteToDesktop != nil
 	a.mu.Unlock()
 
+	hdrH, padLeft, padRight := companionTitleBarMetrics(c, qnHeaderH, 16, 12)
 	header := ui.Row(c).Key("qn-header").
 		FillWidth().
-		Height(qnHeaderH).
-		Padding(0, 12, 0, qnHeaderLeftInset(c)).
+		Height(hdrH).
+		Padding(0, padRight, 0, padLeft).
 		Gap(8).
 		AlignItems(ui.Center).
 		Shrink(0)
 
 	header.Children(func() {
 		// Left: Destination Selector Pill (Home / Folder / Collection)
-		pillR := design.SurfaceRadiusControl()
-		pillBg := design.ColorSurfaceSubtle()
-		pillBorder := ui.Transparent
-		if isGlass {
-			pillR = design.RadiusPill
-			pillBg = design.ColorSurfaceGlassPill()
-			pillBorder = design.ColorCardBorder()
-		}
+		pillR := design.RadiusPill
+		pillBg := design.ColorSurfaceGlassPill()
+		pillBorder := design.ColorCardBorder()
 
 		destBtn := ui.ButtonBase(c.Key("qn-dest-btn")).
 			Label("Destination: "+dest.label).
@@ -1079,23 +1176,13 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 
 		destHovered := destBtn.Hovered()
 		if a.qnDestMenuOpen {
-			if isGlass {
-				destBtn.Background(design.ColorCard()).Border(0.5, design.ColorRing())
-			} else {
-				destBtn.Background(design.ColorAccent()).Border(0.5, design.ColorBorder())
-			}
+			destBtn.Background(design.ColorCard()).Border(0.5, design.ColorRing())
 		} else if destHovered {
-			if isGlass {
-				destBtn.Background(design.ColorCard()).Border(0.5, design.ColorCardBorder())
-			} else {
-				destBtn.Background(design.ColorAccent()).Border(0.5, pillBorder)
-			}
+			destBtn.Background(design.ColorCard()).Border(0.5, design.ColorCardBorder())
 		} else {
 			destBtn.Background(pillBg).Border(0.5, pillBorder)
 		}
-		if isGlass {
-			design.ApplyShadows(destBtn, design.ShadowGlassPill())
-		}
+		design.ApplyShadows(destBtn, design.ShadowGlassPill())
 
 		iconCol := design.ColorMutedForeground()
 		if dest.kind != qnDestHome {
@@ -1119,10 +1206,7 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 		ui.Box(c).Key("qn-header-drag").Grow(1).FillHeight().DragWindow()
 
 		// Right: Compact Pin to Desktop affordance (native macOS traffic lights handle window close)
-		iconR := design.SurfaceRadiusControl()
-		if isGlass {
-			iconR = design.RadiusPill
-		}
+		iconR := design.RadiusPill
 
 		ui.Row(c).Key("qn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			favLabel := "Add to Favorites"
@@ -1162,7 +1246,7 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, isGlass bool, dest qnDestInfo
 			})
 
 			if hasDesktopPin {
-				hasContent := strings.TrimSpace(a.qnTitle) != "" || strings.TrimSpace(a.qnPlainText) != ""
+				hasContent := a.hasQuickNoteSaveableContent(false)
 				pinTooltip := "Pin to desktop when saved"
 				if hasContent {
 					pinTooltip = "Save & pin to desktop now"
@@ -1317,7 +1401,6 @@ func (a *App) renderQuickNoteEditorCanvas(
 
 func (a *App) renderQuickNoteTagsBar(
 	c *ui.Context,
-	isGlass bool,
 	triggerSave func(closeAfter bool),
 	triggerEscape func(),
 ) {
@@ -1336,10 +1419,7 @@ func (a *App) renderQuickNoteTagsBar(
 			for idx, tg := range a.qnTags {
 				tagName := tg
 				chipBg, chipFg, chipDot := a.resolveTagColors(qnSnap, tagName)
-				chipBorder := ui.Transparent
-				if isGlass {
-					chipBorder = design.Alpha(chipDot, 0.22)
-				}
+				chipBorder := design.Alpha(chipDot, 0.22)
 
 				ui.Row(c).Key(fmt.Sprintf("qn-tag-%d", idx)).
 					Height(22).
@@ -1525,19 +1605,18 @@ func (a *App) renderQuickNoteTagsBar(
 
 func (a *App) renderQuickNoteFooter(
 	c *ui.Context,
-	isGlass bool,
 	dark bool,
 	triggerSave func(closeAfter bool),
 ) {
 	var footerBg ui.Color
-	if isGlass {
+	if design.UseLiquidGlass(c) {
 		if dark {
 			footerBg = theme.RGBF(15, 19, 29, 0.52)
 		} else {
 			footerBg = theme.RGBF(242, 246, 252, 0.58)
 		}
 	} else {
-		footerBg = design.Pick(0xfbfbfa, 0x18181a)
+		footerBg = design.Pick(0xf0f4fa, 0x161c2a)
 	}
 
 	combined := strings.TrimSpace(a.qnTitle)
@@ -1560,10 +1639,28 @@ func (a *App) renderQuickNoteFooter(
 	if chars == 1 {
 		cUnit = "char"
 	}
-	hasDraftContent := combined != "" || len(a.qnTags) > 0
+	canSave := a.hasQuickNoteSaveableContent(false)
+	hasAnyDraft := a.hasQuickNoteAnyDraft(false)
 	metaText := fmt.Sprintf("%d %s · %d %s", words, wUnit, chars, cUnit)
-	if hasDraftContent {
-		metaText += " · Draft saved"
+	metaColor := design.ColorMutedForeground()
+	metaTip := ""
+	if hasAnyDraft {
+		qs := a.qnDraftSync()
+		qs.mu.Lock()
+		st := qs.status
+		dirty := qs.localDirty || qs.pendingHasData
+		errSummary := qs.lastErr
+		qs.mu.Unlock()
+		switch {
+		case st == qnDraftError:
+			metaText += " · Draft not saved"
+			metaColor = design.ColorDestructive()
+			metaTip = errSummary
+		case st == qnDraftSaving || dirty:
+			metaText += " · Saving…"
+		case st == qnDraftSaved:
+			metaText += " · Draft saved"
+		}
 	}
 
 	ui.Row(c).Key("qn-footer").
@@ -1579,42 +1676,32 @@ func (a *App) renderQuickNoteFooter(
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, metaText).
+				metaEl := ui.Text(c, metaText).
 					Key("qn-footer-meta").
 					SingleLine().
 					Shrink(1).
 					MinWidth(0).
 					Font(theme.UIFamily()).
 					FontSize(11.5).
-					TextColor(design.ColorMutedForeground())
-				if hasDraftContent {
+					TextColor(metaColor)
+				if metaTip != "" {
+					metaEl.Tooltip(metaTip)
+				}
+				if hasAnyDraft {
 					design.GhostButton("qn-discard-draft-btn").
 						Size(design.ButtonXs).
 						Height(22).
 						Label("Discard").
 						Tooltip("Clear quick note draft").
 						OnClick(func() {
-							a.qnTitle = ""
-							a.qnPlainText = ""
-							a.qnTags = nil
-							a.qnTagDraft = ""
-							a.qnPinned = false
-							a.qnPinToDesktopOnSave = false
-							if a.qnEditor != nil {
-								a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
-							}
-							a.clearQuickNoteDraft()
-							a.st.Invalidate()
+							a.discardQuickNoteDraftWithUndo()
 						}).
 						Render(c)
 				}
 			})
 
 			ui.Row(c).Key("qn-footer-actions").Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				btnRadius := design.SurfaceRadiusControl()
-				if isGlass {
-					btnRadius = design.RadiusPill
-				}
+				btnRadius := design.RadiusPill
 
 				saveNewBtn := ui.ButtonBase(c.Key("qn-save-new-btn")).
 					Label("Save & New").
@@ -1646,10 +1733,12 @@ func (a *App) renderQuickNoteFooter(
 						TextColor(saveNewFg)
 				})
 
+				submitKey := design.FormatShortcut("⌘↵")
+				saveKey := design.FormatShortcut("⌘S")
 				saveFg := design.ColorBrandAccentForeground()
 				saveBtn := ui.ButtonBase(c.Key("qn-save-btn")).
 					Label("Save").
-					Tooltip("Save & Close (⌘↵ / ⌘S)").
+					Tooltip("Save & Close ("+submitKey+" / "+saveKey+")").
 					Height(28).
 					Padding(0, 11, 0, 12).
 					Radius(btnRadius).
@@ -1663,16 +1752,14 @@ func (a *App) renderQuickNoteFooter(
 					Transition(design.WithMotion(c, design.TransitionColors())).
 					OnClick(func() { triggerSave(true) })
 
-				if !hasDraftContent {
+				if !canSave {
 					saveBtn.Background(design.ColorBrandAccent()).Opacity(0.5)
 				} else if saveBtn.Hovered() {
 					saveBtn.Background(design.ColorBrandAccentHover())
 				} else {
 					saveBtn.Background(design.ColorBrandAccent())
 				}
-				if isGlass {
-					design.ApplyShadows(saveBtn, design.ShadowXs())
-				}
+				design.ApplyShadows(saveBtn, design.ShadowXs())
 				if saveBtn.Pressed() {
 					saveBtn.Translate(0, 1)
 				}
@@ -1683,7 +1770,7 @@ func (a *App) renderQuickNoteFooter(
 						FontSize(12.5).
 						FontWeight(500).
 						TextColor(saveFg)
-					ui.Text(c, "⌘↵").
+					ui.Text(c, submitKey).
 						SingleLine().
 						Font(theme.UIFamily()).
 						FontSize(11).
@@ -1955,12 +2042,40 @@ func (a *App) handleQuickNoteEscape() {
 	a.closeQuickNoteWindow()
 }
 
-func (a *App) quickNoteHasUnsavedContent() bool {
-	if strings.TrimSpace(a.qnTitle) != "" {
+func (a *App) discardQuickNoteDraftWithUndo() {
+	snapshot, _ := a.captureQuickNoteDraft(true, nil)
+	snapshotTagDraft := a.qnTagDraft
+	a.qnTitle = ""
+	a.qnPlainText = ""
+	a.qnTags = nil
+	a.qnTagDraft = ""
+	a.qnPinned = false
+	a.qnPinToDesktopOnSave = false
+	a.qnDraftSeq++
+	if a.qnEditor != nil {
+		a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
+	}
+	a.clearQuickNoteDraft()
+	t := design.NewToast(design.ToastInfo, "Draft discarded").Action("Undo", func() {
+		a.applyQuickNoteDraftPayload(snapshot, true)
+		a.qnTagDraft = snapshotTagDraft
+		a.scheduleQuickNoteDraftSync(snapshot.ContentJSON)
+		a.st.Invalidate()
+	})
+	a.quickNoteToaster().Show(t)
+	a.st.Invalidate()
+}
+
+// hasQuickNoteSaveableContent reports whether Quick Note currently has a non-empty title,
+// body text, or rich block content (such as images or dividers) accepted by saveQuickNote.
+func (a *App) hasQuickNoteSaveableContent(flushEditor bool) bool {
+	if strings.TrimSpace(a.qnTitle) != "" || strings.TrimSpace(a.qnPlainText) != "" {
 		return true
 	}
 	if a.qnEditor != nil {
-		a.qnEditor.Flush()
+		if flushEditor {
+			a.qnEditor.Flush()
+		}
 		raw := a.qnEditor.GetDocumentJSON()
 		if len(bytes.TrimSpace(raw)) > 0 {
 			plain, _, _, _ := tiptap.ExtractProjection(raw)
@@ -1970,6 +2085,19 @@ func (a *App) quickNoteHasUnsavedContent() bool {
 		}
 	}
 	return false
+}
+
+// hasQuickNoteAnyDraft reports whether Quick Note holds any user-entered draft content
+// or scratchpad metadata (tags, favorite, or pin-on-save toggle) that can be saved or discarded.
+func (a *App) hasQuickNoteAnyDraft(flushEditor bool) bool {
+	if a.hasQuickNoteSaveableContent(flushEditor) {
+		return true
+	}
+	return len(a.qnTags) > 0 || strings.TrimSpace(a.qnTagDraft) != "" || a.qnPinned || a.qnPinToDesktopOnSave
+}
+
+func (a *App) quickNoteHasUnsavedContent() bool {
+	return a.hasQuickNoteSaveableContent(true)
 }
 
 func (a *App) handleQuickNotePinClick() {

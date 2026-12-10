@@ -2,8 +2,10 @@ package editor
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -31,6 +33,7 @@ type findReplaceState struct {
 	query          string
 	replaceWith    string
 	caseSensitive  bool
+	wholeWord      bool
 	useRegex       bool
 	regexError     string
 	matches        []FindMatch
@@ -40,10 +43,29 @@ type findReplaceState struct {
 	queryHandle    ui.Handle
 }
 
+func isFindWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func matchesWholeWordBounds(runes []rune, startRune, endRune int) bool {
+	if startRune > 0 && startRune-1 < len(runes) && isFindWordRune(runes[startRune-1]) {
+		return false
+	}
+	if endRune >= 0 && endRune < len(runes) && isFindWordRune(runes[endRune]) {
+		return false
+	}
+	return true
+}
+
 // FindMatchesInDocument searches all text-bearing blocks in doc (recursing through
 // columnList/column, toggleHeading/toggleBlock even while collapsed, callout, blockquote,
 // lists, tables, codeBlock, and blockMath) and returns matches in document order.
 func FindMatchesInDocument(doc *DocumentAST, query string, caseSensitive, useRegex bool) ([]FindMatch, error) {
+	return FindMatchesInDocumentWithOptions(doc, query, caseSensitive, useRegex, false)
+}
+
+// FindMatchesInDocumentWithOptions extends FindMatchesInDocument with optional whole-word matching.
+func FindMatchesInDocumentWithOptions(doc *DocumentAST, query string, caseSensitive, useRegex, wholeWord bool) ([]FindMatch, error) {
 	if doc == nil || query == "" {
 		return nil, nil
 	}
@@ -61,49 +83,53 @@ func FindMatchesInDocument(doc *DocumentAST, query string, caseSensitive, useReg
 	}
 	var out []FindMatch
 	for _, b := range doc.Blocks {
-		collectFindMatches(b, query, caseSensitive, re, &out)
+		collectFindMatches(b, query, caseSensitive, wholeWord, re, &out)
 	}
 	return out, nil
 }
 
-func collectFindMatches(b *BlockNode, query string, caseSensitive bool, re *regexp.Regexp, out *[]FindMatch) {
+func collectFindMatches(b *BlockNode, query string, caseSensitive, wholeWord bool, re *regexp.Regexp, out *[]FindMatch) {
 	if b == nil {
 		return
 	}
 	switch b.Type {
 	case "codeBlock":
 		text := InlinesPlainText(b.Inlines)
-		findMatchesInString(b.ID, text, query, caseSensitive, re, false, out)
+		findMatchesInString(b.ID, text, query, caseSensitive, wholeWord, re, false, out)
 		return
 	case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
 		text := InlinesDisplayPlainText(b.Inlines)
-		findMatchesInString(b.ID, text, query, caseSensitive, re, true, out)
+		findMatchesInString(b.ID, text, query, caseSensitive, wholeWord, re, true, out)
 		return
 	case "blockMath":
-		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, re, false, out)
+		findMatchesInString(b.ID, b.AttrString("latex"), query, caseSensitive, wholeWord, re, false, out)
 		return
 	case "htmlBlock":
 		plain, _ := cachedHTMLProjection(b.AttrString("html"))
-		findMatchesInString(b.ID, plain, query, caseSensitive, re, false, out)
+		findMatchesInString(b.ID, plain, query, caseSensitive, wholeWord, re, false, out)
 		return
 	case "moteImage":
-		findMatchesInString(b.ID, b.AttrString("caption"), query, caseSensitive, re, false, out)
+		findMatchesInString(b.ID, b.AttrString("caption"), query, caseSensitive, wholeWord, re, false, out)
 		return
 	case "moteAttachment":
-		findMatchesInString(b.ID, b.AttrString("filename"), query, caseSensitive, re, false, out)
+		findMatchesInString(b.ID, b.AttrString("filename"), query, caseSensitive, wholeWord, re, false, out)
 		return
 	case "moteWhiteboard", "moteCollection":
-		findMatchesInString(b.ID, b.AttrString("title"), query, caseSensitive, re, false, out)
+		findMatchesInString(b.ID, b.AttrString("title"), query, caseSensitive, wholeWord, re, false, out)
 		return
 	}
 	for _, ch := range b.Children {
-		collectFindMatches(ch, query, caseSensitive, re, out)
+		collectFindMatches(ch, query, caseSensitive, wholeWord, re, out)
 	}
 }
 
-func findMatchesInString(blockID, text, query string, caseSensitive bool, re *regexp.Regexp, skipObjectReplacement bool, out *[]FindMatch) {
+func findMatchesInString(blockID, text, query string, caseSensitive, wholeWord bool, re *regexp.Regexp, skipObjectReplacement bool, out *[]FindMatch) {
 	if text == "" {
 		return
+	}
+	var wordRunes []rune
+	if wholeWord {
+		wordRunes = []rune(text)
 	}
 	if re != nil {
 		locs := re.FindAllStringIndex(text, -1)
@@ -120,6 +146,9 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 			prevRune = er
 			prevByte = loc[1]
 			if skipObjectReplacement && strings.ContainsRune(matched, richtext.ObjectReplacement) {
+				continue
+			}
+			if wholeWord && !matchesWholeWordBounds(wordRunes, sr, er) {
 				continue
 			}
 			*out = append(*out, FindMatch{
@@ -144,7 +173,7 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 	offset := 0
 	prevByte := 0
 	prevRune := 0
-	var textRunes []rune
+	textRunes := wordRunes
 	runeLen := utf8.RuneCountInString(needle)
 	for offset <= len(haystack)-len(needle) {
 		idx := strings.Index(haystack[offset:], needle)
@@ -158,7 +187,8 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 		prevRune = sr + runeLen
 		if caseSensitive {
 			matched := text[byteStart:byteEnd]
-			if !skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement) {
+			if (!skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement)) &&
+				(!wholeWord || matchesWholeWordBounds(wordRunes, sr, prevRune)) {
 				*out = append(*out, FindMatch{
 					GlobalIndex: len(*out),
 					BlockID:     blockID,
@@ -174,7 +204,8 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 			if sr < len(textRunes) {
 				er := min(sr+runeLen, len(textRunes))
 				matched := string(textRunes[sr:er])
-				if !skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement) {
+				if (!skipObjectReplacement || !strings.ContainsRune(matched, richtext.ObjectReplacement)) &&
+					(!wholeWord || matchesWholeWordBounds(textRunes, sr, er)) {
 					*out = append(*out, FindMatch{
 						GlobalIndex: len(*out),
 						BlockID:     blockID,
@@ -189,7 +220,58 @@ func findMatchesInString(blockID, text, query string, caseSensitive bool, re *re
 	}
 }
 
+func (e *BlockEditor) compileFindRegexp() *regexp.Regexp {
+	if !e.find.useRegex || e.find.query == "" {
+		return nil
+	}
+	pat := e.find.query
+	if !e.find.caseSensitive {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func expandFindReplacement(re *regexp.Regexp, matched, template string) string {
+	if re == nil {
+		return template
+	}
+	sub := re.FindStringSubmatchIndex(matched)
+	if sub == nil {
+		return template
+	}
+	return string(re.ExpandString(nil, template, matched, sub))
+}
+
+func (e *BlockEditor) documentBlockOrder() map[string]int {
+	order := make(map[string]int)
+	if e.doc == nil {
+		return order
+	}
+	seq := 0
+	var walk func(list []*BlockNode)
+	walk = func(list []*BlockNode) {
+		for _, b := range list {
+			if b == nil {
+				continue
+			}
+			order[b.ID] = seq
+			seq++
+			if len(b.Children) > 0 {
+				walk(b.Children)
+			}
+		}
+	}
+	walk(e.doc.Blocks)
+	return order
+}
+
 func (e *BlockEditor) recomputeFindMatches() {
+	e.findRecomputePending = false
+	e.findLastRecomputeAt = e.now()
 	if !e.find.open || e.find.query == "" {
 		e.find.matches = nil
 		e.find.matchesByBlock = nil
@@ -198,7 +280,7 @@ func (e *BlockEditor) recomputeFindMatches() {
 		e.findVersion++
 		return
 	}
-	matches, err := FindMatchesInDocument(e.doc, e.find.query, e.find.caseSensitive, e.find.useRegex)
+	matches, err := FindMatchesInDocumentWithOptions(e.doc, e.find.query, e.find.caseSensitive, e.find.useRegex, e.find.wholeWord)
 	if err != nil {
 		e.find.regexError = err.Error()
 		e.find.matches = nil
@@ -286,13 +368,28 @@ func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool
 		e.invalidate()
 		return false
 	}
+	re := e.compileFindRegexp()
+	rep := expandFindReplacement(re, m.Matched, e.find.replaceWith)
+	afterRune := m.StartRune + utf8.RuneCountInString(rep)
 	replaced := e.mutateStructural(props, func() bool {
 		e.doc.ExpandAncestorsOf(m.BlockID)
-		return e.replaceRuneRangeInBlock(m.BlockID, m.StartRune, m.EndRune, e.find.replaceWith)
+		return e.replaceRuneRangeInBlock(m.BlockID, m.StartRune, m.EndRune, rep)
 	})
 	if replaced {
+		if e.findRecomputePending {
+			e.recomputeFindMatches()
+		}
 		if len(e.find.matches) > 0 {
-			nextIdx := clampInt(e.find.Current, 0, len(e.find.matches)-1)
+			order := e.documentBlockOrder()
+			curOrd := order[m.BlockID]
+			nextIdx := 0
+			for i, cand := range e.find.matches {
+				candOrd := order[cand.BlockID]
+				if candOrd > curOrd || (cand.BlockID == m.BlockID && cand.StartRune >= afterRune) {
+					nextIdx = i
+					break
+				}
+			}
 			e.find.Current = nextIdx
 			mNext := e.find.matches[nextIdx]
 			e.doc.ExpandAncestorsOf(mNext.BlockID)
@@ -320,42 +417,51 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 		}
 		byBlock[m.BlockID] = append(byBlock[m.BlockID], m)
 	}
+	re := e.compileFindRegexp()
+	repTmpl := e.find.replaceWith
+	repRunesFor := func(m FindMatch) []rune {
+		return []rune(expandFindReplacement(re, m.Matched, repTmpl))
+	}
 	replacedCount := 0
+	skippedCount := 0
+	targetNoteID := e.noteID
 	e.mutateStructural(props, func() bool {
 		didAny := false
-		rep := e.find.replaceWith
 		for _, blkID := range blockOrder {
-			e.doc.ExpandAncestorsOf(blkID)
 			ms := byBlock[blkID]
 			loc, ok := e.doc.FindBlock(blkID)
 			if !ok || loc.Block == nil {
 				continue
 			}
 			blk := loc.Block
+			if !isFindReplaceableBlock(blk.Type) {
+				skippedCount += len(ms)
+				continue
+			}
 			switch blk.Type {
 			case "blockMath":
 				runes := []rune(blk.AttrString("latex"))
-				repRunes := []rune(rep)
-				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
+				n := e.applyBatchedRuneReplaces(&runes, ms, repRunesFor)
 				if n > 0 {
+					e.doc.ExpandAncestorsOf(blkID)
 					blk.SetAttr("latex", string(runes))
 					replacedCount += n
 					didAny = true
 				}
 			case "moteImage":
 				runes := []rune(blk.AttrString("caption"))
-				repRunes := []rune(rep)
-				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
+				n := e.applyBatchedRuneReplaces(&runes, ms, repRunesFor)
 				if n > 0 {
+					e.doc.ExpandAncestorsOf(blkID)
 					blk.SetAttr("caption", string(runes))
 					replacedCount += n
 					didAny = true
 				}
 			case "codeBlock":
 				runes := []rune(blk.CodeText())
-				repRunes := []rune(rep)
-				n := e.applyBatchedRuneReplaces(&runes, ms, repRunes)
+				n := e.applyBatchedRuneReplaces(&runes, ms, repRunesFor)
 				if n > 0 {
+					e.doc.ExpandAncestorsOf(blkID)
 					blk.SetCodeText(string(runes))
 					delete(e.codeStates, blk.ID)
 					replacedCount += n
@@ -363,7 +469,6 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 				}
 			case "paragraph", "heading", "toggleHeadingSummary", "toggleBlockSummary":
 				totalRunes := utf8.RuneCountInString(InlinesDisplayPlainText(blk.Inlines))
-				repRuneLen := utf8.RuneCountInString(rep)
 				inlines := blk.Inlines
 				blkChanged := false
 				for i := len(ms) - 1; i >= 0; i-- {
@@ -371,6 +476,8 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 					if sr < 0 || er > totalRunes || sr > er {
 						continue
 					}
+					rep := expandFindReplacement(re, ms[i].Matched, repTmpl)
+					repRuneLen := utf8.RuneCountInString(rep)
 					nextInlines, changed := replaceRuneRangeInInlines(inlines, sr, er, rep)
 					if changed {
 						inlines = nextInlines
@@ -380,6 +487,7 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 					}
 				}
 				if blkChanged {
+					e.doc.ExpandAncestorsOf(blkID)
 					blk.Inlines = inlines
 					e.rebuildRichStateFromAST(blk, -1)
 					didAny = true
@@ -388,15 +496,33 @@ func (e *BlockEditor) ReplaceAllMatches(props contracts.BlockEditorProps) int {
 		}
 		return didAny
 	})
-	if replacedCount == 1 {
-		e.notifyToast("info", "Replaced 1 match", "")
-	} else if replacedCount > 1 {
-		e.notifyToast("info", fmt.Sprintf("Replaced %d matches", replacedCount), "")
+	if e.findRecomputePending {
+		e.recomputeFindMatches()
+	}
+	if replacedCount > 0 {
+		msg := "Replaced 1 match"
+		if replacedCount > 1 {
+			msg = fmt.Sprintf("Replaced %d matches", replacedCount)
+		}
+		if skippedCount > 0 {
+			msg += fmt.Sprintf(" (%d skipped)", skippedCount)
+		}
+		e.notifyToastUndo(props, msg, "Undo", func() {
+			if e.noteID == targetNoteID {
+				e.Undo()
+			}
+		})
+	} else if skippedCount > 0 {
+		msg := "Skipped 1 non-editable match"
+		if skippedCount > 1 {
+			msg = fmt.Sprintf("Skipped %d non-editable matches", skippedCount)
+		}
+		e.notifyToast("info", msg, "Matches inside embedded blocks cannot be replaced here.")
 	}
 	return replacedCount
 }
 
-func (e *BlockEditor) applyBatchedRuneReplaces(runes *[]rune, ms []FindMatch, repRunes []rune) int {
+func (e *BlockEditor) applyBatchedRuneReplaces(runes *[]rune, ms []FindMatch, repRunesFor func(FindMatch) []rune) int {
 	src := *runes
 	count := 0
 	// Fast forward build across sorted non-overlapping matches.
@@ -412,7 +538,7 @@ func (e *BlockEditor) applyBatchedRuneReplaces(runes *[]rune, ms []FindMatch, re
 			out = make([]rune, 0, len(src))
 		}
 		out = append(out, src[cursor:m.StartRune]...)
-		out = append(out, repRunes...)
+		out = append(out, repRunesFor(m)...)
 		cursor = m.EndRune
 		count++
 	}
@@ -430,6 +556,7 @@ func (e *BlockEditor) applyBatchedRuneReplaces(runes *[]rune, ms []FindMatch, re
 		if sr < 0 || er > len(src) || sr > er {
 			continue
 		}
+		repRunes := repRunesFor(ms[i])
 		next := make([]rune, 0, len(src)-(er-sr)+len(repRunes))
 		next = append(next, src[:sr]...)
 		next = append(next, repRunes...)
@@ -637,8 +764,9 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 	}
 	ui.Overlay(c, func() {
 		rightOff := float32(16) + max(float32(0), props.RightOverlayWidth)
-		findW := float32(404)
-		if winW, _ := c.Size(); winW > 0 && rightOff+findW > winW-16 {
+		findW := float32(432)
+		winW, _ := c.Size()
+		if winW > 0 && rightOff+findW > winW-16 {
 			findW = max(280, winW-rightOff-16)
 		}
 		pop := design.NewPopover("find-box").
@@ -784,6 +912,18 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							}).
 							Render(c)
 
+						design.GhostButton("find-word").
+							Size(design.ButtonXs).
+							Label("Ab").
+							Tooltip("Match whole word").
+							Selected(e.find.wholeWord).
+							KeepFocus().
+							OnClick(func() {
+								e.find.wholeWord = !e.find.wholeWord
+								e.recomputeFindMatches()
+							}).
+							Render(c)
+
 						design.GhostButton("find-regex").
 							Size(design.ButtonXs).
 							Label(".*").
@@ -917,15 +1057,21 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 					})
 				})
 			})
-		findTop := max(float32(62), e.rootBounds.Y+8)
+		findTop := max(design.SurfaceHeaderBottom()+10, e.rootBounds.Y+8)
 		if props.Compact {
 			findTop = max(float32(10), e.rootBounds.Y+8)
+		} else if winW > 0 && (winW < 1060 || props.RightOverlayWidth > 0) {
+			// Drop cleanly below the centered global toast slot on narrow windows or when a right drawer crowds center.
+			findTop = max(findTop, design.SurfaceHeaderBottom()+58)
 		}
 		pop.Absolute().Top(findTop).Right(rightOff)
-		if pop.Shortcut(0, ui.KeyEnter) {
+		if pop.Shortcut(0, ui.KeyEscape) {
+			e.closeFindReplace()
+		}
+		if pop.Shortcut(0, ui.KeyEnter) || pop.Shortcut(ui.Cmd, ui.KeyG) {
 			e.FindNavigate(1, props)
 		}
-		if pop.Shortcut(ui.Shift, ui.KeyEnter) {
+		if pop.Shortcut(ui.Shift, ui.KeyEnter) || pop.Shortcut(ui.Cmd|ui.Shift, ui.KeyG) {
 			e.FindNavigate(-1, props)
 		}
 		e.trackOverlay(pop)
@@ -933,13 +1079,32 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 }
 
 func (e *BlockEditor) closeFindReplace() {
-	e.find.open = false
-	e.findVersion++
-	if e.focusedBlockID != "" {
-		e.requestFocusBlockID = e.focusedBlockID
-	} else if len(e.doc.Blocks) > 0 {
-		e.requestFocusBlockID = e.doc.Blocks[0].ID
+	var activeMatchBlockID string
+	if e.find.Current >= 0 && e.find.Current < len(e.find.matches) {
+		activeMatchBlockID = e.find.matches[e.find.Current].BlockID
 	}
+	e.find.open = false
+	e.findRecomputePending = false
+	e.findVersion++
+	if e.doc != nil {
+		if activeMatchBlockID != "" {
+			if loc, ok := e.doc.FindBlock(activeMatchBlockID); ok && loc.Block != nil {
+				e.focusBlockWithCaret(loc.Block, false)
+				return
+			}
+		}
+		if e.focusedBlockID != "" {
+			if _, ok := e.doc.FindBlock(e.focusedBlockID); ok {
+				e.requestFocusBlockID = e.focusedBlockID
+				e.invalidate()
+				return
+			}
+		}
+		if len(e.doc.Blocks) > 0 && e.doc.Blocks[0] != nil {
+			e.requestFocusBlockID = e.doc.Blocks[0].ID
+		}
+	}
+	e.invalidate()
 }
 
 // --- 2. Left-Edge Minimal ≡ Outline Trigger (design.GhostButton Tool) & Floating design.Popover TOC ---
@@ -956,6 +1121,79 @@ func (e *BlockEditor) cachedDocHeadingRefs() []HeadingRef {
 	return e.cachedHeadingRefs
 }
 
+func (e *BlockEditor) recordHeadingContentY(blockID string, winRect ui.Rect) {
+	if blockID == "" || (winRect.W <= 0 && winRect.H <= 0) {
+		return
+	}
+	if e.headingContentY == nil {
+		e.headingContentY = make(map[string]float32, 16)
+	}
+	e.headingContentY[blockID] = winRect.Y - e.outerContentOrigin.Y
+}
+
+func (e *BlockEditor) syncActiveHeading(refs []HeadingRef) {
+	if len(refs) == 0 || e.scrollTargetBlockID != "" {
+		return
+	}
+	scrollQ := int(math.Round(float64(e.scroll.Y) / 4.0))
+	if e.activeHeadingBlockID != "" &&
+		e.lastActiveHeadingDocVer == e.docVersion &&
+		e.lastActiveHeadingScrollQ == scrollQ &&
+		e.lastActiveHeadingFocusID == e.focusedBlockID {
+		return
+	}
+	e.lastActiveHeadingDocVer = e.docVersion
+	e.lastActiveHeadingScrollQ = scrollQ
+	e.lastActiveHeadingFocusID = e.focusedBlockID
+
+	threshold := e.scroll.Y + max(float32(24), design.SurfaceHeaderBottom()+24)
+	bestID := ""
+	bestY := float32(-1e9)
+	firstMeasuredID := ""
+	firstMeasuredY := float32(1e9)
+	for _, ref := range refs {
+		y, ok := e.headingContentY[ref.BlockID]
+		if !ok {
+			if r, hasSel := e.selectableRects[ref.BlockID]; hasSel && (r.W > 0 || r.H > 0) {
+				y = r.Y
+				ok = true
+			}
+		}
+		if !ok {
+			continue
+		}
+		if y < firstMeasuredY {
+			firstMeasuredY = y
+			firstMeasuredID = ref.BlockID
+		}
+		if y <= threshold && y >= bestY {
+			bestY = y
+			bestID = ref.BlockID
+		}
+	}
+	if bestID != "" {
+		e.activeHeadingBlockID = bestID
+		return
+	}
+	if e.focusedBlockID != "" {
+		order := e.documentBlockOrder()
+		if focusOrd, okF := order[e.focusedBlockID]; okF {
+			for _, ref := range refs {
+				if refOrd, okR := order[ref.BlockID]; okR && refOrd <= focusOrd {
+					bestID = ref.BlockID
+				}
+			}
+			if bestID != "" {
+				e.activeHeadingBlockID = bestID
+				return
+			}
+		}
+	}
+	if e.activeHeadingBlockID == "" && firstMeasuredID != "" {
+		e.activeHeadingBlockID = firstMeasuredID
+	}
+}
+
 func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props contracts.BlockEditorProps) {
 	if !props.ShowTOC || props.Compact {
 		return
@@ -964,16 +1202,29 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 	if len(refs) == 0 {
 		return
 	}
+	e.syncActiveHeading(refs)
 
+	tocTop := float32(24)
+	if !props.Compact && !props.SidePeek && e.rootBounds.Y < design.SurfaceHeaderBottom() {
+		tocTop = design.SurfaceHeaderBottom() - e.rootBounds.Y + 18
+	}
+	tocLeft := float32(12)
+	crampedMargin := e.framePaperLeftX > 0 && e.framePaperLeftX < 44
+	if crampedMargin {
+		tocLeft = max(4, e.framePaperLeftX-34)
+	}
 	tocRoot := ui.Row(c).Key("editor-toc-root").
 		Absolute().
-		Left(12).
-		Top(24).
+		Left(tocLeft).
+		Top(tocTop).
 		AlignItems(ui.Start).
 		Gap(6).
 		ZIndex(20).
 		Transition(design.WithMotion(c, design.TransitionOpacity()))
 	tocRootHovered := tocRoot.Hovered()
+	if crampedMargin && !e.tocOpen && !e.tocHoverSticky && !tocRootHovered {
+		tocRoot.Opacity(0.58)
+	}
 
 	tocRoot.Children(func() {
 		trigIcon := "catalogue-list"
@@ -982,27 +1233,36 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 			trigIcon = "catalogue-collapse"
 			trigTip = "Collapse table of contents"
 		}
-		trig := design.GhostButton("editor-toc-trigger").
-			Size(design.ButtonTool).
-			Icon(trigIcon).
-			Tooltip(trigTip).
-			Selected(e.tocOpen).
-			KeepFocus().
-			OnClick(func() {
-				if e.tocOpen {
-					e.tocOpen = false
-					e.tocHoverSticky = false
-					e.tocSuppressHover = true
-				} else {
-					e.tocOpen = true
+		var trig ui.Element
+		pillWrap := ui.Box(c).Key("editor-toc-trigger-pill").Center()
+		design.ApplyGlassBubblePillFor(c, pillWrap)
+		pillWrap.Radius(design.RadiusPill).Children(func() {
+			design.InRaised(func() {
+				trig = design.GhostButton("editor-toc-trigger").
+					Size(design.ButtonTool).
+					Radius(design.RadiusPill).
+					Icon(trigIcon).
+					Tooltip(trigTip).
+					Selected(e.tocOpen).
+					KeepFocus().
+					OnClick(func() {
+						if e.tocOpen {
+							e.tocOpen = false
+							e.tocHoverSticky = false
+							e.tocSuppressHover = true
+						} else {
+							e.tocOpen = true
+							e.tocScrollToActive = true
+						}
+						e.invalidate()
+					}).
+					Render(c)
+				if !e.tocOpen && e.tocHoverSticky {
+					trig.Background(design.ColorWashHover())
 				}
-				e.invalidate()
-			}).
-			Render(c)
-		if !e.tocOpen && e.tocHoverSticky {
-			trig.Background(design.ColorWashHover())
-		}
-		trig.Label("Outline")
+				trig.Label("Outline")
+			})
+		})
 
 		trigHovered := trig.Hovered()
 		if !trigHovered {
@@ -1030,16 +1290,29 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 		}
 
 		expanded := e.tocOpen || e.tocHoverSticky
+		if expanded && !e.tocWasExpanded {
+			e.tocScrollToActive = true
+			e.tocSelectedIdx = 0
+			for i, ref := range refs {
+				if ref.BlockID == e.activeHeadingBlockID {
+					e.tocSelectedIdx = i
+					break
+				}
+			}
+		}
+		e.tocWasExpanded = expanded
+
 		// Only claim window-level Esc when pinned (tocOpen) and no higher overlay is active,
 		// or for hover-only TOC when the editor is otherwise completely idle (no overlay, drawer,
 		// focused text input, or block selection) so passive hover never steals Esc from other layers.
 		canClaimEsc := (e.tocOpen && !e.hasNonTOCOverlay()) ||
 			(e.tocHoverSticky && !e.hasNonTOCOverlay() && props.RightOverlayWidth <= 0 &&
 				!c.FocusTakesText() && e.selectedBlockID == "" && len(e.selectedBlockIDs) == 0)
-		if expanded && canClaimEsc && c.Shortcut(0, ui.KeyEscape) {
+		if expanded && !e.tocOpen && canClaimEsc && c.Shortcut(0, ui.KeyEscape) {
 			e.tocOpen = false
 			e.tocHoverSticky = false
 			e.tocSuppressHover = true
+			e.tocWasExpanded = false
 			expanded = false
 			e.invalidate()
 		}
@@ -1047,17 +1320,65 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 			return
 		}
 
+		e.tocSelectedIdx = clampInt(e.tocSelectedIdx, 0, len(refs)-1)
+		_, winH := c.Size()
+		if winH <= 0 {
+			winH = 700
+		}
+		absTop := e.rootBounds.Y + tocTop
+		cardMaxH := max(float32(140), winH-absTop-design.MenuEdge)
+		listMaxH := max(float32(84), cardMaxH-design.MenuLabelH-18)
+
+		selectTOCRef := func(target HeadingRef, idx int) {
+			e.tocSelectedIdx = idx
+			// Keep click-pinned outline open across consecutive jumps; auto-dismiss hover preview only.
+			if !e.tocOpen {
+				e.tocHoverSticky = false
+				e.tocSuppressHover = true
+				e.tocWasExpanded = false
+			}
+			e.scrollToHeadingRef(target, props)
+		}
+
+		tocAnimScroll := false
 		popBuilder := design.NewPopover("editor-toc-card").
 			Menu().
-			Width(232).
-			Fit(360)
+			Width(232)
 		if e.tocOpen && !e.tocHoverSticky {
 			popBuilder.OnClickOutside(func() {
 				e.tocOpen = false
+				e.tocWasExpanded = false
 			})
 		}
+		const scrollTrailPad float32 = 10
 		pop := popBuilder.Render(c, func(c *ui.Context) {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 12).Height(design.MenuLabelH).Children(func() {
+			if e.tocOpen && !e.hasNonTOCOverlay() {
+				e.bindEditorMenuNav(c, design.MenuNav{
+					Count:      len(refs),
+					Index:      e.tocSelectedIdx,
+					KeepFocus:  true,
+					ScrollAnim: true,
+					OnIndex: func(next int) {
+						e.tocSelectedIdx = clampInt(next, 0, len(refs)-1)
+						e.tocScrollToActive = true
+						tocAnimScroll = true
+						e.invalidate()
+					},
+					OnSelect: func(idx int) {
+						if idx >= 0 && idx < len(refs) {
+							selectTOCRef(refs[idx], idx)
+						}
+					},
+					OnClose: func() {
+						e.tocOpen = false
+						e.tocHoverSticky = false
+						e.tocSuppressHover = true
+						e.tocWasExpanded = false
+						e.invalidate()
+					},
+				})
+			}
+			ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 12).Height(design.MenuLabelH).Children(func() {
 				ui.Text(c, "Outline").
 					SingleLine().
 					Font(theme.UIFamily()).
@@ -1068,54 +1389,61 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 
 			design.MenuSeparator(c)
 
-			ui.Column(c).Gap(1).Children(func() {
-				for idx, ref := range refs {
-					target := ref
-					indent := float32(max(0, ref.Item.Level-1) * 12)
-					active := e.activeHeadingBlockID == ref.BlockID
-					btn := ui.ButtonBase(c.Key("toc-item-"+itoa(idx)+"-"+ref.BlockID)).
-						Label(ref.Item.Text).
-						Tooltip(ref.Item.Text).
-						Margin(0, design.GeoOf().MenuPad).
-						Height(design.MenuRowH).
-						Padding(0, 8, 0, 8+indent).
-						Radius(design.GeoOf().MenuRowR).
-						Gap(5).
-						Justify(ui.Start).
-						AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						KeepFocus().
-						Transition(design.WithMotion(c, design.TransitionColors()))
-					if active || btn.Hovered() {
-						btn.Background(design.ColorAccent())
-					}
-					btn.Children(func() {
-						fg := design.ColorMutedForeground()
+			sc := ui.Scroll(c).Key("editor-toc-scroll").FillWidth().MaxHeight(listMaxH)
+			design.ApplyScrollbar(sc, design.GeoOf().MenuR)
+			sc.Children(func() {
+				ui.Column(c).FillWidth().Gap(1).Padding(0, scrollTrailPad, 0, 0).Children(func() {
+					for idx, ref := range refs {
+						rowIdx := idx
+						target := ref
+						indent := float32(max(0, ref.Item.Level-1) * 12)
+						active := e.activeHeadingBlockID == ref.BlockID
+						kbSelected := e.tocOpen && rowIdx == e.tocSelectedIdx
+						btn := ui.ButtonBase(c.Key("toc-item-"+itoa(idx)+"-"+ref.BlockID)).
+							Label(ref.Item.Text).
+							Tooltip(ref.Item.Text).
+							Margin(0, design.GeoOf().MenuPad).
+							Height(design.MenuRowH).
+							Padding(0, 8, 0, 8+indent).
+							Radius(design.GeoOf().MenuRowR).
+							Gap(5).
+							Justify(ui.Start).
+							AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							KeepFocus().
+							Transition(design.WithMotion(c, design.TransitionColors()))
 						if active {
-							fg = design.ColorForeground()
-						} else if btn.Hovered() {
-							fg = design.ColorAccentForeground()
+							btn.Background(design.ColorWashActive())
+						} else if kbSelected || btn.Hovered() {
+							btn.Background(design.ColorWashHover())
 						}
-						if ref.Item.Kind == "toggleHeading" {
-							design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+						btn.Children(func() {
+							fg := design.ColorMutedForeground()
+							if active || kbSelected || btn.Hovered() {
+								fg = design.ColorForeground()
+							}
+							if ref.Item.Kind == "toggleHeading" {
+								design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
+							}
+							ui.Text(c, ref.Item.Text).
+								SingleLine().
+								Grow(1).
+								MinWidth(0).
+								Font(theme.UIFamily()).
+								FontSize(12.5).
+								FontWeight(500).
+								TextColor(fg)
+						})
+						if e.tocScrollToActive && ((e.tocOpen && kbSelected) || (!e.tocOpen && active)) {
+							design.ScrollMenuRowIntoView(c, btn, tocAnimScroll)
+							e.tocScrollToActive = false
 						}
-						ui.Text(c, ref.Item.Text).
-							SingleLine().
-							Grow(1).
-							MinWidth(0).
-							Font(theme.UIFamily()).
-							FontSize(12.5).
-							FontWeight(500).
-							TextColor(fg)
-					})
-					if btn.Clicked() {
-						e.tocOpen = false
-						e.tocHoverSticky = false
-						e.tocSuppressHover = true
-						e.scrollToHeadingRef(target, props)
+						if btn.Clicked() {
+							selectTOCRef(target, rowIdx)
+						}
 					}
-				}
+				})
 			})
 		})
 		pop.KeepFocus()

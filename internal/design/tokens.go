@@ -61,13 +61,16 @@ func Pick(light, dark uint32) ui.Color {
 // ColorForeground returns body text, labels, and header text color (#0a0a0a / #fafafa).
 func ColorForeground() ui.Color { return Pick(N950, N50) }
 
-// ColorBackground returns the page surface color under everything (theme.BgBody()).
+// ColorBackground returns the base OKLab-adapted page token (theme.BgBody(): #ffffff / ~#1c1c1c).
+// Liquid Glass document islands and main canvas surfaces prefer ColorSurfaceIslandCanvas / ColorSurfaceCanvas (#151a26).
 func ColorBackground() ui.Color { return theme.BgBody() }
 
-// ColorPopover returns the floating surface color (#ffffff / #262626).
+// ColorPopover returns the legacy neutral shadcn floating token (#ffffff / #262626).
+// Floating glass chrome should use ApplyLiquidGlass(..., GlassPopover, ...) rather than painting this flat fill.
 func ColorPopover() ui.Color { return Pick(N0, N800) }
 
-// ColorCard returns the raised card surface color (#ffffff / #262626).
+// ColorCard returns the legacy neutral shadcn card token (#ffffff / #262626).
+// Raised cards should use design.Card or ApplyLiquidGlass(..., GlassCard, ...).
 func ColorCard() ui.Color { return ColorPopover() }
 
 // ColorPrimary returns primary action fill (#171717 / #e5e5e5).
@@ -153,7 +156,7 @@ func ColorWarningSoft() ui.Color {
 func ColorCommentAmberStroke() ui.Color { return Pick(0xca8a04, 0xeab308) }
 
 // ColorCommentAmberFill returns Mote's unified translucent warm amber highlight fill for open comments
-// (soft at rest, vivid when active; blends cleanly over Light/Dark Apple Glass and Crafted Minimal canvases).
+// (soft at rest, vivid when active; blends cleanly over Light and Dark Apple Liquid Glass canvases).
 // Light: rgba(255, 212, 0, 0.18) rest / rgba(255, 212, 0, 0.32) active.
 // Dark:  rgba(255, 204, 0, 0.22) rest / rgba(255, 204, 0, 0.32) active.
 func ColorCommentAmberFill(active bool) ui.Color {
@@ -480,8 +483,60 @@ var G = Geo{
 	GroupH:  36,
 }
 
-// GeoOf returns the active geometry table.
-func GeoOf() Geo { return G }
+const defaultThemeUIFont float32 = 13
+
+func roundGeoDim(v, scale float32) float32 {
+	return float32(math.Round(float64(v * scale)))
+}
+
+func textSMLineFor(g Geo) float32 {
+	if g.Text == TextSM {
+		return TextSMLine
+	}
+	return roundGeoDim(TextSMLine, g.Text/TextSM)
+}
+
+// GeoOf returns the active geometry table scaled smoothly from theme.UIFont().
+// When UIFontScale is unset or default (13pt), it returns the exact baseline 14pt table G.
+func GeoOf() Geo {
+	uiFont := theme.UIFont()
+	if uiFont <= 0 || uiFont == defaultThemeUIFont {
+		return G
+	}
+	scale := uiFont / defaultThemeUIFont
+	g := G
+	g.Text = roundGeoDim(G.Text, scale)
+	g.TextXS = roundGeoDim(G.TextXS, scale)
+	g.ButtonH = roundGeoDim(G.ButtonH, scale)
+	g.ButtonPx = roundGeoDim(G.ButtonPx, scale)
+	g.ButtonSmH = roundGeoDim(G.ButtonSmH, scale)
+	g.FieldH = roundGeoDim(G.FieldH, scale)
+	g.FieldSmH = roundGeoDim(G.FieldSmH, scale)
+	g.FieldPx = roundGeoDim(G.FieldPx, scale)
+	g.AreaPad = roundGeoDim(G.AreaPad, scale)
+	g.MenuRowH = roundGeoDim(G.MenuRowH, scale)
+	g.MenuRowPx = roundGeoDim(G.MenuRowPx, scale)
+	g.PopoverPad = roundGeoDim(G.PopoverPad, scale)
+	g.DialogPad = roundGeoDim(G.DialogPad, scale)
+	g.BadgeH = roundGeoDim(G.BadgeH, scale)
+	g.BadgePx = roundGeoDim(G.BadgePx, scale)
+	g.ToolH = roundGeoDim(G.ToolH, scale)
+	g.SegH = roundGeoDim(G.SegH, scale)
+	g.TableHead = roundGeoDim(G.TableHead, scale)
+	g.RowShort = roundGeoDim(G.RowShort, scale)
+	g.RowMedium = roundGeoDim(G.RowMedium, scale)
+	g.ItemH = roundGeoDim(G.ItemH, scale)
+	g.ItemPx = roundGeoDim(G.ItemPx, scale)
+	g.ItemPy = roundGeoDim(G.ItemPy, scale)
+	g.ToastPx = roundGeoDim(G.ToastPx, scale)
+	g.ToastPy = roundGeoDim(G.ToastPy, scale)
+	g.TipPx = roundGeoDim(G.TipPx, scale)
+	g.TipPy = roundGeoDim(G.TipPy, scale)
+	g.AddRowH = roundGeoDim(G.AddRowH, scale)
+	g.FooterH = roundGeoDim(G.FooterH, scale)
+	g.GroupH = roundGeoDim(G.GroupH, scale)
+	return g
+}
 
 // ---- affectUI 5-level elevation shadow ladder ----
 
@@ -598,28 +653,12 @@ var (
 		shadowLayer(theme.RGBF(15, 25, 45, 0.055), 0, 1, 0),
 		shadowLayer(theme.RGBF(15, 25, 45, 0.085), 4, 14, -4),
 	}
-	shadowCardRestMinDark = []ShadowSpec{
-		shadowLayer(theme.RGBF(0, 0, 0, 0.34), 1, 3, 0),
-	}
-	shadowCardRestMinLight = []ShadowSpec{
-		shadowLayer(theme.RGBF(24, 24, 27, 0.045), 1, 2, 0),
-	}
 	shadowCardRestGlassDark = []ShadowSpec{
 		shadowLayer(theme.RGBF(0, 0, 0, 0.44), 4, 14, -4),
 	}
 	shadowCardRestGlassLight = []ShadowSpec{
 		shadowLayer(theme.RGBF(15, 25, 45, 0.045), 1, 2, 0),
 		shadowLayer(theme.RGBF(15, 25, 45, 0.065), 6, 16, -4),
-	}
-	shadowCardHoverMinDark = []ShadowSpec{
-		ShadowRing(Alpha(theme.Hex(N0), 0.20), 1),
-		ShadowRing(Alpha(theme.Hex(N0), 0.05), 4),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.48), 10, 26, -8),
-	}
-	shadowCardHoverMinLight = []ShadowSpec{
-		ShadowRing(Alpha(theme.Hex(0x18181b), 0.16), 1),
-		ShadowRing(Alpha(theme.Hex(0x18181b), 0.04), 4),
-		shadowLayer(theme.RGBF(0, 0, 0, 0.10), 10, 24, -8),
 	}
 	shadowCardHoverGlassDark = []ShadowSpec{
 		ShadowRing(Alpha(theme.Hex(0x409cff), 0.52), 1.5),
@@ -737,281 +776,192 @@ func InnerRadius(outer, pad float32) float32 {
 	return r
 }
 
-// SurfaceRadiusCard returns the card corner radius for the active surface preset
-// (16pt in Apple Glass, 12pt in Crafted Minimal).
+// SurfaceRadiusCard returns the card squircle corner radius in Apple Liquid Glass (22pt).
 func SurfaceRadiusCard() float32 {
-	if theme.IsMinimalSurface() {
-		return 12
-	}
-	return 16
+	return 22
 }
 
-// SurfaceRadiusPopover returns the floating popover/menu/toolbar outer radius
-// (14pt in Apple Glass, 12pt in Crafted Minimal).
+// SurfaceRadiusPopover returns the floating popover/menu/toolbar outer radius (18pt).
 func SurfaceRadiusPopover() float32 {
-	if theme.IsMinimalSurface() {
-		return 12
-	}
-	return 14
+	return 18
 }
 
-// SurfaceRadiusControl returns the standard nested control radius inside a 4pt-padded surface.
+// SurfaceRadiusControl returns the standard nested control radius inside a padded surface.
 func SurfaceRadiusControl() float32 {
 	return InnerRadius(SurfaceRadiusPopover(), MenuPad)
 }
 
-// SurfaceRadiusBlock returns the canonical corner radius for Tier 2/3 document blocks
-// (callout, codeBlock, mermaid, blockMath, table, moteImage, moteAttachment, default):
-// 12pt in Apple Glass, 10pt in Crafted Minimal.
+// SurfaceRadiusBlock returns the canonical corner radius for Tier 2/3 document blocks (12pt).
 func SurfaceRadiusBlock() float32 {
-	if theme.IsMinimalSurface() {
-		return 10
-	}
 	return 12
 }
 
 // SurfaceHeaderBottom returns the Y offset where the main window topbar ends:
-// 64pt in Apple Glass (10pt outer island padding + 54pt HeaderH),
-// 54pt in Crafted Minimal (0pt outer padding + 54pt HeaderH).
+// 64pt (10pt outer island padding + 54pt HeaderH).
 func SurfaceHeaderBottom() float32 {
-	if theme.IsMinimalSurface() {
-		return 54
-	}
 	return 64
 }
 
-// SurfaceToastTop returns the surface-aware top Y coordinate of the front toast card
-// so neither the card nor its 6pt close-button overhang overlaps the topbar:
-// 74pt in Apple Glass (overhang starts at 68pt > 64pt),
-// 64pt in Crafted Minimal (overhang starts at 58pt > 54pt).
+// SurfaceToastTop returns the top Y coordinate of the front toast card so neither the card
+// nor its 6pt close-button overhang overlaps the topbar (74pt; overhang starts at 68pt > 64pt).
 func SurfaceToastTop() float32 {
 	return SurfaceHeaderBottom() + 10
 }
 
-// ColorBrandAccent returns Mote's surface-aware primary brand accent
-// (#007aff / #409cff in Apple Glass; #18181b / #f1f1f3 in Crafted Minimal).
+// ColorBrandAccent returns Mote's Apple Liquid Glass brand accent (#007aff / #409cff).
 func ColorBrandAccent() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0x18181b, 0xf1f1f3)
-	}
 	return Pick(0x007aff, 0x409cff)
 }
 
 // ColorBrandAccentSoft returns the soft tinted fill paired with ColorBrandAccent.
 func ColorBrandAccentSoft() ui.Color {
-	if theme.IsMinimalSurface() {
-		if theme.Dark() {
-			return Alpha(theme.Hex(N0), 0.09)
-		}
-		return Alpha(theme.Hex(0x18181b), 0.065)
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(0x409cff), 0.20)
+		return Alpha(theme.Hex(0x409cff), 0.22)
 	}
-	return Alpha(theme.Hex(0x007aff), 0.11)
+	return Alpha(theme.Hex(0x007aff), 0.12)
 }
 
 // ColorBrandAccentHover returns the hover fill for ColorBrandAccent.
 func ColorBrandAccentHover() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0x27272a, 0xe4e4e7)
-	}
 	return Pick(0x0066d6, 0x5cacff)
 }
 
 // ColorBrandAccentForeground returns readable ink over ColorBrandAccent.
 func ColorBrandAccentForeground() ui.Color {
-	if theme.IsMinimalSurface() && theme.Dark() {
-		return theme.Hex(0x141416)
-	}
 	return theme.Hex(N0)
 }
 
-// ColorSurfaceWindowBackdrop returns the outer window stage backdrop behind the two floating
-// glass islands in Apple Glass, or the warm stone paper backdrop in Crafted Minimal.
+// ColorSurfaceWindowBackdrop returns the outer window stage backdrop behind floating glass islands.
 func ColorSurfaceWindowBackdrop() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xf7f7f5, 0x141416)
-	}
-	return Pick(0xdce5f1, 0x0d111a)
+	return Pick(0xcfe1f8, 0x0d1220)
 }
 
-// ColorSurfaceIslandSidebar returns the floating frosted sky-glass sidebar island fill in Apple Glass,
-// or the warm stone flat sidebar fill in Crafted Minimal.
+// ColorSurfaceCompanionBackdrop returns the shared root backdrop for secondary companion windows
+// (Quick Note, Pinned Note, External Markdown, and Hidden Space).
+func ColorSurfaceCompanionBackdrop() ui.Color {
+	return Pick(0xf5f9ff, 0x141a28)
+}
+
+// ColorSearchPillFallbackHover returns the cool-blue opaque hover fill used by the topbar search
+// pill when Liquid Glass translucency is disabled (OpaqueWindow or OS Reduce Transparency).
+func ColorSearchPillFallbackHover() ui.Color {
+	return Pick(0xe7f0fd, 0x26334e)
+}
+
+// ColorSurfaceIslandSidebar returns the floating frosted sky-glass sidebar island fill.
 func ColorSurfaceIslandSidebar() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xf7f7f5, 0x141416)
-	}
 	if theme.Dark() {
-		return theme.RGBF(28, 39, 64, 0.72)
+		return theme.RGBF(24, 34, 58, 0.72)
 	}
-	return theme.RGBF(236, 243, 253, 0.62)
+	return theme.RGBF(236, 244, 255, 0.64)
 }
 
-// ColorSurfaceIslandCanvas returns the floating glass workspace canvas fill in Apple Glass,
-// or pure paper in Crafted Minimal.
+// ColorSurfaceIslandCanvas returns the calm translucent glass backdrop fill for prose-heavy panes.
 func ColorSurfaceIslandCanvas() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xffffff, 0x19191b)
-	}
 	if theme.Dark() {
-		return theme.RGBF(21, 25, 35, 0.90)
+		return theme.RGBF(12, 18, 34, 0.72)
 	}
-	return theme.RGBF(253, 254, 255, 0.91)
+	return theme.RGBF(252, 254, 255, 0.76)
 }
 
 // ColorSurfaceIslandRim returns the crisp specular edge border for floating glass islands.
 func ColorSurfaceIslandRim() ui.Color {
-	if theme.IsMinimalSurface() {
-		return ColorSurfaceRim()
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.14)
+		return Alpha(theme.Hex(N0), 0.16)
 	}
-	return theme.RGBF(255, 255, 255, 0.90)
+	return theme.RGBF(255, 255, 255, 0.94)
 }
 
-// ColorSurfaceGlassPill returns the floating glass pill fill used by Apple Glass breadcrumbs,
+// ColorSurfaceGlassPill returns the floating glass pill tint fallback for breadcrumbs,
 // search bars, and icon tool capsules.
 func ColorSurfaceGlassPill() ui.Color {
-	if theme.IsMinimalSurface() {
-		return ColorSurfaceSubtle()
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.10)
+		return theme.RGBF(36, 46, 68, 0.62)
 	}
-	return theme.RGBF(255, 255, 255, 0.82)
+	return theme.RGBF(255, 255, 255, 0.78)
 }
 
-// ShadowIsland returns the atmospheric elevation shadow for floating Apple Glass islands.
-// Callers must treat the returned slice as read-only.
+// ShadowIsland returns the atmospheric elevation shadow for floating Apple Liquid Glass islands.
 func ShadowIsland() []ShadowSpec {
-	if theme.IsMinimalSurface() {
-		return nil
-	}
 	if theme.Dark() {
 		return shadowIslandGlassDark
 	}
 	return shadowIslandGlassLight
 }
 
-// ShadowGlassPill returns the soft elevation shadow for floating Apple Glass pill controls.
-// Callers must treat the returned slice as read-only.
+// ShadowGlassPill returns the soft elevation shadow for floating glass pill controls.
 func ShadowGlassPill() []ShadowSpec {
-	if theme.IsMinimalSurface() {
-		return nil
-	}
 	if theme.Dark() {
 		return shadowGlassPillDark
 	}
 	return shadowGlassPillLight
 }
 
-// ColorSurfaceSidebar returns the sidebar fill for the active surface preset
-// (cool atmospheric glass tint in Apple Glass; warm off-white #f7f7f5 / #141416 in Crafted Minimal).
+// ColorSurfaceSidebar returns the frosted sidebar tint fill.
 func ColorSurfaceSidebar() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xf7f7f5, 0x141416)
-	}
 	if theme.Dark() {
-		return theme.RGBF(17, 22, 32, 0.88)
+		return theme.RGBF(17, 22, 34, 0.88)
 	}
-	return theme.RGBF(232, 238, 246, 0.92)
+	return theme.RGBF(232, 240, 250, 0.92)
 }
 
-// ColorSidebarActivePill returns the selected navigation row fill in the sidebar:
-// elevated crisp white pill in Apple Glass Light, frosted highlight in Glass Dark,
-// and understated stone wash in Crafted Minimal.
+// ColorSidebarActivePill returns the selected navigation row droplet fill inside the sidebar.
 func ColorSidebarActivePill() ui.Color {
-	if theme.IsMinimalSurface() {
-		if theme.Dark() {
-			return Alpha(theme.Hex(N0), 0.09)
-		}
-		return Alpha(theme.Hex(0x18181b), 0.068)
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.14)
+		return theme.RGBF(255, 255, 255, 0.22)
 	}
-	return theme.Hex(N0)
+	return theme.RGBF(255, 255, 255, 0.80)
 }
 
-// ColorSurfaceCanvas returns the main workspace/document paper background.
+// ColorSurfaceCanvas returns the main document paper background.
 func ColorSurfaceCanvas() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xffffff, 0x19191b)
-	}
 	if theme.Dark() {
-		return theme.Hex(0x161a24)
+		return theme.Hex(0x151a26)
 	}
 	return theme.Hex(0xffffff)
 }
 
-// ColorSurfaceHomeCanvas returns the Home gallery backdrop: soft cool glass mist in Apple Glass
-// so pure-white floating glass cards pop with clear figure-ground depth, and pure editorial paper
-// in Crafted Minimal.
+// ColorSurfaceHomeCanvas returns the Home gallery backdrop behind floating glass cards.
 func ColorSurfaceHomeCanvas() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xffffff, 0x19191b)
-	}
-	return Pick(0xf4f7fb, 0x131722)
+	return Pick(0xf1f6fc, 0x121725)
 }
 
-// ColorSurfaceCard returns the elevated card fill for the active surface preset:
-// crisp white / cool slate-indigo glass in Apple Glass, and neutral card paper in Crafted Minimal.
+// ColorSurfaceCard returns the elevated card fill inside Apple Liquid Glass.
 func ColorSurfaceCard() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xffffff, 0x1f1f22)
-	}
 	if theme.Dark() {
-		return theme.Hex(0x202636)
+		return theme.RGBF(30, 38, 56, 0.86)
 	}
-	return theme.Hex(0xffffff)
+	return theme.RGBF(255, 255, 255, 0.92)
 }
 
-// ColorCardBorder returns a crisp resting card border calibrated for both surface presets
-// so cards never dissolve invisibly into the canvas.
+// ColorCardBorder returns a crisp specular hairline border for gallery cards.
 func ColorCardBorder() ui.Color {
-	if theme.IsMinimalSurface() {
-		if theme.Dark() {
-			return Alpha(theme.Hex(N0), 0.09)
-		}
-		return Alpha(theme.Hex(0x18181b), 0.085)
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.12)
+		return Alpha(theme.Hex(N0), 0.13)
 	}
-	return theme.RGBF(15, 25, 45, 0.06)
+	return theme.RGBF(15, 28, 56, 0.075)
 }
 
 // ShadowCardRest returns the resting elevation shadow for gallery cards.
-// Callers must treat the returned slice as read-only.
 func ShadowCardRest() []ShadowSpec {
-	if theme.IsMinimalSurface() {
-		if theme.Dark() {
-			return shadowCardRestMinDark
-		}
-		return shadowCardRestMinLight
-	}
 	if theme.Dark() {
 		return shadowCardRestGlassDark
 	}
 	return shadowCardRestGlassLight
 }
 
-// ColorSurfaceSubtle returns a calm recessed fill for chips, inputs, and subtle callouts.
+// ColorSurfaceSubtle returns a calm recessed translucent fill for chips, inputs, and subtle callouts.
 func ColorSurfaceSubtle() ui.Color {
-	if theme.IsMinimalSurface() {
-		return Pick(0xf4f4f2, 0x252529)
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.055)
+		return Alpha(theme.Hex(N0), 0.065)
 	}
-	return theme.RGBF(15, 25, 45, 0.042)
+	return theme.RGBF(15, 28, 56, 0.045)
 }
 
 // ColorSurfaceRecessedOnRaised returns a subtle contrasting fill for stat tiles, shortcut groups,
 // thumbnail frames, and count pills placed inside raised popovers, dialogs, and drawers.
-// In Dark mode it lifts gently over #262626 (white 6.5%) so nested surfaces never collapse 1.00:1.
+// In Dark mode it uses translucent white (6.5%) so nested panels stay legible over both cool navy
+// Liquid Glass fallbacks (#182032–#1c2539) and legacy neutral raised tokens (#262626).
 func ColorSurfaceRecessedOnRaised() ui.Color {
 	if theme.Dark() {
 		return theme.RGBF(255, 255, 255, 0.065)
@@ -1019,18 +969,12 @@ func ColorSurfaceRecessedOnRaised() ui.Color {
 	return ColorSurfaceSubtle()
 }
 
-// ColorSurfaceRim returns the subtle 1px specular rim in Apple Glass or crisp hairline border in Minimal.
+// ColorSurfaceRim returns the subtle 1px specular rim hairline for Apple Liquid Glass chrome.
 func ColorSurfaceRim() ui.Color {
-	if theme.IsMinimalSurface() {
-		if theme.Dark() {
-			return Alpha(theme.Hex(N0), 0.08)
-		}
-		return Alpha(theme.Hex(0x18181b), 0.08)
-	}
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.13)
+		return Alpha(theme.Hex(N0), 0.14)
 	}
-	return theme.RGBF(15, 25, 45, 0.08)
+	return theme.RGBF(15, 28, 56, 0.085)
 }
 
 // ColorWashSubtle returns an ultra-subtle translucent wash fill (foreground 4%)
@@ -1039,31 +983,25 @@ func ColorWashSubtle() ui.Color {
 	return Alpha(ColorForeground(), 0.04)
 }
 
-// ColorWashHover returns the subtle translucent hover fill for ghost controls sitting on the sidebar wash.
+// ColorWashHover returns the subtle translucent hover fill for ghost controls on Liquid Glass and paper.
 func ColorWashHover() ui.Color {
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.075)
+		return theme.RGBF(255, 255, 255, 0.11)
 	}
-	return theme.RGBF(15, 25, 45, 0.055)
+	return theme.RGBF(18, 42, 86, 0.065)
 }
 
-// ColorWashActive returns the active/selected fill for ghost controls sitting on the sidebar wash.
+// ColorWashActive returns the active/selected fill for ghost controls on Liquid Glass and paper.
 func ColorWashActive() ui.Color {
 	if theme.Dark() {
-		return Alpha(theme.Hex(N0), 0.13)
+		return theme.RGBF(255, 255, 255, 0.20)
 	}
-	return theme.RGBF(15, 25, 45, 0.09)
+	return theme.RGBF(18, 42, 86, 0.12)
 }
 
 // ShadowCardHover returns the 360-degree uninterrupted hover ring & lift shadow for gallery cards.
 // Callers must treat the returned slice as read-only.
 func ShadowCardHover() []ShadowSpec {
-	if theme.IsMinimalSurface() {
-		if theme.Dark() {
-			return shadowCardHoverMinDark
-		}
-		return shadowCardHoverMinLight
-	}
 	if theme.Dark() {
 		return shadowCardHoverGlassDark
 	}

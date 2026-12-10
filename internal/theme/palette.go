@@ -159,16 +159,9 @@ func FillHover() ui.Color          { return CA(N1000, 0.045) }
 func FillHoverStrong() ui.Color    { return CA(N1000, 0.06) }
 func FillPressed() ui.Color        { return CA(N1000, 0.09) }
 func FillTurnIntoActive() ui.Color { return C(B100) }
-// surfaceAccent returns the surface-aware interaction accent:
-// Apple Glass blue (#007aff / #409cff) in Apple Glass (no competing Craft #3a85f7),
-// or crisp monochrome ink (#18181b / #f1f1f3) in Crafted Minimal.
+
+// surfaceAccent returns Mote's Apple Glass interaction accent (#007aff / #409cff).
 func surfaceAccent() ui.Color {
-	if IsMinimalSurface() {
-		if Dark() {
-			return Hex(0xf1f1f3)
-		}
-		return Hex(0x18181b)
-	}
 	if Dark() {
 		return Hex(0x409cff)
 	}
@@ -176,12 +169,6 @@ func surfaceAccent() ui.Color {
 }
 
 func Selection() ui.Color {
-	if IsMinimalSurface() {
-		if Dark() {
-			return surfaceAccent().Alpha(0.20)
-		}
-		return surfaceAccent().Alpha(0.14)
-	}
 	if Dark() {
 		return surfaceAccent().Alpha(0.28)
 	}
@@ -189,71 +176,53 @@ func Selection() ui.Color {
 }
 
 func BlockHover() ui.Color {
-	if IsMinimalSurface() {
-		if Dark() {
-			return surfaceAccent().Alpha(0.06)
-		}
-		return surfaceAccent().Alpha(0.045)
-	}
 	return surfaceAccent().Alpha(0.08)
 }
 
 func BlockSelected() ui.Color {
-	if IsMinimalSurface() {
-		if Dark() {
-			return surfaceAccent().Alpha(0.11)
-		}
-		return surfaceAccent().Alpha(0.085)
-	}
 	return surfaceAccent().Alpha(0.14)
 }
-func HandleActive() ui.Color       { return CA(N1000, 0.06) }
-func SizeCell() ui.Color           { return C(N100) }
-func SizeCellBorder() ui.Color     { return C(N300) }
-func SizeCellActive() ui.Color     { return C(B300) }
-func SizeCellDisabled() ui.Color   { return C(N100) }
-func SwatchBorder() ui.Color       { return CA(N1000, 0.08) }
-func BlockBgArea() ui.Color        { return CA(N1000, 0.03) }
-func TodoDone() ui.Color           { return CA(N900, 0.5) }
-func ShadowColor() ui.Color        { return CA(N1000, 0.08) }
+func HandleActive() ui.Color     { return CA(N1000, 0.06) }
+func SizeCell() ui.Color         { return C(N100) }
+func SizeCellBorder() ui.Color   { return C(N300) }
+func SizeCellActive() ui.Color   { return C(B300) }
+func SizeCellDisabled() ui.Color { return C(N100) }
+func SwatchBorder() ui.Color     { return CA(N1000, 0.08) }
+func BlockBgArea() ui.Color      { return CA(N1000, 0.03) }
+func TodoDone() ui.Color         { return CA(N900, 0.5) }
+func ShadowColor() ui.Color      { return CA(N1000, 0.08) }
 func CodeHoverRing() ui.Color {
-	if IsMinimalSurface() {
-		if Dark() {
-			return surfaceAccent().Alpha(0.28)
-		}
-		return surfaceAccent().Alpha(0.24)
-	}
 	return surfaceAccent().Alpha(0.35)
 }
 
 func QuoteBar() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return RGBF(180, 200, 235, 0.42)
 	}
 	return CA(N900, 0.45)
 }
 
-func Caret() ui.Color { return surfaceAccent() }
+func Caret() ui.Color  { return surfaceAccent() }
 func Pinned() ui.Color { return C(B500) }
 
 func TableHeader() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return Hex(0x1c2231)
 	}
 	return C(0xf8f8f8)
 }
 
 func TableLine() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return RGBF(180, 200, 235, 0.11)
 	}
 	return CA(N1000, 0.09)
 }
-func TableBarHover() ui.Color      { return C(N350) }
-func TableBarSelected() ui.Color   { return C(B200) }
-func DangerBar() ui.Color          { return C(R350) }
-func DangerCell() ui.Color         { return C(R50) }
-func Danger() ui.Color             { return C(R500) }
+func TableBarHover() ui.Color    { return C(N350) }
+func TableBarSelected() ui.Color { return C(B200) }
+func DangerBar() ui.Color        { return C(R350) }
+func DangerCell() ui.Color       { return C(R50) }
+func Danger() ui.Color           { return C(R500) }
 
 // WindowBg returns the sunken window/sidebar surface behind the note pane.
 func WindowBg() ui.Color {
@@ -337,28 +306,28 @@ func CodeChip() ui.Color {
 }
 func CodeChipBorder() ui.Color { return CA(N1000, 0.11) }
 func CodeBg() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return Hex(0x1a202e)
 	}
 	return C(0xfbfbfb)
 }
 
 func CodeGutter() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return Hex(0x1e2536)
 	}
 	return C(0xf8f8f8)
 }
 
 func CodeGutterLine() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return RGBF(180, 200, 235, 0.09)
 	}
 	return C(0xe8e8e8)
 }
 
 func CodeBorder() ui.Color {
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		return RGBF(180, 200, 235, 0.12)
 	}
 	return C(0xeaebeb)
@@ -499,15 +468,15 @@ func BgColor(name string) (ui.Color, bool) {
 }
 
 // BlockBg returns the subtle block/cell decoration tint (7.5% light, 15% strong).
-// In Apple Glass Dark it uses a translucent alpha tint so blocks and callouts harmonize
-// with the cool deep navy-slate (#151923) canvas instead of opaque warm charcoal.
+// In Apple Liquid Glass Dark it uses a translucent alpha tint so blocks and callouts harmonize
+// with the cool deep navy-slate canvas (#151a26) instead of opaque neutral charcoal.
 func BlockBg(name string) (ui.Color, bool) {
 	hueName, strong, ok := splitHue(name)
 	if !ok {
 		return ui.Color{}, false
 	}
 	m, _ := hueOf(hueName)
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		if hueName == "gray" {
 			if strong {
 				return RGBF(180, 200, 235, 0.11), true
@@ -559,7 +528,7 @@ func CalloutBorder(name string) (ui.Color, bool) {
 	if !ok {
 		return ui.Color{}, false
 	}
-	if Dark() && IsGlassSurface() {
+	if Dark() {
 		if h == "gray" {
 			return RGBF(180, 200, 235, 0.15), true
 		}
@@ -585,9 +554,9 @@ const (
 	SidebarMax        float32 = 800.0
 	SidebarMinContent float32 = 540.0
 
-	BodySize  float32 = 15.0
-	BodyLine  float32 = 22.0
-	BlockGap  float32 = 13.0
+	BodySize float32 = 15.0
+	BodyLine float32 = 22.0
+	BlockGap float32 = 13.0
 )
 
 // BlockMetrics holds font size, line height, and vertical margins (in pt) per block.

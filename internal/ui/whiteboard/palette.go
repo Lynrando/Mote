@@ -1,6 +1,7 @@
 package whiteboard
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,8 +60,50 @@ type BoardPalette struct {
 	StickyTones    map[string]ToneColors
 
 	strokeLookup map[string]ui.Color
+	textLookup   map[string]ui.Color
 	fillLookup   map[string]ui.Color
 }
+
+var (
+	// strokePresetAliases maps both Light and Dark preset stroke hexes to their canonical stroke Name.
+	strokePresetAliases = map[string]string{
+		"#64748b": "#64748b",
+		"#94a3b8": "#64748b",
+		"#336df4": "#336df4",
+		"#60a5fa": "#336df4",
+		"#10b981": "#10b981",
+		"#047857": "#10b981",
+		"#34d399": "#10b981",
+		"#d97706": "#d97706",
+		"#b45309": "#d97706",
+		"#fbbf24": "#d97706",
+		"#e11d48": "#e11d48",
+		"#fb7185": "#e11d48",
+		"#7c3aed": "#7c3aed",
+		"#a78bfa": "#7c3aed",
+	}
+	// lightTextOverrides darkens vivid Light-mode strokes used as standalone ElementText so every
+	// preset swatch clears WCAG AA (>= 4.5:1) contrast on a pure white canvas.
+	lightTextOverrides = map[string]ui.Color{
+		"#10b981": ui.Hex("#047857"), // 5.48:1 on #ffffff
+		"#d97706": ui.Hex("#b45309"), // 5.02:1 on #ffffff
+	}
+	// fillPresetAliases maps both Light and Dark preset fill hexes to their semantic token name.
+	fillPresetAliases = map[string]string{
+		"#f2f3f5": "tint-gray",
+		"#2c2d31": "tint-gray",
+		"#edf3ff": "tint-blue",
+		"#1e2c44": "tint-blue",
+		"#eaf7f0": "tint-green",
+		"#1c3328": "tint-green",
+		"#fcf4e3": "tint-amber",
+		"#382f1e": "tint-amber",
+		"#fcecef": "tint-rose",
+		"#3a2229": "tint-rose",
+		"#f3effd": "tint-violet",
+		"#2c233f": "tint-violet",
+	}
+)
 
 type paletteCacheKey struct {
 	dark        bool
@@ -198,15 +241,44 @@ func PaletteFor(dark bool) BoardPalette {
 			}
 		}
 	})
-	pal.strokeLookup = make(map[string]ui.Color, len(pal.Strokes)*2)
+	var oppositeCard ui.Color
+	theme.WithDark(!dark, func() {
+		oppositeCard = design.ColorCard()
+	})
+	pal.strokeLookup = make(map[string]ui.Color, len(pal.Strokes)*2+len(strokePresetAliases))
+	pal.textLookup = make(map[string]ui.Color, len(pal.Strokes)*2+len(strokePresetAliases))
 	for _, sw := range pal.Strokes {
-		pal.strokeLookup[strings.ToLower(sw.Name)] = sw.Color
-		pal.strokeLookup[strings.ToLower(sw.Hex)] = sw.Color
+		nameKey := strings.ToLower(sw.Name)
+		hexKey := strings.ToLower(sw.Hex)
+		pal.strokeLookup[nameKey] = sw.Color
+		pal.strokeLookup[hexKey] = sw.Color
+		textCol := sw.Color
+		if !dark {
+			if override, ok := lightTextOverrides[nameKey]; ok {
+				textCol = override
+			}
+		}
+		pal.textLookup[nameKey] = textCol
+		pal.textLookup[hexKey] = textCol
 	}
-	pal.fillLookup = make(map[string]ui.Color, len(pal.Fills)*2)
+	for alias, canonical := range strokePresetAliases {
+		if col, ok := pal.strokeLookup[canonical]; ok {
+			pal.strokeLookup[alias] = col
+		}
+		if col, ok := pal.textLookup[canonical]; ok {
+			pal.textLookup[alias] = col
+		}
+	}
+	pal.fillLookup = make(map[string]ui.Color, len(pal.Fills)*2+len(fillPresetAliases)+1)
 	for _, sw := range pal.Fills {
 		pal.fillLookup[strings.ToLower(sw.Name)] = sw.Color
 		pal.fillLookup[strings.ToLower(sw.Hex)] = sw.Color
+	}
+	pal.fillLookup[strings.ToLower(ColorToHex(oppositeCard))] = pal.CardBg
+	for alias, canonical := range fillPresetAliases {
+		if col, ok := pal.fillLookup[canonical]; ok {
+			pal.fillLookup[alias] = col
+		}
 	}
 
 	paletteCacheMu.Lock()
@@ -240,8 +312,46 @@ func (p BoardPalette) ResolveStroke(raw string) ui.Color {
 			return col
 		}
 	} else {
+		canonical := strokePresetAliases[c]
 		for _, sw := range p.Strokes {
-			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
+			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) || (canonical != "" && strings.EqualFold(sw.Name, canonical)) {
+				return sw.Color
+			}
+		}
+	}
+	if parsed, ok := tryParseHex(c); ok {
+		return parsed
+	}
+	return p.Text
+}
+
+// ResolveTextColor maps a persisted stroke color token for standalone ElementText to an
+// accessible, theme-aware ui.Color. In Light mode, preset Green and Amber map to darkened
+// variants (#047857 and #b45309) meeting WCAG AA (>= 4.5:1) against white surfaces.
+func (p BoardPalette) ResolveTextColor(raw string) ui.Color {
+	if raw == "" || raw == "ink" {
+		return p.Text
+	}
+	c := strings.ToLower(strings.TrimSpace(raw))
+	if c == "" || c == "ink" || c == "#1f2329" || c == "#191919" || c == "#000000" || c == "#0a0a0a" {
+		return p.Text
+	}
+	if p.textLookup != nil {
+		if col, ok := p.textLookup[c]; ok {
+			return col
+		}
+	} else {
+		canonical := c
+		if mapped, ok := strokePresetAliases[c]; ok {
+			canonical = mapped
+		}
+		if !p.Dark {
+			if override, ok := lightTextOverrides[canonical]; ok {
+				return override
+			}
+		}
+		for _, sw := range p.Strokes {
+			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) || strings.EqualFold(sw.Name, canonical) {
 				return sw.Color
 			}
 		}
@@ -270,8 +380,9 @@ func (p BoardPalette) ResolveFill(raw string) ui.Color {
 			return col
 		}
 	} else {
+		canonical := fillPresetAliases[c]
 		for _, sw := range p.Fills {
-			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
+			if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) || (canonical != "" && strings.EqualFold(sw.Name, canonical)) {
 				return sw.Color
 			}
 		}
@@ -280,6 +391,59 @@ func (p BoardPalette) ResolveFill(raw string) ui.Color {
 		return parsed
 	}
 	return ui.Transparent
+}
+
+func (p BoardPalette) isPresetFill(raw string) bool {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	if c == "" || c == "transparent" || c == "none" || c == "paper" || c == "#ffffff" || c == "#fff" {
+		return true
+	}
+	if p.fillLookup != nil {
+		_, ok := p.fillLookup[c]
+		return ok
+	}
+	if _, ok := fillPresetAliases[c]; ok {
+		return true
+	}
+	for _, sw := range p.Fills {
+		if strings.EqualFold(sw.Name, c) || strings.EqualFold(sw.Hex, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// RelativeLuminance computes the WCAG 2.1 relative luminance of c in [0, 1].
+func RelativeLuminance(c ui.Color) float64 {
+	linear := func(ch uint8) float64 {
+		v := float64(ch) / 255.0
+		if v <= 0.04045 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
+}
+
+// ContrastTextForFill picks an accessible foreground text color (dark ink or light ink)
+// for a custom opaque/semi-opaque fill color, falling back to fallback for transparent fills.
+func ContrastTextForFill(fill, fallback ui.Color) ui.Color {
+	if fill.A < 140 {
+		return fallback
+	}
+	if RelativeLuminance(fill) > 0.179 {
+		return ui.Hex("#111827")
+	}
+	return ui.Hex("#f8fafc")
+}
+
+// ResolveShapeTextColor returns p.Text for transparent or theme-mapped preset fills, and selects
+// a luminance-contrasting ink color when a shape carries a custom opaque fill hex.
+func (p BoardPalette) ResolveShapeTextColor(rawFill string, resolvedFill ui.Color) ui.Color {
+	if resolvedFill.A == 0 || p.isPresetFill(rawFill) {
+		return p.Text
+	}
+	return ContrastTextForFill(resolvedFill, p.Text)
 }
 
 func tryParseHex(raw string) (ui.Color, bool) {

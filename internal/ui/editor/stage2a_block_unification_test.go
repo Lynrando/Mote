@@ -22,7 +22,7 @@ func TestStage2ABlockHighlightRadiusParity(t *testing.T) {
 	prev := theme.Surface()
 	defer theme.SetSurface(prev)
 
-	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass, theme.SurfaceMinimal} {
+	for _, preset := range []theme.SurfacePreset{theme.SurfaceGlass} {
 		theme.SetSurface(preset)
 		tier1 := []string{"paragraph", "heading", "toggleHeading", "toggleBlock", "bulletList", "orderedList", "taskList", "blockquote", "columnList", "horizontalRule"}
 		for _, typ := range tier1 {
@@ -49,7 +49,7 @@ func TestStage2AMinimalDarkContrastAndUnfocusedCodeTheme(t *testing.T) {
 	prevSurf := theme.Surface()
 	defer theme.SetSurface(prevSurf)
 
-	theme.SetSurface(theme.SurfaceMinimal)
+	theme.SetSurface(theme.SurfaceGlass)
 	theme.WithDark(true, func() {
 		wantFg := design.ColorBrandAccentForeground()
 		rt := commentRichThemeCached(4, 4)
@@ -475,7 +475,9 @@ func TestStage2AColumnPaperInnerWClampingAndCapabilities(t *testing.T) {
 		OnCreateCollection: func() (string, string, error) { return "", "", errors.New("col boom") },
 		OnCreateWhiteboard: func() (string, string, error) { return "", "", errors.New("wb boom") },
 		OnCreateAndLink:    func(string) (string, string, error) { return "", "", errors.New("note boom") },
-		OnCreateComment:    func(string, noteops.CreateCommentInput) (*model.CommentThread, error) { return nil, errors.New("cmt boom") },
+		OnCreateComment: func(string, noteops.CreateCommentInput) (*model.CommentThread, error) {
+			return nil, errors.New("cmt boom")
+		},
 	})
 	edCap.SetOnToast(func(kind, title, detail string) {
 		toasts = append(toasts, kind+":"+title)

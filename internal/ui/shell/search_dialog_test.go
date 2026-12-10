@@ -44,8 +44,8 @@ func TestCommandPaletteModalKeyboardNavigationScrollAndToggleClose(t *testing.T)
 	if !fx.app.CommandSearchOpen() {
 		t.Fatal("expected ⌘K to open Command Palette")
 	}
-	if !tt.HasText("Search notes, #tags, or commands…") {
-		t.Fatalf("expected updated search placeholder mentioning #tags, texts=%v", tt.Texts())
+	if !tt.HasText("Search notes, #tags, or > commands…") {
+		t.Fatalf("expected updated search placeholder mentioning #tags and > commands, texts=%v", tt.Texts())
 	}
 
 	// Filter to the 18 seeded notes so we have a deterministic 18-item scrollable list.

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,16 +31,19 @@ const (
 )
 
 type updateUIState struct {
-	mu           sync.Mutex
-	client       *updater.Client
-	relaunchFn   func(targetPath string, flavor updater.InstallFlavor)
-	openURLFn    func(url string)
-	phase        updatePhase
-	checkResult  *updater.CheckResult
-	applyResult  *updater.ApplyResult
-	downloadPct  int
-	errMsg       string
-	startupFired bool
+	mu               sync.Mutex
+	client           *updater.Client
+	relaunchFn       func(targetPath string, flavor updater.InstallFlavor)
+	openURLFn        func(url string)
+	phase            updatePhase
+	checkResult      *updater.CheckResult
+	applyResult      *updater.ApplyResult
+	downloadPct      int
+	downloadCancel   context.CancelFunc
+	downloadCanceled bool
+	applyFailed      bool
+	errMsg           string
+	startupFired     bool
 }
 
 var (
@@ -161,6 +165,7 @@ func (a *App) CheckForUpdates(manual bool) {
 	}
 	if manual {
 		u.phase = updatePhaseChecking
+		u.applyFailed = false
 		u.errMsg = ""
 	}
 	u.mu.Unlock()
@@ -180,6 +185,7 @@ func (a *App) CheckForUpdates(manual bool) {
 			u.mu.Lock()
 			if manual {
 				u.phase = updatePhaseError
+				u.applyFailed = false
 				u.errMsg = conciseUpdateError(err)
 			}
 			u.mu.Unlock()
@@ -217,14 +223,17 @@ func (a *App) ApplyAvailableUpdate() {
 		u.mu.Unlock()
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	u.phase = updatePhaseDownloading
 	u.downloadPct = 0
+	u.downloadCancel = cancel
+	u.downloadCanceled = false
+	u.applyFailed = false
 	u.errMsg = ""
 	u.mu.Unlock()
 	a.st.Invalidate()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 
 		var lastInvalidate time.Time
@@ -238,6 +247,10 @@ func (a *App) ApplyAvailableUpdate() {
 			}
 			now := time.Now()
 			u.mu.Lock()
+			if u.downloadCanceled || u.phase != updatePhaseDownloading {
+				u.mu.Unlock()
+				return
+			}
 			changed := pct != u.downloadPct
 			u.downloadPct = pct
 			u.mu.Unlock()
@@ -251,15 +264,43 @@ func (a *App) ApplyAvailableUpdate() {
 		}
 		if err != nil {
 			u.mu.Lock()
+			canceled := u.downloadCanceled || errors.Is(err, context.Canceled)
+			u.downloadCancel = nil
+			if canceled {
+				if u.phase == updatePhaseDownloading {
+					if u.checkResult != nil && u.checkResult.UpdateAvailable {
+						u.phase = updatePhaseAvailable
+					} else {
+						u.phase = updatePhaseIdle
+					}
+					u.downloadPct = 0
+					u.errMsg = ""
+				}
+				u.downloadCanceled = false
+				u.mu.Unlock()
+				a.st.Invalidate()
+				return
+			}
+			concise := conciseUpdateError(err)
 			u.phase = updatePhaseError
-			u.errMsg = conciseUpdateError(err)
+			u.applyFailed = true
+			u.errMsg = concise
 			u.mu.Unlock()
-			a.ToastError("Update failed", conciseUpdateError(err))
+			a.ToastError("Update failed", concise)
 			a.st.Invalidate()
 			return
 		}
 
 		u.mu.Lock()
+		if u.downloadCanceled {
+			u.downloadCancel = nil
+			u.downloadCanceled = false
+			u.mu.Unlock()
+			a.st.Invalidate()
+			return
+		}
+		u.downloadCancel = nil
+		u.applyFailed = false
 		u.applyResult = res
 		u.downloadPct = 100
 		if res.Method == updater.ApplyMethodDMGOpened {
@@ -272,10 +313,38 @@ func (a *App) ApplyAvailableUpdate() {
 		if res.Method == updater.ApplyMethodDMGOpened {
 			a.ToastSuccess("Opened " + res.NewVersion + " installer")
 		} else {
-			a.ToastSuccess("Mote " + res.NewVersion + " ready · Restart to finish")
+			t := design.NewToast(design.ToastSuccess, "Mote "+res.NewVersion+" ready · Restart to finish").
+				Action("Restart", a.RestartToApplyUpdate)
+			a.toaster.Show(t)
 		}
 		a.st.Invalidate()
 	}()
+}
+
+// CancelUpdateDownload aborts an in-progress update download and restores the prior available state.
+func (a *App) CancelUpdateDownload() {
+	u := a.updateState()
+	u.mu.Lock()
+	if u.phase != updatePhaseDownloading {
+		u.mu.Unlock()
+		return
+	}
+	u.downloadCanceled = true
+	cancel := u.downloadCancel
+	u.downloadCancel = nil
+	u.downloadPct = 0
+	u.errMsg = ""
+	if u.checkResult != nil && u.checkResult.UpdateAvailable {
+		u.phase = updatePhaseAvailable
+	} else {
+		u.phase = updatePhaseIdle
+	}
+	u.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.ToastInfo("Update download canceled")
+	a.st.Invalidate()
 }
 
 // RestartToApplyUpdate flushes the active note and requests the desktop shell to
@@ -349,8 +418,9 @@ func conciseUpdateError(err error) string {
 		return ""
 	}
 	msg := strings.TrimSpace(err.Error())
-	if len(msg) > 120 {
-		msg = msg[:117] + "…"
+	runes := []rune(msg)
+	if len(runes) > 120 {
+		return string(runes[:117]) + "…"
 	}
 	return msg
 }
@@ -363,6 +433,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 	chk := u.checkResult
 	res := u.applyResult
 	pct := u.downloadPct
+	applyFailed := u.applyFailed
 	errMsg := u.errMsg
 	u.mu.Unlock()
 
@@ -440,12 +511,30 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 					FontWeight(500).
 					TextColor(design.ColorForeground())
 
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, statusText).
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(12).
-						TextColor(statusColor)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					if phase == updatePhaseError {
+						ui.Text(c, "Mote "+curVer).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(12).
+							TextColor(design.ColorMutedForeground())
+						ui.Text(c, "·").
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(12).
+							TextColor(design.ColorMutedForeground())
+						ui.Text(c, statusText).
+							Font(theme.UIFamily()).
+							FontSize(12).
+							TextColor(statusColor).
+							Shrink(1)
+					} else {
+						ui.Text(c, statusText).
+							SingleLine().
+							Font(theme.UIFamily()).
+							FontSize(12).
+							TextColor(statusColor)
+					}
 
 					if releaseURL != "" {
 						notesBtn := ui.ButtonBase(c.Key("settings-update-notes")).
@@ -469,6 +558,26 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 						})
 					}
 				})
+
+				if phase == updatePhaseDownloading {
+					clampedPct := min(max(pct, 0), 100)
+					ui.Box(c).Key("settings-update-progress").
+						FillWidth().
+						MaxWidth(240).
+						Height(4).
+						Margin(3, 0, 0, 0).
+						Radius(design.RadiusPill).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(r, design.Alpha(design.ColorForeground(), 0.12), r.H*0.5)
+							fillW := r.W * float32(clampedPct) / 100
+							if clampedPct == 0 {
+								fillW = min(r.W*0.08, 16)
+							}
+							if fillW > 0 {
+								p.Fill(ui.Rect{X: r.X, Y: r.Y, W: max(fillW, r.H), H: r.H}, design.ColorBrandAccent(), r.H*0.5)
+							}
+						})
+				}
 			})
 
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -504,12 +613,39 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 						Disabled(true).
 						Render(c)
 				case updatePhaseDownloading:
+					design.GhostButton("settings-update-cancel").
+						Size(design.ButtonSm).
+						Label("Cancel").
+						OnClick(func() {
+							a.CancelUpdateDownload()
+						}).
+						Render(c)
 					design.PrimaryButton("settings-update-action").
 						Size(design.ButtonSm).
-						MinWidth(136).
+						MinWidth(104).
 						Label("Updating…").
 						Disabled(true).
 						Render(c)
+				case updatePhaseError:
+					if applyFailed && chk != nil && chk.UpdateAvailable {
+						design.PrimaryButton("settings-update-action").
+							Size(design.ButtonSm).
+							MinWidth(136).
+							Label("Retry update").
+							OnClick(func() {
+								a.ApplyAvailableUpdate()
+							}).
+							Render(c)
+					} else {
+						design.OutlineButton("settings-update-action").
+							Size(design.ButtonSm).
+							MinWidth(136).
+							Label("Check for updates").
+							OnClick(func() {
+								a.CheckForUpdates(true)
+							}).
+							Render(c)
+					}
 				case updatePhaseAvailable:
 					label := "Update now"
 					if chk != nil && chk.LatestVersion != "" {

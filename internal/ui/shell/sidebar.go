@@ -1,7 +1,9 @@
 package shell
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +30,7 @@ type sbFlatRowKind uint8
 
 const (
 	sbFlatFolder sbFlatRowKind = iota
+	sbFlatNewFolder
 	sbFlatCollection
 	sbFlatDoc
 )
@@ -50,25 +53,33 @@ type sbFilteredCache struct {
 	hidden       bool
 	filter       string
 	sortMode     string
+	ephNoteID    string
+	ephWBID      string
+	ephColID     string
 	docsByFolder map[string][]state.DocItem
 	colsByFolder map[string][]model.Database
 	totalItems   map[string]int
 }
 
 type sidebarViewState struct {
-	treeScroll    ui.ScrollState
-	topSectionsH  float32
-	viewportH     float32
-	filtered      sbFilteredCache
-	flatVer       uint64
-	flatHidden    bool
-	flatFilter    string
-	flatSortMode  string
-	flatOpenCount int
-	flatOpenXOR   uint64
-	flatOpenSUM   uint64
-	flatRows      []sbFlatRow
-	flatTotalH    float32
+	treeScroll          ui.ScrollState
+	topSectionsH        float32
+	viewportH           float32
+	filtered            sbFilteredCache
+	flatVer             uint64
+	flatHidden          bool
+	flatFilter          string
+	flatSortMode        string
+	flatEphNoteID       string
+	flatEphWBID         string
+	flatEphColID        string
+	flatNewFolderActive bool
+	flatNewFolderParent string
+	flatOpenCount       int
+	flatOpenXOR         uint64
+	flatOpenSUM         uint64
+	flatRows            []sbFlatRow
+	flatTotalH          float32
 }
 
 var sidebarViewStates sync.Map // *App -> *sidebarViewState
@@ -108,25 +119,14 @@ func hashExpandedFolders(openMap map[string]bool) (count int, xorH, sumH uint64)
 	return count, xorH, sumH
 }
 
-// applySidebarRowStyle styles active and hovered sidebar navigation rows distinctly
-// per surface preset: floating luminous white pill in Apple Glass Light, frosted
-// highlight in Glass Dark, and understated warm wash in Crafted Minimal.
+// applySidebarRowStyle styles active and hovered sidebar navigation rows as floating luminous
+// pills with crisp diagonal Fresnel specular rims over the live Liquid Glass sidebar.
 func applySidebarRowStyle(c *ui.Context, el ui.Element, active, hovered bool) {
-	isGlassLight := theme.IsGlassSurface() && !theme.Dark()
-	if isGlassLight {
-		// Reserve constant 0.5pt border at rest so activating a row causes 0.0pt text shift
-		// and animate shadows smoothly alongside fill/border colors.
-		el.Border(0.5, ui.Transparent).
-			Transition(design.WithMotion(c, design.TransitionCardHover()))
-	} else {
-		el.Transition(design.WithMotion(c, design.TransitionColors()))
-	}
+	// Reserve constant 0.8pt border at rest so activating a row causes 0.0pt text shift.
+	el.Border(0.8, ui.Transparent).
+		Transition(design.WithMotion(c, design.TransitionCardHover()))
 	if active {
-		el.Background(design.ColorSidebarActivePill())
-		if isGlassLight {
-			el.Border(0.5, design.ColorCardBorder())
-			design.ApplyShadows(el, design.ShadowXs())
-		}
+		design.ApplyGlassBubblePillFor(c, el)
 	} else if hovered {
 		el.Background(design.ColorWashHover())
 	}
@@ -161,66 +161,190 @@ func (a *App) toggleDocFavoriteWithFeedback(kind state.DocKind, id string, curre
 	}
 }
 
+func (a *App) renderFloatingSidebarOverlay(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	prefs state.UIPrefs,
+	target state.NavTarget,
+	onPostRender func(),
+) {
+	// When the user explicitly pins the sidebar docked, exit before creating animHost so
+	// its spring resets cleanly to 0 and docked/floating sidebars never overlap simultaneously.
+	if !prefs.SidebarCollapsed {
+		if a.isSidebarHoverOpen() {
+			a.closeFloatingSidebar(false)
+		}
+		return
+	}
+
+	animHost := ui.Box(c).Key("mote-sidebar-float-anim").
+		Absolute().Top(0).Left(0).Width(0).Height(0).
+		IgnoreInput(true)
+
+	canFloat := !a.focusMode && !a.hasBlockingDialog()
+	if !canFloat {
+		if a.isSidebarHoverOpen() {
+			a.closeFloatingSidebar(false)
+		}
+	} else {
+		if a.sidebarTriggerHitReady && !a.sidebarTriggerHovered && !a.sidebarTriggerFocused {
+			a.sidebarSuppressHoverUntilLeave = false
+		}
+		if !a.isSidebarHoverOpen() && (a.sidebarTriggerHovered || a.sidebarTriggerFocused) && !a.sidebarSuppressHoverUntilLeave {
+			a.setSidebarHoverOpen(true)
+		}
+	}
+
+	open := canFloat && a.isSidebarHoverOpen()
+	floatTarget := float32(0)
+	if open {
+		floatTarget = 1
+	}
+	floatP := floatTarget
+	if !c.Preferences().ReduceMotion && !c.Instant() {
+		floatP = animHost.AnimateTo("sb-float-open", floatTarget, design.AnimPanel)
+	}
+	if !open && floatP <= 0.001 {
+		return
+	}
+
+	const (
+		floatLeft   float32 = 14
+		floatTop    float32 = 11 + HeaderH + 2
+		floatBottom float32 = 14
+	)
+
+	panelHovered := false
+	bridgeHovered := false
+	ui.Overlay(c, func() {
+		// Invisible hover bridge spanning the small vertical gap strictly below the topbar
+		// sidebar toggle button down to the floating card so moving straight or diagonally
+		// from button to card never trips the close timer (and never steals button clicks).
+		if open && a.sidebarTriggerRect.H > 0 {
+			trigBottom := a.sidebarTriggerRect.Y + a.sidebarTriggerRect.H
+			bridgeH := floatTop - trigBottom + 2
+			if bridgeH > 0 {
+				bridgeLeft := min(floatLeft, a.sidebarTriggerRect.X)
+				bridgeRight := max(a.sidebarTriggerRect.X+a.sidebarTriggerRect.W+20, floatLeft+a.sidebarWidth)
+				bridge := ui.Box(c).Key("mote-sidebar-hover-bridge").
+					Absolute().
+					Left(bridgeLeft).
+					Top(trigBottom).
+					Width(bridgeRight - bridgeLeft).
+					Height(bridgeH)
+				bridgeHovered = bridge.Hovered()
+			}
+		}
+
+		wrap := ui.Box(c).Key("mote-sidebar-float-wrap").
+			Absolute().
+			Left(floatLeft).
+			Top(floatTop).
+			Bottom(floatBottom).
+			Width(a.sidebarWidth)
+		if !open {
+			wrap.IgnoreInput(true)
+		}
+		a.sidebarDragging = false
+		wrap.Children(func() {
+			a.renderSidebar(c, snap, prefs, target, floatP, true)
+			if onPostRender != nil {
+				onPostRender()
+			}
+		})
+		panelHovered = wrap.Hovered()
+	})
+
+	if open {
+		keepOpen := a.sidebarTriggerHovered || a.sidebarTriggerFocused || bridgeHovered || panelHovered || a.sidebarHasActiveInteraction()
+		if keepOpen {
+			a.cancelSidebarHoverCloseTimer()
+		} else {
+			a.scheduleSidebarHoverClose()
+		}
+	}
+}
+
 func (a *App) renderSidebar(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
 	target state.NavTarget,
 	openProgress float32,
+	floating bool,
 ) {
-	isGlass := theme.IsGlassSurface()
-	sb := ui.Column(c).Key("mote-sidebar").
+	prevFloating := a.sidebarRenderingFloating
+	a.sidebarRenderingFloating = floating
+	defer func() { a.sidebarRenderingFloating = prevFloating }()
+
+	sbKey := "mote-sidebar"
+	if floating {
+		sbKey = "mote-sidebar-float"
+	}
+	sb := ui.Column(c).Key(sbKey).
 		Width(a.sidebarWidth).
 		Shrink(0).
 		FillHeight()
 	if !a.sidebarResizing {
 		sb.Transition(design.WithMotion(c, design.TransitionCardHover()))
 	}
-	if openProgress < 1 {
-		sb.Translate(-12*(1-openProgress), 0).Opacity(min(1, openProgress*1.65))
+	if floating {
+		if math.Abs(float64(openProgress-1)) > 0.0005 {
+			op := max(float32(0), min(float32(1), openProgress*1.55))
+			sc := max(float32(0.88), 0.94+0.06*openProgress)
+			sb.Translate(-20*(1-openProgress), 0).Scale(sc, sc).TransformOrigin(0, 0.15).Opacity(op)
+		}
+	} else {
+		clamped := max(float32(0), min(float32(1), openProgress))
+		if clamped < 1 {
+			sb.Translate(-20*(1-clamped), 0).Scale(0.94+0.06*clamped, 0.94+0.06*clamped).TransformOrigin(0, 0.15).Opacity(min(1, clamped*1.55))
+		}
 	}
 
-	if isGlass {
-		// Standalone floating 18pt frosted glass island (matching approved Apple Glass spec).
-		sb.Radius(18).
-			Background(design.ColorSurfaceIslandSidebar()).
-			Border(0.75, design.ColorSurfaceIslandRim()).
-			Clip()
-		design.ApplyShadows(sb, design.ShadowIsland())
+	if floating {
+		sb.Padding(12, 0, 0, 0).Clip()
+		design.ApplyLiquidGlass(c, sb, design.GlassSidebarFloat, design.SurfaceRadiusDrawer)
 	} else {
-		sb.Background(design.ColorSurfaceSidebar()).
-			BorderWidth(0, 0.5, 0, 0).
-			BorderColor(design.ColorSurfaceRim())
+		// Freestanding floating 24pt Tahoe Liquid Glass sidebar lens hovering above the continuous stage.
+		sb.Clip()
+		design.ApplyLiquidGlass(c, sb, design.GlassSidebarDocked, design.SurfaceRadiusDrawer)
 	}
 
 	leftInset := trafficLightsInset(c)
-	if isGlass && leftInset > 10 {
+	if leftInset > 10 {
 		leftInset -= 10
+	}
+	if leftInset < 12 {
+		leftInset = 12
 	}
 	metrics := a.layoutMetrics()
 
 	sb.Children(func() {
-		// 1. Top 54pt (HeaderH) header row (clear of macOS traffic lights): draggable gap + single sidebar collapse toggle.
-		sbHdr := ui.Row(c).Key("sb-header").
-			FillWidth().
-			Height(HeaderH).
-			Padding(0, 12, 0, leftInset).
-			AlignItems(ui.Center).
-			Shrink(0)
-		metrics.sbHeaderRect = sbHdr.Bounds()
-		sbHdr.Children(func() {
-			ui.Box(c).Key("sb-drag-gap").Grow(1).FillHeight().DragWindow()
+		// 1. Top 54pt (HeaderH) header row when docked (clear of macOS traffic lights); omitted on
+		// the below-topbar floating card because traffic lights and the toggle button stay visible above.
+		if !floating {
+			sbHdr := ui.Row(c).Key("sb-header").
+				FillWidth().
+				Height(HeaderH).
+				Padding(0, 12, 0, leftInset).
+				AlignItems(ui.Center).
+				Shrink(0)
+			metrics.sbHeaderRect = sbHdr.Bounds()
+			sbHdr.Children(func() {
+				ui.Box(c).Key("sb-drag-gap").Grow(1).FillHeight().DragWindow()
 
-			collapseBtn := design.GhostButton("sb-toggle").
-				Width(28).
-				Height(28).
-				Icon("sidebar").
-				OnWash().
-				OnClick(func() { a.ToggleSidebar() }).
-				Render(c).
-				Label("Collapse sidebar")
-			design.TooltipBelow(c, collapseBtn, "Collapse sidebar (⌘\\)")
-		})
+				collapseBtn := design.GhostButton("sb-toggle").
+					Width(28).
+					Height(28).
+					Radius(design.RadiusPill).
+					Icon("sidebar").
+					OnWash().
+					OnClick(func() { a.ToggleSidebar() }).
+					Render(c).
+					Label("Collapse sidebar")
+				design.TooltipBelow(c, collapseBtn, "Collapse sidebar ("+design.FormatShortcut("⌘\\")+")")
+			})
+		}
 
 		hs := a.homeState()
 		_, hasCustomHome := a.validHomeNote(snap, prefs)
@@ -348,44 +472,64 @@ func (a *App) renderSidebar(
 // renderSidebarSearchRow renders a calm Search… ⌘K trigger at the top of the sidebar
 // so fast jump-to-anything is always one click away even on document views.
 func (a *App) renderSidebarSearchRow(c *ui.Context) {
+	useGlass := design.UseLiquidGlass(c)
+	searchBg := theme.RGBF(255, 255, 255, 0.44)
+	if !useGlass {
+		searchBg = theme.Hex(0xffffff)
+		if theme.Dark() {
+			searchBg = theme.Hex(0x232f47)
+		}
+	} else if theme.Dark() {
+		searchBg = theme.RGBF(255, 255, 255, 0.10)
+	}
 	row := ui.ButtonBase(c.Key("sb-search-trigger")).
 		Label("Quick search").
 		FillWidth().
-		Height(30).
-		Padding(0, 8, 0, 8).
-		Margin(0, 0, 4, 0).
-		Radius(SBRowR).
+		Height(33).
+		Padding(0, 11, 0, 11).
+		Margin(0, 0, 6, 0).
+		Radius(design.RadiusPill).
 		Row().
 		Gap(7).
 		AlignItems(ui.Center).
-		Background(design.ColorSurfaceSubtle()).
-		Border(0.5, design.ColorSurfaceRim()).
+		Background(searchBg).
 		FocusRing(false).
 		Cursor(ui.CursorPointer).
 		OnClick(func() { a.OpenCommandSearch() })
+	if useGlass {
+		design.ApplyGlassSpecularRim(row, 0.75, false)
+	} else {
+		row.Border(0.8, design.ColorBorder())
+	}
 	row.Transition(design.WithMotion(c, design.TransitionColors()))
 	if row.Hovered() {
-		row.Background(design.ColorWashHover())
+		if useGlass {
+			row.Background(design.ColorSidebarActivePill())
+		} else {
+			row.Background(design.ColorSearchPillFallbackHover())
+		}
 	}
+	searchKey := design.FormatShortcut("⌘K")
+	mutedFg := design.ColorMutedForeground()
 	row.Children(func() {
-		design.Icon(c, "search", 13.5, theme.IconMuted())
+		design.Icon(c, "search", 13.5, mutedFg)
 		ui.Text(c, "Search…").
 			SingleLine().
 			Grow(1).
 			MinWidth(0).
 			Font(theme.UIFamily()).
 			FontSize(theme.UIFont() - 0.5).
-			TextColor(theme.SidebarSection())
-		ui.Text(c, "⌘K").
+			TextColor(mutedFg)
+		ui.Text(c, searchKey).
 			SingleLine().
 			Shrink(0).
 			Font(theme.UIFamily()).
 			FontSize(10.5).
 			FontWeight(500).
-			TextColor(theme.SidebarSection())
+			TextColor(mutedFg)
 	})
 	// Attach tooltip below the search bar so macOS window traffic lights above never occlude it.
-	design.TooltipBelow(c, row, "Quick search (⌘K)")
+	design.TooltipBelow(c, row, "Quick search ("+searchKey+")")
 }
 
 func activeTagInfos(snap state.WorkspaceSnapshot) []noteops.TagInfo {
@@ -618,6 +762,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 	hasSyncErr := syncSt.Enabled && syncSt.State == syncfolder.StateError
 	hasSyncLocked := syncSt.Enabled && (syncSt.State == syncfolder.StateLocked || syncSt.Locked)
 	hasPendingRecKey := strings.TrimSpace(syncSt.PendingRecoveryKey) != ""
+	updateBadge := a.sidebarUpdateBadge()
 
 	deletedCount := len(snap.DeletedNotes) + len(snap.DeletedWhiteboards) + len(snap.DeletedFolders) + len(snap.DeletedDatabases)
 	trashTip := "Trash"
@@ -646,6 +791,11 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 				Cursor(ui.CursorPointer).
 				OnClick(func() {
 					if hasSyncErr || hasSyncLocked || hasPendingRecKey {
+						a.OpenSettingsSection("sync_data")
+						return
+					}
+					if updateBadge != "" {
+						a.pendingSettingsSection = "sync"
 						a.OpenSettingsSection("sync_data")
 						return
 					}
@@ -729,7 +879,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 								FontWeight(600).
 								TextColor(keyFg)
 						})
-				} else if badge := a.sidebarUpdateBadge(); badge != "" {
+				} else if badge := updateBadge; badge != "" {
 					updTip := "Update available: " + badge
 					updDisp := badge
 					if badge == "Restart" {
@@ -801,16 +951,14 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 
 func (a *App) renderSidebarResizer(c *ui.Context) {
 	winW, _ := c.Size()
-	resizerLeft := a.sidebarWidth - 6
-	if theme.IsGlassSurface() {
-		resizerLeft = a.sidebarWidth + 8
-	}
+	resizerLeft := a.sidebarWidth + 3
 	handle := ui.Box(c).Key("sb-resizer").
 		Absolute().
-		Top(0).
-		Bottom(0).
+		Top(10).
+		Bottom(10).
 		Left(resizerLeft).
-		Width(15).
+		Width(14).
+		ZIndex(5).
 		Cursor(ui.CursorResizeEW).
 		HandleInput(func(ev ui.InputEvent) bool {
 			switch ev.Kind {
@@ -985,16 +1133,23 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 			hovered := hdr.Hovered()
 			applySidebarRowStyle(c, hdr, active, hovered)
 
-			// Collapse-all & Filter stay softly discoverable at rest and crisp on hover; "+" stays gently visible at rest.
-			collapseOpacity := float32(0.32)
+			// Collapse-all & Filter stay softly discoverable at rest and crisp on hover; lift resting
+			// contrast when Workspace is active so controls remain clearly legible over the glass bubble pill.
+			restSecondary := float32(0.32)
+			restAdd := float32(0.6)
+			if active {
+				restSecondary = 0.65
+				restAdd = 0.80
+			}
+			collapseOpacity := restSecondary
 			if hovered {
 				collapseOpacity = 1
 			}
-			filterOpacity := float32(0.32)
+			filterOpacity := restSecondary
 			if hovered || a.sbFilterMenuOpen || filterActive {
 				filterOpacity = 1
 			}
-			addOpacity := float32(0.6)
+			addOpacity := restAdd
 			if hovered || a.sbAddMenuOpen {
 				addOpacity = 1
 			}
@@ -1099,7 +1254,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 									OnWash().
 									Icon("plus").
 									Selected(a.sbAddMenuOpen).
-									Tooltip("New or import").
+									Tooltip("New in workspace root").
 									OnClick(func() {
 										actionClicked = true
 										wasOpen := a.sbAddMenuOpen
@@ -1188,17 +1343,52 @@ func countCollectionRows(snap state.WorkspaceSnapshot, dbID string) int {
 	return n
 }
 
+func isEphemeralDocHidden(d state.DocItem, ephNoteID, ephWBID string) bool {
+	if d.Kind == state.DocKindNote && ephNoteID != "" && d.ID == ephNoteID {
+		return strings.TrimSpace(d.Title) == "" && strings.TrimSpace(d.Excerpt) == "" && !d.Pinned && len(d.Tags) == 0
+	}
+	if d.Kind == state.DocKindWhiteboard && ephWBID != "" && d.ID == ephWBID {
+		return isDefaultUntitled(d.Title) && !d.Pinned && d.ElementCount == 0 && len(d.AttachedNoteIDs) == 0
+	}
+	return false
+}
+
+func isEphemeralColHidden(db model.Database, rowCount int, ephColID string) bool {
+	if ephColID == "" || db.ID != ephColID {
+		return false
+	}
+	return isDefaultUntitled(db.Name) && strings.TrimSpace(db.Icon) == "" && strings.TrimSpace(db.Description) == "" && rowCount == 0 && db.UpdatedAt == db.CreatedAt
+}
+
+func (a *App) effectiveHiddenEphemeralIDs() (noteID, wbID, colID string) {
+	noteID, wbID, colID = a.ephemeralDraftIDs()
+	if wbID != "" && a.wbID == wbID && !isDefaultUntitled(a.wbTitle) {
+		wbID = ""
+	}
+	if colID != "" {
+		cs := a.colState()
+		if cs.titleDBID == colID && !isDefaultUntitled(cs.collectionTitle) {
+			colID = ""
+		}
+	}
+	return noteID, wbID, colID
+}
+
 func (sbs *sidebarViewState) getFilteredMaps(
 	snap state.WorkspaceSnapshot,
 	idx *workspaceIndex,
 	filter string,
 	sortMode string,
+	ephNoteID, ephWBID, ephColID string,
 ) (docsByFolder map[string][]state.DocItem, colsByFolder map[string][]model.Database, totalItems map[string]int) {
 	if snap.Version > 0 &&
 		sbs.filtered.ver == snap.Version &&
 		sbs.filtered.hidden == snap.IncludesHidden &&
 		sbs.filtered.filter == filter &&
 		sbs.filtered.sortMode == sortMode &&
+		sbs.filtered.ephNoteID == ephNoteID &&
+		sbs.filtered.ephWBID == ephWBID &&
+		sbs.filtered.ephColID == ephColID &&
 		sbs.filtered.totalItems != nil {
 		return sbs.filtered.docsByFolder, sbs.filtered.colsByFolder, sbs.filtered.totalItems
 	}
@@ -1206,6 +1396,9 @@ func (sbs *sidebarViewState) getFilteredMaps(
 	filteredAll := filterSidebarDocs(idx.unifiedDocs, filter)
 	docsMap := make(map[string][]state.DocItem, len(idx.tree.ByID)+1)
 	for _, d := range filteredAll {
+		if isEphemeralDocHidden(d, ephNoteID, ephWBID) {
+			continue
+		}
 		fid := ""
 		if d.FolderID != nil {
 			fid = strings.TrimSpace(*d.FolderID)
@@ -1222,7 +1415,20 @@ func (sbs *sidebarViewState) getFilteredMaps(
 
 	var colsMap map[string][]model.Database
 	if filter != "note" && filter != "whiteboard" && filter != "favorites" {
-		colsMap = idx.colsByFolder
+		if ephColID == "" {
+			colsMap = idx.colsByFolder
+		} else {
+			idx.ensureCollectionIndex(snap)
+			colsMap = make(map[string][]model.Database, len(idx.colsByFolder))
+			for fid, list := range idx.colsByFolder {
+				for _, db := range list {
+					if isEphemeralColHidden(db, len(idx.rowsByDB[db.ID]), ephColID) {
+						continue
+					}
+					colsMap[fid] = append(colsMap[fid], db)
+				}
+			}
+		}
 	}
 
 	totals := make(map[string]int, len(idx.tree.ByID))
@@ -1252,6 +1458,9 @@ func (sbs *sidebarViewState) getFilteredMaps(
 			hidden:       snap.IncludesHidden,
 			filter:       filter,
 			sortMode:     sortMode,
+			ephNoteID:    ephNoteID,
+			ephWBID:      ephWBID,
+			ephColID:     ephColID,
 			docsByFolder: docsMap,
 			colsByFolder: colsMap,
 			totalItems:   totals,
@@ -1260,17 +1469,27 @@ func (sbs *sidebarViewState) getFilteredMaps(
 	return docsMap, colsMap, totals
 }
 
+func (a *App) inlineCreateFolderParentKey() string {
+	if !a.inlineCreateFolderActive || a.inlineCreateFolderParentID == nil {
+		return ""
+	}
+	return strings.TrimSpace(*a.inlineCreateFolderParentID)
+}
+
 func (a *App) getFlattenedSidebarRows(
 	snap state.WorkspaceSnapshot,
 	idx *workspaceIndex,
 	sbs *sidebarViewState,
 	filter string,
 	sortMode string,
+	ephNoteID, ephWBID, ephColID string,
 	docsByFolder map[string][]state.DocItem,
 	colsByFolder map[string][]model.Database,
 	totalItems map[string]int,
 ) ([]sbFlatRow, float32) {
 	filterActive := filter != ""
+	newFolderActive := a.inlineCreateFolderActive
+	newFolderParent := a.inlineCreateFolderParentKey()
 	var openCnt int
 	var openXOR, openSUM uint64
 	if !filterActive {
@@ -1281,6 +1500,11 @@ func (a *App) getFlattenedSidebarRows(
 		sbs.flatHidden == snap.IncludesHidden &&
 		sbs.flatFilter == filter &&
 		sbs.flatSortMode == sortMode &&
+		sbs.flatEphNoteID == ephNoteID &&
+		sbs.flatEphWBID == ephWBID &&
+		sbs.flatEphColID == ephColID &&
+		sbs.flatNewFolderActive == newFolderActive &&
+		sbs.flatNewFolderParent == newFolderParent &&
 		sbs.flatOpenCount == openCnt &&
 		sbs.flatOpenXOR == openXOR &&
 		sbs.flatOpenSUM == openSUM {
@@ -1306,7 +1530,7 @@ func (a *App) getFlattenedSidebarRows(
 			return
 		}
 		openVal := a.folderOpen[f.ID]
-		if filterActive && cnt > 0 {
+		if (filterActive && cnt > 0) || (newFolderActive && newFolderParent == f.ID) {
 			openVal = true
 		}
 		pushRow(sbFlatRow{
@@ -1323,6 +1547,13 @@ func (a *App) getFlattenedSidebarRows(
 		}
 		for _, child := range node.Children {
 			flattenFolder(child, depth+1)
+		}
+		if newFolderActive && newFolderParent == f.ID {
+			pushRow(sbFlatRow{
+				kind:   sbFlatNewFolder,
+				depth:  depth + 1,
+				height: SBRowH,
+			})
 		}
 		for _, db := range colsByFolder[f.ID] {
 			pushRow(sbFlatRow{
@@ -1345,6 +1576,13 @@ func (a *App) getFlattenedSidebarRows(
 
 	for _, rootF := range idx.tree.RootFolders {
 		flattenFolder(rootF, 0)
+	}
+	if newFolderActive && newFolderParent == "" {
+		pushRow(sbFlatRow{
+			kind:   sbFlatNewFolder,
+			depth:  0,
+			height: SBRowH,
+		})
 	}
 	for _, db := range colsByFolder[""] {
 		pushRow(sbFlatRow{
@@ -1371,6 +1609,11 @@ func (a *App) getFlattenedSidebarRows(
 		sbs.flatHidden = snap.IncludesHidden
 		sbs.flatFilter = filter
 		sbs.flatSortMode = sortMode
+		sbs.flatEphNoteID = ephNoteID
+		sbs.flatEphWBID = ephWBID
+		sbs.flatEphColID = ephColID
+		sbs.flatNewFolderActive = newFolderActive
+		sbs.flatNewFolderParent = newFolderParent
 		sbs.flatOpenCount = openCnt
 		sbs.flatOpenXOR = openXOR
 		sbs.flatOpenSUM = openSUM
@@ -1455,6 +1698,9 @@ func (a *App) renderSidebarFolderRow(
 
 					if !renaming {
 						row.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
+						if row.Dragging() {
+							a.sidebarDragging = true
+						}
 					}
 
 					hovered := row.Hovered()
@@ -1519,7 +1765,7 @@ func (a *App) renderSidebarFolderRow(
 								fg = theme.SidebarTextOn()
 								weight = 500
 							}
-							ui.Text(c, f.Name).
+							titleTxt := ui.Text(c, f.Name).
 								SingleLine().
 								Grow(1).
 								MinWidth(0).
@@ -1528,31 +1774,22 @@ func (a *App) renderSidebarFolderRow(
 								FontWeight(weight).
 								FixedLineHeight(20).
 								TextColor(fg)
+							if hovered || menuOpen {
+								// True alpha feather straight into the live blurred Liquid Glass sidebar (zero opaque patch).
+								opaque := ui.RGB(0, 0, 0)
+								titleTxt.MaskLinearGradient(ui.LinearGradient{
+									Angle: 90,
+									Stops: []ui.GradientStop{
+										{Color: opaque, At: 0.0},
+										{Color: opaque, At: 0.62},
+										{Color: ui.Transparent, At: 0.90},
+									},
+								})
+							}
 
-							// Fixed 24pt right rail: count at rest, "..." crossfades in exact same slot on hover.
+							// Fixed 24pt right rail: count at rest (cleared on hover so title never shifts 0.0pt).
 							ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
-								if hovered || menuOpen {
-									ui.Box(c).Key("sb-fmore-slot-" + f.ID).
-										Absolute().Fill().Center().
-										Transition(design.WithMotion(c, design.TransitionOpacity())).
-										Children(func() {
-											var moreBtn ui.Element
-											moreBtn = design.GhostButton("sb-fmore-" + f.ID).
-												Size(design.ButtonXs).
-												Width(sbRightRailW).
-												Height(sbRightRailW).
-												OnWash().
-												Icon("ellipsis").
-												Tooltip("Folder options").
-												Selected(menuOpen).
-												OnClick(func() {
-													childAction = true
-													a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
-												}).
-												Render(c).
-												Label("Folder actions")
-										})
-								} else if filteredCnt > 0 {
+								if !hovered && !menuOpen && filteredCnt > 0 {
 									ui.Box(c).Key("sb-fcnt-slot-" + f.ID).
 										Absolute().Fill().Center().
 										Transition(design.WithMotion(c, design.TransitionOpacity())).
@@ -1565,6 +1802,48 @@ func (a *App) renderSidebarFolderRow(
 										})
 								}
 							})
+
+							// Zero-reflow overlaid [ + | … ] quick-action buttons floating directly over Liquid Glass.
+							if hovered || menuOpen {
+								ui.Row(c).Key("sb-fhover-actions-" + f.ID).
+									Absolute().Right(4).Top(1).Bottom(1).ZIndex(2).
+									Gap(2).
+									AlignItems(ui.Center).
+									Transition(design.WithMotion(c, design.TransitionOpacity())).
+									Children(func() {
+										design.GhostButton("sb-fadd-" + f.ID).
+											Size(design.ButtonXs).
+											Width(22).
+											Height(22).
+											OnWash().
+											Icon("plus").
+											Tooltip("New note in " + f.Name).
+											OnClick(func() {
+												childAction = true
+												fid := f.ID
+												a.closeAllMenus()
+												a.CreateNoteAndOpen(&fid)
+											}).
+											Render(c).
+											Label("New note in " + f.Name)
+
+										var moreBtn ui.Element
+										moreBtn = design.GhostButton("sb-fmore-" + f.ID).
+											Size(design.ButtonXs).
+											Width(22).
+											Height(22).
+											OnWash().
+											Icon("ellipsis").
+											Tooltip("Folder options").
+											Selected(menuOpen).
+											OnClick(func() {
+												childAction = true
+												a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
+											}).
+											Render(c).
+											Label("Folder actions")
+									})
+							}
 						}
 					})
 
@@ -1616,20 +1895,22 @@ func (a *App) renderSidebarTree(
 	// Sidebar navigation tree stays calm and predictable: folders keep stable order, docs sort by last edited.
 	const sortMode = state.SortModeUpdated
 	filterActive := a.sbTreeFilter != ""
+	ephNoteID, ephWBID, ephColID := a.effectiveHiddenEphemeralIDs()
+	hasEphemeral := ephNoteID != "" || ephWBID != "" || ephColID != ""
 	var (
 		docsByFolder map[string][]state.DocItem
 		colsByFolder map[string][]model.Database
 		totalItems   map[string]int
 	)
-	if !filterActive {
+	if !filterActive && !hasEphemeral {
 		docsByFolder = idx.docsByFolder
 		colsByFolder = idx.colsByFolder
 		totalItems = idx.folderTotalItems
 	} else {
-		docsByFolder, colsByFolder, totalItems = sbs.getFilteredMaps(snap, idx, a.sbTreeFilter, sortMode)
+		docsByFolder, colsByFolder, totalItems = sbs.getFilteredMaps(snap, idx, a.sbTreeFilter, sortMode, ephNoteID, ephWBID, ephColID)
 	}
 
-	flatRows, totalH := a.getFlattenedSidebarRows(snap, idx, sbs, a.sbTreeFilter, sortMode, docsByFolder, colsByFolder, totalItems)
+	flatRows, totalH := a.getFlattenedSidebarRows(snap, idx, sbs, a.sbTreeFilter, sortMode, ephNoteID, ephWBID, ephColID, docsByFolder, colsByFolder, totalItems)
 	if len(flatRows) == 0 {
 		ui.Column(c).FillWidth().Padding(14, 8).Gap(6).AlignItems(ui.Center).Children(func() {
 			hint := "No items yet"
@@ -1680,9 +1961,16 @@ func (a *App) renderSidebarTree(
 			firstIdx = lastIdx
 		}
 
-		// Always keep active inline-rename row mounted at its exact Y offset so F2 never loses focus.
+		// Always keep active inline-rename or inline-create-folder row mounted so focus is never lost.
 		renameIdx := -1
-		if a.inlineRenameKind != rowMenuNone && a.inlineRenameID != "" && !a.inlineRenameFromHome {
+		if a.inlineCreateFolderActive {
+			for i := range flatRows {
+				if flatRows[i].kind == sbFlatNewFolder {
+					renameIdx = i
+					break
+				}
+			}
+		} else if a.inlineRenameKind != rowMenuNone && a.inlineRenameID != "" && !a.inlineRenameFromHome {
 			for i := range flatRows {
 				r := &flatRows[i]
 				if (a.inlineRenameKind == rowMenuFolder && r.kind == sbFlatFolder && r.folder.ID == a.inlineRenameID) ||
@@ -1707,6 +1995,12 @@ func (a *App) renderSidebarTree(
 						el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
 					}
 				})
+			case sbFlatNewFolder:
+				wantScroll := a.inlineCreateFolderFocus
+				el := a.renderSidebarNewFolderRow(c, r.depth)
+				if wantScroll {
+					el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
+				}
 			case sbFlatCollection:
 				isActive := allowActive && target.Kind == state.NavDatabase && target.ID == r.col.ID
 				renaming := !a.inlineRenameFromHome && a.inlineRenameKind == rowMenuCollection && a.inlineRenameID == r.col.ID
@@ -1765,16 +2059,19 @@ func (a *App) renderSidebarTree(
 		return
 	}
 
+	newFolderActive := a.inlineCreateFolderActive
+	newFolderParent := a.inlineCreateFolderParentKey()
 	var walkFolder func(node *folderTreeNode, depth int)
 	walkFolder = func(node *folderTreeNode, depth int) {
 		f := node.Info
 		filteredCnt := totalItems[f.ID]
-		if filterActive && filteredCnt == 0 {
+		hasDraftChild := newFolderActive && newFolderParent == f.ID
+		if filterActive && filteredCnt == 0 && !hasDraftChild {
 			// Auto-hide empty/non-matching folders when filtering is active.
 			return
 		}
 		openVal := a.folderOpen[f.ID]
-		if filterActive && filteredCnt > 0 {
+		if (filterActive && filteredCnt > 0) || hasDraftChild {
 			openVal = true
 		}
 		isActive := allowActive && target.Kind == state.NavFolder && target.ID == f.ID
@@ -1783,7 +2080,7 @@ func (a *App) renderSidebarTree(
 		ui.Column(c).Key("sb-fnode-" + f.ID).FillWidth().Gap(0).Children(func() {
 			a.renderSidebarFolderRow(c, idx, f, depth, filteredCnt, openVal, isActive, renaming)
 
-			hasVisibleChildren := filteredCnt > 0 || (!filterActive && len(node.Children) > 0)
+			hasVisibleChildren := filteredCnt > 0 || hasDraftChild || (!filterActive && len(node.Children) > 0)
 			// Keep empty folders at exact 0pt child height when expanded (no phantom SBRowGap padding shift).
 			design.Disclosure(c, "sb-fsub-"+f.ID, openVal && hasVisibleChildren, func() {
 				if !hasVisibleChildren {
@@ -1802,6 +2099,9 @@ func (a *App) renderSidebarTree(
 							}
 							walkFolder(child, depth+1)
 						}
+						if hasDraftChild {
+							a.renderSidebarNewFolderRow(c, depth+1)
+						}
 						for _, db := range folderCols {
 							a.renderSidebarCollectionRow(c, idx, db, depth+1, allowActive && target.Kind == state.NavDatabase && target.ID == db.ID)
 						}
@@ -1815,6 +2115,9 @@ func (a *App) renderSidebarTree(
 
 	for _, rootF := range tree.RootFolders {
 		walkFolder(rootF, 0)
+	}
+	if newFolderActive && newFolderParent == "" {
+		a.renderSidebarNewFolderRow(c, 0)
 	}
 
 	// Root-level Collections, Notes, and Whiteboards coexist calmly in the unified Workspace tree.
@@ -1858,6 +2161,9 @@ func (a *App) renderSidebarCollectionRow(
 
 	if !renaming {
 		row.Drag(state.DragCollectionPayload{DatabaseID: db.ID, Name: title})
+		if row.Dragging() {
+			a.sidebarDragging = true
+		}
 	}
 
 	hovered := row.Hovered()
@@ -1985,6 +2291,9 @@ func (a *App) renderSidebarDocRow(
 				FolderPath: doc.FolderPath,
 				Excerpt:    doc.Excerpt,
 			})
+		}
+		if row.Dragging() {
+			a.sidebarDragging = true
 		}
 	}
 
@@ -2152,10 +2461,146 @@ func (a *App) cancelInlineRename() {
 	a.inlineRenameFromHome = false
 }
 
+// BeginCreateFolder inserts a zero-persistence inline draft folder row inside the sidebar when
+// the sidebar is visible, falling back to the modal folder dialog otherwise (collapsed sidebar,
+// focus mode, or Hidden Space).
+func (a *App) BeginCreateFolder(parentID *string) {
+	sidebarVisible := a.st != nil && a.isSidebarVisible(a.st.Prefs()) && a.route != RouteHidden && a.st.NoteOps() != nil
+	if !sidebarVisible {
+		a.OpenCreateFolderDialog(parentID)
+		return
+	}
+	a.closeAllMenus()
+	if a.inlineRenameKind != rowMenuNone {
+		a.commitInlineRename()
+	}
+	if a.inlineCreateFolderActive {
+		a.commitInlineCreateFolder()
+	}
+	var cleanParent *string
+	if parentID != nil {
+		if trimmed := strings.TrimSpace(*parentID); trimmed != "" {
+			if _, ok := a.st.FindFolder(trimmed); ok {
+				cp := trimmed
+				cleanParent = &cp
+				a.expandFolderAncestors(cleanParent)
+			}
+		}
+	}
+	a.sbTreeFilter = ""
+	a.inlineCreateFolderActive = true
+	a.inlineCreateFolderParentID = cleanParent
+	a.inlineCreateFolderText = ""
+	a.inlineCreateFolderFocus = true
+	a.st.Invalidate()
+}
+
+func (a *App) commitInlineCreateFolder() {
+	if !a.inlineCreateFolderActive {
+		return
+	}
+	name := strings.TrimSpace(a.inlineCreateFolderText)
+	parent := a.inlineCreateFolderParentID
+	a.inlineCreateFolderActive = false
+	a.inlineCreateFolderParentID = nil
+	a.inlineCreateFolderText = ""
+	a.inlineCreateFolderFocus = false
+	if name == "" || a.st == nil {
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	created, err := ops.CreateFolder(context.Background(), noteops.CreateFolderInput{
+		Name:     name,
+		ParentID: parent,
+	})
+	if err != nil {
+		a.ToastError("Failed to create folder", err.Error())
+		return
+	}
+	if parent != nil && *parent != "" {
+		a.folderOpen[*parent] = true
+		a.persistExpandedFolders()
+	}
+	_ = a.st.Refresh(context.Background())
+	a.selectedFolderID = created.ID
+}
+
+func (a *App) cancelInlineCreateFolder() {
+	if !a.inlineCreateFolderActive {
+		return
+	}
+	a.inlineCreateFolderActive = false
+	a.inlineCreateFolderParentID = nil
+	a.inlineCreateFolderText = ""
+	a.inlineCreateFolderFocus = false
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) renderSidebarNewFolderRow(c *ui.Context, depth int) ui.Element {
+	indent := 6 + float32(depth)*SBIndent
+	row := ui.Row(c).Key("sb-new-folder-draft").
+		Role(ui.RoleListItem).
+		Label("New folder").
+		FillWidth().
+		Height(SBRowH).
+		Padding(0, 4, 0, indent).
+		Gap(4).
+		Radius(SBRowR).
+		AlignItems(ui.Center).
+		Background(design.ColorWashHover())
+	row.Children(func() {
+		ui.Box(c).Size(18, 18).Shrink(0)
+		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			design.Icon(c, "folder", sbCrispIcon, theme.IconMuted())
+		})
+		a.renderSidebarInlineTextInput(
+			c,
+			"sb-fcreate",
+			&a.inlineCreateFolderText,
+			&a.inlineCreateFolderFocus,
+			&a.inlineCreateFolderHandle,
+			"Folder name…",
+			a.commitInlineCreateFolder,
+			a.cancelInlineCreateFolder,
+		)
+	})
+	return row
+}
+
 func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
-	wantFocus := a.inlineRenameFocus
+	a.renderSidebarInlineTextInput(
+		c,
+		id,
+		&a.inlineRenameText,
+		&a.inlineRenameFocus,
+		&a.inlineRenameHandle,
+		"Enter name…",
+		a.commitInlineRename,
+		a.cancelInlineRename,
+	)
+}
+
+func (a *App) renderSidebarInlineTextInput(
+	c *ui.Context,
+	id string,
+	value *string,
+	focusFlag *bool,
+	handle *ui.Handle,
+	placeholder string,
+	onCommit func(),
+	onCancel func(),
+) {
+	wantFocus := *focusFlag
 	if wantFocus {
-		a.inlineRenameFocus = false
+		*focusFlag = false
 	}
 	canceled := false
 	submitted := false
@@ -2164,15 +2609,15 @@ func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
 		Size(design.FieldSm).
 		Render(c, func(c *ui.Context) {
 			g := design.GeoOf()
-			inp = ui.TextInputBase(c.Key(id+":input"), &a.inlineRenameText).
-				Label("Enter name…").
+			inp = ui.TextInputBase(c.Key(id+":input"), value).
+				Label(placeholder).
 				Grow(1).
 				FillHeight().
 				MinWidth(0).
 				Font(theme.UIFamily()).
 				FontSize(g.Text).
 				TextColor(design.ColorForeground()).
-				Placeholder("Enter name…").
+				Placeholder(placeholder).
 				PlaceholderColor(design.ColorFieldPlaceholder()).
 				CaretColor(theme.Caret()).
 				SelectionColor(theme.Selection()).
@@ -2181,27 +2626,27 @@ func (a *App) renderSidebarInlineRenameInput(c *ui.Context, id string) {
 					if k.Key == ui.KeyEscape {
 						canceled = true
 						k.SetText("")
-						a.cancelInlineRename()
+						onCancel()
 						return true
 					}
 					return false
 				}).
 				OnSubmit(func() {
 					submitted = true
-					a.commitInlineRename()
+					onCommit()
 				})
-			inp.Bind(&a.inlineRenameHandle)
+			inp.Bind(handle)
 			if wantFocus {
-				design.FocusSelectAll(c, &a.inlineRenameHandle, inp)
+				design.FocusSelectAll(c, handle, inp)
 			}
 		})
 	fieldEl.Grow(1).MinWidth(40).Height(24)
 	design.AttachFieldFocus(fieldEl, inp)
 	if !canceled && !submitted {
 		if inp.Shortcut(0, ui.KeyEscape) {
-			a.cancelInlineRename()
+			onCancel()
 		} else if !wantFocus && inp.FocusLeft() {
-			a.commitInlineRename()
+			onCommit()
 		}
 	}
 }
@@ -2261,78 +2706,22 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 		})
 	}
 
-	// 2. Unified "+" Create Popover Menu (New Note / New from template / New Canvas / New Collection / New Folder / Import)
+	// 2. Workspace header "+" Quick-Create Popover Menu — always targets Workspace root (nil) to match
+	// its visual anchor on the Workspace row (each folder row exposes its own hover "+" and "…" → More).
 	if a.sbAddMenuOpen {
-		curFolder := a.activeContextFolderID()
-		left, top, fitH, _ := placePopover(c, a.sbAddMenuRect, design.AlignStart, design.MenuWSM, 252, 340)
-		ui.Overlay(c, func() {
-			ui.Box(c).Key("sb-add-backdrop").
-				Absolute().Top(0).Right(0).Bottom(0).Left(0).
-				OnClick(func() {
-					a.sbAddMenuOpen = false
-					a.closeNoteTemplateMenus()
-				})
-
-			design.NewPopover("sb-add-popover").
-				Menu().
-				Width(design.MenuWSM).
-				Fit(fitH).
-				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("sba-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
-						a.sbAddMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.CreateNoteAndOpen(curFolder)
-					}).Render(c)
-					tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "sb"
-					tplRow := design.NewMenuItem("sba-from-tpl").
-						Icon("template").
-						Label("New from template").
-						Submenu(true).
-						Open(tplSubOpen).
-						KeepFocus().
-						OnClick(func() {
-							if tplSubOpen {
-								a.closeNoteTemplateMenus()
-							} else {
-								a.noteTplSubOpen = true
-								a.noteTplSubSource = "sb"
-								a.noteTplSubFolderID = curFolder
-								a.noteTplActionID = ""
-								a.noteTplActionRect = ui.Rect{}
-							}
-							a.st.Invalidate()
-						}).
-						Render(c)
-					a.noteTplSubRect = tplRow.Bounds()
-					design.NewMenuItem("sba-wb").Icon("board").Label("New Canvas").OnClick(func() {
-						a.sbAddMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.CreateWhiteboardAndOpen(curFolder)
-					}).Render(c)
-					design.NewMenuItem("sba-col").Icon("layers").Label("New Collection").OnClick(func() {
-						a.sbAddMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.OpenCreateCollectionDialog(curFolder)
-					}).Render(c)
-					design.MenuSeparator(c)
-					design.NewMenuItem("sba-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
-						a.sbAddMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.OpenCreateFolderDialog(curFolder)
-					}).Render(c)
-					design.NewMenuItem("sba-import").Icon("upload").Label("Import").OnClick(func() {
-						a.sbAddMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.TriggerImport()
-					}).Render(c)
-				}).
-				Absolute().
-				Left(left).
-				Top(top)
-
-			if a.noteTplSubOpen && a.noteTplSubSource == "sb" {
-				a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
-			}
+		a.renderQuickCreatePopover(c, snap, quickCreateOpts{
+			anchorRect: a.sbAddMenuRect,
+			align:      design.AlignStart,
+			backdropID: "sb-add-backdrop",
+			popoverID:  "sb-add-popover",
+			prefix:     "sba",
+			tplSource:  "sb",
+			folderID:   nil,
+			showFolder: true,
+			onClose: func() {
+				a.sbAddMenuOpen = false
+				a.closeNoteTemplateMenus()
+			},
 		})
 	}
 
@@ -2342,13 +2731,18 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 		id := a.rowMenuID
 		title := a.rowMenuTitle
 		pinned := a.rowMenuPinned
-		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, 288, 410)
+		estH := float32(288)
+		if kind == rowMenuFolder {
+			estH = 224
+		}
+		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, estH, 410)
 		ui.Overlay(c, func() {
 			ui.Box(c).Key("sb-row-backdrop").
 				Absolute().Top(0).Right(0).Bottom(0).Left(0).
 				OnClick(func() {
 					a.rowMenuKind = rowMenuNone
 					a.rowMenuID = ""
+					a.closeFolderMoreSubmenu()
 					a.closeNoteTemplateMenus()
 				})
 
@@ -2358,64 +2752,18 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 				Fit(fitH).
 				Render(c, func(c *ui.Context) {
 					if kind == rowMenuFolder {
-						design.NewMenuItem("rm-f-note").Icon("file-plus").Label("New Note").OnClick(func() {
-							a.closeAllMenus()
-							fid := id
-							a.CreateNoteAndOpen(&fid)
-						}).Render(c)
-						tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "folder"
-						tplRow := design.NewMenuItem("rm-f-from-tpl").
-							Icon("template").
-							Label("New from template").
-							Submenu(true).
-							Open(tplSubOpen).
-							KeepFocus().
-							OnClick(func() {
-								if tplSubOpen {
-									a.closeNoteTemplateMenus()
-								} else {
-									fid := id
-									a.noteTplSubOpen = true
-									a.noteTplSubSource = "folder"
-									a.noteTplSubFolderID = &fid
-									a.noteTplActionID = ""
-									a.noteTplActionRect = ui.Rect{}
-								}
-								a.st.Invalidate()
-							}).
-							Render(c)
-						a.noteTplSubRect = tplRow.Bounds()
-						design.NewMenuItem("rm-f-wb").Icon("board").Label("New Canvas").OnClick(func() {
-							a.closeAllMenus()
-							fid := id
-							a.CreateWhiteboardAndOpen(&fid)
-						}).Render(c)
-						design.NewMenuItem("rm-f-col").Icon("layers").Label("New Collection").OnClick(func() {
-							a.closeAllMenus()
-							fid := id
-							a.OpenCreateCollectionDialog(&fid)
-						}).Render(c)
-						design.NewMenuItem("rm-f-sub").Icon("folder-plus").Label("New Subfolder").OnClick(func() {
-							a.closeAllMenus()
-							fid := id
-							a.OpenCreateFolderDialog(&fid)
-						}).Render(c)
-						design.MenuSeparator(c)
-						design.NewMenuItem("rm-f-rename").Icon("pencil").Label("Rename").Shortcut("F2").OnClick(func() {
-							a.startInlineRename(rowMenuFolder, id, title)
-						}).Render(c)
-						design.NewMenuItem("rm-f-move").Icon("folder-input").Label("Move to…").OnClick(func() {
-							a.OpenMoveDialog(state.DocKindFolder, id)
-						}).Render(c)
-						design.MenuSeparator(c)
-						design.NewMenuItem("rm-f-hide").Icon("eye-off").Label("Hide").OnClick(func() {
-							a.closeAllMenus()
-							a.HideFolder(id)
-						}).Render(c)
-						design.NewMenuItem("rm-f-del").Icon("bin").Label("Move to Trash").Destructive(true).OnClick(func() {
-							a.closeAllMenus()
-							a.DeleteFolderToTrash(id)
-						}).Render(c)
+						a.renderFolderContextMenuBody(c, folderMenuOpts{
+							folderID:           id,
+							prefix:             "rm-f",
+							source:             "sb-folder",
+							showRenameShortcut: true,
+							onRename: func() {
+								a.startInlineRename(rowMenuFolder, id, title)
+							},
+							onClose: func() {
+								a.closeAllMenus()
+							},
+						})
 						return
 					}
 
@@ -2510,9 +2858,429 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 				Left(left).
 				Top(top)
 
-			if kind == rowMenuFolder && a.noteTplSubOpen && a.noteTplSubSource == "folder" {
-				a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
+			if kind == rowMenuFolder && a.folderMoreSubOpen && a.folderMoreSubSource == "sb-folder" && a.folderMoreSubFolderID == id {
+				a.renderFolderMoreSubmenuPopover(c, snap, left, design.MenuWSM, a.folderMoreSubRect, id, func() {
+					a.closeAllMenus()
+				})
 			}
 		})
 	}
+}
+
+type quickCreateOpts struct {
+	anchorRect ui.Rect
+	align      design.MenuAlign
+	backdropID string
+	popoverID  string
+	prefix     string
+	tplSource  string
+	folderID   *string
+	showFolder bool
+	onClose    func()
+}
+
+type folderMenuOpts struct {
+	folderID           string
+	prefix             string
+	source             string
+	showRenameShortcut bool
+	onRename           func()
+	onClose            func()
+}
+
+func (a *App) closeFolderMoreSubmenu() {
+	a.folderMoreSubOpen = false
+	a.folderMoreSubSource = ""
+	a.folderMoreSubRect = ui.Rect{}
+	a.folderMoreSubFolderID = ""
+}
+
+// bindSubmenuHoverAndClick wires edge-triggered hover preview and click toggle on a submenu row
+// so hovering to preview followed by clicking keeps the submenu open instead of closing it.
+func (a *App) bindSubmenuHoverAndClick(el ui.Element, keyPrefix string, clicked, isOpen bool, openFn, closeFn func()) {
+	wasHover := ui.Local(el, keyPrefix+"-hov", func() bool { return false })
+	openedByHover := ui.Local(el, keyPrefix+"-hov-open", func() bool { return false })
+	isHover := el.Hovered()
+	if clicked {
+		if !isOpen {
+			openFn()
+			*openedByHover = false
+		} else if *openedByHover {
+			*openedByHover = false
+		} else {
+			closeFn()
+		}
+		a.st.Invalidate()
+	} else if isHover && !*wasHover && !isOpen {
+		openFn()
+		*openedByHover = true
+		a.st.Invalidate()
+	}
+	if !isHover {
+		*openedByHover = false
+	}
+	*wasHover = isHover
+}
+
+func (a *App) renderQuickCreatePopover(c *ui.Context, snap state.WorkspaceSnapshot, opts quickCreateOpts) {
+	hasTemplates := len(snap.NoteTemplates) > 0
+	estH := float32(150)
+	if hasTemplates {
+		estH += 42
+	}
+	left, top, fitH, _ := placePopover(c, opts.anchorRect, opts.align, design.MenuWSM, estH, 340)
+	g := design.GeoOf()
+	pad := g.MenuPad
+	rowR := design.InnerRadius(design.SurfaceRadiusPopover(), pad)
+	tplSubOpen := hasTemplates && a.noteTplSubOpen && a.noteTplSubSource == opts.tplSource
+	if !hasTemplates && a.noteTplSubOpen && a.noteTplSubSource == opts.tplSource {
+		a.closeNoteTemplateMenus()
+	}
+
+	openTplSub := func() {
+		a.noteTplSubOpen = true
+		a.noteTplSubSource = opts.tplSource
+		a.noteTplSubFolderID = opts.folderID
+		a.noteTplActionID = ""
+		a.noteTplActionRect = ui.Rect{}
+	}
+	var actions []func()
+	noteIdx := len(actions)
+	actions = append(actions, func() {
+		opts.onClose()
+		a.CreateNoteAndOpen(opts.folderID)
+	})
+	folderIdx := -1
+	if opts.showFolder {
+		folderIdx = len(actions)
+		actions = append(actions, func() {
+			opts.onClose()
+			a.BeginCreateFolder(opts.folderID)
+		})
+	}
+	wbIdx := len(actions)
+	actions = append(actions, func() {
+		opts.onClose()
+		a.CreateWhiteboardAndOpen(opts.folderID)
+	})
+	colIdx := len(actions)
+	actions = append(actions, func() {
+		opts.onClose()
+		a.OpenCreateCollectionDialog(opts.folderID)
+	})
+	tplIdx := -1
+	if hasTemplates {
+		tplIdx = len(actions)
+		actions = append(actions, openTplSub)
+	}
+
+	ui.Overlay(c, func() {
+		backdrop := ui.Box(c).Key(opts.backdropID).
+			Absolute().Top(0).Right(0).Bottom(0).Left(0).
+			OnClick(opts.onClose)
+		navIdx := ui.Local(backdrop, "qc-nav-idx", func() int { return 0 })
+		if *navIdx < 0 || *navIdx >= len(actions) {
+			*navIdx = 0
+		}
+
+		nav := design.MenuNav{
+			Count: len(actions),
+			Index: *navIdx,
+			OnIndex: func(next int) {
+				*navIdx = next
+				a.st.Invalidate()
+			},
+			OnSelect: func(idx int) {
+				if idx >= 0 && idx < len(actions) {
+					actions[idx]()
+				}
+			},
+			OnClose: opts.onClose,
+			OnSubmenu: func(idx int) {
+				if hasTemplates && idx == tplIdx {
+					openTplSub()
+					a.st.Invalidate()
+				}
+			},
+		}
+		if tplSubOpen {
+			nav = design.MenuNav{
+				OnClose: func() {
+					a.closeNoteTemplateMenus()
+					a.st.Invalidate()
+				},
+				OnParentMenu: func() {
+					a.closeNoteTemplateMenus()
+					a.st.Invalidate()
+				},
+				KeepFocus: true,
+			}
+		}
+
+		pop := design.NewPopover(opts.popoverID).
+			Menu().
+			Width(design.MenuWSM).
+			Fit(fitH).
+			MenuNav(nav).
+			Render(c, func(c *ui.Context) {
+				// Primary borderless highlighted row: New Note (⌘N / Enter), aligned to the exact MenuItem axis.
+				noteBtn := ui.ButtonBase(c.Key(opts.prefix+"-note")).
+					Label("New Note").
+					Margin(0, pad, 2, pad).
+					Height(34).
+					Padding(0, g.MenuRowPx).
+					Gap(g.MenuGap).
+					Radius(rowR).
+					Row().
+					AlignItems(ui.Center).
+					Justify(ui.Start).
+					Shrink(0).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					Transition(design.WithMotion(c, design.TransitionColors())).
+					OnClick(actions[noteIdx])
+
+				accent := design.ColorBrandAccent()
+				if noteBtn.Hovered() {
+					hoverAlpha := float32(0.18)
+					if theme.Dark() {
+						hoverAlpha = 0.29
+					}
+					noteBtn.Background(design.Alpha(accent, hoverAlpha))
+				} else if *navIdx == noteIdx {
+					noteBtn.Background(design.ColorBrandAccentSoft())
+				} else {
+					noteBtn.Background(design.Alpha(accent, 0.08))
+				}
+				shortcutFg := design.Alpha(design.ColorForeground(), 0.62)
+				if theme.Dark() {
+					shortcutFg = design.Alpha(design.ColorForeground(), 0.70)
+				}
+				noteBtn.Children(func() {
+					design.Icon(c, "file-plus", 16, accent)
+					ui.Text(c, "New Note").
+						SingleLine().
+						Grow(1).
+						MinWidth(0).
+						Font(theme.UIFamily()).
+						FontSize(g.Text).
+						FontWeight(600).
+						FixedLineHeight(design.TextSMLine).
+						TextColor(design.ColorForeground())
+					ui.Text(c, design.FormatShortcut("⌘N")).
+						SingleLine().
+						Shrink(0).
+						Font(theme.UIFamily()).
+						FontSize(design.TextXS).
+						FixedLineHeight(design.TextXSLine).
+						TextColor(shortcutFg)
+				})
+
+				design.MenuSeparator(c)
+
+				// Quiet native vertical menu rows (no nested boxes, no repeated "New " prefix).
+				if opts.showFolder {
+					design.NewMenuItem(opts.prefix + "-folder").
+						Icon("folder-plus").
+						Label("Folder").
+						Selected(*navIdx == folderIdx).
+						OnClick(actions[folderIdx]).
+						Render(c)
+				}
+				design.NewMenuItem(opts.prefix + "-wb").
+					Icon("board").
+					Label("Canvas").
+					Selected(*navIdx == wbIdx).
+					OnClick(actions[wbIdx]).
+					Render(c)
+				design.NewMenuItem(opts.prefix + "-col").
+					Icon("layers").
+					Label("Collection").
+					Selected(*navIdx == colIdx).
+					OnClick(actions[colIdx]).
+					Render(c)
+
+				// Progressive disclosure: only surface "From template" when saved note templates exist.
+				if hasTemplates {
+					design.MenuSeparator(c)
+					var tplClicked bool
+					tplRow := design.NewMenuItem(opts.prefix + "-from-tpl").
+						Icon("template").
+						Label("From template").
+						Submenu(true).
+						Selected(*navIdx == tplIdx).
+						Open(tplSubOpen).
+						KeepFocus().
+						OnClick(func() {
+							tplClicked = true
+						}).
+						Render(c)
+					a.noteTplSubRect = tplRow.Bounds()
+					a.bindSubmenuHoverAndClick(tplRow, opts.prefix+"-tpl", tplClicked, tplSubOpen, openTplSub, func() {
+						a.closeNoteTemplateMenus()
+					})
+				}
+			})
+		pop.Absolute().
+			Left(left).
+			Top(top)
+
+		if tplSubOpen {
+			a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
+		}
+	})
+}
+
+func (a *App) renderFolderContextMenuBody(c *ui.Context, opts folderMenuOpts) {
+	fid := opts.folderID
+	design.NewMenuItem(opts.prefix + "-note").
+		Icon("file-plus").
+		Label("New Note").
+		OnClick(func() {
+			opts.onClose()
+			id := fid
+			a.CreateNoteAndOpen(&id)
+		}).
+		Render(c)
+
+	moreOpen := a.folderMoreSubOpen && a.folderMoreSubSource == opts.source && a.folderMoreSubFolderID == fid
+	var moreClicked bool
+	moreRow := design.NewMenuItem(opts.prefix + "-more").
+		Icon("plus").
+		Label("More").
+		Submenu(true).
+		Open(moreOpen).
+		KeepFocus().
+		OnClick(func() {
+			moreClicked = true
+		}).
+		Render(c)
+	a.folderMoreSubRect = moreRow.Bounds()
+	a.bindSubmenuHoverAndClick(moreRow, opts.prefix+"-more", moreClicked, moreOpen, func() {
+		a.folderMoreSubOpen = true
+		a.folderMoreSubSource = opts.source
+		a.folderMoreSubFolderID = fid
+	}, func() {
+		a.closeFolderMoreSubmenu()
+	})
+
+	design.MenuSeparator(c)
+	renameItem := design.NewMenuItem(opts.prefix + "-rename").
+		Icon("pencil").
+		Label("Rename").
+		OnClick(opts.onRename)
+	if opts.showRenameShortcut {
+		renameItem.Shortcut("F2")
+	}
+	renameItem.Render(c)
+	design.NewMenuItem(opts.prefix + "-move").
+		Icon("folder-input").
+		Label("Move to…").
+		OnClick(func() {
+			opts.onClose()
+			a.OpenMoveDialog(state.DocKindFolder, fid)
+		}).
+		Render(c)
+
+	design.MenuSeparator(c)
+	design.NewMenuItem(opts.prefix + "-hide").
+		Icon("eye-off").
+		Label("Hide").
+		OnClick(func() {
+			opts.onClose()
+			a.HideFolder(fid)
+		}).
+		Render(c)
+	design.NewMenuItem(opts.prefix + "-del").
+		Icon("bin").
+		Label("Move to Trash").
+		Destructive(true).
+		OnClick(func() {
+			opts.onClose()
+			a.DeleteFolderToTrash(fid)
+		}).
+		Render(c)
+}
+
+func (a *App) renderFolderMoreSubmenuPopover(
+	c *ui.Context,
+	snap state.WorkspaceSnapshot,
+	parentLeft, parentW float32,
+	anchorRect ui.Rect,
+	folderID string,
+	onClose func(),
+) ui.Element {
+	templates := snap.NoteTemplates
+	estH := float32(16 + 3*int(design.MenuRowH))
+	if len(templates) > 0 {
+		estH += 36 + float32(len(templates)*int(design.MenuRowH))
+	}
+	if estH > 360 {
+		estH = 360
+	}
+	subLeft, subTop := placeFloatingSubmenu(c, parentLeft, parentW, anchorRect, design.MenuWSM, estH)
+	_, winH := c.Size()
+	fitH := float32(360)
+	if winH > 0 {
+		if avail := winH - subTop - 12; avail > 120 && avail < fitH {
+			fitH = avail
+		}
+	}
+
+	pop := design.NewPopover("folder-more-submenu").
+		Menu().
+		Width(design.MenuWSM).
+		Fit(fitH).
+		Render(c, func(c *ui.Context) {
+			design.NewMenuItem("fm-sub").
+				Icon("folder-plus").
+				Label("Subfolder").
+				OnClick(func() {
+					onClose()
+					id := folderID
+					a.BeginCreateFolder(&id)
+				}).
+				Render(c)
+			design.NewMenuItem("fm-wb").
+				Icon("board").
+				Label("Canvas").
+				OnClick(func() {
+					onClose()
+					id := folderID
+					a.CreateWhiteboardAndOpen(&id)
+				}).
+				Render(c)
+			design.NewMenuItem("fm-col").
+				Icon("layers").
+				Label("Collection").
+				OnClick(func() {
+					onClose()
+					id := folderID
+					a.OpenCreateCollectionDialog(&id)
+				}).
+				Render(c)
+
+			if len(templates) > 0 {
+				design.MenuSeparator(c)
+				design.MenuLabel(c, "Templates")
+				for _, t := range templates {
+					tpl := t
+					tplName := strings.TrimSpace(tpl.Name)
+					if tplName == "" {
+						tplName = "Untitled"
+					}
+					design.NewMenuItem("fm-tpl-" + tpl.ID).
+						Icon("template").
+						Label(tplName).
+						OnClick(func() {
+							onClose()
+							id := folderID
+							a.InstantiateNoteTemplateAndOpen(tpl.ID, &id)
+						}).
+						Render(c)
+				}
+			}
+		})
+	pop.Absolute().Left(subLeft).Top(subTop)
+	return pop
 }

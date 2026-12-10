@@ -3,8 +3,10 @@ package shell
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -18,8 +20,9 @@ import (
 )
 
 const (
-	linksTabBacklinks = 0 // Backlinks (N): incoming note backlinks + attached standalone whiteboards
-	linksTabOutgoing  = 1 // References (M): outgoing noteLink references extracted from ContentJSON
+	linksTabBacklinks          = 0 // Backlinks (N): incoming note backlinks + attached standalone whiteboards
+	linksTabOutgoing           = 1 // References (M): outgoing noteLink references extracted from ContentJSON
+	outgoingLinksParseInterval = 180 * time.Millisecond
 )
 
 type refItemKind uint8
@@ -48,9 +51,12 @@ type linksPanelState struct {
 	cachedContentVer     uint64
 	cachedExtVer         uint64
 	cachedJSONLen        int
+	cachedJSONHash       uint64
 	cachedSnapVer        uint64
 	cachedIncludesHidden bool
 	cachedOutgoing       []refLinkItem
+	lastParsedAt         time.Time
+	refreshTimer         *time.Timer
 }
 
 var (
@@ -77,8 +83,14 @@ func getLinksPanelState(a *App, noteID string) *linksPanelState {
 		st.cachedContentVer = 0
 		st.cachedExtVer = 0
 		st.cachedJSONLen = 0
+		st.cachedJSONHash = 0
 		st.cachedSnapVer = 0
 		st.cachedOutgoing = nil
+		st.lastParsedAt = time.Time{}
+		if st.refreshTimer != nil {
+			st.refreshTimer.Stop()
+			st.refreshTimer = nil
+		}
 	}
 	return st
 }
@@ -442,25 +454,75 @@ func (a *App) renderBacklinksCard(
 	st := getLinksPanelState(a, noteID)
 	incoming := buildIncomingRefItems(backlinks, attachedBoards, snap, a.st)
 
-	linksPanelMu.Lock()
+	var jsonHash uint64
+	if !useVerKey {
+		h := fnv.New64a()
+		_, _ = h.Write(liveJSON)
+		jsonHash = h.Sum64()
+	}
+
+	now := time.Now()
+	needParse := true
 	var outgoing []refLinkItem
-	if useVerKey &&
-		st.cachedValid &&
-		st.cachedContentVer == contentVer &&
+	linksPanelMu.Lock()
+	exactHit := st.cachedValid &&
 		st.cachedExtVer == extVer &&
-		st.cachedJSONLen == len(liveJSON) &&
 		st.cachedSnapVer == snap.Version &&
-		st.cachedIncludesHidden == snap.IncludesHidden {
+		st.cachedIncludesHidden == snap.IncludesHidden &&
+		st.cachedJSONLen == len(liveJSON) &&
+		((useVerKey && st.cachedContentVer == contentVer) || (!useVerKey && st.cachedContentVer == 0 && st.cachedJSONHash == jsonHash))
+	if exactHit {
 		outgoing = st.cachedOutgoing
+		needParse = false
+	} else if st.cachedValid &&
+		useVerKey &&
+		st.cachedExtVer == extVer &&
+		st.cachedSnapVer == snap.Version &&
+		st.cachedIncludesHidden == snap.IncludesHidden &&
+		!st.lastParsedAt.IsZero() {
+		if elapsed := now.Sub(st.lastParsedAt); elapsed < outgoingLinksParseInterval {
+			outgoing = st.cachedOutgoing
+			needParse = false
+			if st.refreshTimer == nil && a.st != nil {
+				appState := a.st
+				wait := outgoingLinksParseInterval - elapsed
+				st.refreshTimer = time.AfterFunc(wait, func() {
+					linksPanelMu.Lock()
+					st.refreshTimer = nil
+					linksPanelMu.Unlock()
+					a.mu.Lock()
+					closed := a.closed
+					a.mu.Unlock()
+					if !closed {
+						appState.Invalidate()
+					}
+				})
+			}
+		}
+	}
+	linksPanelMu.Unlock()
+
+	if needParse {
+		parsed := extractOutgoingRefItemsWithState(liveJSON, snap, a.st)
+		linksPanelMu.Lock()
+		if st.noteID == noteID {
+			if st.refreshTimer != nil {
+				st.refreshTimer.Stop()
+				st.refreshTimer = nil
+			}
+			st.cachedContentVer = contentVer
+			st.cachedExtVer = extVer
+			st.cachedJSONLen = len(liveJSON)
+			st.cachedJSONHash = jsonHash
+			st.cachedSnapVer = snap.Version
+			st.cachedIncludesHidden = snap.IncludesHidden
+			st.cachedOutgoing = parsed
+			st.cachedValid = true
+			st.lastParsedAt = time.Now()
+		}
+		outgoing = parsed
 	} else {
-		outgoing = extractOutgoingRefItemsWithState(liveJSON, snap, a.st)
-		st.cachedContentVer = contentVer
-		st.cachedExtVer = extVer
-		st.cachedJSONLen = len(liveJSON)
-		st.cachedSnapVer = snap.Version
-		st.cachedIncludesHidden = snap.IncludesHidden
-		st.cachedOutgoing = outgoing
-		st.cachedValid = useVerKey
+		linksPanelMu.Lock()
 	}
 	if !st.userSetTab {
 		if len(incoming) > 0 {

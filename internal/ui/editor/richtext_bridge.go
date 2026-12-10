@@ -13,9 +13,9 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/Lynrando/Mote/internal/design"
-	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
 )
 
 const (
@@ -38,13 +38,13 @@ type inlineMathMetric struct {
 // inlineRegistry preserves rich metadata (noteLink attrs, inlineMath latex, extra mark attrs,
 // unknown inline nodes, and canonical persisted color strings) across richtext.Document round-trips.
 type inlineRegistry struct {
-	noteLinks     map[string]InlineNode
-	inlineMaths   map[string]InlineNode
-	unknownNodes  map[string]InlineNode
-	linkExtra     map[string]map[string]any   // href -> extra attrs
-	commentExtra  map[string]map[string]any   // threadId -> extra attrs
-	colorSpec     map[ui.Color]string         // rendered ui.Color -> canonical persisted color
-	bgSpec        map[ui.Color]string         // rendered highlight ui.Color -> canonical persisted color
+	noteLinks      map[string]InlineNode
+	inlineMaths    map[string]InlineNode
+	unknownNodes   map[string]InlineNode
+	linkExtra      map[string]map[string]any   // href -> extra attrs
+	commentExtra   map[string]map[string]any   // threadId -> extra attrs
+	colorSpec      map[ui.Color]string         // rendered ui.Color -> canonical persisted color
+	bgSpec         map[ui.Color]string         // rendered highlight ui.Color -> canonical persisted color
 	mathRects      map[string]ui.Rect          // key -> live window-space attachment rect
 	mathMetrics    map[string]inlineMathMetric // key -> baseline ascent/descent metrics
 	mathMetricsVer uint32
@@ -130,12 +130,12 @@ func (r *inlineRegistry) nextKey(prefix string) string {
 
 // blockRichState caches the mygo/ui/richtext.Document for an inline-bearing BlockNode.
 type blockRichState struct {
-	doc             *richtext.Document
-	reg             *inlineRegistry
-	syncedVer       uint64
-	lastSelAnchor   int
-	lastSelCaret    int
-	darkCached      bool
+	doc                *richtext.Document
+	reg                *inlineRegistry
+	syncedVer          uint64
+	lastSelAnchor      int
+	lastSelCaret       int
+	darkCached         bool
 	spansVersion       int
 	hadCommentMarks    bool
 	hadFindMatches     bool
@@ -1082,13 +1082,13 @@ func matchTrimmedMarkdownShortcut(trimmed string) MarkdownShortcutResult {
 
 // MarkdownShortcutResult describes an instant Markdown block conversion triggered by user input.
 type MarkdownShortcutResult struct {
-	Matched    bool
-	TargetKind string // "h1".."h6", "toggleH1".."toggleH4", "blockquote", "bulletList", "orderedList", "taskList", "codeBlock", "horizontalRule", "blockMath"
+	Matched          bool
+	TargetKind       string // "h1".."h6", "toggleH1".."toggleH4", "blockquote", "bulletList", "orderedList", "taskList", "codeBlock", "horizontalRule", "blockMath"
 	Remaining        string
 	Language         string
 	LanguageExplicit bool
 	StartNum         int
-	Checked    bool
+	Checked          bool
 }
 
 // DetectMarkdownBlockShortcut checks whether a paragraph's line-start text matches one of
@@ -1854,7 +1854,7 @@ func DetectInlineTrigger(plain string, caretRune int) TriggerMatch {
 		if unicode.IsSpace(r) {
 			break
 		}
-		if r == '/' {
+		if r == '/' || r == '／' {
 			if i == 0 || unicode.IsSpace(line[i-1]) {
 				return TriggerMatch{
 					Kind:      TriggerSlash,

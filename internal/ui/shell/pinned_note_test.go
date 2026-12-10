@@ -14,10 +14,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 func TestPinnedNoteTwoSimultaneousIndependentSessionsAndPersistence(t *testing.T) {
@@ -610,8 +610,6 @@ func TestPinnedNoteVisualRenderAllThemes(t *testing.T) {
 
 	renderCheck("pinned_glass_light.png", false, theme.SurfaceGlass)
 	renderCheck("pinned_glass_dark.png", true, theme.SurfaceGlass)
-	renderCheck("pinned_minimal_light.png", false, theme.SurfaceMinimal)
-	renderCheck("pinned_minimal_dark.png", true, theme.SurfaceMinimal)
 }
 
 func writeTestPNG(t *testing.T, dir, name string, img *image.RGBA) {

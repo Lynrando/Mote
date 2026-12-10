@@ -3,7 +3,6 @@ package design
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/egoist/mygo/ui"
@@ -58,7 +57,7 @@ func Checkbox(c *ui.Context, on bool, opts ...CheckboxOption) ui.Element {
 	}
 
 	cbR := g.CheckboxR
-	if cfg.surfaceStyle && theme.IsGlassSurface() {
+	if cfg.surfaceStyle {
 		cbR = RadiusPill
 	}
 	el.Size(g.Checkbox, g.Checkbox).
@@ -167,8 +166,6 @@ func Radio(c *ui.Context, on bool, opts ...RadioOption) ui.Element {
 
 // ---- Switch ----
 
-const switchSlideDuration = 150 * time.Millisecond
-
 // SwitchOption configures Switch rendering and interaction.
 type SwitchOption func(*switchOpts)
 
@@ -225,7 +222,7 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 	}
 	t := target
 	if id != "" && (c == nil || (!c.Preferences().ReduceMotion && !c.Instant())) {
-		t = el.AnimateWith("switch-slide", target, switchSlideDuration, ui.EaseOut)
+		t = el.AnimateTo("switch-slide", target, AnimIndicator)
 	}
 
 	thumbOff := ColorPopover()
@@ -234,9 +231,15 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 		thumbOff = ColorForeground()
 		thumbOn = ColorPrimaryForeground()
 	}
-	trackCol := mixColor(ColorSwitchOff(), ColorPrimary(), t)
-	thumbCol := mixColor(thumbOff, thumbOn, t)
+	u := max(float32(0), min(float32(1), t))
+	trackCol := mixColor(ColorSwitchOff(), ColorPrimary(), u)
+	thumbCol := mixColor(thumbOff, thumbOn, u)
 	travel := g.SwitchW - 2 - g.Thumb
+	extraW := float32(16.0) * u * (1 - u)
+	if capW := max(float32(0), travel*0.45); extraW > capW {
+		extraW = capW
+	}
+	thumbMargin := max(float32(0), (travel-extraW)*u)
 
 	el.Size(g.SwitchW, g.SwitchH).
 		Shrink(0).
@@ -253,8 +256,8 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 
 	el.Children(func() {
 		ui.Box(c).
-			Margin(0, 0, 0, travel*t).
-			Size(g.Thumb, g.Thumb).
+			Margin(0, 0, 0, thumbMargin).
+			Size(g.Thumb+extraW, g.Thumb).
 			Shrink(0).
 			Radius(RadiusPill).
 			Background(thumbCol)
@@ -336,10 +339,9 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 			}
 		}
 	}
-	segR := InnerRadius(trackR, trackPad)
-	if theme.IsGlassSurface() {
-		segR = RadiusPill
-	}
+	segR := RadiusPill
+	_ = trackR
+	_ = trackPad
 	el.Height(segH).
 		Padding(0, padX).
 		Center().
@@ -392,17 +394,14 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 	} else {
 		if s.selected {
 			if dark {
-				if theme.IsGlassSurface() {
-					el.Background(Alpha(theme.Hex(N0), 0.16)).Border(0.5, Alpha(theme.Hex(N0), 0.14))
-				} else {
-					el.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
-				}
+				el.Background(Alpha(theme.Hex(N0), 0.18))
 			} else {
-				el.Background(theme.Hex(N0)).Border(0.5, ColorSurfaceRim())
-				ApplyShadows(el, ShadowXs())
+				el.Background(theme.RGBF(255, 255, 255, 0.94))
+				ApplyShadows(el, ShadowGlassPill())
 			}
+			ApplyGlassSpecularRim(el, 0.65, false)
 		} else {
-			el.Border(0.5, ui.Transparent)
+			el.Border(0.65, ui.Transparent)
 		}
 	}
 
@@ -423,15 +422,12 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 				PassThrough().
 				Transition(WithMotion(c, TransitionMatchedIndicator("seg:"+groupID)))
 			if dark {
-				if theme.IsGlassSurface() {
-					pill.Background(Alpha(theme.Hex(N0), 0.16)).Border(0.5, Alpha(theme.Hex(N0), 0.14))
-				} else {
-					pill.Background(Alpha(ColorInput(), 0.3)).Border(1, ColorInput())
-				}
+				pill.Background(Alpha(theme.Hex(N0), 0.18))
 			} else {
-				pill.Background(theme.Hex(N0)).Border(0.5, ColorSurfaceRim())
-				ApplyShadows(pill, ShadowXs())
+				pill.Background(theme.RGBF(255, 255, 255, 0.94))
+				ApplyShadows(pill, ShadowGlassPill())
 			}
+			ApplyGlassSpecularRim(pill, 0.65, false)
 		}
 		if s.icon != "" {
 			Icon(c, s.icon, iconSize, fg)
@@ -461,7 +457,7 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 // (ColorBackground()) instead of disappearing into the card.
 func segmentedTrackBg() ui.Color {
 	if theme.Dark() && IsRaised() {
-		return ColorBackground()
+		return theme.Hex(0x101522)
 	}
 	return ColorMuted()
 }
@@ -497,18 +493,18 @@ func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	if sg.compact {
 		trackH, trackPad, trackR = SegSmH, SegSmPad, SegSmR
 	}
-	if theme.IsGlassSurface() {
-		trackR = RadiusPill
+	trackR = RadiusPill
+	trackBorder := theme.RGBF(18, 40, 82, 0.08)
+	if theme.Dark() {
+		trackBorder = theme.RGBF(210, 230, 255, 0.14)
 	}
 	el.Height(trackH).
 		Padding(trackPad).
 		Radius(trackR).
 		Background(segmentedTrackBg()).
+		Border(0.6, trackBorder).
 		AlignItems(ui.Center).
 		Shrink(0)
-	if theme.IsGlassSurface() {
-		el.Border(0.5, ColorSurfaceRim())
-	}
 	equalWidth := sg.width > 0 || sg.fillWidth
 	if sg.width > 0 {
 		el.Width(sg.width)
@@ -610,10 +606,10 @@ type sliderOpts struct {
 	onChange func(float32)
 }
 
-func WithSliderMixed(on bool) SliderOption         { return func(o *sliderOpts) { o.mixed = on } }
-func WithSliderDisabled(on bool) SliderOption      { return func(o *sliderOpts) { o.disabled = on } }
-func WithSliderWidth(w float32) SliderOption       { return func(o *sliderOpts) { o.width = w } }
-func WithSliderStep(step float32) SliderOption     { return func(o *sliderOpts) { o.step = step } }
+func WithSliderMixed(on bool) SliderOption     { return func(o *sliderOpts) { o.mixed = on } }
+func WithSliderDisabled(on bool) SliderOption  { return func(o *sliderOpts) { o.disabled = on } }
+func WithSliderWidth(w float32) SliderOption   { return func(o *sliderOpts) { o.width = w } }
+func WithSliderStep(step float32) SliderOption { return func(o *sliderOpts) { o.step = step } }
 func WithSliderOnChange(fn func(float32)) SliderOption {
 	return func(o *sliderOpts) { o.onChange = fn }
 }

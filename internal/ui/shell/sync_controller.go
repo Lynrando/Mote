@@ -29,18 +29,21 @@ type syncUIState struct {
 	localMigrator      func() (string, error)
 	saveRecoveryFileFn func(defaultPath string) (string, error)
 
-	cachedDiskDir     string
-	cachedDiskStatus  syncfolder.SyncStatus
-	cachedDiskAt      time.Time
-	cachedMgrVer      uint64
-	cachedMgrStatus   syncfolder.SyncStatus
-	cachedMgrAt       time.Time
-	cachedMgrPtr      *syncfolder.Manager
+	cachedDiskDir    string
+	cachedDiskStatus syncfolder.SyncStatus
+	cachedDiskAt     time.Time
+	cachedMgrVer     uint64
+	cachedMgrStatus  syncfolder.SyncStatus
+	cachedMgrAt      time.Time
+	cachedMgrPtr     *syncfolder.Manager
 
 	pendingKind           pendingSyncActionKind
 	pendingDir            string
 	pendingFromOnboarding bool
 	pendingToast          string
+
+	paused          bool
+	recentConflicts []string
 }
 
 var (
@@ -66,7 +69,112 @@ func (a *App) SetSyncManager(mgr *syncfolder.Manager) {
 	}
 	st := a.syncCtrl()
 	syncCtrlMu.Lock()
+	if st.mgr != mgr {
+		st.paused = false
+		st.recentConflicts = nil
+	}
 	st.mgr = mgr
+	syncCtrlMu.Unlock()
+	a.invalidateSyncStatusAndUI()
+}
+
+// PauseSync pauses automatic background sync passes initiated by the desktop shell
+// without removing the cached local encryption key.
+func (a *App) PauseSync() {
+	if a == nil {
+		return
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.paused = true
+	syncCtrlMu.Unlock()
+	a.invalidateSyncStatusAndUI()
+}
+
+// ResumeSync re-enables automatic background sync passes and kicks off a background pass.
+func (a *App) ResumeSync() {
+	if a == nil {
+		return
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.paused = false
+	syncCtrlMu.Unlock()
+	a.invalidateSyncStatusAndUI()
+	a.SyncInBackground()
+}
+
+// IsSyncPaused reports whether automatic shell-initiated sync passes are currently paused.
+func (a *App) IsSyncPaused() bool {
+	if a == nil {
+		return false
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	paused := st.paused
+	syncCtrlMu.Unlock()
+	return paused
+}
+
+func (a *App) recordRecentSyncConflicts(noteIDs []string) {
+	if a == nil || len(noteIDs) == 0 {
+		return
+	}
+	const maxRecentConflicts = 6
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	defer syncCtrlMu.Unlock()
+	next := make([]string, 0, maxRecentConflicts)
+	seen := make(map[string]struct{}, maxRecentConflicts)
+	for _, raw := range noteIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		next = append(next, id)
+		if len(next) >= maxRecentConflicts {
+			break
+		}
+	}
+	for _, existing := range st.recentConflicts {
+		if len(next) >= maxRecentConflicts {
+			break
+		}
+		if _, dup := seen[existing]; dup {
+			continue
+		}
+		seen[existing] = struct{}{}
+		next = append(next, existing)
+	}
+	st.recentConflicts = next
+}
+
+// RecentSyncConflictNoteIDs returns the most recently recorded conflict note IDs (newest first).
+func (a *App) RecentSyncConflictNoteIDs() []string {
+	if a == nil {
+		return nil
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	defer syncCtrlMu.Unlock()
+	if len(st.recentConflicts) == 0 {
+		return nil
+	}
+	return append([]string(nil), st.recentConflicts...)
+}
+
+// ClearRecentSyncConflicts clears the recent conflict note list shown in Settings.
+func (a *App) ClearRecentSyncConflicts() {
+	if a == nil {
+		return
+	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.recentConflicts = nil
 	syncCtrlMu.Unlock()
 	if a.st != nil {
 		a.st.Invalidate()
@@ -180,6 +288,16 @@ func (a *App) invalidateSyncStatusCache() {
 	syncCtrlMu.Unlock()
 }
 
+func (a *App) invalidateSyncStatusAndUI() {
+	if a == nil {
+		return
+	}
+	a.invalidateSyncStatusCache()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
 // SetRecoveryFileSavePicker overrides the native save dialog used by "Save file…" on the
 // Recovery Key card (primarily for deterministic headless tests).
 func (a *App) SetRecoveryFileSavePicker(fn func(defaultPath string) (string, error)) {
@@ -194,24 +312,20 @@ func (a *App) SetRecoveryFileSavePicker(fn func(defaultPath string) (string, err
 
 // AcknowledgeSyncRecoveryKey clears the locally staged one-time recovery key after user confirmation.
 func (a *App) AcknowledgeSyncRecoveryKey() error {
-	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		if err := mgr.AcknowledgeRecoveryKey(); err != nil {
+			a.invalidateSyncStatusCache()
 			return err
 		}
-		if a.st != nil {
-			a.st.Invalidate()
-		}
+		a.invalidateSyncStatusAndUI()
 		return nil
 	}
 	dataDir := a.ActiveOrProposedDataDir()
 	if err := syncfolder.AcknowledgeDiskRecoveryKey(dataDir); err != nil {
+		a.invalidateSyncStatusCache()
 		return err
 	}
-	a.invalidateSyncStatusCache()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
+	a.invalidateSyncStatusAndUI()
 	return nil
 }
 
@@ -226,134 +340,126 @@ func (a *App) ConfigureSyncDir(rawDir string) (string, *syncfolder.SyncReport, e
 // an existing encrypted Sync Folder live without moving local SQLite (~/.mote).
 // Returns (savedDir, oneTimeRecoveryKey, report, error).
 func (a *App) ConfigureSyncDirWithCredential(rawDir, credential string) (string, string, *syncfolder.SyncReport, error) {
-	defer a.invalidateSyncStatusCache()
 	clean := strings.TrimSpace(rawDir)
 	if clean == "" {
 		return "", "", nil, fmt.Errorf("sync folder path cannot be empty")
 	}
 	cred := syncfolder.AutoCredential(credential)
 	if mgr := a.SyncManager(); mgr != nil {
+		prevDir := mgr.SyncDir()
 		rep, err := mgr.ReconfigureWithCredential(context.Background(), clean, cred)
 		recKey := ""
 		if rep != nil {
 			recKey = rep.RecoveryKey
 		}
 		if err != nil {
-			if a.st != nil {
-				a.st.Invalidate()
-			}
+			a.invalidateSyncStatusAndUI()
 			return mgr.SyncDir(), recKey, rep, err
 		}
-		if a.st != nil {
-			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
-				a.st.ClearBitmapCache()
-				_ = a.st.Refresh(context.Background())
-			}
-			a.st.Invalidate()
+		if mgr.SyncDir() != prevDir {
+			st := a.syncCtrl()
+			syncCtrlMu.Lock()
+			st.paused = false
+			st.recentConflicts = nil
+			syncCtrlMu.Unlock()
 		}
+		if a.st != nil && rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
+			a.st.ClearBitmapCache()
+			_ = a.st.Refresh(context.Background())
+		}
+		a.invalidateSyncStatusAndUI()
 		return mgr.SyncDir(), recKey, rep, nil
 	}
 
 	dataDir := a.ActiveOrProposedDataDir()
 	savedDir, recKey, err := syncfolder.ConfigureDiskSyncWithCredential(context.Background(), dataDir, clean, cred, nil)
 	if err != nil {
+		a.invalidateSyncStatusCache()
 		return "", "", nil, err
 	}
-	a.invalidateSyncStatusCache()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
+	a.invalidateSyncStatusAndUI()
 	return savedDir, recKey, nil, nil
 }
 
 // UnlockSync unlocks the currently configured encrypted Sync Folder using a passphrase or recovery key.
 func (a *App) UnlockSync(credential string) (*syncfolder.SyncReport, error) {
-	defer a.invalidateSyncStatusCache()
 	cred := syncfolder.AutoCredential(credential)
 	if mgr := a.SyncManager(); mgr != nil {
 		rep, err := mgr.Unlock(context.Background(), cred)
 		if err != nil {
+			a.invalidateSyncStatusAndUI()
 			return nil, err
 		}
-		if a.st != nil {
-			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
-				a.st.ClearBitmapCache()
-				_ = a.st.Refresh(context.Background())
-			}
-			a.st.Invalidate()
+		if a.st != nil && rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
+			a.st.ClearBitmapCache()
+			_ = a.st.Refresh(context.Background())
 		}
+		a.invalidateSyncStatusAndUI()
 		return rep, nil
 	}
 	dataDir := a.ActiveOrProposedDataDir()
 	if err := syncfolder.UnlockDiskSyncWithCredential(context.Background(), dataDir, cred); err != nil {
+		a.invalidateSyncStatusAndUI()
 		return nil, err
 	}
-	a.invalidateSyncStatusCache()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
+	a.invalidateSyncStatusAndUI()
 	return nil, nil
 }
 
 // LockSync removes the cached local VEK on this machine and pauses Sync Folder push/pull
 // while keeping local SQLite editing and outbox queueing active.
 func (a *App) LockSync() error {
-	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		if err := mgr.Lock(context.Background()); err != nil {
+			a.invalidateSyncStatusCache()
 			return err
 		}
-		if a.st != nil {
-			a.st.Invalidate()
-		}
+		a.invalidateSyncStatusAndUI()
 		return nil
 	}
 	dataDir := a.ActiveOrProposedDataDir()
 	if err := syncfolder.LockDiskSync(dataDir); err != nil {
+		a.invalidateSyncStatusCache()
 		return err
 	}
-	a.invalidateSyncStatusCache()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
+	a.invalidateSyncStatusAndUI()
 	return nil
 }
 
 // ChangeSyncPassphrase re-wraps the vault master key in manifest.json in O(1) without re-uploading data.
 func (a *App) ChangeSyncPassphrase(newPassphrase string, rotateRecovery bool) (string, error) {
-	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		recKey, err := mgr.ChangePassphrase(context.Background(), newPassphrase, rotateRecovery)
 		if err != nil {
+			a.invalidateSyncStatusCache()
 			return "", err
 		}
-		if a.st != nil {
-			a.st.Invalidate()
-		}
+		a.invalidateSyncStatusAndUI()
 		return recKey, nil
 	}
 	dataDir := a.ActiveOrProposedDataDir()
 	recKey, err := syncfolder.ChangeDiskSyncPassphrase(context.Background(), dataDir, newPassphrase, rotateRecovery, nil)
 	if err != nil {
+		a.invalidateSyncStatusCache()
 		return "", err
 	}
-	a.invalidateSyncStatusCache()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
+	a.invalidateSyncStatusAndUI()
 	return recKey, nil
 }
 
 // DisconnectSync disables Sync Folder synchronization and returns to local-only mode without deleting any data.
 func (a *App) DisconnectSync() error {
-	defer a.invalidateSyncStatusCache()
 	if mgr := a.SyncManager(); mgr != nil {
 		if err := mgr.Disconnect(context.Background()); err != nil {
+			a.invalidateSyncStatusCache()
 			return err
 		}
-		if a.st != nil {
-			a.st.Invalidate()
-		}
+		st := a.syncCtrl()
+		syncCtrlMu.Lock()
+		st.paused = false
+		st.recentConflicts = nil
+		syncCtrlMu.Unlock()
+		a.invalidateSyncStatusAndUI()
 		return nil
 	}
 	dataDir := a.ActiveOrProposedDataDir()
@@ -361,19 +467,25 @@ func (a *App) DisconnectSync() error {
 		SyncDir: "",
 		Enabled: false,
 	}); err != nil {
+		a.invalidateSyncStatusCache()
 		return err
 	}
-	a.invalidateSyncStatusCache()
-	if a.st != nil {
-		a.st.Invalidate()
-	}
+	st := a.syncCtrl()
+	syncCtrlMu.Lock()
+	st.paused = false
+	st.recentConflicts = nil
+	syncCtrlMu.Unlock()
+	a.invalidateSyncStatusAndUI()
 	return nil
 }
 
-// SyncInBackground initiates a silent, non-blocking sync pass when an unlocked sync folder is
-// active (e.g. when opening Settings). It refreshes the UI when remote changes arrive and surfaces
+// SyncInBackground initiates a silent, non-blocking sync pass when an unlocked, unpaused sync folder
+// is active (e.g. when opening Settings). It refreshes the UI when remote changes arrive and surfaces
 // conflict toasts, without showing noisy "Sync complete" toasts during normal automatic sync.
 func (a *App) SyncInBackground() {
+	if a.IsSyncPaused() {
+		return
+	}
 	mgr := a.SyncManager()
 	if mgr == nil || !mgr.Enabled() || mgr.Locked() {
 		return
@@ -381,18 +493,14 @@ func (a *App) SyncInBackground() {
 	go func() {
 		rep, err := mgr.SyncNow(context.Background())
 		if err != nil {
-			if a.st != nil {
-				a.st.Invalidate()
-			}
+			a.invalidateSyncStatusAndUI()
 			return
 		}
-		if a.st != nil {
-			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
-				a.st.ClearBitmapCache()
-				a.st.RefreshAsync()
-			}
-			a.st.Invalidate()
+		if a.st != nil && rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
+			a.st.ClearBitmapCache()
+			a.st.RefreshAsync()
 		}
+		a.invalidateSyncStatusAndUI()
 		if rep != nil && rep.ConflictsSaved > 0 {
 			a.showSyncConflictToast(rep.ConflictsSaved, rep.ConflictNoteIDs)
 		}
@@ -403,6 +511,7 @@ func (a *App) SyncInBackground() {
 func (a *App) TriggerSyncNow() {
 	mgr := a.SyncManager()
 	if mgr == nil || !mgr.Enabled() {
+		a.invalidateSyncStatusAndUI()
 		a.ToastInfo("Sync folder not configured", "Choose a sync folder first.")
 		return
 	}
@@ -410,16 +519,15 @@ func (a *App) TriggerSyncNow() {
 		mgr.InvalidateBlobCache()
 		rep, err := mgr.SyncNow(context.Background())
 		if err != nil {
-			a.ToastError("Sync failed", err.Error())
+			a.invalidateSyncStatusAndUI()
+			a.ToastError("Sync failed", friendlySyncError(err.Error()))
 			return
 		}
-		if a.st != nil {
-			if rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
-				a.st.ClearBitmapCache()
-				a.st.RefreshAsync()
-			}
-			a.st.Invalidate()
+		if a.st != nil && rep != nil && (rep.PulledOps > 0 || rep.BlobsPulled > 0) {
+			a.st.ClearBitmapCache()
+			a.st.RefreshAsync()
 		}
+		a.invalidateSyncStatusAndUI()
 		if rep != nil && rep.ConflictsSaved > 0 {
 			a.showSyncConflictToast(rep.ConflictsSaved, rep.ConflictNoteIDs)
 			return
@@ -552,6 +660,7 @@ func parseSyncConflictEventID(evID string) (count int, noteIDs []string) {
 }
 
 func (a *App) showSyncConflictToast(count int, conflictNoteIDs []string) {
+	a.recordRecentSyncConflicts(conflictNoteIDs)
 	a.mu.Lock()
 	activeID := a.activeNoteID
 	a.mu.Unlock()
@@ -605,6 +714,36 @@ func formatSettingsSyncPillLabel(st syncfolder.SyncStatus) string {
 	default:
 		return "Encrypted"
 	}
+}
+
+// formatSettingsSyncInlineDetail formats concise secondary status metadata displayed inline
+// beside the sync folder path subtext in Settings (paused, pending count, or relative sync time).
+func formatSettingsSyncInlineDetail(st syncfolder.SyncStatus, paused bool, now time.Time) string {
+	if !st.Enabled || st.State == syncfolder.StateLocked || st.Locked {
+		return ""
+	}
+	if paused {
+		if st.PendingOps == 1 {
+			return "Paused · 1 pending change"
+		}
+		if st.PendingOps > 1 {
+			return fmt.Sprintf("Paused · %d pending changes", st.PendingOps)
+		}
+		return "Paused"
+	}
+	if st.State == syncfolder.StateSyncing {
+		return "Syncing…"
+	}
+	if st.PendingOps == 1 {
+		return "1 pending change"
+	}
+	if st.PendingOps > 1 {
+		return fmt.Sprintf("%d pending changes", st.PendingOps)
+	}
+	if st.LastSyncedAt > 0 {
+		return "Synced " + formatSyncRelativeTime(time.UnixMilli(st.LastSyncedAt), now)
+	}
+	return ""
 }
 
 func formatSyncStatusLabel(st syncfolder.SyncStatus, now time.Time) string {

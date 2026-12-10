@@ -18,30 +18,31 @@ func (a *App) renderTopBar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
-	isGlass := theme.IsGlassSurface()
 	padLeft := float32(20)
-	padRight := float32(20)
-	if !isGlass {
-		padLeft = 28
-		padRight = 24
-	}
+	padRight := float32(28)
 	if prefs.SidebarCollapsed || a.focusMode {
-		if isGlass {
-			padLeft = max(trafficLightsInset(c)+4, 82)
-		} else {
-			padLeft = max(trafficLightsInset(c)+14, 92)
+		padLeft = 30
+		if leftSafe := trafficLightsInset(c); leftSafe > 0 {
+			padLeft = max(padLeft, leftSafe)
 		}
+	}
+	if rightSafe := titleBarRightInset(c); rightSafe > 0 {
+		padRight = max(padRight, rightSafe)
 	}
 
 	topBar := ui.Row(c).Key("mote-topbar").
-		FillWidth().
+		Absolute().
+		Top(10.75).
+		Left(0).
+		Right(0).
 		Height(HeaderH).
+		ZIndex(4).
 		Gap(10).
 		AlignItems(ui.Center).
 		Shrink(0)
 	animPadLeft := padLeft
 	if !c.Preferences().ReduceMotion && !c.Instant() {
-		animPadLeft = topBar.AnimateTo("topbar-pad-left", padLeft, design.AnimPanel)
+		animPadLeft = max(0, topBar.AnimateTo("topbar-pad-left", padLeft, design.AnimLayout))
 	}
 	topBar.Padding(0, padRight, 0, animPadLeft)
 	a.layoutMetrics().topBarRect = topBar.Bounds()
@@ -60,37 +61,26 @@ func (a *App) renderTopBar(
 		case RouteHidden:
 			a.renderHiddenTopBar(c, snap, prefs)
 		default:
-			a.renderBrowseTopBar(c, snap, prefs, target)
+			a.renderBrowseTopBar(c, snap, prefs, target, padLeft, padRight)
 		}
 	})
 }
 
-// wrapGlassPill wraps topbar breadcrumbs or tool clusters in a floating frosted capsule
-// in Apple Glass, or renders them bare in Crafted Minimal.
+// wrapGlassPill wraps topbar breadcrumbs or tool clusters in a sculpted floating Liquid Glass capsule.
 func wrapGlassPill(c *ui.Context, key string, padX float32, child func()) {
-	if !theme.IsGlassSurface() {
-		ui.Row(c).Key(key).AlignItems(ui.Center).Gap(4).Shrink(1).MinWidth(0).Children(child)
-		return
-	}
 	pill := ui.Row(c).Key(key).
-		Height(32).
+		Height(34).
 		Padding(0, padX).
-		Radius(design.RadiusPill).
-		Background(design.ColorSurfaceGlassPill()).
-		Border(0.5, design.ColorCardBorder()).
 		AlignItems(ui.Center).
 		Gap(4).
 		Shrink(1).
 		MinWidth(0)
-	design.ApplyShadows(pill, design.ShadowGlassPill())
+	design.ApplyLiquidGlass(c, pill, design.GlassPill, design.RadiusPill)
 	pill.Children(child)
 }
 
 func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
-	btnR := design.SurfaceRadiusControl()
-	if theme.IsGlassSurface() {
-		btnR = design.RadiusPill
-	}
+	btnR := design.RadiusPill
 	ui.Row(c).Key("tb-settings-left").AlignItems(ui.Center).Shrink(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-settings-crumb", 6, func() {
@@ -128,6 +118,29 @@ func renderCrumbSep(c *ui.Context) {
 	design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
 }
 
+func applyHoverSidebarFade(c *ui.Context, el ui.Element, key string, hoverOpen bool) {
+	target := float32(1)
+	if hoverOpen {
+		target = 0
+	}
+	vis := target
+	if !c.Preferences().ReduceMotion && !c.Instant() {
+		vis = max(0, min(1, el.AnimateTo(key, target, design.AnimPanel)))
+	}
+	if vis < 0.999 {
+		el.Opacity(vis)
+	}
+	if hoverOpen || vis < 0.15 {
+		el.IgnoreInput(true)
+	}
+}
+
+func styleLightActiveTopBarBtn(btn ui.Element, active bool) {
+	if active && !theme.Dark() {
+		btn.Background(theme.RGBF(15, 23, 42, 0.11))
+	}
+}
+
 func (a *App) renderTopBarCreateBtn(c *ui.Context, btnR float32) {
 	var addBtn ui.Element
 	addBtn = design.GhostButton("tb-new-btn").
@@ -141,14 +154,19 @@ func (a *App) renderTopBarCreateBtn(c *ui.Context, btnR float32) {
 			wasOpen := a.topNewMenuOpen
 			a.closeAllMenus()
 			if !wasOpen {
-				a.topNewMenuRect = addBtn.Bounds()
+				a.topNewMenuRect = outerCapsuleRect(addBtn.Bounds())
 				a.topNewAllowDir = true
 				a.topNewMenuOpen = true
 			}
 		}).
 		Render(c).
 		Label("New")
-	design.TooltipBelow(c, addBtn, "New or import")
+	styleLightActiveTopBarBtn(addBtn, a.topNewMenuOpen)
+	tip := "New in workspace root"
+	if a.activeContextFolderID() != nil {
+		tip = "New in current folder"
+	}
+	design.TooltipBelow(c, addBtn, tip)
 }
 
 func (a *App) renderFocusTopBar(c *ui.Context) {
@@ -163,30 +181,55 @@ func (a *App) renderFocusTopBar(c *ui.Context) {
 				Size(design.ButtonTool).
 				Icon("minimize").
 				Label("Exit focus").
-				Tooltip("Exit focus mode (⌘.)").
+				Tooltip("Exit focus mode (" + design.FormatShortcut("⌘.") + ")").
 				OnClick(func() { a.ToggleFocusMode() }).
 				Render(c)
 		})
 }
 
 func (a *App) renderExpandSidebarBtn(c *ui.Context) {
-	btnR := design.SurfaceRadiusControl()
-	if theme.IsGlassSurface() {
-		btnR = design.RadiusPill
+	hoverOpen := a.isSidebarHoverOpen()
+	expandBtn := ui.ButtonBase(c.Key("tb-expand-sb")).
+		Label("Expand sidebar").
+		Size(34, 34).
+		Center().
+		FocusRing(false).
+		Cursor(ui.CursorPointer).
+		OnClick(func() { a.ToggleSidebar() })
+	design.ApplyLiquidGlass(c, expandBtn, design.GlassPillInteractive, design.RadiusPill)
+	iconCol := design.ColorForeground()
+	if hoverOpen {
+		iconCol = design.ColorBrandAccent()
 	}
-	expandBtn := design.GhostButton("tb-expand-sb").
-		Radius(btnR).
-		Icon("sidebar").
-		OnClick(func() { a.ToggleSidebar() }).
-		Render(c).
-		Label("Expand sidebar")
-	design.TooltipBelow(c, expandBtn, "Expand sidebar (⌘\\)")
+	expandBtn.Children(func() {
+		design.Icon(c, "sidebar", 16, iconCol)
+	})
+	if a.st != nil && a.st.Prefs().SidebarCollapsed && !a.focusMode {
+		b := expandBtn.Bounds()
+		a.sidebarTriggerRect = b
+		if b.W >= 24 && b.H >= 24 {
+			a.sidebarTriggerHitReady = true
+		}
+		if expandBtn.Hovered() {
+			a.sidebarTriggerHovered = true
+		}
+		if expandBtn.Focused() {
+			a.sidebarTriggerFocused = true
+			expandBtn.Shadow(0, 0, 0, 1.75, design.ColorBrandAccent())
+		}
+	}
+	sbKey := design.FormatShortcut("⌘\\")
+	tip := "Sidebar — click to pin (" + sbKey + ")"
+	if hoverOpen {
+		tip = "Pin sidebar (" + sbKey + ")"
+	}
+	design.TooltipBelow(c, expandBtn, tip)
 }
 
 // renderExpandSidebarSlot animates the collapsed-sidebar toggle button's horizontal slot
 // in exact lockstep with topbar-pad-left and mote-sidebar-host so breadcrumbs never snap.
 func (a *App) renderExpandSidebarSlot(c *ui.Context, open bool, gapAfter float32) {
-	const btnW float32 = 28
+	const btnW float32 = 34
 	fullW := btnW + gapAfter
 	host := ui.Row(c).Key("tb-expand-sb-slot").AlignItems(ui.Center).Shrink(0)
 	target := float32(0)
@@ -195,7 +238,7 @@ func (a *App) renderExpandSidebarSlot(c *ui.Context, open bool, gapAfter float32
 	}
 	p := target
 	if !c.Preferences().ReduceMotion && !c.Instant() {
-		p = host.AnimateTo("open", target, design.AnimPanel)
+		p = max(0, min(1, host.AnimateTo("open", target, design.AnimLayout)))
 	}
 	if !open && p <= 0.001 {
 		host.Width(0)
@@ -220,10 +263,11 @@ func (a *App) renderExpandSidebarSlot(c *ui.Context, open bool, gapAfter float32
 }
 
 // renderTopBarCreateSlot animates the collapsed-sidebar "+" button slot in exact lockstep
-// with sidebar collapse/expand.
-func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inGlassPill bool, gapAfter float32) {
+// with sidebar collapse/expand. When fadeOnHoverSidebar is true, hovering open the floating
+// sidebar fades the pill out with IgnoreInput(true) at 0pt layout reflow.
+func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inGlassPill, fadeOnHoverSidebar bool, gapAfter float32) {
 	fullW := float32(26) + gapAfter
-	if inGlassPill && theme.IsGlassSurface() {
+	if inGlassPill {
 		fullW = 34 + gapAfter
 	}
 	host := ui.Row(c).Key("tb-create-slot").AlignItems(ui.Center).Shrink(0)
@@ -233,7 +277,7 @@ func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inG
 	}
 	p := target
 	if !c.Preferences().ReduceMotion && !c.Instant() {
-		p = host.AnimateTo("open", target, design.AnimPanel)
+		p = max(0, min(1, host.AnimateTo("open", target, design.AnimLayout)))
 	}
 	if !open && p <= 0.001 {
 		host.Width(0)
@@ -246,6 +290,9 @@ func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inG
 			host.IgnoreInput(true)
 		}
 	}
+	if fadeOnHoverSidebar {
+		applyHoverSidebarFade(c, host, "sb-hover-fade", a.isSidebarHoverOpen() && !a.topNewMenuOpen)
+	}
 	host.Children(func() {
 		inner := ui.Row(c).Key("tb-create-inner").Width(fullW).AlignItems(ui.Center).Shrink(0)
 		if p < 1 {
@@ -253,7 +300,9 @@ func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inG
 		}
 		inner.Children(func() {
 			if inGlassPill {
-				wrapGlassPill(c, "tb-browse-create-pill", 4, func() {
+				pill := ui.Row(c).Key("tb-browse-create-pill").Size(34, 34).Center()
+				design.ApplyLiquidGlass(c, pill, design.GlassPillInteractive, design.RadiusPill)
+				pill.Children(func() {
 					a.renderTopBarCreateBtn(c, btnR)
 				})
 			} else {
@@ -271,6 +320,7 @@ func (a *App) renderBrowseTopBar(
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
 	target state.NavTarget,
+	padLeft, padRight float32,
 ) {
 	isHomeRoute := target.Kind == state.NavHome || target.Kind == state.NavWhiteboards
 	homeNoteID := ""
@@ -284,23 +334,26 @@ func (a *App) renderBrowseTopBar(
 	hs := a.homeState()
 	showingPinnedNote := hasPinnedHome && !hs.showAllBrowse
 
-	// Compute floatCenterSearch from the TARGET workspace width (not mid-flight topBar.Bounds().W)
-	// so collapsing/expanding the sidebar never crosses 820pt mid-animation and teleports Search.
+	// Compute floatCenterSearch from the TARGET net workspace width after subtracting asymmetric
+	// left/right window-control insets and side cluster minimums so Search neither overlaps nor
+	// teleports mid-animation when collapsing/expanding the sidebar.
 	targetTopBarW, _ := c.Size()
 	if targetTopBarW > 0 {
-		if theme.IsGlassSurface() {
-			targetTopBarW -= 20
-		}
 		if !prefs.SidebarCollapsed && !a.focusMode {
-			targetTopBarW -= a.sidebarWidth
-			if theme.IsGlassSurface() {
-				targetTopBarW -= 10
-			}
+			targetTopBarW -= a.sidebarWidth + 10
 		}
 	} else {
 		targetTopBarW = a.layoutMetrics().topBarRect.W
 	}
-	floatCenterSearch := targetTopBarW >= 820
+	netTopBarW := targetTopBarW - padLeft - padRight
+	sideMinW := float32(200)
+	if hasPinnedHome {
+		sideMinW = 260
+	}
+	if showingPinnedNote {
+		sideMinW = 310
+	}
+	floatCenterSearch := netTopBarW >= 276+2*sideMinW+24
 
 	// Left cluster
 	ui.Row(c).Key("tb-browse-left").
@@ -341,10 +394,7 @@ func (a *App) renderBrowseTopBar(
 	}
 
 	// Right cluster: pinned Home note actions when active, plus compact "+" when sidebar is collapsed.
-	btnR := design.SurfaceRadiusControl()
-	if theme.IsGlassSurface() {
-		btnR = design.RadiusPill
-	}
+	btnR := design.RadiusPill
 	ui.Row(c).Key("tb-browse-right").
 		Grow(1).
 		Shrink(1).
@@ -384,12 +434,12 @@ func (a *App) renderBrowseTopBar(
 						})
 					})
 			}
-			a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, true, 0)
+			a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, true, true, 0)
 		})
 
 	if showTopSearch && floatCenterSearch {
 		ui.Row(c).Key("tb-search-center-layer").
-			Absolute().Left(0).Right(0).Top(0).Bottom(0).
+			Absolute().Left(padLeft).Right(padRight).Top(0).Bottom(0).
 			Justify(ui.Center).AlignItems(ui.Center).
 			PassThrough().
 			Children(func() {
@@ -399,33 +449,17 @@ func (a *App) renderBrowseTopBar(
 }
 
 func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
-	isGlass := theme.IsGlassSurface()
-	segR := design.SurfaceRadiusControl()
-	bg := design.ColorSurfaceSubtle()
-	border := design.ColorCardBorder()
-	if isGlass {
-		segR = design.RadiusPill
-		bg = design.ColorSurfaceGlassPill()
-	}
-
+	segR := design.RadiusPill
 	tabBar := ui.Row(c).Key("home-pinned-seg").
-		Height(32).
+		Height(34).
 		Padding(3).
 		Gap(2).
-		Radius(segR).
-		Background(bg).
-		Border(0.5, border).
 		AlignItems(ui.Center).
 		Shrink(0)
-	if isGlass {
-		design.ApplyShadows(tabBar, design.ShadowGlassPill())
-	}
+	design.ApplyLiquidGlass(c, tabBar, design.GlassPill, segR)
 
 	pinnedActive := !hs.showAllBrowse
-	itemR := design.InnerRadius(segR, 3)
-	if isGlass {
-		itemR = design.RadiusPill
-	}
+	itemR := design.RadiusPill
 
 	tabBar.Children(func() {
 		renderActivePill := func() {
@@ -434,11 +468,8 @@ func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
 				ZIndex(-1).
 				PassThrough().
 				Radius(itemR).
-				Background(design.ColorSidebarActivePill()).
 				Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-pinned-seg")))
-			if !theme.Dark() {
-				design.ApplyShadows(bg, design.ShadowXs())
-			}
+			design.ApplyGlassBubblePillFor(c, bg)
 		}
 
 		homeBtn := ui.ButtonBase(c.Key("home-seg-pinned")).
@@ -522,41 +553,44 @@ func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
 }
 
 func (a *App) renderSearchPill(c *ui.Context) {
-	isGlass := theme.IsGlassSurface()
-	pillR := design.SurfaceRadiusControl()
-	pillBg := design.ColorSurfaceSubtle()
-	pillBorder := ui.Transparent
-	if isGlass {
-		pillR = design.RadiusPill
-		pillBg = design.ColorSurfaceGlassPill()
-		pillBorder = design.ColorCardBorder()
-	}
-
 	pill := ui.ButtonBase(c.Key("tb-search-pill")).
 		Label("Search").
-		Width(264).
-		MaxWidth(320).
+		Width(276).
+		MaxWidth(340).
 		MinWidth(180).
 		Shrink(1).
-		Height(32).
-		Padding(0, 10, 0, 12).
-		Radius(pillR).
+		Height(34).
+		Padding(0, 12, 0, 14).
 		Row().
-		Gap(6).
+		Gap(7).
 		AlignItems(ui.Center).
-		Background(pillBg).
-		Border(0.5, pillBorder).
 		FocusRing(false).
 		Cursor(ui.CursorPointer).
-		Transition(design.WithMotion(c, design.TransitionColors())).
 		OnClick(func() { a.OpenCommandSearch() })
 
-	if isGlass {
-		design.ApplyShadows(pill, design.ShadowGlassPill())
-	}
+	design.ApplyLiquidGlass(c, pill, design.GlassPillInteractive, design.RadiusPill)
 	if pill.Hovered() {
-		pill.Background(design.ColorCard()).Border(0.5, design.ColorRing())
+		pill.NoShadow()
+		if design.UseLiquidGlass(c) {
+			design.ApplyGlassSpecularRim(pill, 0.9, true)
+			if theme.Dark() {
+				pill.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.42))
+			} else {
+				pill.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.095))
+			}
+		} else {
+			pill.Background(design.ColorSearchPillFallbackHover())
+			design.ApplyGlassSpecularRim(pill, 0.9, false)
+			if theme.Dark() {
+				pill.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.46))
+			} else {
+				pill.Shadow(0, 0, 0, 0.5, theme.RGBF(18, 36, 70, 0.11))
+			}
+		}
+		design.ApplyShadows(pill, design.ShadowRest())
 	}
+	// Smoothly yield to sb-search-trigger while the floating hover sidebar is open (0pt reflow).
+	applyHoverSidebarFade(c, pill, "sb-hover-fade", a.isSidebarHoverOpen())
 
 	pill.Children(func() {
 		design.Icon(c, "search", 13.5, design.ColorMutedForeground())
@@ -567,7 +601,7 @@ func (a *App) renderSearchPill(c *ui.Context) {
 			Font(theme.UIFamily()).
 			FontSize(design.TextXS).
 			TextColor(design.ColorMutedForeground())
-		ui.Text(c, "⌘K").
+		ui.Text(c, design.FormatShortcut("⌘K")).
 			SingleLine().
 			Shrink(0).
 			Font(theme.UIFamily()).
@@ -643,21 +677,22 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 
 		chain := folderBreadcrumbChain(snap.Folders, target.ID)
 		ui.Row(c).Key("tb-folder-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-			a.renderCrumbBtn(c, "tb-crumb-home", "Workspace", func() { a.OpenWorkspaceRoot() })
-			for i, f := range chain {
-				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
-				if i == len(chain)-1 {
-					ui.Text(c, truncateRunes(f.Name, 24)).
-						SingleLine().
-						Shrink(1).
-						Font(theme.UIFamily()).
-						FontSize(12.5).
-						FontWeight(600).
-						TextColor(design.ColorForeground())
-				} else {
-					fid := f.ID
-					a.renderCrumbBtn(c, "tb-crumb-f-"+fid, truncateRunes(f.Name, 16), func() { a.OpenFolder(fid) })
-				}
+			a.renderFolderDropCrumbBtn(c, "tb-crumb-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
+			if len(chain) > 1 {
+				renderCrumbSep(c)
+				a.renderCollapsedFolderAncestors(c, "tb-crumb-f-", chain[:len(chain)-1], 16, false)
+			}
+			if len(chain) > 0 {
+				leaf := chain[len(chain)-1]
+				renderCrumbSep(c)
+				ui.Text(c, truncateRunes(leaf.Name, 24)).
+					SingleLine().
+					Shrink(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(12.5).
+					FontWeight(600).
+					TextColor(design.ColorForeground())
 			}
 		})
 	})
@@ -671,7 +706,6 @@ func (a *App) renderDocTopBar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
-	isGlass := theme.IsGlassSurface()
 	var activeNote *noteops.NoteDetail
 	if a.route == RouteNote {
 		_, activeNote = a.currentActiveNote()
@@ -692,10 +726,7 @@ func (a *App) renderDocTopBar(
 	ui.Box(c).Key("tb-doc-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
 	// Right cluster: Collection Record controls (Details / Layout when viewing a record) + collapsed-sidebar Create/Search (⌘K) + Favorites/Comments/Pin + More (⋯)
-	btnR := design.SurfaceRadiusControl()
-	if isGlass {
-		btnR = design.RadiusPill
-	}
+	btnR := design.RadiusPill
 	if a.route == RouteNote {
 		if colDB, ok := a.activeNoteCollectionDB(); ok {
 			cs := a.colState()
@@ -749,7 +780,7 @@ func (a *App) renderDocTopBar(
 		}
 	}
 	wrapGlassPill(c, "tb-doc-right", 4, func() {
-		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, 0)
+		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, false, 0)
 
 		// Show Global Command Search (⌘K) in topbar only when the sidebar is collapsed;
 		// when expanded, sb-search-trigger already provides prominent ⌘K access (avoid duplicate controls).
@@ -761,7 +792,8 @@ func (a *App) renderDocTopBar(
 				OnClick(func() { a.OpenCommandSearch() }).
 				Render(c).
 				Label("Search")
-			design.TooltipBelow(c, searchBtn, "Search (⌘K)")
+			applyHoverSidebarFade(c, searchBtn, "sb-hover-fade", a.isSidebarHoverOpen())
+			design.TooltipBelow(c, searchBtn, "Search ("+design.FormatShortcut("⌘K")+")")
 		}
 
 		if a.route == RouteNote {
@@ -867,26 +899,26 @@ func (a *App) renderDocTopBar(
 				wasOpen := a.docMenuOpen
 				a.closeAllMenus()
 				if !wasOpen {
-					a.docMenuRect = moreBtn.Bounds()
+					a.docMenuRect = outerCapsuleRect(moreBtn.Bounds())
 					a.docMenuOpen = true
 					a.docMenuSubWidth = false
 				}
 			}).
 			Render(c).
 			Label("More actions")
+		styleLightActiveTopBarBtn(moreBtn, a.docMenuOpen)
 		design.TooltipBelow(c, moreBtn, "More actions")
 	})
 }
 
 func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
-	crumbR := design.G.MenuRowR
-	if theme.IsGlassSurface() {
-		crumbR = design.RadiusPill
-	}
+	crumbR := design.RadiusPill
 	btn := ui.ButtonBase(c.Key(id)).
 		Label(label).
 		Height(24).
 		Padding(0, 6).
+		Shrink(1).
+		MinWidth(0).
 		Radius(crumbR).
 		Row().
 		Center().
@@ -899,16 +931,113 @@ func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
 	hovered := btn.Hovered()
 	fg := design.ColorMutedForeground()
 	if hovered {
-		btn.Background(design.ColorMuted())
+		btn.Background(design.ColorWashHover())
 		fg = design.ColorForeground()
 	}
 	btn.Children(func() {
 		ui.Text(c, label).
 			SingleLine().
+			Shrink(1).
+			MinWidth(0).
 			Font(theme.UIFamily()).
 			FontSize(design.TextXS).
 			TextColor(fg)
 	})
+}
+
+// renderFolderDropCrumbBtn wraps renderCrumbBtn with separate per-payload drag-over/drop boxes
+// (matching mygo's single-accept-type-per-element contract) so items can be dragged upward into
+// ancestor folders or Workspace root even when the sidebar is collapsed.
+func (a *App) renderFolderDropCrumbBtn(c *ui.Context, id, label string, targetFolderID *string, onClick func()) {
+	var dst *string
+	if targetFolderID != nil && strings.TrimSpace(*targetFolderID) != "" {
+		cp := strings.TrimSpace(*targetFolderID)
+		dst = &cp
+	}
+	fDrop := ui.Box(c).Key(id + "-drop-folder").Shrink(1).MinWidth(0)
+	over := false
+	if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && (dst == nil || p.FolderID != *dst) {
+		over = true
+	}
+	if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && (dst == nil || p.FolderID != *dst) {
+		a.MoveFolderToParent(p.FolderID, dst)
+	}
+	fDrop.Children(func() {
+		nDrop := ui.Box(c).Key(id + "-drop-note").Shrink(1).MinWidth(0)
+		if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
+			over = true
+		}
+		if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
+			a.MoveNoteToFolder(p.NoteID, dst)
+		}
+		nDrop.Children(func() {
+			wDrop := ui.Box(c).Key(id + "-drop-wb").Shrink(1).MinWidth(0)
+			if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
+				over = true
+			}
+			if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
+				a.MoveWhiteboardToFolder(p.WhiteboardID, dst)
+			}
+			wDrop.Children(func() {
+				cDrop := ui.Box(c).Key(id + "-drop-col").Shrink(1).MinWidth(0).Radius(design.RadiusPill)
+				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+					over = true
+				}
+				if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
+					a.MoveCollectionToFolder(p.DatabaseID, dst)
+				}
+				if over {
+					cDrop.Background(design.ColorBrandAccentSoft()).
+						Shadow(0, 0, 0, 1.25, design.ColorBrandAccent())
+				}
+				cDrop.Children(func() {
+					a.renderCrumbBtn(c, id, label, onClick)
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderCollapsedFolderAncestors(c *ui.Context, keyPrefix string, ancestors []noteops.FolderInfo, maxRunes int, trailingSep bool) {
+	renderOne := func(f noteops.FolderInfo) {
+		fid := f.ID
+		a.renderFolderDropCrumbBtn(c, keyPrefix+fid, truncateRunes(f.Name, maxRunes), &fid, func() { a.OpenFolder(fid) })
+	}
+	if len(ancestors) <= 3 {
+		for i, f := range ancestors {
+			if i > 0 {
+				renderCrumbSep(c)
+			}
+			renderOne(f)
+		}
+	} else {
+		hiddenNames := make([]string, 0, len(ancestors)-3)
+		for _, mid := range ancestors[1 : len(ancestors)-2] {
+			hiddenNames = append(hiddenNames, mid.Name)
+		}
+		renderOne(ancestors[0])
+		renderCrumbSep(c)
+		el := ui.Row(c).Key(keyPrefix+"ellipsis").
+			Height(24).
+			Padding(0, 4).
+			Shrink(0).
+			Center().
+			Children(func() {
+				ui.Text(c, "…").
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					TextColor(design.ColorMutedForeground())
+			})
+		design.TooltipBelow(c, el, strings.Join(hiddenNames, " / "))
+		for _, tail := range ancestors[len(ancestors)-2:] {
+			renderCrumbSep(c)
+			renderOne(tail)
+		}
+	}
+	if trailingSep && len(ancestors) > 0 {
+		renderCrumbSep(c)
+	}
 }
 
 func (a *App) renderCollectionTopBar(
@@ -917,20 +1046,15 @@ func (a *App) renderCollectionTopBar(
 	prefs state.UIPrefs,
 	target state.NavTarget,
 ) {
-	isGlass := theme.IsGlassSurface()
 	db, found := a.st.FindDatabase(target.ID)
 	ui.Row(c).Key("tb-col-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-col-crumb-pill", 12, func() {
 			ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-				a.renderCrumbBtn(c, "tb-col-home", "Workspace", func() { a.OpenWorkspaceRoot() })
+				a.renderFolderDropCrumbBtn(c, "tb-col-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
 				renderCrumbSep(c)
 				if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
-					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
-						fid := f.ID
-						a.renderCrumbBtn(c, "tb-col-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
-						renderCrumbSep(c)
-					}
+					a.renderCollapsedFolderAncestors(c, "tb-col-f-", folderBreadcrumbChain(snap.Folders, *db.FolderID), 18, true)
 				}
 				ui.Row(c).Padding(0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
 					design.Icon(c, "layers", 13.5, design.ColorBrandAccent())
@@ -952,12 +1076,9 @@ func (a *App) renderCollectionTopBar(
 
 	ui.Box(c).Key("tb-col-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
-	btnR := design.SurfaceRadiusControl()
-	if isGlass {
-		btnR = design.RadiusPill
-	}
+	btnR := design.RadiusPill
 	wrapGlassPill(c, "tb-col-right", 4, func() {
-		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, 0)
+		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, false, 0)
 		if prefs.SidebarCollapsed {
 			colSearchBtn := design.GhostButton("tb-col-search").
 				Size(design.ButtonXs).
@@ -966,7 +1087,8 @@ func (a *App) renderCollectionTopBar(
 				OnClick(func() { a.OpenCommandSearch() }).
 				Render(c).
 				Label("Search")
-			design.TooltipBelow(c, colSearchBtn, "Search (⌘K)")
+			applyHoverSidebarFade(c, colSearchBtn, "sb-hover-fade", a.isSidebarHoverOpen())
+			design.TooltipBelow(c, colSearchBtn, "Search ("+design.FormatShortcut("⌘K")+")")
 		}
 
 		if found {
@@ -980,12 +1102,13 @@ func (a *App) renderCollectionTopBar(
 					wasOpen := a.colTopMoreOpen
 					a.closeAllMenus()
 					if !wasOpen {
-						a.colTopMoreRect = colMoreBtn.Bounds()
+						a.colTopMoreRect = outerCapsuleRect(colMoreBtn.Bounds())
 						a.colTopMoreOpen = true
 					}
 				}).
 				Render(c).
 				Label("Collection actions")
+			styleLightActiveTopBarBtn(colMoreBtn, a.colTopMoreOpen)
 			design.TooltipBelow(c, colMoreBtn, "Collection actions")
 		}
 	})
@@ -993,7 +1116,7 @@ func (a *App) renderCollectionTopBar(
 
 func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string, activeNote *noteops.NoteDetail) {
 	ui.Row(c).Key("tb-note-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-note-home", "Workspace", func() { a.OpenWorkspaceRoot() })
+		a.renderFolderDropCrumbBtn(c, "tb-note-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
 		renderCrumbSep(c)
 
 		var dbID string
@@ -1005,11 +1128,7 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 		if dbID != "" {
 			if db, ok := a.st.FindDatabase(dbID); ok {
 				if db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
-					for _, f := range folderBreadcrumbChain(snap.Folders, *db.FolderID) {
-						fid := f.ID
-						a.renderCrumbBtn(c, "tb-note-f-"+fid, truncateRunes(f.Name, 18), func() { a.OpenFolder(fid) })
-						renderCrumbSep(c)
-					}
+					a.renderCollapsedFolderAncestors(c, "tb-note-f-", folderBreadcrumbChain(snap.Folders, *db.FolderID), 18, true)
 				}
 				colName := strings.TrimSpace(db.Name)
 				if colName == "" {
@@ -1027,11 +1146,7 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 				fid = *sum.FolderID
 			}
 			if fid != "" {
-				for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
-					id := f.ID
-					a.renderCrumbBtn(c, "tb-note-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
-					renderCrumbSep(c)
-				}
+				a.renderCollapsedFolderAncestors(c, "tb-note-f-", folderBreadcrumbChain(snap.Folders, fid), 18, true)
 			}
 		}
 
@@ -1051,7 +1166,7 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 
 func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, wbID string) {
 	ui.Row(c).Key("tb-wb-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-		a.renderCrumbBtn(c, "tb-wb-home", "Workspace", func() { a.OpenWorkspaceRoot() })
+		a.renderFolderDropCrumbBtn(c, "tb-wb-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
 		renderCrumbSep(c)
 
 		var fid string
@@ -1059,11 +1174,7 @@ func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnap
 			fid = *sum.FolderID
 		}
 		if fid != "" {
-			for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
-				id := f.ID
-				a.renderCrumbBtn(c, "tb-wb-f-"+id, truncateRunes(f.Name, 18), func() { a.OpenFolder(id) })
-				renderCrumbSep(c)
-			}
+			a.renderCollapsedFolderAncestors(c, "tb-wb-f-", folderBreadcrumbChain(snap.Folders, fid), 18, true)
 		}
 
 		ui.Row(c).Padding(0, 2).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -1194,77 +1305,19 @@ func (a *App) renderTopBarMenus(
 	// Topbar "+" New Menu (shown when sidebar is collapsed)
 	if a.topNewMenuOpen {
 		folderID := a.activeContextFolderID()
-		left, top, fitH, _ := placePopover(c, a.topNewMenuRect, design.AlignEnd, design.MenuWSM, 252, 340)
-		ui.Overlay(c, func() {
-			ui.Box(c).Key("tb-new-backdrop").
-				Absolute().Top(0).Right(0).Bottom(0).Left(0).
-				OnClick(func() {
-					a.topNewMenuOpen = false
-					a.closeNoteTemplateMenus()
-				})
-
-			design.NewPopover("tb-new-popover").
-				Menu().
-				Width(design.MenuWSM).
-				Fit(fitH).
-				Render(c, func(c *ui.Context) {
-					design.NewMenuItem("tbn-note").Icon("file-plus").Label("New Note").Shortcut("⌘N").OnClick(func() {
-						a.topNewMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.CreateNoteAndOpen(folderID)
-					}).Render(c)
-					tplSubOpen := a.noteTplSubOpen && a.noteTplSubSource == "tb"
-					tplRow := design.NewMenuItem("tbn-from-tpl").
-						Icon("template").
-						Label("New from template").
-						Submenu(true).
-						Open(tplSubOpen).
-						KeepFocus().
-						OnClick(func() {
-							if tplSubOpen {
-								a.closeNoteTemplateMenus()
-							} else {
-								a.noteTplSubOpen = true
-								a.noteTplSubSource = "tb"
-								a.noteTplSubFolderID = folderID
-								a.noteTplActionID = ""
-								a.noteTplActionRect = ui.Rect{}
-							}
-							a.st.Invalidate()
-						}).
-						Render(c)
-					a.noteTplSubRect = tplRow.Bounds()
-					design.NewMenuItem("tbn-wb").Icon("board").Label("New Canvas").OnClick(func() {
-						a.topNewMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.CreateWhiteboardAndOpen(folderID)
-					}).Render(c)
-					design.NewMenuItem("tbn-col").Icon("layers").Label("New Collection").OnClick(func() {
-						a.topNewMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.OpenCreateCollectionDialog(folderID)
-					}).Render(c)
-					design.MenuSeparator(c)
-					if a.topNewAllowDir {
-						design.NewMenuItem("tbn-folder").Icon("folder-plus").Label("New Folder").OnClick(func() {
-							a.topNewMenuOpen = false
-							a.closeNoteTemplateMenus()
-							a.OpenCreateFolderDialog(folderID)
-						}).Render(c)
-					}
-					design.NewMenuItem("tbn-import").Icon("upload").Label("Import").OnClick(func() {
-						a.topNewMenuOpen = false
-						a.closeNoteTemplateMenus()
-						a.TriggerImport()
-					}).Render(c)
-				}).
-				Absolute().
-				Left(left).
-				Top(top)
-
-			if a.noteTplSubOpen && a.noteTplSubSource == "tb" {
-				a.renderNoteTemplatesSubmenuPopover(c, snap, left, design.MenuWSM)
-			}
+		a.renderQuickCreatePopover(c, snap, quickCreateOpts{
+			anchorRect: a.topNewMenuRect,
+			align:      design.AlignEnd,
+			backdropID: "tb-new-backdrop",
+			popoverID:  "tb-new-popover",
+			prefix:     "tbn",
+			tplSource:  "tb",
+			folderID:   folderID,
+			showFolder: a.topNewAllowDir,
+			onClose: func() {
+				a.topNewMenuOpen = false
+				a.closeNoteTemplateMenus()
+			},
 		})
 	}
 }

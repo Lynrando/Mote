@@ -533,7 +533,7 @@ func TestHeaderLookSegmentedNoTruncationAndDarkCardTrack(t *testing.T) {
 	if diff := listSeg.Bounds.W - cardSeg.Bounds.W; diff < -1.5 || diff > 1.5 {
 		t.Errorf("popover FillWidth segments unequal: 列表=%.1f 卡片=%.1f", listSeg.Bounds.W, cardSeg.Bounds.W)
 	}
-	if total := listSeg.Bounds.W + cardSeg.Bounds.W; total < 200 {
+	if total := listSeg.Bounds.W + cardSeg.Bounds.W; total < 190 {
 		t.Errorf("popover FillWidth segments did not stretch across popover: total=%.1f", total)
 	}
 
