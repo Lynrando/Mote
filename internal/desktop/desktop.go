@@ -33,6 +33,21 @@ import (
 	"github.com/Lynrando/Mote/internal/updater"
 )
 
+func shouldWakeMainWindow(scope state.InvalidateScope) bool {
+	return scope != state.InvalidateQuickNote
+}
+
+func shouldWakeQuickNoteWindow(scope state.InvalidateScope, targetID string) bool {
+	switch scope {
+	case state.InvalidateAll, state.InvalidateQuickNote, state.InvalidateAppearance, state.InvalidateBitmap:
+		return true
+	case state.InvalidateNote:
+		return targetID == ""
+	default:
+		return false
+	}
+}
+
 const (
 	// QuickNoteShortcut is the default global accelerator (Option+Space on macOS, Alt+Space elsewhere).
 	QuickNoteShortcut = config.DefaultQuickNoteHotkey
@@ -51,7 +66,8 @@ type Options struct {
 	SettingsStore        *config.DesktopSettingsStore
 	AppState             *state.AppState
 	MainView             func(c *ui.Context)
-	BindMainHTMLRenderer func(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool)
+	BindMainHTMLRenderer     func(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool)
+	IsMainGlassOverlayActive func() bool
 	QuickNoteView        func(c *ui.Context)
 	BindQuickNoteCloser  func(closeWin func())
 	OnQuickNoteShown     func()
@@ -601,7 +617,16 @@ func Run(opts Options) error {
 		shutdownOnce    sync.Once
 		pinnedMgr       *PinnedWindowManager
 		extMDMgr        *ExternalMDWindowManager
+		sharedHTML      = NewSharedHTMLPoolResources()
+		visTracker      = newVisibleNoteTracker(appState)
 	)
+	shouldPersistVisibleSlot := func(slotKey string) (string, bool) {
+		nid := SlotKeyNoteID(slotKey)
+		if nid == "" {
+			return "", false
+		}
+		return nid, visTracker.Contains(nid)
+	}
 	shutdown := func() {
 		shutdownOnce.Do(func() {
 			mu.Lock()
@@ -617,6 +642,9 @@ func Run(opts Options) error {
 			if pinnedMgr != nil {
 				pinnedMgr.Shutdown()
 			}
+			if sharedHTML != nil {
+				sharedHTML.Close()
+			}
 			if ownsState {
 				appState.Close()
 			}
@@ -631,9 +659,7 @@ func Run(opts Options) error {
 	if opts.Version != "" {
 		mygo.App.SetVersion(opts.Version)
 	}
-	if !mygo.App.RequestSingleInstanceLock() {
-		return nil
-	}
+	// Single-instance locking is already acquired in cmd/mote before opening SQLite or HTTP.
 
 	syncNativeThemeSource := func() {
 		src := ThemeSourceForMode(appState.Prefs().ThemeMode)
@@ -689,8 +715,8 @@ func Run(opts Options) error {
 		if activeDataDir == "" {
 			activeDataDir = strings.TrimSpace(opts.DataDir)
 		}
-		visTracker := newVisibleNoteTracker(appState)
 		var workspaceHasHTML atomic.Bool
+		var initialReconcileDone atomic.Bool
 		var lastIncludesHidden atomic.Bool
 		lastIncludesHidden.Store(appState.Snapshot().IncludesHidden)
 		probeWorkspaceHTML := func(targetPool *HTMLBlockPool) {
@@ -718,6 +744,7 @@ func Run(opts Options) error {
 			}
 		})
 		var poolRef atomic.Pointer[HTMLBlockPool]
+		poolReady := make(chan struct{})
 		curCacheDir := ResolveHTMLSnapshotCacheDir(activeDataDir)
 		pool = NewHTMLBlockPool(w, func() {
 			if w.IsDestroyed() {
@@ -729,15 +756,13 @@ func Run(opts Options) error {
 			}
 			w.Invalidate()
 		}, HTMLPoolConfig{
-			ShouldPersistSlot: func(slotKey string) (string, bool) {
-				nid := SlotKeyNoteID(slotKey)
-				if nid == "" {
-					return "", false
-				}
-				return nid, visTracker.Contains(nid)
-			},
-			IsWindowVisible: winVisible.Load,
+			SharedResources:      sharedHTML,
+			UseSharedDiskStore:   true,
+			ShouldPersistSlot:    shouldPersistVisibleSlot,
+			IsWindowVisible:      winVisible.Load,
+			IsGlassOverlayActive: opts.IsMainGlassOverlayActive,
 			OnDiskLoaded: func(entryCount int) {
+				<-poolReady
 				p := poolRef.Load()
 				if p == nil {
 					return
@@ -746,14 +771,17 @@ func Run(opts Options) error {
 					workspaceHasHTML.Store(true)
 					p.SchedulePrewarm()
 					if vis, ready := visTracker.CloneIfReady(); ready {
+						initialReconcileDone.Store(true)
 						p.ReconcileVisibleNotes(vis)
 					}
 					return
 				}
+				initialReconcileDone.Store(true)
 				probeWorkspaceHTML(p)
 			},
 		})
 		poolRef.Store(pool)
+		close(poolReady)
 		if curCacheDir != "" {
 			pool.SetDiskCacheDir(curCacheDir)
 		} else {
@@ -771,6 +799,7 @@ func Run(opts Options) error {
 			cacheDirMu.Unlock()
 			if switched {
 				workspaceHasHTML.Store(false)
+				initialReconcileDone.Store(false)
 				pool.SetDiskCacheDir(nextCacheDir)
 				if nextCacheDir == "" {
 					probeWorkspaceHTML(pool)
@@ -782,11 +811,18 @@ func Run(opts Options) error {
 				pool.ClearMemoryOnlySnapshots()
 			}
 			if appState.SnapshotVersion() > 0 {
-				removed, vis := visTracker.Update(snap)
+				diskLoaded := sharedHTML.isDiskLoaded()
+				needReconcile := switched || (diskLoaded && !initialReconcileDone.Load())
+				removed, vis := visTracker.Update(snap, needReconcile)
 				if len(removed) > 0 && !switched {
 					pool.EvictNotes(removed...)
 				}
-				pool.ReconcileVisibleNotes(vis)
+				if (needReconcile || len(removed) > 0) && vis != nil {
+					if diskLoaded {
+						initialReconcileDone.Store(true)
+					}
+					pool.ReconcileVisibleNotes(vis)
+				}
 			}
 		})
 		if opts.BindMainHTMLRenderer != nil {
@@ -795,7 +831,10 @@ func Run(opts Options) error {
 		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 			logger.Debug("failed to set main window icon", "error", err)
 		}
-		unsubInv := appState.AddInvalidateListener(func() {
+		unsubInv := appState.AddScopedInvalidateListener(func(scope state.InvalidateScope, _ string) {
+			if !shouldWakeMainWindow(scope) {
+				return
+			}
 			if w.IsDestroyed() {
 				return
 			}
@@ -935,7 +974,10 @@ func Run(opts Options) error {
 		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 			logger.Debug("failed to set quick note window icon", "error", err)
 		}
-		unsubInv := appState.AddInvalidateListener(func() {
+		unsubInv := appState.AddScopedInvalidateListener(func(scope state.InvalidateScope, targetID string) {
+			if !shouldWakeQuickNoteWindow(scope, targetID) {
+				return
+			}
 			if w.IsDestroyed() {
 				return
 			}
@@ -1002,13 +1044,15 @@ func Run(opts Options) error {
 	}
 
 	pinnedMgr = NewPinnedWindowManager(PinnedWindowManagerConfig{
-		Driver:              mygoPinnedWindowDriver{},
-		Logger:              logger,
-		ResolveTitle:        resolvePinnedNoteTitle,
-		BuildView:           opts.BuildPinnedNoteView,
-		FocusMainNote:       focusMainNote,
-		AddInvalidateSource: appState.AddInvalidateListener,
-		OnAfterPaint:        syncNativeThemeSource,
+		Driver:                    mygoPinnedWindowDriver{},
+		Logger:                    logger,
+		ResolveTitle:              resolvePinnedNoteTitle,
+		BuildView:                 opts.BuildPinnedNoteView,
+		FocusMainNote:             focusMainNote,
+		AddScopedInvalidateSource: appState.AddScopedInvalidateListener,
+		SharedHTMLResources:       sharedHTML,
+		ShouldPersistHTMLSlot:     shouldPersistVisibleSlot,
+		OnAfterPaint:              syncNativeThemeSource,
 		OnWindowClosed: func(_ string) {
 			appState.RefreshAsync()
 			appState.Invalidate()
@@ -1028,6 +1072,7 @@ func Run(opts Options) error {
 		BuildView:           opts.BuildExternalMDView,
 		FocusMainNote:       focusMainNote,
 		AddInvalidateSource: appState.AddInvalidateListener,
+		SharedHTMLResources: sharedHTML,
 		ReadAppearance: func() ExternalMDAppearance {
 			a := ExternalMDAppearanceFromPrefs(appState.Prefs())
 			a.BitmapGen = appState.BitmapGen()
@@ -1100,7 +1145,7 @@ func Run(opts Options) error {
 
 		offTheme := mygo.Theme.OnUpdated(func() {
 			SyncThemeFromPrefs(appState.Prefs(), mygo.Theme.IsDark())
-			appState.Invalidate()
+			appState.InvalidateScoped(state.InvalidateAppearance, "")
 		})
 		mu.Lock()
 		unsubTheme = offTheme
@@ -1252,12 +1297,12 @@ type visibleNoteTracker struct {
 func newVisibleNoteTracker(st *state.AppState) *visibleNoteTracker {
 	t := &visibleNoteTracker{st: st}
 	if st != nil && st.SnapshotVersion() > 0 {
-		t.Update(st.Snapshot())
+		t.Update(st.Snapshot(), false)
 	}
 	return t
 }
 
-func (t *visibleNoteTracker) Update(snap state.WorkspaceSnapshot) (removed []string, cloned map[string]struct{}) {
+func (t *visibleNoteTracker) Update(snap state.WorkspaceSnapshot, cloneIfUnchanged bool) (removed []string, cloned map[string]struct{}) {
 	next := make(map[string]struct{}, len(snap.Notes))
 	for _, n := range snap.Notes {
 		if n.ID != "" {
@@ -1281,9 +1326,11 @@ func (t *visibleNoteTracker) Update(snap state.WorkspaceSnapshot) (removed []str
 	t.ready = true
 	t.mu.Unlock()
 
-	cloned = make(map[string]struct{}, len(next))
-	for id := range next {
-		cloned[id] = struct{}{}
+	if cloneIfUnchanged || len(removed) > 0 {
+		cloned = make(map[string]struct{}, len(next))
+		for id := range next {
+			cloned[id] = struct{}{}
+		}
 	}
 	return removed, cloned
 }
@@ -1300,7 +1347,7 @@ func (t *visibleNoteTracker) ensureFresh() {
 	fresh := t.ready && t.ver == curVer
 	t.mu.RUnlock()
 	if !fresh {
-		t.Update(t.st.Snapshot())
+		t.Update(t.st.Snapshot(), false)
 	}
 }
 

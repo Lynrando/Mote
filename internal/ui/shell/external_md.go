@@ -38,6 +38,7 @@ import (
 const (
 	extMDHeaderH              float32 = 46
 	extMDDiskCheckInterval            = 1500 * time.Millisecond
+	extMDDirtyVerifyDebounce          = 600 * time.Millisecond
 	maxExternalDiskCheckBytes int64   = 50 << 20
 	maxExternalImageBytes     int64   = 50 << 20 // 50 MiB safety cap for local images
 	externalBitmapConcurrency         = 4
@@ -127,6 +128,11 @@ type ExternalMDSession struct {
 	lastSavedNormJSON          json.RawMessage
 	lastSavedEditorJSON        json.RawMessage
 	dirty                      bool
+	pendingDirtyVerify         bool
+	dirtyVerifyDue             bool
+	dirtyVerifyTimer           *time.Timer
+	dirtyVerifyGen             uint64
+	editorGate                 editorAccessGate
 	lastSavedAt                time.Time
 	localImages                map[string]*externalLocalImage
 	localBitmaps               map[externalBitmapKey]*ui.Bitmap
@@ -431,12 +437,17 @@ func (s *ExternalMDSession) loadFromDisk() {
 		s.lastSavedNormJSON = normalizedNoteJSON(s.initialJSON)
 		s.lastSavedEditorJSON = nil
 		s.dirty = false
+		s.stopDirtyVerifyLocked()
 		s.closePromptOpen = false
 		s.mu.Unlock()
 		s.syncDocumentEdited(false)
 		if s.editor != nil {
-			s.editor.SetDocument(s.editorDocID(), tiptap.EmptyDocBytes())
-			if edRaw := bytes.TrimSpace(s.editor.GetDocumentJSON()); len(edRaw) > 0 {
+			var edRaw []byte
+			s.editorGate.withUI(func() {
+				s.editor.SetDocument(s.editorDocID(), tiptap.EmptyDocBytes())
+				edRaw = bytes.TrimSpace(s.editor.GetDocumentJSON())
+			})
+			if len(edRaw) > 0 {
 				s.mu.Lock()
 				s.lastSavedEditorJSON = append(json.RawMessage(nil), edRaw...)
 				s.mu.Unlock()
@@ -520,6 +531,7 @@ func (s *ExternalMDSession) loadFromDisk() {
 	s.lastSavedNormJSON = append(json.RawMessage(nil), normDoc...)
 	s.lastSavedEditorJSON = nil
 	s.dirty = false
+	s.stopDirtyVerifyLocked()
 	s.closePromptOpen = false
 	s.confirmOverwriteExternal = false
 	s.pendingCloseAfterOverwrite = false
@@ -546,8 +558,12 @@ func (s *ExternalMDSession) loadFromDisk() {
 
 	s.syncDocumentEdited(false)
 	if s.editor != nil {
-		s.editor.SetDocument(s.editorDocID(), docJSON)
-		if edRaw := bytes.TrimSpace(s.editor.GetDocumentJSON()); len(edRaw) > 0 {
+		var edRaw []byte
+		s.editorGate.withUI(func() {
+			s.editor.SetDocument(s.editorDocID(), docJSON)
+			edRaw = bytes.TrimSpace(s.editor.GetDocumentJSON())
+		})
+		if len(edRaw) > 0 {
 			s.mu.Lock()
 			s.lastSavedEditorJSON = append(json.RawMessage(nil), edRaw...)
 			s.mu.Unlock()
@@ -785,34 +801,26 @@ func (s *ExternalMDSession) hasUnsavedEdits() bool {
 		s.mu.Unlock()
 		return false
 	}
-	s.mu.Unlock()
-
-	if s.editor != nil {
-		s.editor.Flush()
-	}
-
-	s.mu.Lock()
 	dirty := s.dirty
-	if !dirty && s.editor != nil {
-		if raw := bytes.TrimSpace(s.editor.GetDocumentJSON()); len(raw) > 0 {
-			same := bytes.Equal(raw, bytes.TrimSpace(s.lastSavedJSON)) ||
-				(len(s.lastSavedEditorJSON) > 0 && bytes.Equal(raw, s.lastSavedEditorJSON))
-			if !same {
-				lastNorm := s.lastSavedNormJSON
-				if len(lastNorm) == 0 {
-					lastNorm = normalizedNoteJSON(s.lastSavedJSON)
-					s.lastSavedNormJSON = lastNorm
-				}
-				same = bytes.Equal(normalizedNoteJSON(raw), lastNorm)
-			}
-			if !same {
-				s.dirty = true
-				dirty = true
-			}
-		}
-	}
+	pendingVerify := s.pendingDirtyVerify
 	s.mu.Unlock()
-	return dirty
+
+	var pulled json.RawMessage
+	if s.editor != nil {
+		s.editorGate.withUI(func() {
+			s.editor.Flush()
+			s.mu.Lock()
+			needPull := s.pendingDirtyVerify || !s.dirty
+			s.mu.Unlock()
+			if needPull || pendingVerify || !dirty {
+				pulled = s.editor.GetDocumentJSON()
+			}
+		})
+	}
+	if len(bytes.TrimSpace(pulled)) > 0 {
+		s.reconcileEditorJSON(pulled, 0)
+	}
+	return s.IsDirty()
 }
 
 // RequestClose is the OnClose guard for the standalone OS window hosting this session.
@@ -837,7 +845,9 @@ func (s *ExternalMDSession) RequestClose() bool {
 func (s *ExternalMDSession) DisplayTitle() string {
 	var docJSON json.RawMessage
 	if s.editor != nil {
-		docJSON = s.editor.GetDocumentJSON()
+		s.editorGate.withUI(func() {
+			docJSON = s.editor.GetDocumentJSON()
+		})
 	}
 	s.mu.Lock()
 	fmTitle := strings.TrimSpace(s.frontmatter.Title)
@@ -864,6 +874,7 @@ func (s *ExternalMDSession) Close() {
 		return
 	}
 	s.closed = true
+	s.stopDirtyVerifyLocked()
 	s.localLoadGen++
 	clear(s.localBitmaps)
 	clear(s.localBitmapsInFlight)
@@ -875,8 +886,108 @@ func (s *ExternalMDSession) Close() {
 	}
 }
 
+func (s *ExternalMDSession) stopDirtyVerifyLocked() {
+	if s.dirtyVerifyTimer != nil {
+		s.dirtyVerifyTimer.Stop()
+		s.dirtyVerifyTimer = nil
+	}
+	s.pendingDirtyVerify = false
+	s.dirtyVerifyDue = false
+	s.dirtyVerifyGen++
+}
+
+func (s *ExternalMDSession) onEditorDirty() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	changedDirty := !s.dirty
+	s.dirty = true
+	changedSync := false
+	if s.importedNoteID != "" && !s.importedOutOfSync {
+		s.importedOutOfSync = true
+		changedSync = true
+	}
+	s.pendingDirtyVerify = true
+	s.dirtyVerifyDue = false
+	s.dirtyVerifyGen++
+	gen := s.dirtyVerifyGen
+	if s.dirtyVerifyTimer != nil {
+		s.dirtyVerifyTimer.Stop()
+	}
+	s.dirtyVerifyTimer = time.AfterFunc(extMDDirtyVerifyDebounce, func() {
+		s.onDirtyVerifyTimer(gen)
+	})
+	s.mu.Unlock()
+
+	if changedDirty {
+		s.syncDocumentEdited(true)
+	}
+	if changedDirty || changedSync {
+		s.invalidate()
+	}
+}
+
+func (s *ExternalMDSession) onDirtyVerifyTimer(gen uint64) {
+	s.mu.Lock()
+	if s.closed || !s.pendingDirtyVerify || s.dirtyVerifyGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	var raw json.RawMessage
+	ok := s.editorGate.trySnapshot(func() {
+		s.mu.Lock()
+		ed := s.editor
+		valid := !s.closed && s.pendingDirtyVerify && s.dirtyVerifyGen == gen
+		s.mu.Unlock()
+		if valid && ed != nil {
+			raw = ed.GetDocumentJSON()
+		}
+	})
+	if !ok {
+		s.mu.Lock()
+		if !s.closed && s.pendingDirtyVerify && s.dirtyVerifyGen == gen {
+			s.dirtyVerifyDue = true
+		}
+		s.mu.Unlock()
+		s.invalidate()
+		return
+	}
+	if raw != nil {
+		s.reconcileEditorJSON(raw, gen)
+	}
+}
+
+func (s *ExternalMDSession) drainDueDirtyVerify() {
+	s.mu.Lock()
+	if s.closed || !s.dirtyVerifyDue {
+		s.mu.Unlock()
+		return
+	}
+	gen := s.dirtyVerifyGen
+	s.dirtyVerifyDue = false
+	ed := s.editor
+	s.mu.Unlock()
+
+	if ed == nil {
+		return
+	}
+	var raw json.RawMessage
+	s.editorGate.withUI(func() {
+		raw = ed.GetDocumentJSON()
+	})
+	s.reconcileEditorJSON(raw, gen)
+}
+
 func (s *ExternalMDSession) onEditorChange(ch contracts.EditorChange) {
-	trimmedCur := bytes.TrimSpace(ch.ContentJSON)
+	s.reconcileEditorJSON(ch.ContentJSON, 0)
+}
+
+func (s *ExternalMDSession) reconcileEditorJSON(contentJSON json.RawMessage, expectedGen uint64) {
+	trimmedCur := bytes.TrimSpace(contentJSON)
 	if len(trimmedCur) == 0 {
 		trimmedCur = tiptap.EmptyDocBytes()
 	}
@@ -925,9 +1036,18 @@ func (s *ExternalMDSession) onEditorChange(ch contracts.EditorChange) {
 	}
 
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || (expectedGen != 0 && s.dirtyVerifyGen != expectedGen) {
 		s.mu.Unlock()
 		return
+	}
+	s.pendingDirtyVerify = false
+	s.dirtyVerifyDue = false
+	if expectedGen == 0 {
+		if s.dirtyVerifyTimer != nil {
+			s.dirtyVerifyTimer.Stop()
+			s.dirtyVerifyTimer = nil
+		}
+		s.dirtyVerifyGen++
 	}
 	if len(s.lastSavedNormJSON) == 0 && len(lastSavedNorm) > 0 {
 		s.lastSavedNormJSON = lastSavedNorm
@@ -967,12 +1087,12 @@ func (s *ExternalMDSession) assetURLForDisk(sha string) string {
 // SerializeMarkdown renders the current editor document back to lossless Markdown,
 // preserving any original YAML frontmatter and local relative image paths verbatim.
 func (s *ExternalMDSession) SerializeMarkdown() string {
-	if s.editor != nil {
-		s.editor.Flush()
-	}
 	var docJSON json.RawMessage
 	if s.editor != nil {
-		docJSON = s.editor.GetDocumentJSON()
+		s.editorGate.withUI(func() {
+			s.editor.Flush()
+			docJSON = s.editor.GetDocumentJSON()
+		})
 	}
 	s.mu.Lock()
 	fmRaw := s.frontmatter.Raw
@@ -1229,12 +1349,14 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	if s.filePath == "" {
 		return errors.New("no file path bound to session")
 	}
-	if s.editor != nil {
-		s.editor.Flush()
-	}
 	docJSON := tiptap.EmptyDocBytes()
 	if s.editor != nil {
-		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
+		var raw json.RawMessage
+		s.editorGate.withUI(func() {
+			s.editor.Flush()
+			raw = s.editor.GetDocumentJSON()
+		})
+		if len(bytes.TrimSpace(raw)) > 0 {
 			docJSON = raw
 		}
 	} else {
@@ -1282,6 +1404,7 @@ func (s *ExternalMDSession) SaveToDisk() error {
 	s.lastSavedNormJSON = append(json.RawMessage(nil), normDoc...)
 	s.lastSavedEditorJSON = append(json.RawMessage(nil), trimmedSaved...)
 	s.dirty = false
+	s.stopDirtyVerifyLocked()
 	s.lastSavedAt = time.Now()
 	s.diskModTime = writtenModTime
 	s.diskSize = writtenSize
@@ -1317,13 +1440,14 @@ type preparedExternalImport struct {
 }
 
 func (s *ExternalMDSession) prepareImportPayload(ctx context.Context) preparedExternalImport {
-	if s.editor != nil {
-		s.editor.Flush()
-	}
-
 	docJSON := tiptap.EmptyDocBytes()
 	if s.editor != nil {
-		if raw := s.editor.GetDocumentJSON(); len(bytes.TrimSpace(raw)) > 0 {
+		var raw json.RawMessage
+		s.editorGate.withUI(func() {
+			s.editor.Flush()
+			raw = s.editor.GetDocumentJSON()
+		})
+		if len(bytes.TrimSpace(raw)) > 0 {
 			docJSON = raw
 		}
 	}
@@ -1830,6 +1954,9 @@ func (s *ExternalMDSession) dismissOverlaysOrToasts() {
 // View renders the complete standalone external Markdown document window with unified 46pt topbar,
 // "Save to Mote" split import control, full BlockEditor canvas, and status pills.
 func (s *ExternalMDSession) View(c *ui.Context) {
+	s.editorGate.enterUI()
+	defer s.editorGate.leaveUI()
+
 	if s.st != nil {
 		s.st.ApplyTheme(c)
 	}
@@ -1837,6 +1964,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 	theme.SetNativeHeaderSupported(c.Vibrancy() && design.UseLiquidGlass(c))
 
 	s.applyPendingDiskCheck()
+	s.drainDueDirtyVerify()
 	s.maybeScheduleDiskCheck()
 
 	prefs := state.DefaultUIPrefs()
@@ -2797,7 +2925,6 @@ func (s *ExternalMDSession) renderEditorCanvas(
 				ReadOnly:               false,
 				DisableComments:        true,
 				DisableWorkspaceEmbeds: true,
-				EmitJSONOnly:           true,
 				ShowTOC:                true,
 				Placeholder:            "Press '/' for commands, or start writing…",
 				Typography:             prefs.Typography,
@@ -2805,8 +2932,9 @@ func (s *ExternalMDSession) renderEditorCanvas(
 				PaperWidth:             int(colMaxW),
 				Templates:              tplSummaries,
 				Renderer:               s.app.renderer,
-				OnChange: func(ch contracts.EditorChange) {
-					s.onEditorChange(ch)
+				OnChange:               nil,
+				OnDirty: func() {
+					s.onEditorDirty()
 				},
 				OnEscape: func() {
 					if onEscape != nil {

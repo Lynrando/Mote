@@ -18,7 +18,9 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 
 	rc := http.NewResponseController(w)
-	_, _ = fmt.Fprint(w, ": connected\n\n")
+	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+		return
+	}
 	if err := rc.Flush(); err != nil {
 		return
 	}
@@ -32,8 +34,12 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_, _ = fmt.Fprint(w, ": keepalive\n\n")
-			_ = rc.Flush()
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		case ev, open := <-ch:
 			if !open {
 				return
@@ -42,8 +48,12 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: change\ndata: %s\n\n", payload)
-			_ = rc.Flush()
+			if _, err := fmt.Fprintf(w, "event: change\ndata: %s\n\n", payload); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }

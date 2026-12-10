@@ -93,6 +93,7 @@ func TestGlobalUXStage1PinnedSyncReloadConflictHistoryToastAndPendingLabel(t *te
 		ID:     "sync",
 		Action: "sync",
 	})
+	pinSess.waitForChangeWorker()
 	pt.Frame()
 	pt.Frame()
 	if pinSess.title != remoteTitle {

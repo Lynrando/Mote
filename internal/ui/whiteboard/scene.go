@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -245,6 +246,31 @@ type Element struct {
 
 	// Extra preserves unknown JSON keys for forward/cross-client compatibility.
 	Extra map[string]json.RawMessage `json:"-"`
+
+	// geomVersion is a process-unique monotonic tag bumped when this element's geometry
+	// mutates (preserved across pure (x, y) translations of ElementPen because cached pen
+	// paths live in local element coordinates). Zero indicates an unstamped external struct.
+	geomVersion uint64 `json:"-"`
+}
+
+var nextElemGeomVer atomic.Uint64
+
+func nextElementGeomVersion() uint64 {
+	return nextElemGeomVer.Add(1)
+}
+
+func (e *Element) bumpGeomVersion() {
+	if e != nil {
+		e.geomVersion = nextElementGeomVersion()
+	}
+}
+
+func stampSceneGeomVersions(elems []Element) {
+	for i := range elems {
+		if elems[i].geomVersion == 0 {
+			elems[i].geomVersion = nextElementGeomVersion()
+		}
+	}
 }
 
 // Scene represents the full SceneJSON v1 document.
@@ -323,13 +349,22 @@ var knownElementKeys = map[string]struct{}{
 	"displayMode":    {},
 }
 
-func (s Scene) MarshalJSON() ([]byte, error) {
-	out := make(map[string]any, len(s.Extra)+3)
-	for k, v := range s.Extra {
-		if _, known := knownSceneKeys[k]; !known {
-			out[k] = v
+type sceneWire struct {
+	Version  int       `json:"version"`
+	Viewport Viewport  `json:"viewport"`
+	Elements []Element `json:"elements"`
+}
+
+func hasUnknownKeys(extra map[string]json.RawMessage, known map[string]struct{}) bool {
+	for k := range extra {
+		if _, ok := known[k]; !ok {
+			return true
 		}
 	}
+	return false
+}
+
+func (s Scene) MarshalJSON() ([]byte, error) {
 	ver := s.Version
 	if ver <= 0 {
 		ver = SceneVersion
@@ -341,6 +376,19 @@ func (s Scene) MarshalJSON() ([]byte, error) {
 	elems := s.Elements
 	if elems == nil {
 		elems = []Element{}
+	}
+	if !hasUnknownKeys(s.Extra, knownSceneKeys) {
+		return json.Marshal(sceneWire{
+			Version:  ver,
+			Viewport: vp,
+			Elements: elems,
+		})
+	}
+	out := make(map[string]any, len(s.Extra)+3)
+	for k, v := range s.Extra {
+		if _, known := knownSceneKeys[k]; !known {
+			out[k] = v
+		}
 	}
 	out["version"] = ver
 	out["viewport"] = vp
@@ -399,14 +447,79 @@ func (s *Scene) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (e Element) MarshalJSON() ([]byte, error) {
-	out := make(map[string]any, len(e.Extra)+21)
-	for k, v := range e.Extra {
-		if _, known := knownElementKeys[k]; !known {
-			out[k] = v
-		}
-	}
+type elementBaseWire struct {
+	ID          string      `json:"id"`
+	Type        ElementType `json:"type"`
+	X           float64     `json:"x"`
+	Y           float64     `json:"y"`
+	Width       float64     `json:"width"`
+	Height      float64     `json:"height"`
+	StrokeColor string      `json:"strokeColor"`
+	FillColor   string      `json:"fillColor"`
+	StrokeWidth float64     `json:"strokeWidth"`
+	StrokeStyle StrokeStyle `json:"strokeStyle"`
+	Opacity     float64     `json:"opacity"`
+	FontSize    *float64    `json:"fontSize,omitempty"`
+	Locked      bool        `json:"locked,omitempty"`
+}
 
+type rectElementWire struct {
+	elementBaseWire
+	CornerRadius float64 `json:"cornerRadius"`
+	Text         string  `json:"text"`
+}
+
+type textBodyElementWire struct {
+	elementBaseWire
+	Text string `json:"text"`
+}
+
+type frameElementWire struct {
+	elementBaseWire
+	Title string `json:"title"`
+}
+
+type stickyElementWire struct {
+	elementBaseWire
+	Tone StickyTone `json:"tone"`
+	Text string     `json:"text"`
+}
+
+type penElementWire struct {
+	elementBaseWire
+	Points []PenPoint `json:"points"`
+}
+
+type connectorElementWire struct {
+	elementBaseWire
+	StartPoint     Point            `json:"startPoint"`
+	EndPoint       Point            `json:"endPoint"`
+	StartBinding   *ArrowBinding    `json:"startBinding"`
+	EndBinding     *ArrowBinding    `json:"endBinding"`
+	Routing        ConnectorRouting `json:"routing"`
+	Label          string           `json:"label"`
+	StartArrowhead ArrowheadType    `json:"startArrowhead"`
+	EndArrowhead   ArrowheadType    `json:"endArrowhead"`
+}
+
+type imageElementWire struct {
+	elementBaseWire
+	SHA256        string `json:"sha256"`
+	Alt           string `json:"alt,omitempty"`
+	NaturalWidth  *int   `json:"naturalWidth,omitempty"`
+	NaturalHeight *int   `json:"naturalHeight,omitempty"`
+}
+
+type noteCardElementWire struct {
+	elementBaseWire
+	NoteID      string              `json:"noteId"`
+	Title       string              `json:"title"`
+	FolderPath  string              `json:"folderPath"`
+	Excerpt     string              `json:"excerpt"`
+	DisplayMode NoteCardDisplayMode `json:"displayMode"`
+}
+
+func (e Element) normalizedBaseWire() elementBaseWire {
 	id := strings.TrimSpace(e.ID)
 	if id == "" {
 		id = NewElementID(string(e.Type))
@@ -423,7 +536,7 @@ func (e Element) MarshalJSON() ([]byte, error) {
 			fillColor = "transparent"
 		}
 	}
-	strokeWidth := e.StrokeWidth
+	strokeWidth := finiteOr(e.StrokeWidth, 2)
 	if strokeWidth <= 0 {
 		strokeWidth = 2
 	}
@@ -431,23 +544,144 @@ func (e Element) MarshalJSON() ([]byte, error) {
 	if strokeStyle != StrokeDashed {
 		strokeStyle = StrokeSolid
 	}
-	opacity := clampFloat(finiteOr(e.Opacity, 1), 0.05, 1)
-
-	out["id"] = id
-	out["type"] = e.Type
-	out["x"] = finiteOr(e.X, 0)
-	out["y"] = finiteOr(e.Y, 0)
-	out["width"] = math.Max(1, finiteOr(e.Width, 1))
-	out["height"] = math.Max(1, finiteOr(e.Height, 1))
-	out["strokeColor"] = strokeColor
-	out["fillColor"] = fillColor
-	out["strokeWidth"] = strokeWidth
-	out["strokeStyle"] = strokeStyle
-	out["opacity"] = opacity
+	var fontSize *float64
 	if e.FontSize != nil && *e.FontSize > 0 {
-		out["fontSize"] = *e.FontSize
+		fontSize = e.FontSize
 	}
-	if e.Locked {
+	return elementBaseWire{
+		ID:          id,
+		Type:        e.Type,
+		X:           finiteOr(e.X, 0),
+		Y:           finiteOr(e.Y, 0),
+		Width:       math.Max(1, finiteOr(e.Width, 1)),
+		Height:      math.Max(1, finiteOr(e.Height, 1)),
+		StrokeColor: strokeColor,
+		FillColor:   fillColor,
+		StrokeWidth: strokeWidth,
+		StrokeStyle: strokeStyle,
+		Opacity:     clampFloat(finiteOr(e.Opacity, 1), 0.05, 1),
+		FontSize:    fontSize,
+		Locked:      e.Locked,
+	}
+}
+
+func (e Element) normalizedConnectorHeadAndRouting() (ConnectorRouting, ArrowheadType, ArrowheadType) {
+	routing := e.Routing
+	if routing != RoutingCurved {
+		routing = RoutingStraight
+	}
+	startHead := e.StartArrowhead
+	if startHead != ArrowheadArrow {
+		startHead = ArrowheadNone
+	}
+	endHead := e.EndArrowhead
+	if endHead != ArrowheadArrow && endHead != ArrowheadNone {
+		if e.Type == ElementArrow {
+			endHead = ArrowheadArrow
+		} else {
+			endHead = ArrowheadNone
+		}
+	}
+	return routing, startHead, endHead
+}
+
+func (e Element) MarshalJSON() ([]byte, error) {
+	base := e.normalizedBaseWire()
+	if !hasUnknownKeys(e.Extra, knownElementKeys) {
+		switch e.Type {
+		case ElementRect:
+			cr := 12.0
+			if e.CornerRadius != nil {
+				cr = math.Max(0, *e.CornerRadius)
+			}
+			return json.Marshal(rectElementWire{elementBaseWire: base, CornerRadius: cr, Text: e.Text})
+		case ElementEllipse, ElementDiamond, ElementText:
+			return json.Marshal(textBodyElementWire{elementBaseWire: base, Text: e.Text})
+		case ElementFrame:
+			title := e.Title
+			if title == "" {
+				title = "Frame"
+			}
+			return json.Marshal(frameElementWire{elementBaseWire: base, Title: title})
+		case ElementSticky:
+			return json.Marshal(stickyElementWire{elementBaseWire: base, Tone: normalizeStickyTone(e.Tone), Text: e.Text})
+		case ElementPen:
+			pts := e.Points
+			if pts == nil {
+				pts = []PenPoint{}
+			}
+			return json.Marshal(penElementWire{elementBaseWire: base, Points: pts})
+		case ElementArrow, ElementLine:
+			routing, startHead, endHead := e.normalizedConnectorHeadAndRouting()
+			return json.Marshal(connectorElementWire{
+				elementBaseWire: base,
+				StartPoint:      e.StartPoint,
+				EndPoint:        e.EndPoint,
+				StartBinding:    e.StartBinding,
+				EndBinding:      e.EndBinding,
+				Routing:         routing,
+				Label:           e.Label,
+				StartArrowhead:  startHead,
+				EndArrowhead:    endHead,
+			})
+		case ElementImage:
+			var nw, nh *int
+			if e.NaturalWidth != nil && *e.NaturalWidth > 0 {
+				nw = e.NaturalWidth
+			}
+			if e.NaturalHeight != nil && *e.NaturalHeight > 0 {
+				nh = e.NaturalHeight
+			}
+			return json.Marshal(imageElementWire{
+				elementBaseWire: base,
+				SHA256:          strings.ToLower(strings.TrimSpace(e.SHA256)),
+				Alt:             e.Alt,
+				NaturalWidth:    nw,
+				NaturalHeight:   nh,
+			})
+		case ElementNoteCard:
+			mode := e.DisplayMode
+			if mode != NoteCardExpanded {
+				mode = NoteCardCompact
+			}
+			title := e.Title
+			if title == "" {
+				title = "Untitled"
+			}
+			return json.Marshal(noteCardElementWire{
+				elementBaseWire: base,
+				NoteID:          e.NoteID,
+				Title:           title,
+				FolderPath:      e.FolderPath,
+				Excerpt:         e.Excerpt,
+				DisplayMode:     mode,
+			})
+		default:
+			return json.Marshal(base)
+		}
+	}
+
+	out := make(map[string]any, len(e.Extra)+21)
+	for k, v := range e.Extra {
+		if _, known := knownElementKeys[k]; !known {
+			out[k] = v
+		}
+	}
+	out["id"] = base.ID
+	out["type"] = base.Type
+	out["x"] = base.X
+	out["y"] = base.Y
+	out["width"] = base.Width
+	out["height"] = base.Height
+	out["strokeColor"] = base.StrokeColor
+	out["fillColor"] = base.FillColor
+	out["strokeWidth"] = base.StrokeWidth
+	out["strokeStyle"] = base.StrokeStyle
+	out["opacity"] = base.Opacity
+	if base.FontSize != nil {
+		out["fontSize"] = *base.FontSize
+	}
+	if base.Locked {
 		out["locked"] = true
 	}
 
@@ -459,7 +693,7 @@ func (e Element) MarshalJSON() ([]byte, error) {
 		}
 		out["cornerRadius"] = cr
 		out["text"] = e.Text
-	case ElementEllipse, ElementDiamond:
+	case ElementEllipse, ElementDiamond, ElementText:
 		out["text"] = e.Text
 	case ElementFrame:
 		title := e.Title
@@ -470,8 +704,6 @@ func (e Element) MarshalJSON() ([]byte, error) {
 	case ElementSticky:
 		out["tone"] = normalizeStickyTone(e.Tone)
 		out["text"] = e.Text
-	case ElementText:
-		out["text"] = e.Text
 	case ElementPen:
 		pts := e.Points
 		if pts == nil {
@@ -479,22 +711,7 @@ func (e Element) MarshalJSON() ([]byte, error) {
 		}
 		out["points"] = pts
 	case ElementArrow, ElementLine:
-		routing := e.Routing
-		if routing != RoutingCurved {
-			routing = RoutingStraight
-		}
-		startHead := e.StartArrowhead
-		if startHead != ArrowheadArrow {
-			startHead = ArrowheadNone
-		}
-		endHead := e.EndArrowhead
-		if endHead != ArrowheadArrow && endHead != ArrowheadNone {
-			if e.Type == ElementArrow {
-				endHead = ArrowheadArrow
-			} else {
-				endHead = ArrowheadNone
-			}
-		}
+		routing, startHead, endHead := e.normalizedConnectorHeadAndRouting()
 		out["startPoint"] = e.StartPoint
 		out["endPoint"] = e.EndPoint
 		out["startBinding"] = e.StartBinding
@@ -533,7 +750,373 @@ func (e Element) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+type rawArrowBinding struct {
+	ElementID string `json:"elementId"`
+	Anchor    string `json:"anchor"`
+}
+
+type elementFastDecode struct {
+	ID             string           `json:"id"`
+	Type           ElementType      `json:"type"`
+	X              float64          `json:"x"`
+	Y              float64          `json:"y"`
+	Width          *float64         `json:"width"`
+	Height         *float64         `json:"height"`
+	StrokeColor    string           `json:"strokeColor"`
+	FillColor      string           `json:"fillColor"`
+	StrokeWidth    *float64         `json:"strokeWidth"`
+	StrokeStyle    string           `json:"strokeStyle"`
+	Opacity        *float64         `json:"opacity"`
+	FontSize       *float64         `json:"fontSize"`
+	Locked         bool             `json:"locked"`
+	CornerRadius   *float64         `json:"cornerRadius"`
+	Text           string           `json:"text"`
+	Tone           string           `json:"tone"`
+	Title          *string          `json:"title"`
+	Points         []PenPoint       `json:"points"`
+	StartPoint     *Point           `json:"startPoint"`
+	EndPoint       *Point           `json:"endPoint"`
+	StartBinding   *rawArrowBinding `json:"startBinding"`
+	EndBinding     *rawArrowBinding `json:"endBinding"`
+	Routing        string           `json:"routing"`
+	Label          string           `json:"label"`
+	StartArrowhead string           `json:"startArrowhead"`
+	EndArrowhead   string           `json:"endArrowhead"`
+	SHA256         string           `json:"sha256"`
+	Alt            string           `json:"alt"`
+	NaturalWidth   *int             `json:"naturalWidth"`
+	NaturalHeight  *int             `json:"naturalHeight"`
+	NoteID         string           `json:"noteId"`
+	FolderPath     string           `json:"folderPath"`
+	Excerpt        string           `json:"excerpt"`
+	DisplayMode    string           `json:"displayMode"`
+}
+
+func isCanonicalFastElementKey(key []byte) bool {
+	switch string(key) {
+	case "id", "type", "x", "y", "width", "height",
+		"strokeColor", "fillColor", "strokeWidth", "strokeStyle", "opacity",
+		"fontSize", "locked", "cornerRadius", "text", "tone", "title",
+		"points", "startPoint", "endPoint", "startBinding", "endBinding",
+		"routing", "label", "startArrowhead", "endArrowhead",
+		"sha256", "alt", "naturalWidth", "naturalHeight",
+		"noteId", "folderPath", "excerpt", "displayMode":
+		return true
+	default:
+		return false
+	}
+}
+
+func skipJSONSpaces(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipJSONString(data []byte, i int) (int, bool) {
+	i++ // consume opening '"'
+	for i < len(data) {
+		c := data[i]
+		if c == '"' {
+			return i + 1, true
+		}
+		if c == '\\' {
+			i += 2
+			continue
+		}
+		if c < 0x20 {
+			return 0, false
+		}
+		i++
+	}
+	return 0, false
+}
+
+func skipJSONValue(data []byte, i int) (int, bool) {
+	if i >= len(data) {
+		return 0, false
+	}
+	switch data[i] {
+	case '"':
+		return skipJSONString(data, i)
+	case '{', '[':
+		depth := 1
+		i++
+		for i < len(data) && depth > 0 {
+			switch data[i] {
+			case '"':
+				next, ok := skipJSONString(data, i)
+				if !ok {
+					return 0, false
+				}
+				i = next
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+			i++
+		}
+		return i, depth == 0
+	default:
+		start := i
+		for i < len(data) {
+			switch data[i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				return i, i > start
+			default:
+				i++
+			}
+		}
+		return i, i > start
+	}
+}
+
+// jsonObjectHasOnlyCanonicalElementKeys checks without allocating whether data is a JSON object
+// whose top-level keys are all unescaped exact-case canonical SceneJSON v1 element keys (excluding
+// legacy aliases and non-binding null values so the fallback map path preserves edge-case semantics).
+func jsonObjectHasOnlyCanonicalElementKeys(data []byte) bool {
+	i := skipJSONSpaces(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		return false
+	}
+	i = skipJSONSpaces(data, i+1)
+	if i < len(data) && data[i] == '}' {
+		return skipJSONSpaces(data, i+1) == len(data)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			return false
+		}
+		keyStart := i + 1
+		i = keyStart
+		for i < len(data) && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				return false
+			}
+			i++
+		}
+		if i >= len(data) {
+			return false
+		}
+		key := data[keyStart:i]
+		if !isCanonicalFastElementKey(key) {
+			return false
+		}
+		i = skipJSONSpaces(data, i+1)
+		if i >= len(data) || data[i] != ':' {
+			return false
+		}
+		i = skipJSONSpaces(data, i+1)
+		if i >= len(data) {
+			return false
+		}
+		if data[i] == 'n' && string(key) != "startBinding" && string(key) != "endBinding" {
+			return false
+		}
+		next, ok := skipJSONValue(data, i)
+		if !ok {
+			return false
+		}
+		i = skipJSONSpaces(data, next)
+		if i >= len(data) {
+			return false
+		}
+		if data[i] == '}' {
+			return skipJSONSpaces(data, i+1) == len(data)
+		}
+		if data[i] != ',' {
+			return false
+		}
+		i = skipJSONSpaces(data, i+1)
+	}
+}
+
+func parseArrowheadString(raw string, fallback ArrowheadType) ArrowheadType {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "arrow":
+		return ArrowheadArrow
+	case "none":
+		return ArrowheadNone
+	default:
+		return fallback
+	}
+}
+
+func normalizeRawBinding(b *rawArrowBinding) *ArrowBinding {
+	if b == nil {
+		return nil
+	}
+	id := strings.TrimSpace(b.ElementID)
+	if id == "" {
+		return nil
+	}
+	return &ArrowBinding{
+		ElementID: id,
+		Anchor:    normalizeAnchor(b.Anchor),
+	}
+}
+
+func (e *Element) unmarshalFast(data []byte) (bool, error) {
+	var dec elementFastDecode
+	if err := json.Unmarshal(data, &dec); err != nil {
+		return false, nil
+	}
+	if !isSupportedElementType(dec.Type) {
+		return true, fmt.Errorf("unsupported element type %q", dec.Type)
+	}
+	el := Element{
+		Type:        dec.Type,
+		ID:          strings.TrimSpace(dec.ID),
+		X:           finiteOr(dec.X, 0),
+		Y:           finiteOr(dec.Y, 0),
+		StrokeColor: dec.StrokeColor,
+		FillColor:   dec.FillColor,
+		StrokeStyle: StrokeSolid,
+		Locked:      dec.Locked,
+	}
+	if el.ID == "" {
+		el.ID = NewElementID(string(el.Type))
+	}
+	w := defaultElementWidth(el.Type)
+	if dec.Width != nil {
+		w = finiteOr(*dec.Width, w)
+	}
+	el.Width = math.Max(1, w)
+	h := defaultElementHeight(el.Type)
+	if dec.Height != nil {
+		h = finiteOr(*dec.Height, h)
+	}
+	el.Height = math.Max(1, h)
+	if el.StrokeColor == "" {
+		el.StrokeColor = "ink"
+	}
+	if el.FillColor == "" {
+		if el.Type == ElementNoteCard {
+			el.FillColor = "paper"
+		} else {
+			el.FillColor = "transparent"
+		}
+	}
+	sw := 2.0
+	if dec.StrokeWidth != nil {
+		sw = finiteOr(*dec.StrokeWidth, 2)
+	}
+	el.StrokeWidth = math.Max(0.5, sw)
+	if dec.StrokeStyle == "dashed" {
+		el.StrokeStyle = StrokeDashed
+	}
+	op := 1.0
+	if dec.Opacity != nil {
+		op = finiteOr(*dec.Opacity, 1)
+	}
+	el.Opacity = clampFloat(op, 0.05, 1)
+	if dec.FontSize != nil && !math.IsNaN(*dec.FontSize) && !math.IsInf(*dec.FontSize, 0) && *dec.FontSize > 0 {
+		el.FontSize = dec.FontSize
+	}
+
+	switch el.Type {
+	case ElementRect:
+		cr := 12.0
+		if dec.CornerRadius != nil {
+			cr = math.Max(0, finiteOr(*dec.CornerRadius, 12))
+		}
+		el.CornerRadius = &cr
+		el.Text = dec.Text
+	case ElementEllipse, ElementDiamond, ElementText:
+		el.Text = dec.Text
+	case ElementFrame:
+		if dec.Title != nil {
+			el.Title = *dec.Title
+		} else {
+			el.Title = "Frame"
+		}
+	case ElementSticky:
+		el.Tone = normalizeStickyTone(StickyTone(dec.Tone))
+		el.Text = dec.Text
+	case ElementPen:
+		if dec.Points != nil {
+			el.Points = dec.Points
+		} else {
+			el.Points = []PenPoint{}
+		}
+	case ElementArrow, ElementLine:
+		el.StartPoint = Point{X: el.X, Y: el.Y}
+		if dec.StartPoint != nil {
+			el.StartPoint = Point{
+				X: finiteOr(dec.StartPoint.X, el.X),
+				Y: finiteOr(dec.StartPoint.Y, el.Y),
+			}
+		}
+		defEndX := el.X + el.Width
+		defEndY := el.Y + el.Height
+		el.EndPoint = Point{X: defEndX, Y: defEndY}
+		if dec.EndPoint != nil {
+			el.EndPoint = Point{
+				X: finiteOr(dec.EndPoint.X, defEndX),
+				Y: finiteOr(dec.EndPoint.Y, defEndY),
+			}
+		}
+		el.StartBinding = normalizeRawBinding(dec.StartBinding)
+		el.EndBinding = normalizeRawBinding(dec.EndBinding)
+		if dec.Routing == "curved" {
+			el.Routing = RoutingCurved
+		} else {
+			el.Routing = RoutingStraight
+		}
+		el.Label = dec.Label
+		el.StartArrowhead = parseArrowheadString(dec.StartArrowhead, ArrowheadNone)
+		defaultEnd := ArrowheadNone
+		if el.Type == ElementArrow {
+			defaultEnd = ArrowheadArrow
+		}
+		el.EndArrowhead = parseArrowheadString(dec.EndArrowhead, defaultEnd)
+	case ElementImage:
+		el.SHA256 = strings.ToLower(strings.TrimSpace(dec.SHA256))
+		el.Alt = dec.Alt
+		if dec.NaturalWidth != nil && *dec.NaturalWidth > 0 {
+			el.NaturalWidth = dec.NaturalWidth
+		}
+		if dec.NaturalHeight != nil && *dec.NaturalHeight > 0 {
+			el.NaturalHeight = dec.NaturalHeight
+		}
+	case ElementNoteCard:
+		el.NoteID = dec.NoteID
+		if dec.Title != nil {
+			el.Title = *dec.Title
+		} else {
+			el.Title = "Untitled"
+		}
+		el.FolderPath = dec.FolderPath
+		el.Excerpt = dec.Excerpt
+		if dec.DisplayMode == "expanded" {
+			el.DisplayMode = NoteCardExpanded
+		} else {
+			el.DisplayMode = NoteCardCompact
+		}
+	}
+
+	*e = el
+	return true, nil
+}
+
 func (e *Element) UnmarshalJSON(data []byte) error {
+	if jsonObjectHasOnlyCanonicalElementKeys(data) {
+		if handled, err := e.unmarshalFast(data); handled {
+			return err
+		}
+	}
+	return e.unmarshalWithMap(data)
+}
+
+func (e *Element) unmarshalWithMap(data []byte) error {
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
 		return err
@@ -789,6 +1372,46 @@ func CloneScene(s Scene) Scene {
 		}
 	}
 	return cp
+}
+
+// snapshotScene copies Canvas-owned scene state into a fresh Elements slice while structurally
+// sharing read-only pointer/slice/map sub-objects (Points, bindings, numeric pointers, Extra) on
+// stamped elements (geomVersion != 0), which Canvas always updates copy-on-write by replacing the
+// pointer/slice reference wholesale. Unstamped elements fall back to CloneElement defensively.
+func snapshotScene(s Scene) Scene {
+	cp := Scene{
+		Version:  s.Version,
+		Viewport: s.Viewport,
+		Elements: make([]Element, len(s.Elements)),
+	}
+	for i := range s.Elements {
+		el := s.Elements[i]
+		if el.geomVersion == 0 {
+			cp.Elements[i] = CloneElement(el)
+			continue
+		}
+		if len(el.Points) > 0 {
+			n := len(el.Points)
+			el.Points = el.Points[:n:n]
+		}
+		cp.Elements[i] = el
+	}
+	if s.Extra != nil {
+		cp.Extra = make(map[string]json.RawMessage, len(s.Extra))
+		for k, v := range s.Extra {
+			cp.Extra[k] = append(json.RawMessage(nil), v...)
+		}
+	}
+	return cp
+}
+
+func elementsHaveNoteCards(elems []Element) bool {
+	for i := range elems {
+		if elems[i].Type == ElementNoteCard {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Color resolution & theme helpers ---

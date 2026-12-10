@@ -21,6 +21,7 @@ import (
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
+	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
@@ -28,6 +29,10 @@ import (
 type codeBlockState struct {
 	edState                 *mygoeditor.State
 	mermaidMode             int // 0 = Split, 1 = Preview, 2 = Code
+	mermaidPreviewSrc       string
+	mermaidPreviewReady     bool
+	mermaidPendingSrc       string
+	mermaidPendingSince     time.Time
 	lastCode                string
 	lastLang                string
 	lastBufVer              uint64
@@ -41,6 +46,7 @@ type codeBlockState struct {
 	findHLActive            int
 	findHLDark              bool
 	findHLHadMatch          bool
+	lastUsedFrame           uint64
 }
 
 type codeLanguageOption struct {
@@ -217,7 +223,7 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 					h += 32
 				} else {
 					for _, ch := range body.Children {
-						h += e.estimateTopLevelBlockHeight(ch) + 2
+						h += e.estimateToggleChildHeight(ch) + 2
 					}
 				}
 			}
@@ -231,7 +237,7 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 					h += 32
 				} else {
 					for _, ch := range body.Children {
-						h += e.estimateTopLevelBlockHeight(ch) + 2
+						h += e.estimateToggleChildHeight(ch) + 2
 					}
 				}
 			}
@@ -255,9 +261,25 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 		}
 		return maxH
 	case "codeBlock":
-		lines := strings.Count(blk.CodeText(), "\n") + 1
-		return float32(min(480, max(96, 48+lines*21)))
+		var lines int
+		if st, ok := e.codeStates[blk.ID]; ok && st != nil && st.edState != nil && st.edState.Buffer != nil {
+			lines = st.edState.Buffer.LineCount()
+		} else {
+			lines = strings.Count(blk.CodeText(), "\n") + 1
+		}
+		return float32(min(2400, max(96, 48+lines*21)))
 	case "moteImage":
+		w := float32(blk.AttrInt("width", 0))
+		h := float32(blk.AttrInt("height", 0))
+		if h > 0 {
+			if w > 0 {
+				maxW := e.imageBlockMaxWidth(e.lastProps, 0)
+				if w > maxW {
+					h *= maxW / w
+				}
+			}
+			return clampFloat32(h+6, 80, 1200)
+		}
 		return 260
 	case "moteWhiteboard":
 		if h := blk.AttrInt("height", 280); h > 0 {
@@ -353,6 +375,96 @@ func (e *BlockEditor) topLevelPinnedIDs(_ []*BlockNode) map[string]bool {
 	return pinned
 }
 
+func isToggleContentType(t string) bool {
+	return t == "toggleHeadingContent" || t == "toggleBlockContent"
+}
+
+func (e *BlockEditor) estimateToggleChildHeight(blk *BlockNode) float32 {
+	if blk == nil {
+		return 30
+	}
+	if h, ok := e.toggleChildHeights[blk.ID]; ok && h > 0 {
+		return h
+	}
+	return e.estimateTopLevelBlockHeight(blk)
+}
+
+func (e *BlockEditor) containerPinnedChildIDs(container *BlockNode) map[string]bool {
+	pinned := make(map[string]bool, 4)
+	if container == nil || e.doc == nil {
+		return pinned
+	}
+	pinID := func(id string) {
+		if id == "" {
+			return
+		}
+		loc, ok := e.doc.FindBlock(id)
+		if !ok || loc == nil {
+			return
+		}
+		if loc.Parent == container && loc.Block != nil {
+			pinned[loc.Block.ID] = true
+			return
+		}
+		for i, anc := range loc.Ancestors {
+			if anc == container {
+				if i+1 < len(loc.Ancestors) && loc.Ancestors[i+1] != nil {
+					pinned[loc.Ancestors[i+1].ID] = true
+				} else if loc.Block != nil {
+					pinned[loc.Block.ID] = true
+				}
+				return
+			}
+		}
+	}
+	pinID(e.focusedBlockID)
+	pinID(e.selectedBlockID)
+	pinID(e.requestFocusBlockID)
+	pinID(e.requestSelectFocusID)
+	pinID(e.scrollTargetBlockID)
+	pinID(e.scrollNearestBlockID)
+	pinID(e.multiSelAnchorID)
+	pinID(e.multiSelHeadID)
+	pinID(e.mouseSel.anchorUnitID)
+	pinID(e.mouseSel.pressBlockID)
+	pinID(e.pulseBlockID)
+	pinID(e.draggingBlockID)
+	pinID(e.pressedHandleBlockID)
+	pinID(e.lastDropTargetID)
+	pinID(e.blockMenuID)
+	pinID(e.calloutMenuID)
+	pinID(e.codeLangMenuID)
+	pinID(e.tableMenuID)
+	pinID(e.mathEditBlockID)
+	pinID(e.inlineMathEditBlockID)
+	if e.slashMenu.open {
+		pinID(e.slashMenu.blockID)
+	}
+	if e.linkMenu.open {
+		pinID(e.linkMenu.blockID)
+	}
+	if e.collectionPicker.open {
+		pinID(e.collectionPicker.blockID)
+	}
+	e.pinActiveCommentAnchors(pinID)
+	for id, sel := range e.selectedBlockIDs {
+		if sel {
+			pinID(id)
+		}
+	}
+	return pinned
+}
+
+func (e *BlockEditor) renderTopBlockItem(c *ui.Context, parent *BlockNode, list *[]*BlockNode, idx int, blk *BlockNode, blockTop, estH float32, props contracts.BlockEditorProps, depth int) {
+	prevIdx, prevTop, prevEst, prevHas := e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock
+	e.curTopBlockIdx = idx
+	e.curTopBlockTopY = blockTop
+	e.curTopBlockEstH = estH
+	e.hasCurTopBlock = true
+	e.renderBlockItem(c, parent, list, idx, blk, props, depth)
+	e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock = prevIdx, prevTop, prevEst, prevHas
+}
+
 func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
 	if list == nil {
 		return
@@ -362,70 +474,183 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 		gap = 1
 	}
 	col := ui.Column(c).Gap(gap)
+	colBounds := col.Bounds()
 	col.Children(func() {
 		blocks := e.acquireBlockSlice(*list)
 		defer e.releaseBlockSlice(blocks)
-		useVirt := depth == 0 && parent == nil && !props.Compact &&
+		useTopVirt := depth == 0 && parent == nil && !props.Compact &&
 			len(blocks) > editorTopLevelVirtThreshold &&
 			e.frameViewportH > 0
-		if !useVirt {
+		useToggleVirt := !useTopVirt && depth > 0 && parent != nil && isToggleContentType(parent.Type) &&
+			!props.Compact && e.renderingTableID == "" &&
+			len(blocks) > editorTopLevelVirtThreshold &&
+			e.frameViewportH > 0
+		if useToggleVirt {
+			pinned := e.containerPinnedChildIDs(parent)
+			containerStartEstY := e.frameEstY
+			var relTop float32
+			if colBounds.W > 0 || colBounds.H > 0 {
+				relTop = e.frameScrollTopY - colBounds.Y
+				if e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0 {
+					containerStartEstY = colBounds.Y - e.outerContentOrigin.Y
+				}
+			} else {
+				relTop = e.scroll.Y - containerStartEstY
+			}
+			viewTop := relTop - 600
+			viewBot := relTop + max(e.frameViewportH, 600) + 800
+			curY := float32(0)
+			skippedStart := -1
+			skippedH := float32(0)
+			skippedCount := 0
+			flushSkipped := func() {
+				if skippedCount > 0 {
+					totalH := skippedH + float32(skippedCount-1)*gap
+					if totalH > 0 {
+						ui.Box(c).Key("ed-toggle-virt-" + parent.ID + "-" + itoa(skippedStart)).Height(totalH).Shrink(0)
+					}
+					skippedStart = -1
+					skippedH = 0
+					skippedCount = 0
+				}
+			}
+			lastIdx := len(blocks) - 1
 			for idx, blk := range blocks {
 				if blk == nil {
 					continue
 				}
+				estH := e.estimateToggleChildHeight(blk)
+				inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[blk.ID]
+				if !inView {
+					if skippedStart < 0 {
+						skippedStart = idx
+					}
+					skippedH += estH
+					skippedCount++
+					curY += estH + gap
+					continue
+				}
+				flushSkipped()
+				e.frameEstY = containerStartEstY + curY
 				e.renderBlockItem(c, parent, list, idx, blk, props, depth)
+				if h, ok := e.toggleChildHeights[blk.ID]; ok && h > 0 {
+					curY += h + gap
+				} else {
+					curY += estH + gap
+				}
+			}
+			flushSkipped()
+			e.frameEstY = containerStartEstY + curY
+			return
+		}
+		if !useTopVirt {
+			isTop := depth == 0 && parent == nil
+			for idx, blk := range blocks {
+				if blk == nil {
+					continue
+				}
+				if isTop {
+					estH := e.estimateTopLevelBlockHeight(blk)
+					e.renderTopBlockItem(c, parent, list, idx, blk, e.frameEstY, estH, props, depth)
+				} else {
+					e.renderBlockItem(c, parent, list, idx, blk, props, depth)
+				}
 			}
 			return
 		}
 		e.topLevelVirtActiveThisFrame = true
+		e.ensureTopBIT(blocks, gap)
 
 		pinned := e.topLevelPinnedIDs(blocks)
 		scrollInPaper := max(float32(0), e.scroll.Y-e.frameHeaderH)
 		viewTop := scrollInPaper - 600
 		viewBot := scrollInPaper + max(e.frameViewportH, 600) + 800
-		curY := float32(0)
-		skippedStart := -1
-		skippedH := float32(0)
-		skippedCount := 0
-		flushSkipped := func() {
-			if skippedCount > 0 {
-				totalH := skippedH + float32(skippedCount-1)*gap
-				if totalH > 0 {
-					ui.Box(c).Key("ed-virt-gap-" + itoa(skippedStart)).Height(totalH).Shrink(0)
+		firstVis, lastVis := e.topBIT.visibleRange(viewTop, viewBot)
+
+		n := len(blocks)
+		lastIdx := n - 1
+		extras := e.virtExtraIndices[:0]
+		extras = append(extras, 0)
+		if lastIdx > 0 {
+			extras = append(extras, lastIdx)
+		}
+		for id := range pinned {
+			if loc, ok := e.doc.FindBlock(id); ok && loc.Parent == nil && loc.Index >= 0 && loc.Index < n {
+				extras = append(extras, loc.Index)
+			}
+		}
+		slices.Sort(extras)
+		extras = slices.Compact(extras)
+		e.virtExtraIndices = extras
+
+		emitSpacer := func(lo, hi int) {
+			if hi <= lo {
+				return
+			}
+			keyStart := lo
+			if e.topBIT.hasNil {
+				found := false
+				for i := lo; i < hi; i++ {
+					if blocks[i] != nil {
+						keyStart = i
+						found = true
+						break
+					}
 				}
-				skippedStart = -1
-				skippedH = 0
-				skippedCount = 0
+				if !found {
+					return
+				}
+			}
+			totalH := float32(e.topBIT.rangeSum(lo, hi)) - gap
+			if totalH > 0 {
+				ui.Box(c).Key("ed-virt-gap-" + itoa(keyStart)).Height(totalH).Shrink(0)
 			}
 		}
 
-		lastIdx := len(blocks) - 1
-		for idx, blk := range blocks {
+		cursor := 0
+		renderAt := func(idx int) {
+			if idx < cursor || idx >= n {
+				return
+			}
+			blk := blocks[idx]
 			if blk == nil {
-				continue
+				return
 			}
-			estH := e.estimateTopLevelBlockHeight(blk)
-			inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[blk.ID]
-			if !inView {
-				e.clearHeavyEmbedMountedSubtree(blk)
-				if skippedStart < 0 {
-					skippedStart = idx
+			emitSpacer(cursor, idx)
+			blockTop := e.frameHeaderH + float32(e.topBIT.prefixSum(idx))
+			estH := max(float32(0), float32(e.topBIT.values[idx])-gap)
+			e.frameEstY = blockTop
+			e.renderTopBlockItem(c, parent, list, idx, blk, blockTop, estH, props, depth)
+			if e.topBITValid && idx < e.topBIT.n && e.topBITDoc == e.doc {
+				if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 {
+					e.topBIT.set(idx, float64(h)+float64(gap))
+				} else if curEst := e.estimateTopLevelBlockHeight(blk); curEst >= 0 {
+					e.topBIT.set(idx, float64(curEst)+float64(gap))
 				}
-				skippedH += estH
-				skippedCount++
-				curY += estH + gap
-				e.frameEstY += estH + gap
-				continue
+				e.topBITMeasuredLen = len(e.topBlockHeights)
 			}
-			flushSkipped()
-			e.renderBlockItem(c, parent, list, idx, blk, props, depth)
-			if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 {
-				curY += h + gap
-			} else {
-				curY += estH + gap
+			cursor = idx + 1
+		}
+
+		for _, idx := range extras {
+			if firstVis <= lastVis && idx >= firstVis {
+				break
+			}
+			renderAt(idx)
+		}
+		if firstVis <= lastVis {
+			for idx := firstVis; idx <= lastVis; idx++ {
+				renderAt(idx)
 			}
 		}
-		flushSkipped()
+		for _, idx := range extras {
+			if firstVis <= lastVis && idx <= lastVis {
+				continue
+			}
+			renderAt(idx)
+		}
+		emitSpacer(cursor, n)
+		e.frameEstY = e.frameHeaderH + float32(e.topBIT.prefixSum(n))
 	})
 }
 
@@ -713,6 +938,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 	isHovered := row.Hovered()
 	rowBounds := row.Bounds()
+	topIdx, topY, topEst, hasTop := e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock
 	isHeavyEmbed := isHeavyEmbedBlockType(blk.Type)
 	isSelected := e.selectedBlockID == blk.ID && e.mathEditBlockID != blk.ID
 	isMultiSelected := !isListContainer && e.selectedBlockIDs[blk.ID]
@@ -741,7 +967,13 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 					e.recordEmbedInnerHeight(blk.ID, bodyBounds.H)
 				}
 				if depth == 0 && parent == nil && rowBounds.H > 0 {
-					e.recordTopBlockHeight(blk.ID, rowBounds.H)
+					if hasTop {
+						e.recordTopBlockHeightAt(topIdx, blk.ID, topY, topEst, rowBounds.H)
+					} else {
+						e.recordTopBlockHeight(blk.ID, rowBounds.H)
+					}
+				} else if depth > 0 && parent != nil && isToggleContentType(parent.Type) && rowBounds.H > 0 {
+					e.recordToggleChildHeight(blk.ID, rowBounds.H)
 				}
 			}
 			// table paints its combined overlay directly on hsc (wrapping the grid, excluding "+" strips);
@@ -791,6 +1023,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 					e.lastSelectedFocusedID = blk.ID
 					if len(e.selectedBlockIDs) == 0 && e.dismissedSelectedBlockID != blk.ID && e.selectedBlockID != blk.ID {
 						e.selectedBlockID = blk.ID
+						e.recordIfBlockBufferDirty(e.focusedBlockID)
 						e.focusedBlockID = ""
 						e.closeInlineMenus()
 					}
@@ -827,6 +1060,10 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 							e.heavyEmbedMounted = make(map[string]bool, 8)
 						}
 						e.heavyEmbedMounted[blk.ID] = true
+						if e.frameHeavyEmbedSeen == nil {
+							e.frameHeavyEmbedSeen = make(map[string]struct{}, 8)
+						}
+						e.frameHeavyEmbedSeen[blk.ID] = struct{}{}
 					}
 				}
 			})
@@ -844,8 +1081,14 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 	})
 	if depth == 0 && parent == nil && !isHeavyEmbed {
 		if rowBounds.H > 0 {
-			e.recordTopBlockHeight(blk.ID, rowBounds.H)
+			if hasTop {
+				e.recordTopBlockHeightAt(topIdx, blk.ID, topY, topEst, rowBounds.H)
+			} else {
+				e.recordTopBlockHeight(blk.ID, rowBounds.H)
+			}
 		}
+	} else if depth > 0 && parent != nil && !isHeavyEmbed && isToggleContentType(parent.Type) && rowBounds.H > 0 {
+		e.recordToggleChildHeight(blk.ID, rowBounds.H)
 	}
 }
 
@@ -1908,7 +2151,13 @@ func (e *BlockEditor) renderBlockContent(c *ui.Context, blk *BlockNode, props co
 	case "columnList":
 		beforeY := e.frameEstY
 		e.renderColumnList(c, blk, props, depth)
-		e.frameEstY = beforeY + e.estimateTopLevelBlockHeight(blk) + 2
+		if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 && depth == 0 {
+			e.frameEstY = beforeY + h + 2
+		} else if e.frameEstY <= beforeY {
+			e.frameEstY = beforeY + e.estimateTopLevelBlockHeight(blk) + 2
+		} else {
+			e.frameEstY += 2
+		}
 	default:
 		box := ui.Row(c).
 			Background(design.ColorSurfaceSubtle()).
@@ -1932,9 +2181,11 @@ func (e *BlockEditor) getOrSyncRichState(blk *BlockNode) *blockRichState {
 	st, ok := e.richStates[blk.ID]
 	if !ok {
 		st = newBlockRichState(blk.Inlines)
+		st.lastUsedFrame = e.frameSeq
 		e.richStates[blk.ID] = st
 		return st
 	}
+	st.lastUsedFrame = e.frameSeq
 	if st.darkCached != dark {
 		anchor, caret := st.doc.Selection()
 		reg := newInlineRegistry()
@@ -1952,6 +2203,8 @@ func (e *BlockEditor) getOrSyncRichState(blk *BlockNode) *blockRichState {
 func (e *BlockEditor) resetAllRichStates() {
 	clear(e.richStates)
 	clear(e.codeStates)
+	clear(e.dirtyRichIDs)
+	clear(e.dirtyCodeIDs)
 }
 
 type richBlockRenderOpts struct {
@@ -2240,15 +2493,23 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			}
 		},
 		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
-			return e.handleRichBlockKey(c, blk, st, key, mods, props)
+			handled := e.handleRichBlockKey(c, blk, st, key, mods, props)
+			if !handled {
+				e.markRichBlockDirty(blk.ID)
+			}
+			return handled
 		},
 		OnCommand: func(name string) bool {
+			e.markRichBlockDirty(blk.ID)
 			return e.handleRichBlockCommand(c, blk, st, name, props)
 		},
 	}
 
 	wrap := ui.Column(c).Padding(topPad, 0, bottomPad, 0).Gap(4)
 	wrap.ObserveInput(func(ev ui.InputEvent) {
+		if isBufferMutatingInput(ev.Kind) {
+			e.markRichBlockDirty(blk.ID)
+		}
 		if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Clicks == 1 && ev.Mods == 0 {
 			if u, _, ok := e.selectableUnitForID(blk.ID); ok {
 				e.armCrossBlockMouseDrag(u.ID, blk.ID, ev)
@@ -2370,6 +2631,9 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 					e.linkMenu.open = false
 				}
 			}
+			if e.focusedBlockID != blk.ID {
+				e.recordIfBlockBufferDirty(e.focusedBlockID)
+			}
 			e.focusedBlockID = blk.ID
 			if e.renderingTableID != "" {
 				e.focusedTableID = e.renderingTableID
@@ -2418,7 +2682,14 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			e.syncRichDocToAST(blk, st, props)
 		}
 		if curSt, okCur := e.richStates[blk.ID]; okCur && curSt != nil && curSt.doc != nil {
+			if curSt.doc.Version() == curSt.syncedVer {
+				delete(e.dirtyRichIDs, blk.ID)
+			} else {
+				e.markRichBlockDirty(blk.ID)
+			}
 			curSt.lastSelAnchor, curSt.lastSelCaret = curSt.doc.Selection()
+		} else {
+			delete(e.dirtyRichIDs, blk.ID)
 		}
 
 		hasLinks := hasAnyNoteLink(blk.Inlines)
@@ -2510,22 +2781,26 @@ func (e *BlockEditor) estimateRichBlockWidth(ro richBlockRenderOpts) float32 {
 	w := e.curPaperInnerW
 	if w <= 0 {
 		w = 680
-	}
-	if e.renderingColList != nil && e.renderingColIdx >= 0 && e.renderingColIdx < len(e.renderingColList.Children) {
-		col := e.renderingColList.Children[e.renderingColIdx]
-		n := len(e.renderingColList.Children)
-		if n > 1 {
-			pct := 100.0 / float64(n)
-			if col != nil {
-				if v, ok := col.Attrs["width"].(float64); ok && v > 0 && v <= 100 {
-					pct = v
+		if e.renderingColList != nil && e.renderingColIdx >= 0 && e.renderingColIdx < len(e.renderingColList.Children) {
+			col := e.renderingColList.Children[e.renderingColIdx]
+			n := len(e.renderingColList.Children)
+			if n > 1 {
+				pct := 100.0 / float64(n)
+				if col != nil {
+					if v, ok := col.Attrs["width"].(float64); ok && v > 0 && v <= 100 {
+						pct = v
+					}
 				}
+				w = (w - float32(n-1)*16) * float32(pct/100.0)
 			}
-			w = (w - float32(n-1)*16) * float32(pct/100.0)
 		}
+		if ro.tableCell {
+			return max(100, w/3)
+		}
+		return max(120, w)
 	}
 	if ro.tableCell {
-		return max(100, w/3)
+		return max(40, w)
 	}
 	return max(120, w)
 }
@@ -2705,19 +2980,30 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 	var before *DocumentAST
 	ensureBefore := func() *DocumentAST {
 		if before == nil {
-			before = e.doc.Clone()
+			before = e.snapshotBeforeArbitraryMutation()
 		}
 		return before
 	}
+	forkSingle := func() (*DocumentAST, int64) {
+		b, w, overhead := e.cowForkBlock(blk.ID)
+		if w != nil {
+			blk = w
+		}
+		if b == nil {
+			b = e.snapshotBeforeArbitraryMutation()
+			return b, estimateDocumentBytes(b)
+		}
+		return b, overhead
+	}
 
 	if nlModified {
-		ensureBefore()
+		snap, overhead := forkSingle()
 		nextCaret := caret
 		if nlDeletedCaret >= 0 {
 			nextCaret = nlDeletedCaret
 		}
 		blk.Inlines = newInlines
-		e.history.PushOwned(before, blk.ID, anchor, caret, "", now)
+		e.history.PushOwnedBytes(snap, blk.ID, anchor, caret, "", now, overhead+estimateBlockShallowBytes(blk))
 		e.rebuildRichStateFromAST(blk, nextCaret)
 		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
 			nextSt.doc.SetTypingAttributes(richtext.Attributes{})
@@ -2725,69 +3011,65 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 				e.updateInlineMenuTrigger(blk, nextSt)
 			}
 		}
-		e.emitChange(props)
+		e.emitInlineTypingChange(blk, hadComment, props)
 		e.invalidate()
 		return
 	}
 
 	// 1a. Check inline math shortcut ($...$)
 	if converted, didMath := ConvertInlineMathShortcut(newInlines); didMath {
-		ensureBefore()
+		snap, overhead := forkSingle()
 		blk.Inlines = converted
-		e.history.PushOwned(before, blk.ID, anchor, caret, "", now)
+		e.history.PushOwnedBytes(snap, blk.ID, anchor, caret, "", now, overhead+estimateBlockShallowBytes(blk))
 		e.rebuildRichStateFromAST(blk, -1)
-		e.emitChange(props)
+		e.emitInlineTypingChange(blk, hadComment, props)
 		return
 	}
 
 	// 1b. Check live inline Markdown delimiters (**bold**, __bold__, *italic*, `code`, ~~strike~~)
 	if mdConverted, newCaret, baseMarks, didMD := ConvertInlineMarkdownShortcut(newInlines, caret); didMD {
-		// Record coalesced typing up to literal delimiters, then push exact literal state right before
-		// auto-formatting so a single ⌘Z restores the literal Markdown characters!
-		if !canCoalesce {
-			ensureBefore()
+		// Push the exact literal state right before auto-formatting using a CoW path fork so a single
+		// ⌘Z restores the literal Markdown characters without cloning unmodified sibling blocks.
+		if w := e.ensureBlockWritable(blk.ID); w != nil {
+			blk = w
 		}
 		blk.Inlines = newInlines
 		if canCoalesce {
 			e.history.TouchCoalesce(now)
-		} else {
-			e.history.PushOwned(before, blk.ID, anchor, caret, coalesceKey, now)
 		}
-		beforeAuto := e.doc.Clone()
-		e.history.PushOwned(beforeAuto, blk.ID, caret, caret, "", now)
-
+		beforeAuto, overhead := forkSingle()
 		blk.Inlines = mdConverted
+		e.history.PushOwnedBytes(beforeAuto, blk.ID, caret, caret, "", now, overhead+estimateBlockShallowBytes(blk))
+
 		e.rebuildRichStateFromAST(blk, newCaret)
 		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
 			nextSt.doc.SetTypingAttributes(marksToRichAttrs(baseMarks, nextSt.reg))
 		}
 		e.closeInlineMenus()
-		e.emitChange(props)
+		e.emitInlineTypingChange(blk, hadComment, props)
 		e.invalidate()
 		return
 	}
 
 	// 1c. Check live inline Markdown link shortcut ([label](https://...))
 	if linkConverted, newCaret, baseMarks, didLink := ConvertInlineLinkShortcut(newInlines, caret); didLink {
-		if !canCoalesce {
-			ensureBefore()
+		if w := e.ensureBlockWritable(blk.ID); w != nil {
+			blk = w
 		}
 		blk.Inlines = newInlines
 		if canCoalesce {
 			e.history.TouchCoalesce(now)
-		} else {
-			e.history.PushOwned(before, blk.ID, anchor, caret, coalesceKey, now)
 		}
-		beforeAuto := e.doc.Clone()
-		e.history.PushOwned(beforeAuto, blk.ID, caret, caret, "", now)
-
+		beforeAuto, overhead := forkSingle()
 		blk.Inlines = linkConverted
+		e.history.PushOwnedBytes(beforeAuto, blk.ID, caret, caret, "", now, overhead+estimateBlockShallowBytes(blk))
+
 		e.rebuildRichStateFromAST(blk, newCaret)
 		if nextSt, okSt := e.richStates[blk.ID]; okSt && nextSt != nil && nextSt.doc != nil {
 			nextSt.doc.SetTypingAttributes(marksToRichAttrs(baseMarks, nextSt.reg))
 		}
 		e.closeInlineMenus()
-		e.emitChange(props)
+		e.emitInlineTypingChange(blk, hadComment, props)
 		e.invalidate()
 		return
 	}
@@ -2858,17 +3140,26 @@ func (e *BlockEditor) syncRichDocToAST(blk *BlockNode, st *blockRichState, props
 		}
 	}
 
-	// 3. Push coalesced typing undo entry (zero AST clone when coalescing within 1s!)
-	if !canCoalesce {
-		ensureBefore()
-	}
-	blk.Inlines = newInlines
-	st.syncedVer = st.doc.Version()
-	st.lastSelAnchor, st.lastSelCaret = anchor, caret
+	// 3. Push coalesced typing undo entry (zero node clone when coalescing within 1s, CoW path fork otherwise!)
 	if canCoalesce {
+		if w := e.ensureBlockWritable(blk.ID); w != nil {
+			blk = w
+		}
+		blk.Inlines = newInlines
+		st.syncedVer = st.doc.Version()
+		st.lastSelAnchor, st.lastSelCaret = anchor, caret
 		e.history.TouchCoalesce(now)
-	} else {
+	} else if before != nil {
+		blk.Inlines = newInlines
+		st.syncedVer = st.doc.Version()
+		st.lastSelAnchor, st.lastSelCaret = anchor, caret
 		e.history.PushOwned(before, blk.ID, prevAnchor, prevCaret, coalesceKey, now)
+	} else {
+		snap, overhead := forkSingle()
+		blk.Inlines = newInlines
+		st.syncedVer = st.doc.Version()
+		st.lastSelAnchor, st.lastSelCaret = anchor, caret
+		e.history.PushOwnedBytes(snap, blk.ID, prevAnchor, prevCaret, coalesceKey, now, overhead+estimateBlockShallowBytes(blk))
 	}
 	e.emitInlineTypingChange(blk, hadComment, props)
 
@@ -2959,6 +3250,7 @@ func (e *BlockEditor) rebuildRichStateFromAST(blk *BlockNode, caretAt int) {
 	}
 	st.syncedVer = st.doc.Version()
 	st.lastSelAnchor, st.lastSelCaret = st.doc.Selection()
+	st.lastUsedFrame = e.frameSeq
 }
 
 func (e *BlockEditor) deleteSubtreeStates(blk *BlockNode) {
@@ -3208,7 +3500,7 @@ func (e *BlockEditor) pasteStructuredBlocks(blk *BlockNode, st *blockRichState, 
 	if st.doc.Version() != st.syncedVer {
 		blk.Inlines = RichTextToInlines(full, st.reg)
 	}
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
 
@@ -3307,6 +3599,9 @@ func (e *BlockEditor) focusEndOfPastedBlock(lastPasted *BlockNode, props contrac
 }
 
 func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *blockRichState, key ui.Key, mods ui.Modifiers, props contracts.BlockEditorProps) bool {
+	if blk != nil && st != nil && st.doc != nil && st.doc.Version() != st.syncedVer {
+		e.markRichBlockDirty(blk.ID)
+	}
 	if e.slashMenu.open && e.slashMenu.blockID == blk.ID {
 		if e.handleSlashMenuKeyWithContext(c, key, props) {
 			return true
@@ -3487,12 +3782,19 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 	if mods == ui.Cmd && key == ui.KeyE {
 		a, z := st.doc.Selection()
 		if a != z {
-			before := e.doc.Clone()
+			hadComment := blockHasAnyCommentMark(blk)
+			before, w, overhead := e.cowForkBlock(blk.ID)
+			if w != nil {
+				blk = w
+			}
+			if before == nil {
+				before = e.snapshotBeforeArbitraryMutation()
+			}
 			st.doc.ToggleCode()
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
-			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-			e.emitChange(props)
+			e.history.PushOwnedBytes(before, blk.ID, a, z, "", e.now(), overhead+estimateBlockShallowBytes(blk))
+			e.emitInlineTypingChange(blk, hadComment, props)
 			e.invalidate()
 		}
 		return true
@@ -3500,12 +3802,19 @@ func (e *BlockEditor) handleRichBlockKey(c *ui.Context, blk *BlockNode, st *bloc
 	if mods == (ui.Cmd|ui.Shift) && key == ui.KeyS {
 		a, z := st.doc.Selection()
 		if a != z {
-			before := e.doc.Clone()
+			hadComment := blockHasAnyCommentMark(blk)
+			before, w, overhead := e.cowForkBlock(blk.ID)
+			if w != nil {
+				blk = w
+			}
+			if before == nil {
+				before = e.snapshotBeforeArbitraryMutation()
+			}
 			st.doc.ToggleStrikethrough()
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
-			e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-			e.emitChange(props)
+			e.history.PushOwnedBytes(before, blk.ID, a, z, "", e.now(), overhead+estimateBlockShallowBytes(blk))
+			e.emitInlineTypingChange(blk, hadComment, props)
 			e.invalidate()
 		}
 		return true
@@ -3769,7 +4078,7 @@ func (e *BlockEditor) handleRichBlockPaste(c *ui.Context, blk *BlockNode, st *bl
 				if st.doc.Version() != st.syncedVer {
 					blk.Inlines = RichTextToInlines(full, st.reg)
 				}
-				before := e.doc.Clone()
+				before := e.snapshotBeforeArbitraryMutation()
 				leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 				midInlines := RichTextToInlines(full.Slice(lo, hi), st.reg)
 				rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
@@ -3877,7 +4186,7 @@ func (e *BlockEditor) pasteInlineNodes(blk *BlockNode, st *blockRichState, paste
 	if st.doc.Version() != st.syncedVer {
 		blk.Inlines = RichTextToInlines(full, st.reg)
 	}
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
 	pastedWithMarks := inheritCommentMarksForPaste(full, lo, hi, pastedInlines)
@@ -3916,7 +4225,7 @@ func (e *BlockEditor) pastePlainTextInBlock(blk *BlockNode, st *blockRichState, 
 	if st.doc.Version() != st.syncedVer {
 		blk.Inlines = RichTextToInlines(full, st.reg)
 	}
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	leftInlines := RichTextToInlines(full.Slice(0, lo), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(hi, full.Len()), st.reg)
 	plainWithMarks := inheritCommentMarksForPaste(full, lo, hi, plainInlines)
@@ -3994,7 +4303,7 @@ func (e *BlockEditor) pasteOverSelectedBlocks(c *ui.Context, plainOnly bool, pro
 	}
 
 	e.flushPendingEditsToHistory(true)
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	prevFocus := e.focusedBlockID
 	if prevFocus == "" {
 		prevFocus = e.multiSelAnchorID
@@ -4037,7 +4346,7 @@ func looksLikeExternalImageURL(s string) bool {
 
 func (e *BlockEditor) splitRichBlockAtCaret(blk *BlockNode, st *blockRichState, props contracts.BlockEditorProps) {
 	e.flushPendingEditsToHistory(true)
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	a, z := st.doc.Selection()
 	lo, hi := min(a, z), max(a, z)
 	full := st.doc.Text()
@@ -4568,28 +4877,32 @@ func (e *BlockEditor) cancelBlockMathEdit(props contracts.BlockEditorProps) {
 	e.mathEditOrigLatex = ""
 	e.mathEditHadLiveMut = false
 	e.mathEditFocusInput = false
+	e.mathEditLayout = nil
+	e.mathEditLayoutText = ""
+	e.mathEditLayoutFont = ""
+	e.mathEditLayoutSize = 0
 	if mathID == "" {
 		return
 	}
 	if loc, ok := e.doc.FindBlock(mathID); ok && loc.Block != nil && loc.Block.Type == "blockMath" {
 		changed := loc.Block.AttrString("latex") != orig
 		if changed {
-			loc.Block.SetAttr("latex", orig)
+			if w := e.ensureBlockWritable(mathID); w != nil {
+				w.SetAttr("latex", orig)
+			} else {
+				loc.Block.SetAttr("latex", orig)
+			}
 		}
 		if hadLiveMut {
 			cKey := "math:" + mathID
-			for len(e.history.undo) > 0 && e.history.undo[len(e.history.undo)-1].CoalesceKey == cKey {
-				last := len(e.history.undo) - 1
-				e.history.undo[last] = historyEntry{}
-				e.history.undo = e.history.undo[:last]
-			}
+			e.history.DropUndoWithCoalesceKey(cKey)
 			e.history.BreakCoalescing()
 		}
 		if changed {
 			if e.find.open {
 				e.recomputeFindMatches()
 			}
-			e.emitChange(props)
+			e.emitChangeWithFlags(props, false, false)
 		}
 		e.selectBlock(mathID)
 		return
@@ -5844,7 +6157,7 @@ func (e *BlockEditor) handleSelectedBlockTab(blk *BlockNode, outdent bool, props
 	if !ok || loc.List == nil {
 		return true
 	}
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	var moved bool
 	if outdent {
 		moved = e.liftChildOutOfListItem(blk, loc) || e.liftChildOutOfToggle(blk, loc)
@@ -5889,7 +6202,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 			if prevItem == nil {
 				return true
 			}
-			before := e.doc.Clone()
+			before := e.snapshotBeforeArbitraryMutation()
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
 
@@ -5922,7 +6235,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 				}
 			}
 			if targetChildren != nil {
-				before := e.doc.Clone()
+				before := e.snapshotBeforeArbitraryMutation()
 				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 				st.syncedVer = st.doc.Version()
 
@@ -5964,7 +6277,7 @@ func (e *BlockEditor) handleTabIndent(blk *BlockNode, st *blockRichState, props 
 		}
 	}
 	if moveLoc.Index > 0 {
-		before := e.doc.Clone()
+		before := e.snapshotBeforeArbitraryMutation()
 		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 		st.syncedVer = st.doc.Version()
 		if e.indentBlockIntoPrecedingContainer(moveBlk, moveLoc) {
@@ -5999,7 +6312,7 @@ func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, 
 		curItem := loc.Parent
 		itemLoc, okItem := e.doc.FindBlock(curItem.ID)
 		if okItem && itemLoc.List != nil && itemLoc.Parent != nil {
-			before := e.doc.Clone()
+			before := e.snapshotBeforeArbitraryMutation()
 			blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 			st.syncedVer = st.doc.Version()
 			e.outdentListItem(blk, st, curItem, itemLoc, before, a, z, props)
@@ -6024,7 +6337,7 @@ func (e *BlockEditor) handleShiftTabOutdent(blk *BlockNode, st *blockRichState, 
 		}
 	}
 	if liftLoc.Parent != nil {
-		before := e.doc.Clone()
+		before := e.snapshotBeforeArbitraryMutation()
 		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 		st.syncedVer = st.doc.Version()
 		if e.liftChildOutOfListItem(liftBlk, liftLoc) || e.liftChildOutOfToggle(liftBlk, liftLoc) {
@@ -6205,7 +6518,7 @@ func (e *BlockEditor) handleAtomicNoteLinkDelete(blk *BlockNode, st *blockRichSt
 		return false
 	}
 
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	leftInlines := RichTextToInlines(full.Slice(0, delStart), st.reg)
 	rightInlines := RichTextToInlines(full.Slice(delEnd, full.Len()), st.reg)
 	merged := append(leftInlines, rightInlines...)
@@ -6675,7 +6988,12 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 				Transition(design.WithMotion(c, design.TransitionColors())).
 				OnClick(func() {
 					nextOpen := !open
-					blk.SetToggleOpen(nextOpen)
+					if w := e.ensureBlockWritable(blk.ID); w != nil {
+						w.SetToggleOpen(nextOpen)
+					} else {
+						blk.SetToggleOpen(nextOpen)
+					}
+					e.topBITValid = false
 					if !props.ReadOnly {
 						// Persist toggle fold state without pushing onto Undo or clearing Redo.
 						e.emitChangeWithFlags(props, false, true)
@@ -6777,9 +7095,11 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 					}
 					return
 				}
+				e.frameEstY += 4
 				e.withNarrowedWidth(28, func() {
 					e.renderBlockListIn(c, content, &content.Children, props, depth+1)
 				})
+				e.frameEstY += 2
 			})
 		})
 	})
@@ -7053,7 +7373,6 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				estH = e.estimateListItemHeight(item)
 				inView := (curY+estH >= viewTop && curY <= viewBot) || idx == 0 || idx == lastIdx || pinned[item.ID]
 				if !inView {
-					e.clearHeavyEmbedMountedSubtree(item)
 					if skippedStart < 0 {
 						skippedStart = idx
 					}
@@ -7278,8 +7597,8 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 									if props.ReadOnly {
 										return
 									}
-									e.mutateStructural(props, func() bool {
-										it.SetAttr("checked", nextVal)
+									e.mutateBlockSingle(props, it.ID, false, false, func(w *BlockNode) bool {
+										w.SetAttr("checked", nextVal)
 										return true
 									})
 								}),
@@ -7751,14 +8070,19 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 				Placeholder:  "Write code…",
 			},
 			mermaidMode:           initMermaidMode,
+			mermaidPreviewSrc:     src,
+			mermaidPreviewReady:   true,
+			mermaidPendingSrc:     src,
 			lastCode:              src,
 			lastLang:              lang,
 			lastBufVer:            buf.Version(),
 			lastFindScrolledMatch: -1,
+			lastUsedFrame:         e.frameSeq,
 		}
 		e.codeStates[blk.ID] = st
 		return st
 	}
+	st.lastUsedFrame = e.frameSeq
 	isFocused := e.focusedBlockID == blk.ID
 	st.edState.ReadOnly = readOnly
 	st.edState.SoftWrap = softWrap
@@ -7773,6 +8097,9 @@ func (e *BlockEditor) getOrSyncCodeState(blk *BlockNode, readOnly bool) *codeBlo
 	if src != st.lastCode && st.edState.Buffer.String() != src {
 		st.edState.Buffer.Reset(src)
 		st.lastCode = src
+		st.mermaidPreviewSrc = src
+		st.mermaidPreviewReady = true
+		st.mermaidPendingSrc = src
 		st.lastBufVer = st.edState.Buffer.Version()
 		sel := st.edState.Selection()
 		st.lastSelAnchor, st.lastSelCaret = sel.Anchor, sel.Head
@@ -8140,6 +8467,9 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			e.syncCodeBlockFindHighlights(blk, st)
 			ev := mygoeditor.View(c, st.edState).MinHeight(minCodeH)
 			ev.ObserveInput(func(ie ui.InputEvent) {
+				if isBufferMutatingInput(ie.Kind) {
+					e.markCodeBlockDirty(blk.ID)
+				}
 				if ie.Kind == ui.InputPointerDown && ie.Button == 0 && ie.Clicks == 1 && ie.Mods == 0 {
 					if u, _, ok := e.selectableUnitForID(blk.ID); ok {
 						e.armCrossBlockMouseDrag(u.ID, blk.ID, ie)
@@ -8161,6 +8491,9 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 				}
 				e.dismissedSelectedBlockID = ""
 				e.lastSelectedFocusedID = ""
+				if e.focusedBlockID != blk.ID {
+					e.recordIfBlockBufferDirty(e.focusedBlockID)
+				}
 				e.focusedBlockID = blk.ID
 				e.anyEditorFocused = true
 			} else if ev.Focused() {
@@ -8174,20 +8507,29 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 					key := "code:" + blk.ID
 					canCoalesce := e.history.CanCoalesce(key, now)
 					prevA, prevZ := st.lastSelAnchor, st.lastSelCaret
-					var before *DocumentAST
-					if !canCoalesce {
-						before = e.doc.Clone()
-					}
-					st.lastCode = cur
-					blk.SetCodeText(cur)
 					if canCoalesce {
+						if w := e.ensureBlockWritable(blk.ID); w != nil {
+							blk = w
+						}
+						st.lastCode = cur
+						blk.SetCodeText(cur)
 						e.history.TouchCoalesce(now)
 					} else {
-						e.history.PushOwned(before, blk.ID, prevA, prevZ, key, now)
+						before, w, overhead := e.cowForkBlock(blk.ID)
+						if w != nil {
+							blk = w
+						}
+						if before == nil {
+							before = e.snapshotBeforeArbitraryMutation()
+						}
+						st.lastCode = cur
+						blk.SetCodeText(cur)
+						e.history.PushOwnedBytes(before, blk.ID, prevA, prevZ, key, now, overhead+estimateBlockShallowBytes(blk))
 					}
 					e.emitChangeWithFlags(props, false, false)
 				}
 			}
+			delete(e.dirtyCodeIDs, blk.ID)
 			sel := st.edState.Selection()
 			st.lastSelAnchor, st.lastSelCaret = sel.Anchor, sel.Head
 		}
@@ -8212,10 +8554,36 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 							ui.Column(c).Grow(1).Shrink(1).Basis(0).Padding(10, 12).
 								AlignItems(ui.Center).Justify(ui.Center).
 								Children(func() {
-									renderer.RenderMermaid(c, src, max(180, cardW/2-24), dark)
+									const mermaidSplitDebounce = 150 * time.Millisecond
+									curSrc := blk.CodeText()
+									previewSrc := curSrc
+									if !st.mermaidPreviewReady {
+										st.mermaidPreviewSrc = curSrc
+										st.mermaidPreviewReady = true
+										st.mermaidPendingSrc = curSrc
+									} else if curSrc != st.mermaidPreviewSrc {
+										now := e.now()
+										if curSrc != st.mermaidPendingSrc {
+											st.mermaidPendingSrc = curSrc
+											st.mermaidPendingSince = now
+										}
+										elapsed := now.Sub(st.mermaidPendingSince)
+										if elapsed >= mermaidSplitDebounce {
+											st.mermaidPreviewSrc = curSrc
+										} else {
+											c.After(mermaidSplitDebounce - elapsed)
+										}
+										previewSrc = st.mermaidPreviewSrc
+									} else {
+										st.mermaidPendingSrc = curSrc
+									}
+									renderer.RenderMermaid(c, previewSrc, max(180, cardW/2-24), dark)
 								})
 						})
 					case 1:
+						st.mermaidPreviewSrc = src
+						st.mermaidPreviewReady = true
+						st.mermaidPendingSrc = src
 						prevBox := ui.Box(c).Key("mmd-prev-"+blk.ID).FillWidth().Padding(12, 12).Center()
 						prevBox.Children(func() {
 							// Consolidate Zoom into the single floating corner pill so hovering anywhere
@@ -8355,7 +8723,11 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 						if !showChrome {
 							return
 						}
-						blk.SetAttr("wrap", !wrapOn)
+						if w := e.ensureBlockWritable(blk.ID); w != nil {
+							w.SetAttr("wrap", !wrapOn)
+						} else {
+							blk.SetAttr("wrap", !wrapOn)
+						}
 						if !props.ReadOnly {
 							e.emitChangeWithFlags(props, false, false)
 						}
@@ -8374,7 +8746,11 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 						if !showChrome {
 							return
 						}
-						blk.SetAttr("lineNumbers", !linesOn)
+						if w := e.ensureBlockWritable(blk.ID); w != nil {
+							w.SetAttr("lineNumbers", !linesOn)
+						} else {
+							blk.SetAttr("lineNumbers", !linesOn)
+						}
 						if !props.ReadOnly {
 							e.emitChangeWithFlags(props, false, false)
 						}
@@ -9083,10 +9459,22 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 	}
 
 	const popW float32 = 420
+	const mathFontSize float32 = 13
+	const mathWrapW float32 = 312
+	monoFam := theme.MonoFamily()
 	lineCount := 1 + strings.Count(e.mathEditLatex, "\n")
 	if strings.TrimSpace(e.mathEditLatex) != "" {
-		if tl := ui.ShapeText(e.mathEditLatex, ui.Font{Family: theme.MonoFamily(), Size: 13}, 312); tl != nil {
-			if n := len(tl.Lines()); n > lineCount {
+		if e.mathEditLayout == nil ||
+			e.mathEditLayoutText != e.mathEditLatex ||
+			e.mathEditLayoutFont != monoFam ||
+			e.mathEditLayoutSize != mathFontSize {
+			e.mathEditLayout = ui.ShapeText(e.mathEditLatex, ui.Font{Family: monoFam, Size: mathFontSize}, mathWrapW)
+			e.mathEditLayoutText = e.mathEditLatex
+			e.mathEditLayoutFont = monoFam
+			e.mathEditLayoutSize = mathFontSize
+		}
+		if e.mathEditLayout != nil {
+			if n := len(e.mathEditLayout.Lines()); n > lineCount {
 				lineCount = n
 			}
 		}
@@ -9098,8 +9486,8 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 	commitAndClose := func(nextLatex string, restoreFocus bool) {
 		if nextLatex != blk.AttrString("latex") {
 			e.mathEditLatex = nextLatex
-			e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
-				blk.SetAttr("latex", nextLatex)
+			e.mutateBlockCoalesced(props, blk.ID, "math:"+blk.ID, false, false, func(w *BlockNode) bool {
+				w.SetAttr("latex", nextLatex)
 				return true
 			})
 		}
@@ -9108,6 +9496,10 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 		e.mathEditOrigLatex = ""
 		e.mathEditHadLiveMut = false
 		e.mathEditFocusInput = false
+		e.mathEditLayout = nil
+		e.mathEditLayoutText = ""
+		e.mathEditLayoutFont = ""
+		e.mathEditLayoutSize = 0
 		if restoreFocus {
 			e.selectBlock(blk.ID)
 		} else {
@@ -9146,8 +9538,8 @@ func (e *BlockEditor) renderBlockMathPopoverOverlay(c *ui.Context, props contrac
 								Label("LaTeX equation").
 								OnChange(func() {
 									nextLatex := e.mathEditLatex
-									if e.mutateCoalesced(props, "math:"+blk.ID, func() bool {
-										blk.SetAttr("latex", nextLatex)
+									if e.mutateBlockCoalesced(props, blk.ID, "math:"+blk.ID, false, false, func(w *BlockNode) bool {
+										w.SetAttr("latex", nextLatex)
 										return true
 									}) {
 										e.mathEditHadLiveMut = true
@@ -9428,14 +9820,14 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 						if e.captionOrigBlockID == blk.ID {
 							changed := blk.AttrString("caption") != e.captionOrigText
 							if changed {
-								blk.SetAttr("caption", e.captionOrigText)
+								if w := e.ensureBlockWritable(blk.ID); w != nil {
+									w.SetAttr("caption", e.captionOrigText)
+								} else {
+									blk.SetAttr("caption", e.captionOrigText)
+								}
 							}
 							cKey := "imgcap:" + blk.ID
-							for len(e.history.undo) > 0 && e.history.undo[len(e.history.undo)-1].CoalesceKey == cKey {
-								last := len(e.history.undo) - 1
-								e.history.undo[last] = historyEntry{}
-								e.history.undo = e.history.undo[:last]
-							}
+							e.history.DropUndoWithCoalesceKey(cKey)
 							e.history.BreakCoalescing()
 							if changed {
 								if e.find.open {
@@ -9499,8 +9891,8 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 					}
 					if capIn.Changed() {
 						nextCap := capVal
-						e.mutateCoalesced(props, "imgcap:"+blk.ID, func() bool {
-							blk.SetAttr("caption", nextCap)
+						e.mutateBlockCoalesced(props, blk.ID, "imgcap:"+blk.ID, true, true, func(w *BlockNode) bool {
+							w.SetAttr("caption", nextCap)
 							return true
 						})
 					}
@@ -9997,7 +10389,7 @@ func (e *BlockEditor) embedOffscreenInnerHeight(blk *BlockNode, depth int, props
 // WebViews or DB loads. Uses previous-frame layout bounds (when available) plus wide mount/unmount
 // hysteresis so boundary jitter never flaps live <-> offscreen.
 func (e *BlockEditor) isHeavyEmbedNearViewport(blk *BlockNode, props contracts.BlockEditorProps, estH float32) bool {
-	if blk == nil || props.Compact || e.frameViewportH <= 0 || e.renderingTableID != "" || e.renderingColList != nil {
+	if blk == nil || props.Compact || e.frameViewportH <= 0 || e.renderingTableID != "" || (e.renderingColList != nil && e.renderingColIdx < 0) {
 		return true
 	}
 	if e.selectedBlockID == blk.ID || e.focusedBlockID == blk.ID || e.selectedBlockIDs[blk.ID] ||
@@ -10552,26 +10944,15 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 
 const maxHTMLSummaryCacheEntries = 256
 
-var (
-	htmlSummaryCacheMu sync.RWMutex
-	htmlSummaryCache   = make(map[string]tiptap.HTMLPreviewSummary)
-)
+var htmlSummaryCache = newBoundedFIFOCache[htmlCacheKey, tiptap.HTMLPreviewSummary](maxHTMLSummaryCacheEntries)
 
 func cachedSummarizeHTMLBlock(rawHTML string) tiptap.HTMLPreviewSummary {
-	htmlSummaryCacheMu.RLock()
-	if sum, ok := htmlSummaryCache[rawHTML]; ok {
-		htmlSummaryCacheMu.RUnlock()
+	key := makeHTMLCacheKey(rawHTML)
+	if sum, ok := htmlSummaryCache.Get(key); ok {
 		return sum
 	}
-	htmlSummaryCacheMu.RUnlock()
-
 	sum := tiptap.SummarizeHTMLBlock(rawHTML)
-	htmlSummaryCacheMu.Lock()
-	if len(htmlSummaryCache) >= maxHTMLSummaryCacheEntries {
-		clear(htmlSummaryCache)
-	}
-	htmlSummaryCache[rawHTML] = sum
-	htmlSummaryCacheMu.Unlock()
+	htmlSummaryCache.Set(key, sum)
 	return sum
 }
 
@@ -10896,7 +11277,7 @@ func (e *BlockEditor) convertSelectionToInlineMath(blk *BlockNode, st *blockRich
 	}
 	initialAnchor := e.caretAnchorRect(64, 120)
 
-	before := e.doc.Clone()
+	before := e.snapshotBeforeArbitraryMutation()
 	imNode := InlineNode{
 		Type:  "inlineMath",
 		Attrs: map[string]any{"latex": selectedText},
@@ -11261,12 +11642,46 @@ func filterSupportedCodeLanguages(query string) []codeLanguageOption {
 	return append(exact, rest...)
 }
 
+const maxBlockMathValidationCacheEntries = 256
+
+type blockMathValidationKey struct {
+	renderer *renderers.Renderer
+	latex    string
+}
+
+var blockMathValidationCache = newBoundedFIFOCache[blockMathValidationKey, string](maxBlockMathValidationCacheEntries)
+
 func validateBlockMathLatex(latex string, renderer contracts.MathMermaidRenderer) string {
 	trimmed := strings.TrimSpace(latex)
 	if trimmed == "" {
 		return ""
 	}
-	if v, ok := renderer.(interface{ ValidateBlockMath(string) error }); ok {
+	v, hasValidator := renderer.(interface{ ValidateBlockMath(string) error })
+	var cacheKey blockMathValidationKey
+	cacheable := true
+	if hasValidator {
+		if defR, ok := renderer.(*renderers.Renderer); ok {
+			cacheKey = blockMathValidationKey{renderer: defR, latex: trimmed}
+		} else {
+			cacheable = false
+		}
+	} else {
+		cacheKey = blockMathValidationKey{latex: trimmed}
+	}
+	if cacheable {
+		if cached, ok := blockMathValidationCache.Get(cacheKey); ok {
+			return cached
+		}
+	}
+	res := computeBlockMathLatexValidation(trimmed, v)
+	if cacheable {
+		blockMathValidationCache.Set(cacheKey, res)
+	}
+	return res
+}
+
+func computeBlockMathLatexValidation(trimmed string, v interface{ ValidateBlockMath(string) error }) string {
+	if v != nil {
 		if err := v.ValidateBlockMath(trimmed); err != nil {
 			return "Syntax error: " + err.Error()
 		}

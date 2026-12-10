@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,6 +20,20 @@ type NoteSearchRow struct {
 	ID        string
 	Title     string
 	PlainText string
+}
+
+// BacklinkSourceRow pairs an incoming note_links edge with its active source note's metadata columns
+// (omitting content_json and plain_text).
+type BacklinkSourceRow struct {
+	Link   model.NoteLink
+	Source model.Note
+}
+
+type readTxContextKey struct{}
+
+type readTxEntry struct {
+	store *SQLStore
+	tx    *sql.Tx
 }
 
 type queryable interface {
@@ -57,6 +72,9 @@ func (s *SQLStore) Close() error {
 		}
 	}
 	if s.writer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = s.writer.ExecContext(ctx, "PRAGMA optimize")
+		cancel()
 		if err := s.writer.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -76,6 +94,28 @@ func (s *SQLStore) Ping(ctx context.Context) error {
 
 func (s *SQLStore) WithTx(ctx context.Context, fn func(tx Tx) error) error {
 	return s.withTxOpts(ctx, false, fn)
+}
+
+func (s *SQLStore) readDB(ctx context.Context) queryable {
+	if entry, ok := ctx.Value(readTxContextKey{}).(readTxEntry); ok && entry.store == s && entry.tx != nil {
+		return entry.tx
+	}
+	return s.reader
+}
+
+// WithReadTx runs fn with all SQLStore reader queries bound to a single DEFERRED read-only
+// snapshot transaction on the reader pool. Nested calls on the same store reuse the outer tx.
+func (s *SQLStore) WithReadTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if entry, ok := ctx.Value(readTxContextKey{}).(readTxEntry); ok && entry.store == s && entry.tx != nil {
+		return fn(ctx)
+	}
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rctx := context.WithValue(ctx, readTxContextKey{}, readTxEntry{store: s, tx: tx})
+	return fn(rctx)
 }
 
 // EnsureBuiltinTagsProperty creates the deterministic global Tags property definition if absent.
@@ -113,57 +153,205 @@ func (s *SQLStore) EnsureBuiltinTagsProperty(ctx context.Context, nowMs int64) e
 // --- Read methods (Reader Pool) ---
 
 func (s *SQLStore) ListFolders(ctx context.Context) ([]model.Folder, error) {
-	return listFolders(ctx, s.reader)
+	return listFolders(ctx, s.readDB(ctx))
 }
 
 func (s *SQLStore) GetFolder(ctx context.Context, id string) (*model.Folder, error) {
-	return getFolder(ctx, s.reader, id)
+	return getFolder(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ListDatabases(ctx context.Context) ([]model.Database, error) {
-	return listDatabases(ctx, s.reader)
+	return listDatabases(ctx, s.readDB(ctx))
 }
 
 func (s *SQLStore) GetDatabase(ctx context.Context, id string) (*model.Database, error) {
-	return getDatabase(ctx, s.reader, id)
+	return getDatabase(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ListPropertyDefs(ctx context.Context) ([]model.PropertyDefinition, error) {
-	return listPropertyDefs(ctx, s.reader)
+	return listPropertyDefs(ctx, s.readDB(ctx))
+}
+
+// ListPropertyDefsByDatabase returns property definitions belonging to the specified database.
+func (s *SQLStore) ListPropertyDefsByDatabase(ctx context.Context, dbID string) ([]model.PropertyDefinition, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT id, database_id, name, type, config_json, sort_order, created_at, updated_at, deleted_at
+		FROM property_definitions
+		WHERE database_id = ?
+		ORDER BY sort_order ASC, id ASC
+	`, dbID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanPropertyDefs(rows)
 }
 
 func (s *SQLStore) GetPropertyDef(ctx context.Context, id string) (*model.PropertyDefinition, error) {
-	return getPropertyDef(ctx, s.reader, id)
+	return getPropertyDef(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ListViews(ctx context.Context) ([]model.View, error) {
-	return listViews(ctx, s.reader)
+	return listViews(ctx, s.readDB(ctx))
+}
+
+// ListViewsByDatabase returns views belonging to the specified database.
+func (s *SQLStore) ListViewsByDatabase(ctx context.Context, dbID string) ([]model.View, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT id, database_id, name, view_type, filter_json, sort_json, visible_props_json, sort_order, created_at, updated_at, deleted_at
+		FROM views
+		WHERE database_id = ?
+		ORDER BY sort_order ASC, id ASC
+	`, dbID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanViews(rows)
 }
 
 func (s *SQLStore) GetView(ctx context.Context, id string) (*model.View, error) {
-	return getView(ctx, s.reader, id)
+	return getView(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ListNotes(ctx context.Context) ([]model.Note, error) {
-	return listNotes(ctx, s.reader)
+	return listNotes(ctx, s.readDB(ctx))
 }
 
 // ListNotesMetadata returns all notes omitting heavy content_json and plain_text columns
 // for fast workspace snapshot loading and metadata lookups.
 func (s *SQLStore) ListNotesMetadata(ctx context.Context) ([]model.Note, error) {
-	return listNotesMetadata(ctx, s.reader)
+	return listNotesMetadata(ctx, s.readDB(ctx))
+}
+
+// ListActiveNotesMetadataByDatabase returns metadata columns (omitting content_json and plain_text)
+// for all non-deleted notes in dbID ordered by updated_at DESC, id DESC.
+func (s *SQLStore) ListActiveNotesMetadataByDatabase(ctx context.Context, dbID string) ([]model.Note, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
+		FROM notes
+		WHERE database_id = ?
+		  AND deleted_at IS NULL
+		ORDER BY updated_at DESC, id DESC
+	`, dbID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNoteMetadataRows(rows)
+}
+
+// ListNotesMetadataByIDs returns note metadata rows (omitting content_json and plain_text) matching ids.
+func (s *SQLStore) ListNotesMetadataByIDs(ctx context.Context, ids []string) ([]model.Note, error) {
+	return listNotesMetadataByIDs(ctx, s.readDB(ctx), ids)
+}
+
+// ListNotesByIDs fetches full note rows for the given exact IDs in chunked IN queries (chunk size 200).
+func (s *SQLStore) ListNotesByIDs(ctx context.Context, ids []string) ([]model.Note, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	q := s.readDB(ctx)
+	out := make([]model.Note, 0, len(ids))
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		batch := ids[start:end]
+		var sb strings.Builder
+		sb.WriteString(`SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at FROM notes WHERE id IN (`)
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := q.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			n, scanErr := scanNoteRow(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			out = append(out, n)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// NoteExists reports whether a note row with the exact ID exists (active or soft-deleted)
+// without reading content_json or plain_text.
+func (s *SQLStore) NoteExists(ctx context.Context, id string) (bool, error) {
+	var one int
+	err := s.readDB(ctx).QueryRowContext(ctx, `SELECT 1 FROM notes WHERE id = ? LIMIT 1`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// UniqueNoteShortID computes the shortest unique prefix among lengths 8, 12, and 16 via index probes.
+func (s *SQLStore) UniqueNoteShortID(ctx context.Context, id string) (string, error) {
+	return uniqueNoteShortIDInTx(ctx, s.readDB(ctx), id)
+}
+
+// UniqueNoteShortIDWithLengths returns the first prefix length in lengths that uniquely identifies id
+// across all note rows via index range probes.
+func (s *SQLStore) UniqueNoteShortIDWithLengths(ctx context.Context, id string, lengths []int) (string, error) {
+	q := s.readDB(ctx)
+	for _, l := range lengths {
+		if l >= len(id) {
+			return id, nil
+		}
+		cnt, err := countNotesWithIDPrefix(ctx, q, id[:l])
+		if err != nil {
+			return "", err
+		}
+		if cnt <= 1 {
+			return id[:l], nil
+		}
+	}
+	return id, nil
 }
 
 func (s *SQLStore) GetNote(ctx context.Context, id string) (*model.Note, error) {
-	return getNote(ctx, s.reader, id)
+	return getNote(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ListNotePropertyValues(ctx context.Context) ([]model.NotePropertyValue, error) {
-	return listNotePropertyValues(ctx, s.reader)
+	return listNotePropertyValues(ctx, s.readDB(ctx))
+}
+
+// ListActiveNotePropertyValues returns all non-deleted note property values, excluding tombstones.
+func (s *SQLStore) ListActiveNotePropertyValues(ctx context.Context) ([]model.NotePropertyValue, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT note_id, property_id, value_type, value_json, updated_at, deleted_at
+		FROM note_property_values
+		WHERE deleted_at IS NULL
+		ORDER BY note_id ASC, property_id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotePropertyValues(rows)
 }
 
 func (s *SQLStore) ListNotePropertyValuesByNote(ctx context.Context, noteID string) ([]model.NotePropertyValue, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT note_id, property_id, value_type, value_json, updated_at, deleted_at
 		FROM note_property_values
 		WHERE note_id = ?
@@ -176,18 +364,53 @@ func (s *SQLStore) ListNotePropertyValuesByNote(ctx context.Context, noteID stri
 	return scanNotePropertyValues(rows)
 }
 
+// ListActiveNotePropertyValuesByNoteID returns non-deleted property values for a single note.
+func (s *SQLStore) ListActiveNotePropertyValuesByNoteID(ctx context.Context, noteID string) ([]model.NotePropertyValue, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT note_id, property_id, value_type, value_json, updated_at, deleted_at
+		FROM note_property_values
+		WHERE note_id = ? AND deleted_at IS NULL
+		ORDER BY property_id ASC
+	`, noteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotePropertyValues(rows)
+}
+
+// ListActiveNotePropertyValuesByDatabase returns non-deleted property values (including global tags)
+// for all active notes belonging to dbID.
+func (s *SQLStore) ListActiveNotePropertyValuesByDatabase(ctx context.Context, dbID string) ([]model.NotePropertyValue, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT pv.note_id, pv.property_id, pv.value_type, pv.value_json, pv.updated_at, pv.deleted_at
+		FROM note_property_values pv
+		INNER JOIN notes n ON n.id = pv.note_id
+		WHERE n.database_id = ?
+		  AND n.deleted_at IS NULL
+		  AND pv.deleted_at IS NULL
+		ORDER BY pv.note_id ASC, pv.property_id ASC
+	`, dbID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNotePropertyValues(rows)
+}
+
 // LoadWorkspaceSchemaRaw loads only the tiny schema/hierarchy tables (databases, folders,
 // property_definitions) without scanning notes, note_property_values, views, or templates.
 func (s *SQLStore) LoadWorkspaceSchemaRaw(ctx context.Context) ([]model.Database, []model.Folder, []model.PropertyDefinition, error) {
-	dbs, err := listDatabases(ctx, s.reader)
+	q := s.readDB(ctx)
+	dbs, err := listDatabases(ctx, q)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	folders, err := listFolders(ctx, s.reader)
+	folders, err := listFolders(ctx, q)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	propDefs, err := listPropertyDefs(ctx, s.reader)
+	propDefs, err := listPropertyDefs(ctx, q)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -201,7 +424,8 @@ func (s *SQLStore) LoadNotesMetadataAndTagValsByIDs(ctx context.Context, ids []s
 	if len(ids) == 0 {
 		return nil, nil, nil, nil
 	}
-	notes, err := listNotesMetadataByIDs(ctx, s.reader, ids)
+	q := s.readDB(ctx)
+	notes, err := listNotesMetadataByIDs(ctx, q, ids)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -225,7 +449,7 @@ func (s *SQLStore) LoadNotesMetadataAndTagValsByIDs(ctx context.Context, ids []s
 			args = append(args, id)
 		}
 		sb.WriteByte(')')
-		rows, qErr := s.reader.QueryContext(ctx, sb.String(), args...)
+		rows, qErr := q.QueryContext(ctx, sb.String(), args...)
 		if qErr != nil {
 			return nil, nil, nil, qErr
 		}
@@ -238,7 +462,7 @@ func (s *SQLStore) LoadNotesMetadataAndTagValsByIDs(ctx context.Context, ids []s
 	}
 	shortIDs := make(map[string]string, len(notes))
 	for _, n := range notes {
-		sid, sErr := uniqueNoteShortIDInTx(ctx, s.reader, n.ID)
+		sid, sErr := uniqueNoteShortIDInTx(ctx, q, n.ID)
 		if sErr != nil {
 			return nil, nil, nil, sErr
 		}
@@ -361,11 +585,17 @@ func listNotesMetadataByIDs(ctx context.Context, q queryable, ids []string) ([]m
 // LoadSingleNoteContext loads a single note plus its direct metadata/links in one read-only tx.
 // Returns (nil, nil) if no note matches the exact ID.
 func (s *SQLStore) LoadSingleNoteContext(ctx context.Context, noteID string) (*SingleNoteReadContext, error) {
-	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
+	var tx queryable
+	if entry, ok := ctx.Value(readTxContextKey{}).(readTxEntry); ok && entry.store == s && entry.tx != nil {
+		tx = entry.tx
+	} else {
+		rtx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rtx.Rollback() }()
+		tx = rtx
 	}
-	defer func() { _ = tx.Rollback() }()
 
 	note, err := getNote(ctx, tx, noteID)
 	if err != nil || note == nil {
@@ -509,12 +739,9 @@ func (s *SQLStore) SearchNoteIDs(ctx context.Context, terms []string, includeDel
 		for i, t := range ftsTerms {
 			phrases[i] = `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
 		}
-		if includeDeleted {
-			// Skip INNER JOIN notes PK lookups when caller handles deleted_at filtering.
-			sb.WriteString(`SELECT note_id, title, plain_text FROM notes_fts WHERE notes_fts MATCH ?`)
-			titleCol, bodyCol = "title", "plain_text"
-		} else {
-			sb.WriteString(`SELECT n.id, n.title, n.plain_text FROM notes_fts INNER JOIN notes n ON n.id = notes_fts.note_id WHERE notes_fts MATCH ? AND n.deleted_at IS NULL`)
+		sb.WriteString(`SELECT n.id, n.title, n.plain_text FROM notes_fts INNER JOIN notes n ON n.fts_rowid = notes_fts.rowid WHERE notes_fts MATCH ?`)
+		if !includeDeleted {
+			sb.WriteString(` AND n.deleted_at IS NULL`)
 		}
 		args = append(args, strings.Join(phrases, " AND "))
 	} else {
@@ -536,7 +763,7 @@ func (s *SQLStore) SearchNoteIDs(ctx context.Context, terms []string, includeDel
 		args = append(args, limit)
 	}
 
-	rows, err := s.reader.QueryContext(ctx, sb.String(), args...)
+	rows, err := s.readDB(ctx).QueryContext(ctx, sb.String(), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -591,7 +818,7 @@ func (s *SQLStore) GetNotesPlainText(ctx context.Context, noteIDs []string) (map
 			args[i] = id
 		}
 		sb.WriteByte(')')
-		rows, err := s.reader.QueryContext(ctx, sb.String(), args...)
+		rows, err := s.readDB(ctx).QueryContext(ctx, sb.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -615,7 +842,7 @@ func (s *SQLStore) GetNotesPlainText(ctx context.Context, noteIDs []string) (map
 // HasUnresolvedNoteLinks reports in O(1) via partial index whether any active note contains unresolved wikilinks.
 func (s *SQLStore) HasUnresolvedNoteLinks(ctx context.Context) (bool, error) {
 	var one int
-	err := s.reader.QueryRowContext(ctx, `SELECT 1 FROM notes WHERE has_unresolved_links = 1 AND deleted_at IS NULL LIMIT 1`).Scan(&one)
+	err := s.readDB(ctx).QueryRowContext(ctx, `SELECT 1 FROM notes WHERE has_unresolved_links = 1 AND deleted_at IS NULL LIMIT 1`).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -627,7 +854,7 @@ func (s *SQLStore) HasUnresolvedNoteLinks(ctx context.Context) (bool, error) {
 
 // ListNoteIDsWithUnresolvedLinks returns IDs of active notes flagged as having unresolved wikilinks.
 func (s *SQLStore) ListNoteIDsWithUnresolvedLinks(ctx context.Context) ([]string, error) {
-	return queryStringIDs(ctx, s.reader, `SELECT id FROM notes WHERE has_unresolved_links = 1 AND deleted_at IS NULL`)
+	return queryStringIDs(ctx, s.readDB(ctx), `SELECT id FROM notes WHERE has_unresolved_links = 1 AND deleted_at IS NULL`)
 }
 
 // HasTagPropertyValueSubstring reports whether any active sys_tags property value contains term
@@ -640,7 +867,7 @@ func (s *SQLStore) HasTagPropertyValueSubstring(ctx context.Context, term string
 	}
 	if !hasCasedNonASCII(t) && !strings.ContainsAny(t, "<>&\"\\") {
 		var one int
-		err := s.reader.QueryRowContext(
+		err := s.readDB(ctx).QueryRowContext(
 			ctx,
 			`SELECT 1 FROM note_property_values WHERE property_id = ? AND deleted_at IS NULL AND instr(lower(value_json), ?) > 0 LIMIT 1`,
 			model.SysPropTagsID, t,
@@ -653,7 +880,7 @@ func (s *SQLStore) HasTagPropertyValueSubstring(ctx context.Context, term string
 		}
 		return true, nil
 	}
-	rows, err := s.reader.QueryContext(
+	rows, err := s.readDB(ctx).QueryContext(
 		ctx,
 		`SELECT value_json FROM note_property_values WHERE property_id = ? AND deleted_at IS NULL`,
 		model.SysPropTagsID,
@@ -734,11 +961,11 @@ func (s *SQLStore) ClearStaleUnresolvedLinksFlags(ctx context.Context, noteUpdat
 }
 
 func (s *SQLStore) GetBlob(ctx context.Context, sha256 string) (*model.Blob, error) {
-	return getBlob(ctx, s.reader, sha256)
+	return getBlob(ctx, s.readDB(ctx), sha256)
 }
 
 func (s *SQLStore) ListBlobs(ctx context.Context) ([]model.Blob, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT sha256, object_key, size_bytes, mime_type, width, height, created_at
 		FROM blobs
 		ORDER BY sha256 ASC
@@ -765,11 +992,11 @@ func (s *SQLStore) ListBlobs(ctx context.Context) ([]model.Blob, error) {
 }
 
 func (s *SQLStore) ListTemplates(ctx context.Context) ([]model.Template, error) {
-	return listTemplates(ctx, s.reader)
+	return listTemplates(ctx, s.readDB(ctx))
 }
 
 func (s *SQLStore) GetTemplate(ctx context.Context, id string) (*model.Template, error) {
-	return getTemplate(ctx, s.reader, id)
+	return getTemplate(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, links []model.NoteLink) error {
@@ -779,7 +1006,7 @@ func (s *SQLStore) ReplaceNoteLinks(ctx context.Context, sourceNoteID string, li
 }
 
 func (s *SQLStore) ListBacklinks(ctx context.Context, targetNoteID string) ([]model.NoteLink, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT l.source_note_id, l.target_note_id, l.heading, l.context, l.created_at
 		FROM note_links l
 		INNER JOIN notes src ON src.id = l.source_note_id
@@ -794,8 +1021,53 @@ func (s *SQLStore) ListBacklinks(ctx context.Context, targetNoteID string) ([]mo
 	return scanNoteLinks(rows)
 }
 
+// ListBacklinkSources returns incoming note_links from active source notes joined with each source
+// note's metadata columns (omitting content_json and plain_text) via idx_note_links_target.
+func (s *SQLStore) ListBacklinkSources(ctx context.Context, targetNoteID string) ([]BacklinkSourceRow, error) {
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
+		SELECT
+			l.source_note_id, l.target_note_id, l.heading, l.context, l.created_at,
+			src.id, src.folder_id, src.database_id, src.title, src.excerpt,
+			src.cover_blob_hash, src.pinned, src.created_at, src.updated_at, src.hidden_at, src.deleted_at
+		FROM note_links l
+		INNER JOIN notes src ON src.id = l.source_note_id
+		WHERE l.target_note_id = ?
+		  AND src.deleted_at IS NULL
+		ORDER BY src.updated_at DESC, l.source_note_id DESC, l.heading ASC
+	`, targetNoteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BacklinkSourceRow
+	for rows.Next() {
+		var (
+			row        BacklinkSourceRow
+			folderID   sql.NullString
+			databaseID sql.NullString
+			pinnedInt  int
+			hidAt      sql.NullInt64
+			delAt      sql.NullInt64
+		)
+		if err := rows.Scan(
+			&row.Link.SourceNoteID, &row.Link.TargetNoteID, &row.Link.Heading, &row.Link.Context, &row.Link.CreatedAt,
+			&row.Source.ID, &folderID, &databaseID, &row.Source.Title, &row.Source.Excerpt,
+			&row.Source.CoverBlobHash, &pinnedInt, &row.Source.CreatedAt, &row.Source.UpdatedAt, &hidAt, &delAt,
+		); err != nil {
+			return nil, err
+		}
+		row.Source.FolderID = nullStrPtr(folderID)
+		row.Source.DatabaseID = nullStrPtr(databaseID)
+		row.Source.Pinned = model.FlexBool(pinnedInt != 0)
+		row.Source.HiddenAt = nullInt64Ptr(hidAt)
+		row.Source.DeletedAt = nullInt64Ptr(delAt)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLStore) ListOutlinks(ctx context.Context, sourceNoteID string) ([]model.NoteLink, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT source_note_id, target_note_id, heading, context, created_at
 		FROM note_links
 		WHERE source_note_id = ?
@@ -829,7 +1101,7 @@ func (s *SQLStore) ListOutlinksForNotes(ctx context.Context, noteIDs []string) (
 			args[i] = id
 		}
 		sb.WriteByte(')')
-		rows, err := s.reader.QueryContext(ctx, sb.String(), args...)
+		rows, err := s.readDB(ctx).QueryContext(ctx, sb.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -844,7 +1116,7 @@ func (s *SQLStore) ListOutlinksForNotes(ctx context.Context, noteIDs []string) (
 }
 
 func (s *SQLStore) GetBacklinkCounts(ctx context.Context) (map[string]int, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT l.target_note_id, COUNT(*)
 		FROM note_links l
 		INNER JOIN notes src ON src.id = l.source_note_id
@@ -874,30 +1146,30 @@ func (s *SQLStore) GetBacklinkCounts(ctx context.Context) (map[string]int, error
 }
 
 func (s *SQLStore) ListNoteRevisions(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error) {
-	return listNoteRevisions(ctx, s.reader, noteID, limit)
+	return listNoteRevisions(ctx, s.readDB(ctx), noteID, limit)
 }
 
 // ListNoteRevisionsMetadata returns revision list headers and plain_text while omitting heavy content_json.
 func (s *SQLStore) ListNoteRevisionsMetadata(ctx context.Context, noteID string, limit int) ([]model.NoteRevision, error) {
-	return listNoteRevisionsMetadata(ctx, s.reader, noteID, limit)
+	return listNoteRevisionsMetadata(ctx, s.readDB(ctx), noteID, limit)
 }
 
 func (s *SQLStore) GetNoteRevision(ctx context.Context, noteID, revID string) (*model.NoteRevision, error) {
-	return getNoteRevision(ctx, s.reader, noteID, revID)
+	return getNoteRevision(ctx, s.readDB(ctx), noteID, revID)
 }
 
 func (s *SQLStore) GetLatestNoteRevision(ctx context.Context, noteID string) (*model.NoteRevision, error) {
-	return getLatestNoteRevision(ctx, s.reader, noteID)
+	return getLatestNoteRevision(ctx, s.readDB(ctx), noteID)
 }
 
 // GetLatestNoteRevisionCreatedAt fetches only the created_at timestamp of the newest revision for noteID.
 func (s *SQLStore) GetLatestNoteRevisionCreatedAt(ctx context.Context, noteID string) (int64, bool, error) {
-	return getLatestNoteRevisionCreatedAt(ctx, s.reader, noteID)
+	return getLatestNoteRevisionCreatedAt(ctx, s.readDB(ctx), noteID)
 }
 
 // ListAllNoteRevisions returns every persisted note revision across all notes in deterministic order.
 func (s *SQLStore) ListAllNoteRevisions(ctx context.Context) ([]model.NoteRevision, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT id, note_id, title, content_json, plain_text, reason, created_at
 		FROM note_revisions
 		ORDER BY note_id ASC, created_at ASC, id ASC
@@ -922,25 +1194,25 @@ func (s *SQLStore) ListAllNoteRevisions(ctx context.Context) ([]model.NoteRevisi
 }
 
 func (s *SQLStore) ListWhiteboards(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.Whiteboard, error) {
-	return listWhiteboards(ctx, s.reader, includeDeleted, includeEmbedded)
+	return listWhiteboards(ctx, s.readDB(ctx), includeDeleted, includeEmbedded)
 }
 
 func (s *SQLStore) ListWhiteboardSummaries(ctx context.Context, includeDeleted, includeEmbedded bool) ([]model.WhiteboardSummary, error) {
-	return listWhiteboardSummaries(ctx, s.reader, includeDeleted, includeEmbedded)
+	return listWhiteboardSummaries(ctx, s.readDB(ctx), includeDeleted, includeEmbedded)
 }
 
 func (s *SQLStore) GetWhiteboard(ctx context.Context, id string) (*model.Whiteboard, error) {
-	return getWhiteboard(ctx, s.reader, id)
+	return getWhiteboard(ctx, s.readDB(ctx), id)
 }
 
 // ListWorkspacePrefs returns all rows from workspace_prefs ordered by key ascending.
 func (s *SQLStore) ListWorkspacePrefs(ctx context.Context) ([]model.WorkspacePref, error) {
-	return listWorkspacePrefs(ctx, s.reader)
+	return listWorkspacePrefs(ctx, s.readDB(ctx))
 }
 
 // GetWorkspacePref returns a single workspace_prefs row by key, or (nil, nil) when absent.
 func (s *SQLStore) GetWorkspacePref(ctx context.Context, key string) (*model.WorkspacePref, error) {
-	return getWorkspacePref(ctx, s.reader, strings.TrimSpace(key))
+	return getWorkspacePref(ctx, s.readDB(ctx), strings.TrimSpace(key))
 }
 
 // UpsertWorkspacePref writes a single workspace_prefs row and records a sync outbox upsert when capturing.
@@ -1325,36 +1597,138 @@ func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 	if contentStr == "" {
 		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
 	}
+	return t.upsertNoteWithFlag(ctx, n, contentStr, contentHasUnresolvedNoteLinks(contentStr))
+}
+
+// UpsertNoteWithLinkFlag inserts or updates a note using a caller-computed hasUnresolvedLinks flag
+// instead of re-unmarshaling content_json to scan for unresolved noteLink nodes.
+func (t *sqlTx) UpsertNoteWithLinkFlag(ctx context.Context, n model.Note, hasUnresolvedLinks bool) error {
+	contentStr := string(n.ContentJSON)
+	if contentStr == "" {
+		contentStr = `{"type":"doc","content":[{"type":"paragraph"}]}`
+		hasUnresolvedLinks = false
+	}
+	return t.upsertNoteWithFlag(ctx, n, contentStr, hasUnresolvedLinks)
+}
+
+func (t *sqlTx) upsertNoteWithFlag(ctx context.Context, n model.Note, contentStr string, hasUnresolvedLinks bool) error {
 	n.ContentJSON = json.RawMessage(contentStr)
 	pinnedInt := 0
 	if n.Pinned {
 		pinnedInt = 1
 	}
 	unresolvedInt := 0
-	if contentHasUnresolvedNoteLinks(contentStr) {
+	if hasUnresolvedLinks {
 		unresolvedInt = 1
 	}
+	hasHTMLInt := 0
+	if contentHasHTMLBlock(contentStr) {
+		hasHTMLInt = 1
+	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO notes (id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, has_unresolved_links, created_at, updated_at, hidden_at, deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, has_unresolved_links, has_html_block, created_at, updated_at, hidden_at, deleted_at, plain_text, content_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			folder_id            = excluded.folder_id,
 			database_id          = excluded.database_id,
 			title                = excluded.title,
-			content_json         = excluded.content_json,
-			plain_text           = excluded.plain_text,
 			excerpt              = excluded.excerpt,
 			cover_blob_hash      = excluded.cover_blob_hash,
 			pinned               = excluded.pinned,
 			has_unresolved_links = excluded.has_unresolved_links,
+			has_html_block       = excluded.has_html_block,
 			updated_at           = excluded.updated_at,
 			hidden_at            = excluded.hidden_at,
-			deleted_at           = excluded.deleted_at
-	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, contentStr, n.PlainText, n.Excerpt, n.CoverBlobHash, pinnedInt, unresolvedInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt))
+			deleted_at           = excluded.deleted_at,
+			plain_text           = excluded.plain_text,
+			content_json         = excluded.content_json
+	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, n.Excerpt, n.CoverBlobHash, pinnedInt, unresolvedInt, hasHTMLInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt), n.PlainText, contentStr)
 	if err != nil {
 		return err
 	}
 	return t.recordOutbox(ctx, SyncEntityNote, n.ID, SyncOpUpsert, n)
+}
+
+// ListNoteDatabaseIDs returns a map of existing note ID -> database_id for the supplied IDs in chunked queries.
+func (t *sqlTx) ListNoteDatabaseIDs(ctx context.Context, ids []string) (map[string]*string, error) {
+	out := make(map[string]*string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		batch := ids[start:end]
+		var sb strings.Builder
+		sb.WriteString(`SELECT id, database_id FROM notes WHERE id IN (`)
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := t.tx.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var (
+				id   string
+				dbID sql.NullString
+			)
+			if err := rows.Scan(&id, &dbID); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = nullStrPtr(dbID)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// ListActiveNotePropertyValuesByNotesAndProp returns non-deleted property values for propID
+// across the specified note IDs using chunked IN queries.
+func (t *sqlTx) ListActiveNotePropertyValuesByNotesAndProp(ctx context.Context, noteIDs []string, propID string) ([]model.NotePropertyValue, error) {
+	if len(noteIDs) == 0 {
+		return nil, nil
+	}
+	var out []model.NotePropertyValue
+	const chunkSize = 200
+	for start := 0; start < len(noteIDs); start += chunkSize {
+		end := min(start+chunkSize, len(noteIDs))
+		batch := noteIDs[start:end]
+		var sb strings.Builder
+		sb.WriteString(`SELECT note_id, property_id, value_type, value_json, updated_at, deleted_at FROM note_property_values WHERE property_id = ? AND deleted_at IS NULL AND note_id IN (`)
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, propID)
+		for i, id := range batch {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args = append(args, id)
+		}
+		sb.WriteByte(')')
+		rows, err := t.tx.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		chunkVals, scanErr := scanNotePropertyValues(rows)
+		_ = rows.Close()
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, chunkVals...)
+	}
+	return out, nil
 }
 
 func (t *sqlTx) DeleteNoteRow(ctx context.Context, id string) error {
@@ -2264,6 +2638,10 @@ func listPropertyDefs(ctx context.Context, q queryable) ([]model.PropertyDefinit
 		return nil, err
 	}
 	defer rows.Close()
+	return scanPropertyDefs(rows)
+}
+
+func scanPropertyDefs(rows *sql.Rows) ([]model.PropertyDefinition, error) {
 	var out []model.PropertyDefinition
 	for rows.Next() {
 		var (
@@ -2313,6 +2691,10 @@ func listViews(ctx context.Context, q queryable) ([]model.View, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanViews(rows)
+}
+
+func scanViews(rows *sql.Rows) ([]model.View, error) {
 	var out []model.View
 	for rows.Next() {
 		var (
@@ -2383,6 +2765,10 @@ func listNotesMetadata(ctx context.Context, q queryable) ([]model.Note, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanNoteMetadataRows(rows)
+}
+
+func scanNoteMetadataRows(rows *sql.Rows) ([]model.Note, error) {
 	var out []model.Note
 	for rows.Next() {
 		var (
@@ -2936,12 +3322,17 @@ func nullIntPtr(ni sql.NullInt64) *int {
 	return &v
 }
 
+func contentHasHTMLBlock(contentStr string) bool {
+	return strings.Contains(contentStr, `"htmlBlock"`)
+}
+
 // HasVisibleHTMLBlocks reports whether at least one active, effectively-visible note contains an
 // htmlBlock. Excludes soft-deleted notes, directly hidden notes, and notes inside hidden folders
-// (including nested subfolders) or hidden databases. Runs on the read-only SQLite pool.
+// (including nested subfolders) or hidden databases. Runs on the read-only SQLite pool via
+// partial index idx_notes_has_html_block without reading content_json.
 func (s *SQLStore) HasVisibleHTMLBlocks(ctx context.Context) (bool, error) {
 	var one int
-	err := s.reader.QueryRowContext(
+	err := s.readDB(ctx).QueryRowContext(
 		ctx,
 		`WITH RECURSIVE hidden_folders(id) AS (
 			SELECT id FROM folders WHERE hidden_at IS NOT NULL
@@ -2949,13 +3340,13 @@ func (s *SQLStore) HasVisibleHTMLBlocks(ctx context.Context) (bool, error) {
 			SELECT f.id FROM folders f JOIN hidden_folders hf ON f.parent_id = hf.id
 		)
 		SELECT 1 FROM notes
-		WHERE deleted_at IS NULL
+		WHERE has_html_block = 1
+		  AND deleted_at IS NULL
 		  AND hidden_at IS NULL
 		  AND (folder_id IS NULL OR folder_id NOT IN (SELECT id FROM hidden_folders))
 		  AND (database_id IS NULL OR database_id NOT IN (
 		      SELECT id FROM databases WHERE hidden_at IS NOT NULL OR folder_id IN (SELECT id FROM hidden_folders)
 		  ))
-		  AND instr(content_json, '"htmlBlock"') > 0
 		LIMIT 1`,
 	).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {

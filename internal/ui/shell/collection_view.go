@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -34,21 +35,23 @@ type cellRectKey struct {
 }
 
 type tableStepContext struct {
-	dbID      string
-	viewID    string
-	rowIDs    []string
-	propIDs   []string
-	propMap   map[string]model.PropertyDefinition
-	valMap    map[string]map[string]model.NotePropertyValue
-	rowTitles map[string]string
-	ver       uint64
-	hidden    bool
-	rowLen    int
-	visLen    int
-	showTags  bool
-	filterRaw string
-	sortRaw   string
-	visRaw    string
+	dbID       string
+	dbGen      uint64
+	viewID     string
+	rowIDs     []string
+	propIDs    []string
+	propMap    map[string]model.PropertyDefinition
+	lookup     cellLookup
+	rowTitles  map[string]string
+	ver        uint64
+	hidden     bool
+	rowLen     int
+	visLen     int
+	showTags   bool
+	filterRaw  string
+	sortRaw    string
+	visRaw     string
+	quickQuery string
 }
 
 type collectionPropDraftOption struct {
@@ -193,27 +196,32 @@ type collectionViewState struct {
 	embedSwitcherRect    ui.Rect
 	embedBlockOrder      []string
 
-	// Table cell Tab / Shift+Tab navigation context & measured cell rects
-	cellRects          map[cellRectKey]ui.Rect
-	tableStepBlockID   string
-	tableStepByBlock   map[string]*tableStepContext
-	tableStepScrollKey cellRectKey
-	tableStepDBID      string
-	tableStepRowIDs    []string
-	tableStepPropIDs   []string
-	tableStepPropMap   map[string]model.PropertyDefinition
-	tableStepValMap    map[string]map[string]model.NotePropertyValue
-	tableStepRowTitles map[string]string
-	stepCacheVer       uint64
-	stepCacheHidden    bool
-	stepCacheDBID      string
-	stepCacheViewID    string
-	stepCacheRowLen    int
-	stepCacheVisLen    int
-	stepCacheShowTags  bool
-	stepCacheFilterRaw string
-	stepCacheSortRaw   string
-	stepCacheVisRaw    string
+	// Table cell Tab / Shift+Tab navigation context & double-buffered measured cell rects
+	cellRects           map[cellRectKey]ui.Rect
+	prevCellRects       map[cellRectKey]ui.Rect
+	embedCellRects      map[cellRectKey]ui.Rect
+	embedPrevCellRects  map[cellRectKey]ui.Rect
+	lastEmbedNoteID     string
+	tableStepBlockID    string
+	tableStepByBlock    map[string]*tableStepContext
+	tableStepScrollKey  cellRectKey
+	tableStepDBID       string
+	tableStepRowIDs     []string
+	tableStepPropIDs    []string
+	tableStepPropMap    map[string]model.PropertyDefinition
+	tableStepLookup     cellLookup
+	tableStepRowTitles  map[string]string
+	stepCacheVer        uint64
+	stepCacheHidden     bool
+	stepCacheDBID       string
+	stepCacheViewID     string
+	stepCacheRowLen     int
+	stepCacheVisLen     int
+	stepCacheShowTags   bool
+	stepCacheFilterRaw  string
+	stepCacheSortRaw    string
+	stepCacheVisRaw     string
+	stepCacheQuickQuery string
 
 	// Side-Peek Drawer & Mote Record Layout / Property Visibility state
 	peekNoteID            string
@@ -225,6 +233,21 @@ type collectionViewState struct {
 	peekContentJSON       json.RawMessage
 	peekOrigJSON          json.RawMessage
 	peekDirty             bool
+	peekSaveMu            sync.Mutex
+	peekSaveWriteMu       sync.Mutex
+	peekSaveNoteID        string
+	peekSaveOrigJSON      json.RawMessage
+	peekPendingBody       bool
+	peekSaveDue           bool
+	peekSaveTimer         *time.Timer
+	peekSaveTimerGen      uint64
+	peekSaveSeq           uint64
+	peekSavedSeq          uint64
+	peekHasAsyncRes       bool
+	peekAsyncNoteID       string
+	peekAsyncJSON         json.RawMessage
+	peekAsyncSeq          uint64
+	peekAsyncErr          string
 	peekLoadedID          string
 	peekLoadFailedID      string
 	peekTriggerPressed    bool
@@ -349,19 +372,95 @@ type collectionViewState struct {
 	tplPatMentionCancel  string
 	tplPatCaretRune      int
 
-	// Snapshot-keyed caches eliminating per-frame workspace-wide map/filter/sort allocations.
-	cachedRowsVer     uint64
-	cachedRowsHidden  bool
-	cachedViewRows    map[string][]noteops.NoteSummary
-	lastPrunedSelVer  uint64
-	viewScroll        ui.ScrollState
-	tableScrollX      ui.ScrollState
-	viewViewportH     float32
-	boardColScroll    map[string]*ui.ScrollState
-	boardCardHeights  map[string]float32
-	galleryRowHeights map[string]float32
-	embedExpandedRows map[string]bool
+	// Version-keyed memoized pipeline caches & virtualization state.
+	nextDerivedVer       uint64
+	cachedViewRows       map[viewSortedRowsKey]cachedSortedRowsEntry
+	cachedQueryRows      map[viewQueryRowsKey]cachedSortedRowsEntry
+	boardBucketsCache    map[string]*cachedBoardBuckets
+	calendarBucketsCache map[string]*cachedCalendarBuckets
+	lastPrunedSelVer     uint64
+	viewScroll           ui.ScrollState
+	tableScrollX         ui.ScrollState
+	tableViewportW       map[string]float32
+	viewViewportH        float32
+	boardHScroll         map[string]*ui.ScrollState
+	boardViewportW       map[string]float32
+	boardColScroll       map[string]*ui.ScrollState
+	embedHScroll         map[string]*ui.ScrollState
+	embedBodyScroll      map[string]*ui.ScrollState
+	embedBodyViewportH   map[string]float32
+	boardLaneBITs        map[string]*heightBIT
+	galleryBITs          map[string]*heightBIT
+	tableBITs            map[string]*heightBIT
+	listBITs             map[string]*heightBIT
+	boardCardHeights     map[string]*virtHeightLRU
+	galleryRowHeights    map[string]*virtHeightLRU
+	excerptMathLRU       *miniInlineMathLRU
+	embedExpandedRows    map[string]bool
 }
+
+type viewSortedRowsKey struct {
+	dbID           string
+	notesVer       uint64
+	propsVer       uint64
+	propsVerGlobal uint64
+	databasesVer   uint64
+	propsSig       uint64
+	includesHidden bool
+	viewID         string
+	filterRulesKey string
+	sortRaw        string
+}
+
+type viewQueryRowsKey struct {
+	dbID           string
+	viewID         string
+	sortedRowsVer  uint64
+	filterRulesKey string
+	sortRaw        string
+	quickQuery     string
+}
+
+type cachedSortedRowsEntry struct {
+	rows []noteops.NoteSummary
+	ver  uint64
+}
+
+type boardBucketsCacheKey struct {
+	effectiveRowsVer uint64
+	groupByPropID    string
+	propsSig         uint64
+	hasGroupProp     bool
+}
+
+type cachedBoardBuckets struct {
+	key        boardBucketsCacheKey
+	buckets    map[string][]noteops.NoteSummary
+	optIDByVal map[string]string
+	ungrouped  []noteops.NoteSummary
+}
+
+type calendarBucketsCacheKey struct {
+	effectiveRowsVer uint64
+	year             int
+	month            time.Month
+	datePropID       string
+}
+
+type cachedCalendarBuckets struct {
+	key          calendarBucketsCacheKey
+	byDay        map[string][]noteops.NoteSummary
+	undatedCount int
+}
+
+const (
+	maxVirtHeightLRUEntries    = 1024
+	maxMiniInlineMathLRU       = 512
+	maxDerivedRowsCacheEntries = 32
+	maxVirtMapEntries          = 64
+	embedExpandedVirtThreshold = 20
+	embedExpandedMaxHeight     = float32(560)
+)
 
 type boardCardDragPayload struct {
 	NoteID string
@@ -428,6 +527,599 @@ func computePrefixSumWindow(count int, scrollY, viewH, gap float32, overscan int
 	return first, last, topH, botH
 }
 
+// heightBIT maintains variable-height item strides (height + gap) in a 1-indexed
+// Fenwick tree using float64 accumulation for O(log N) height point updates and
+// O(log N) binary-lifting visible window lookups.
+type heightBIT struct {
+	n        int
+	gap      float64
+	vals     []float64
+	tree     []float64
+	total    float64
+	gen      uint64
+	defH     float32
+	extraInt int
+}
+
+func (b *heightBIT) reset(n int, gap float32, heightAt func(int) float32) {
+	b.n = max(0, n)
+	b.gap = max(0, float64(gap))
+	if b.n == 0 {
+		b.vals = b.vals[:0]
+		b.tree = b.tree[:0]
+		b.total = 0
+		return
+	}
+	if cap(b.vals) < b.n {
+		b.vals = make([]float64, b.n)
+	} else {
+		b.vals = b.vals[:b.n]
+	}
+	need := b.n + 1
+	if cap(b.tree) < need {
+		b.tree = make([]float64, need)
+	} else {
+		b.tree = b.tree[:need]
+		b.tree[0] = 0
+	}
+	for i := 0; i < b.n; i++ {
+		h := float64(heightAt(i))
+		if h < 0 {
+			h = 0
+		}
+		b.vals[i] = h
+		b.tree[i+1] = h + b.gap
+	}
+	for i := 1; i <= b.n; i++ {
+		if p := i + (i & -i); p <= b.n {
+			b.tree[p] += b.tree[i]
+		}
+	}
+	b.total = max(0, b.prefix(b.n)-b.gap)
+}
+
+func (b *heightBIT) resetUniform(n int, itemH, gap float32) {
+	b.reset(n, gap, func(int) float32 { return itemH })
+}
+
+func (b *heightBIT) update(idx int, newH float32) bool {
+	if idx < 0 || idx >= b.n {
+		return false
+	}
+	nh := float64(newH)
+	if nh < 0 {
+		nh = 0
+	}
+	delta := nh - b.vals[idx]
+	if delta == 0 {
+		return false
+	}
+	b.vals[idx] = nh
+	for i := idx + 1; i <= b.n; i += i & -i {
+		b.tree[i] += delta
+	}
+	b.total = max(0, b.prefix(b.n)-b.gap)
+	return true
+}
+
+// prefix returns sum_{i=0}^{k-1} (vals[i] + gap).
+func (b *heightBIT) prefix(k int) float64 {
+	if k <= 0 {
+		return 0
+	}
+	if k > b.n {
+		k = b.n
+	}
+	var sum float64
+	for i := k; i > 0; i -= i & -i {
+		sum += b.tree[i]
+	}
+	return sum
+}
+
+// findFirstPrefixGE returns the smallest 0-based index i in [0, b.n-1] such that
+// prefix(i+1) >= target, or b.n if none.
+func (b *heightBIT) findFirstPrefixGE(target float64) int {
+	if target <= 0 {
+		return 0
+	}
+	pos := 0
+	var acc float64
+	bit := 1
+	for bit<<1 <= b.n {
+		bit <<= 1
+	}
+	for bit > 0 {
+		next := pos + bit
+		if next <= b.n && acc+b.tree[next] < target {
+			acc += b.tree[next]
+			pos = next
+		}
+		bit >>= 1
+	}
+	return pos
+}
+
+// findFirstStartGT returns the smallest 0-based index i in [0, b.n] such that
+// prefix(i) > target.
+func (b *heightBIT) findFirstStartGT(target float64) int {
+	if target < 0 {
+		return 0
+	}
+	pos := 0
+	var acc float64
+	bit := 1
+	for bit<<1 <= b.n {
+		bit <<= 1
+	}
+	for bit > 0 {
+		next := pos + bit
+		if next <= b.n && acc+b.tree[next] <= target {
+			acc += b.tree[next]
+			pos = next
+		}
+		bit >>= 1
+	}
+	return min(b.n, pos+1)
+}
+
+func (b *heightBIT) window(scrollY, viewH float32, overscan int) (first, last int, topH, botH float32) {
+	if b == nil || b.n <= 0 {
+		return 0, 0, 0, 0
+	}
+	if scrollY < 0 {
+		scrollY = 0
+	}
+	if overscan < 0 {
+		overscan = 0
+	}
+	sy := float64(scrollY)
+	viewBot := sy + float64(viewH)
+	var visFirst, visLast int
+	if sy > b.total {
+		visFirst = b.n - 1
+		visLast = b.n
+	} else {
+		visFirst = b.findFirstPrefixGE(sy)
+		if visFirst >= b.n {
+			visFirst = b.n - 1
+			visLast = b.n
+		} else {
+			visLast = b.findFirstStartGT(viewBot)
+			if visLast < visFirst {
+				visLast = visFirst
+			}
+		}
+	}
+	first = max(0, visFirst-overscan)
+	last = min(b.n, visLast+overscan)
+	if first > last {
+		first = last
+	}
+	topF := max(0, b.prefix(first))
+	botF := max(0, b.prefix(b.n)-b.prefix(last))
+	return first, last, float32(topF), float32(botF)
+}
+
+// computeHorizontalVisibleWindow computes the visible item range [first, last)
+// and exact leading/trailing spacer widths for a horizontal strip starting after
+// a pinned left region of width prefixW. When viewportW <= 0 (unmeasured initial
+// headless layout pass), all items [0, len(widths)) are returned with zero spacers.
+func computeHorizontalVisibleWindow(widths []float32, gap, prefixW, scrollX, viewportW float32, overscan int) (first, last int, leftW, rightW float32) {
+	n := len(widths)
+	if n == 0 {
+		return 0, 0, 0, 0
+	}
+	if viewportW <= 0 {
+		return 0, n, 0, 0
+	}
+	if scrollX < 0 {
+		scrollX = 0
+	}
+	if overscan < 0 {
+		overscan = 0
+	}
+	visLeft := scrollX - prefixW
+	visRight := scrollX + viewportW - prefixW
+	visFirst, visLast := 0, n
+	foundStart := false
+	var x float32
+	for i := 0; i < n; i++ {
+		w := widths[i]
+		if !foundStart && x+w >= visLeft {
+			visFirst = i
+			foundStart = true
+		}
+		if foundStart && x > visRight {
+			visLast = i
+			break
+		}
+		x += w
+		if i < n-1 {
+			x += gap
+		}
+	}
+	if !foundStart {
+		visFirst = n - 1
+		visLast = n
+	}
+	first = max(0, visFirst-overscan)
+	last = min(n, visLast+overscan)
+	if first > last {
+		first = last
+	}
+	if first == last {
+		for i := 0; i < n; i++ {
+			rightW += widths[i]
+			if i < n-1 {
+				rightW += gap
+			}
+		}
+		return first, last, 0, rightW
+	}
+	for i := 0; i < first; i++ {
+		leftW += widths[i] + gap
+	}
+	for i := last; i < n; i++ {
+		rightW += widths[i] + gap
+	}
+	return first, last, leftW, rightW
+}
+
+// virtHeightLRU is a fixed-capacity O(1) LRU cache storing measured vertical
+// heights for a single virtualized Collection view without whole-map clears.
+type virtHeightLRUNode struct {
+	key        string
+	val        float32
+	prev, next *virtHeightLRUNode
+}
+
+type virtHeightLRU struct {
+	cap   int
+	items map[string]*virtHeightLRUNode
+	head  *virtHeightLRUNode
+	tail  *virtHeightLRUNode
+}
+
+func newVirtHeightLRU(capacity int) *virtHeightLRU {
+	if capacity <= 0 {
+		capacity = maxVirtHeightLRUEntries
+	}
+	return &virtHeightLRU{
+		cap:   capacity,
+		items: make(map[string]*virtHeightLRUNode, min(capacity, 64)),
+	}
+}
+
+func (l *virtHeightLRU) Len() int {
+	if l == nil {
+		return 0
+	}
+	return len(l.items)
+}
+
+func (l *virtHeightLRU) moveToFront(n *virtHeightLRUNode) {
+	if l.head == n {
+		return
+	}
+	if n.prev != nil {
+		n.prev.next = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	}
+	if l.tail == n {
+		l.tail = n.prev
+	}
+	n.prev = nil
+	n.next = l.head
+	if l.head != nil {
+		l.head.prev = n
+	}
+	l.head = n
+	if l.tail == nil {
+		l.tail = n
+	}
+}
+
+func (l *virtHeightLRU) Get(key string) (float32, bool) {
+	if l == nil || l.items == nil {
+		return 0, false
+	}
+	n, ok := l.items[key]
+	if !ok {
+		return 0, false
+	}
+	l.moveToFront(n)
+	return n.val, true
+}
+
+func (l *virtHeightLRU) Set(key string, val float32) (prev float32, existed bool) {
+	if l == nil {
+		return 0, false
+	}
+	if l.items == nil {
+		if l.cap <= 0 {
+			l.cap = maxVirtHeightLRUEntries
+		}
+		l.items = make(map[string]*virtHeightLRUNode, min(l.cap, 64))
+	}
+	if n, ok := l.items[key]; ok {
+		prev = n.val
+		n.val = val
+		l.moveToFront(n)
+		return prev, true
+	}
+	var n *virtHeightLRUNode
+	if len(l.items) >= l.cap && l.tail != nil {
+		n = l.tail
+		delete(l.items, n.key)
+		n.key = key
+		n.val = val
+		l.moveToFront(n)
+	} else {
+		n = &virtHeightLRUNode{key: key, val: val, next: l.head}
+		if l.head != nil {
+			l.head.prev = n
+		}
+		l.head = n
+		if l.tail == nil {
+			l.tail = n
+		}
+	}
+	l.items[key] = n
+	return 0, false
+}
+
+type miniInlineMathKey struct {
+	raw      string
+	maxRunes int
+}
+
+type miniInlineMathLRUNode struct {
+	key        miniInlineMathKey
+	plain      string
+	segs       []miniInlineSeg
+	prev, next *miniInlineMathLRUNode
+}
+
+type miniInlineMathLRU struct {
+	cap   int
+	items map[miniInlineMathKey]*miniInlineMathLRUNode
+	head  *miniInlineMathLRUNode
+	tail  *miniInlineMathLRUNode
+}
+
+func newMiniInlineMathLRU(capacity int) *miniInlineMathLRU {
+	if capacity <= 0 {
+		capacity = maxMiniInlineMathLRU
+	}
+	return &miniInlineMathLRU{
+		cap:   capacity,
+		items: make(map[miniInlineMathKey]*miniInlineMathLRUNode, min(capacity, 64)),
+	}
+}
+
+func (l *miniInlineMathLRU) moveToFront(n *miniInlineMathLRUNode) {
+	if l.head == n {
+		return
+	}
+	if n.prev != nil {
+		n.prev.next = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	}
+	if l.tail == n {
+		l.tail = n.prev
+	}
+	n.prev = nil
+	n.next = l.head
+	if l.head != nil {
+		l.head.prev = n
+	}
+	l.head = n
+	if l.tail == nil {
+		l.tail = n
+	}
+}
+
+func (l *miniInlineMathLRU) getOrParse(raw string, maxRunes int) (string, []miniInlineSeg) {
+	k := miniInlineMathKey{raw: raw, maxRunes: maxRunes}
+	if n, ok := l.items[k]; ok {
+		l.moveToFront(n)
+		return n.plain, n.segs
+	}
+	plain, segs := parseMiniPlainWithInlineMath(raw, maxRunes)
+	var n *miniInlineMathLRUNode
+	if len(l.items) >= l.cap && l.tail != nil {
+		n = l.tail
+		delete(l.items, n.key)
+		n.key = k
+		n.plain = plain
+		n.segs = segs
+		l.moveToFront(n)
+	} else {
+		n = &miniInlineMathLRUNode{key: k, plain: plain, segs: segs, next: l.head}
+		if l.head != nil {
+			l.head.prev = n
+		}
+		l.head = n
+		if l.tail == nil {
+			l.tail = n
+		}
+	}
+	l.items[k] = n
+	return plain, segs
+}
+
+func (cs *collectionViewState) parseMiniPlainCached(raw string, maxRunes int) (string, []miniInlineSeg) {
+	if cs.excerptMathLRU == nil {
+		cs.excerptMathLRU = newMiniInlineMathLRU(maxMiniInlineMathLRU)
+	}
+	return cs.excerptMathLRU.getOrParse(raw, maxRunes)
+}
+
+func (cs *collectionViewState) getHeightLRU(m *map[string]*virtHeightLRU, key string) *virtHeightLRU {
+	if *m == nil {
+		*m = make(map[string]*virtHeightLRU, 4)
+	}
+	if lru := (*m)[key]; lru != nil {
+		return lru
+	}
+	if len(*m) >= maxVirtMapEntries {
+		clear(*m)
+	}
+	lru := newVirtHeightLRU(maxVirtHeightLRUEntries)
+	(*m)[key] = lru
+	return lru
+}
+
+func (cs *collectionViewState) getHeightBIT(m *map[string]*heightBIT, key string) *heightBIT {
+	if *m == nil {
+		*m = make(map[string]*heightBIT, 4)
+	}
+	if bit := (*m)[key]; bit != nil {
+		return bit
+	}
+	if len(*m) >= maxVirtMapEntries {
+		clear(*m)
+	}
+	bit := &heightBIT{}
+	(*m)[key] = bit
+	return bit
+}
+
+func (cs *collectionViewState) uniformWindowBIT(m *map[string]*heightBIT, key string, count int, itemH, gap, scrollY, viewH float32, overscan int) (first, last int, topH, botH float32) {
+	bit := cs.getHeightBIT(m, key)
+	if bit.n != count || bit.defH != itemH || bit.gap != float64(gap) {
+		bit.defH = itemH
+		bit.resetUniform(count, itemH, gap)
+	}
+	return bit.window(scrollY, viewH, overscan)
+}
+
+func (cs *collectionViewState) getScrollState(m *map[string]*ui.ScrollState, key string) *ui.ScrollState {
+	if *m == nil {
+		*m = make(map[string]*ui.ScrollState, 4)
+	}
+	if sc := (*m)[key]; sc != nil {
+		return sc
+	}
+	if len(*m) >= maxVirtMapEntries {
+		clear(*m)
+	}
+	sc := &ui.ScrollState{}
+	(*m)[key] = sc
+	return sc
+}
+
+func (cs *collectionViewState) setViewportDim(m *map[string]float32, key string, val float32) {
+	if *m == nil {
+		*m = make(map[string]float32, 4)
+	} else if len(*m) >= maxVirtMapEntries {
+		if _, exists := (*m)[key]; !exists {
+			clear(*m)
+		}
+	}
+	(*m)[key] = val
+}
+
+func (cs *collectionViewState) beginStandaloneCellRectPass() {
+	if cs.cellRects == nil {
+		cs.cellRects = make(map[cellRectKey]ui.Rect, 64)
+		return
+	}
+	if cs.prevCellRects == nil {
+		cs.prevCellRects = make(map[cellRectKey]ui.Rect, len(cs.cellRects))
+	} else {
+		clear(cs.prevCellRects)
+	}
+	cs.prevCellRects, cs.cellRects = cs.cellRects, cs.prevCellRects
+}
+
+func (cs *collectionViewState) beginEmbedCellRectPass(noteID string) {
+	if cs.lastEmbedNoteID != noteID {
+		cs.lastEmbedNoteID = noteID
+		if cs.embedCellRects != nil {
+			clear(cs.embedCellRects)
+		}
+		if cs.embedPrevCellRects != nil {
+			clear(cs.embedPrevCellRects)
+		}
+		return
+	}
+	if cs.embedCellRects == nil {
+		return
+	}
+	if cs.embedPrevCellRects == nil {
+		cs.embedPrevCellRects = make(map[cellRectKey]ui.Rect, len(cs.embedCellRects))
+	} else {
+		clear(cs.embedPrevCellRects)
+	}
+	cs.embedPrevCellRects, cs.embedCellRects = cs.embedCellRects, cs.embedPrevCellRects
+}
+
+func (cs *collectionViewState) recordCellRect(key cellRectKey, r ui.Rect) {
+	if key.blockID != "" {
+		if cs.embedCellRects == nil {
+			cs.embedCellRects = make(map[cellRectKey]ui.Rect, 64)
+		}
+		cs.embedCellRects[key] = r
+		return
+	}
+	if cs.cellRects == nil {
+		cs.cellRects = make(map[cellRectKey]ui.Rect, 64)
+	}
+	cs.cellRects[key] = r
+}
+
+func (cs *collectionViewState) lookupCellRect(key cellRectKey) ui.Rect {
+	if key.blockID != "" {
+		if r, ok := cs.embedCellRects[key]; ok {
+			return r
+		}
+		return cs.embedPrevCellRects[key]
+	}
+	if r, ok := cs.cellRects[key]; ok {
+		return r
+	}
+	return cs.prevCellRects[key]
+}
+
+func (a *App) activeDBIndex(dbID string) *dbCollectionIndex {
+	if a == nil || dbID == "" {
+		return nil
+	}
+	var snap state.WorkspaceSnapshot
+	if a.hasFrameSnap {
+		snap = a.frameSnap
+	} else if a.st != nil {
+		snap = a.st.Snapshot()
+	} else {
+		return nil
+	}
+	return a.workspaceIdx(snap).ensureDBIndex(snap, dbID)
+}
+
+func (a *App) cachedPropOptions(dbID string, prop model.PropertyDefinition) []collectionPropDraftOption {
+	if dbIdx := a.activeDBIndex(dbID); dbIdx != nil {
+		if meta, ok := dbIdx.propMeta[prop.ID]; ok && meta.HasOptions {
+			return meta.Options
+		}
+	}
+	return parsePropertyOptionsOrdered(prop.ConfigJSON)
+}
+
+func (a *App) cachedPropOptionsByID(dbID, propID, cfgJSON string) []collectionPropDraftOption {
+	if dbIdx := a.activeDBIndex(dbID); dbIdx != nil {
+		if meta, ok := dbIdx.propMeta[propID]; ok && meta.HasOptions {
+			return meta.Options
+		}
+	}
+	return parsePropertyOptionsOrdered(cfgJSON)
+}
+
 func (a *App) colState() *collectionViewState {
 	if a.colUI != nil {
 		return a.colUI
@@ -441,10 +1133,10 @@ func (a *App) colState() *collectionViewState {
 		embedActiveViews:  make(map[string]string),
 		lastTableRect:     make(map[string]ui.Rect),
 		filterDrafts:      make(map[string]string),
-		cellRects:         make(map[cellRectKey]ui.Rect),
+		cellRects:         make(map[cellRectKey]ui.Rect, 64),
 		boardColScroll:    make(map[string]*ui.ScrollState),
-		boardCardHeights:  make(map[string]float32),
-		galleryRowHeights: make(map[string]float32),
+		boardCardHeights:  make(map[string]*virtHeightLRU),
+		galleryRowHeights: make(map[string]*virtHeightLRU),
 		embedExpandedRows: make(map[string]bool),
 		rightDetailsOpen:  initDetails,
 	}
@@ -774,6 +1466,17 @@ func newRecordTooltip(snap state.WorkspaceSnapshot, dbID string) string {
 	return "New record"
 }
 
+func newRecordTooltipIndexed(dbIdx *dbCollectionIndex) string {
+	if dbIdx != nil && dbIdx.hasDefaultTpl {
+		name := strings.TrimSpace(dbIdx.defaultTpl.Name)
+		if name == "" {
+			name = "Untitled"
+		}
+		return fmt.Sprintf("New from %q", truncateRunes(name, 28))
+	}
+	return "New record"
+}
+
 func formatSortRulesTooltip(sortRules []viewSortRule, props []model.PropertyDefinition) string {
 	if len(sortRules) == 0 {
 		return "Sort"
@@ -891,6 +1594,38 @@ func isPropertyVisibleOnRecord(prop model.PropertyDefinition, rowVals map[string
 	}
 }
 
+func isPropertyVisibleOnRecordLookup(prop model.PropertyDefinition, rowID string, dbIdx *dbCollectionIndex, lookup cellLookup) bool {
+	vis := ""
+	if dbIdx != nil {
+		if meta, ok := dbIdx.propMeta[prop.ID]; ok {
+			vis = meta.RecordVis
+		}
+	}
+	if vis == "" {
+		vis = parsePropertyRecordVisibility(prop.ConfigJSON)
+	}
+	switch vis {
+	case model.PropVisibilityAlwaysHide:
+		return false
+	case model.PropVisibilityHideWhenEmpty:
+		switch prop.Type {
+		case "created_time", "updated_time":
+			return true
+		case "multi_select":
+			dv, _ := lookup.get(rowID, prop.ID, prop.Type)
+			return len(dv.MultiIDs) > 0
+		case "checkbox":
+			dv, _ := lookup.get(rowID, prop.ID, prop.Type)
+			return dv.Bool
+		default:
+			dv, _ := lookup.get(rowID, prop.ID, prop.Type)
+			return strings.TrimSpace(dv.Text) != ""
+		}
+	default:
+		return true
+	}
+}
+
 func decodeCellRawValue(propType, valueJSON string) (textVal string, boolVal bool) {
 	raw := strings.TrimSpace(valueJSON)
 	if raw == "" || raw == "null" {
@@ -989,6 +1724,8 @@ func (a *App) createInstantCollectionAndOpen(folderID *string) {
 		cs.activeViewID = ""
 		clear(cs.selectedRows)
 		clear(cs.filterDrafts)
+		clear(cs.cellRects)
+		clear(cs.prevCellRects)
 		cs.peekNoteID = ""
 		cs.peekDBID = ""
 		cs.peekLoadedID = ""
@@ -2032,37 +2769,184 @@ func (a *App) cachedPropValueMap(snap state.WorkspaceSnapshot) map[string]map[st
 	return a.workspaceIdx(snap).getPropValueMap(snap)
 }
 
+// canonicalFilterRulesKey encodes only the row-filtering semantics of viewFilterConfig
+// (MatchMode and effective Rules), deliberately stripping UI-only layout keys
+// (collapsedCols, hideEmptyCols, groupBy, calendarDateProp) so layout toggles do not
+// invalidate cached filtered/sorted row pipelines.
+func canonicalFilterRulesKey(cfg viewFilterConfig) string {
+	if len(cfg.Rules) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	wrote := false
+	for _, r := range cfg.Rules {
+		if !isFilterRuleEffective(r) {
+			continue
+		}
+		if !wrote {
+			mode := strings.ToLower(strings.TrimSpace(cfg.MatchMode))
+			if mode != "or" {
+				mode = "and"
+			}
+			b.WriteString(mode)
+			wrote = true
+		}
+		op := strings.TrimSpace(r.Op)
+		val := strings.TrimSpace(r.Value)
+		b.WriteByte('|')
+		b.WriteString(strconv.Itoa(len(r.PropID)))
+		b.WriteByte(':')
+		b.WriteString(r.PropID)
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(op)))
+		b.WriteByte(':')
+		b.WriteString(op)
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(len(val)))
+		b.WriteByte(':')
+		b.WriteString(val)
+	}
+	return b.String()
+}
+
+func viewSortedRowsCacheKey(
+	snap state.WorkspaceSnapshot,
+	idx *workspaceIndex,
+	dbIdx *dbCollectionIndex,
+	activeView model.View,
+	filterCfg viewFilterConfig,
+) viewSortedRowsKey {
+	var propsVerGlobal, propsSig uint64
+	if idx != nil {
+		propsVerGlobal = idx.propsVerGlobal
+	}
+	dbID := ""
+	if dbIdx != nil {
+		dbID = dbIdx.dbID
+		propsSig = dbIdx.propsSig
+	}
+	return viewSortedRowsKey{
+		dbID:           dbID,
+		notesVer:       snap.NotesVer,
+		propsVer:       snap.PropsVerByDB[dbID],
+		propsVerGlobal: propsVerGlobal,
+		databasesVer:   snap.DatabasesVer,
+		propsSig:       propsSig,
+		includesHidden: snap.IncludesHidden,
+		viewID:         activeView.ID,
+		filterRulesKey: canonicalFilterRulesKey(filterCfg),
+		sortRaw:        activeView.SortJSON,
+	}
+}
+
+func (a *App) cachedViewSortedRowsWithVer(
+	snap state.WorkspaceSnapshot,
+	idx *workspaceIndex,
+	dbIdx *dbCollectionIndex,
+	activeView model.View,
+	filterCfg viewFilterConfig,
+	sortRules []viewSortRule,
+) ([]noteops.NoteSummary, uint64) {
+	cs := a.colState()
+	cacheable := snap.Version > 0 && idx != nil && idx.canReuseDBIdx && dbIdx != nil
+	var key viewSortedRowsKey
+	if cacheable {
+		key = viewSortedRowsCacheKey(snap, idx, dbIdx, activeView, filterCfg)
+		if entry, ok := cs.cachedViewRows[key]; ok {
+			return entry.rows, entry.ver
+		}
+	}
+	filtered := filterCollectionRowsDB(dbIdx.rows, dbIdx.props, nil, filterCfg, dbIdx)
+	var rows []noteops.NoteSummary
+	if len(sortRules) == 0 {
+		// dbIdx.rows is already canonically sorted strictly once by CreatedAt ASC, ID ASC.
+		rows = filtered
+	} else {
+		rows = sortCollectionRowsDB(filtered, dbIdx.props, nil, sortRules, dbIdx)
+	}
+	if !cacheable {
+		return rows, 0
+	}
+	cs.nextDerivedVer++
+	ver := cs.nextDerivedVer
+	if cs.cachedViewRows == nil {
+		cs.cachedViewRows = make(map[viewSortedRowsKey]cachedSortedRowsEntry, 4)
+	} else if len(cs.cachedViewRows) >= maxDerivedRowsCacheEntries {
+		for k := range cs.cachedViewRows {
+			if k.notesVer != snap.NotesVer || k.includesHidden != snap.IncludesHidden {
+				delete(cs.cachedViewRows, k)
+			}
+		}
+		if len(cs.cachedViewRows) >= maxDerivedRowsCacheEntries {
+			clear(cs.cachedViewRows)
+		}
+	}
+	cs.cachedViewRows[key] = cachedSortedRowsEntry{rows: rows, ver: ver}
+	return rows, ver
+}
+
+func (a *App) cachedViewQueryRows(
+	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
+	viewID string,
+	filterCfg viewFilterConfig,
+	sortRaw string,
+	quickQuery string,
+	sortedRows []noteops.NoteSummary,
+	sortedVer uint64,
+) ([]noteops.NoteSummary, uint64) {
+	q := strings.TrimSpace(quickQuery)
+	if q == "" || len(sortedRows) == 0 {
+		return sortedRows, sortedVer
+	}
+	cs := a.colState()
+	cacheable := snap.Version > 0 && sortedVer > 0 && dbIdx != nil
+	var key viewQueryRowsKey
+	if cacheable {
+		key = viewQueryRowsKey{
+			dbID:           dbIdx.dbID,
+			viewID:         viewID,
+			sortedRowsVer:  sortedVer,
+			filterRulesKey: canonicalFilterRulesKey(filterCfg),
+			sortRaw:        sortRaw,
+			quickQuery:     q,
+		}
+		if entry, ok := cs.cachedQueryRows[key]; ok {
+			return entry.rows, entry.ver
+		}
+	}
+	var props []model.PropertyDefinition
+	if dbIdx != nil {
+		props = dbIdx.props
+	}
+	out := filterCollectionRowsByQueryDB(dbIdx, sortedRows, props, q)
+	if !cacheable {
+		return out, 0
+	}
+	cs.nextDerivedVer++
+	ver := cs.nextDerivedVer
+	if cs.cachedQueryRows == nil {
+		cs.cachedQueryRows = make(map[viewQueryRowsKey]cachedSortedRowsEntry, 4)
+	} else if len(cs.cachedQueryRows) >= maxDerivedRowsCacheEntries {
+		clear(cs.cachedQueryRows)
+	}
+	cs.cachedQueryRows[key] = cachedSortedRowsEntry{rows: out, ver: ver}
+	return out, ver
+}
+
 func (a *App) cachedViewSortedRows(
 	snap state.WorkspaceSnapshot,
 	dbID string,
 	activeView model.View,
-	allRows []noteops.NoteSummary,
-	props []model.PropertyDefinition,
-	valMap map[string]map[string]model.NotePropertyValue,
+	_ []noteops.NoteSummary,
+	_ []model.PropertyDefinition,
+	_ map[string]map[string]model.NotePropertyValue,
 	filterCfg viewFilterConfig,
 	sortRules []viewSortRule,
 ) []noteops.NoteSummary {
-	cs := a.colState()
-	cacheKey := dbID + "|" + activeView.ID + "|" + activeView.FilterJSON + "|" + activeView.SortJSON
-	if snap.Version > 0 {
-		if cs.cachedRowsVer != snap.Version || cs.cachedRowsHidden != snap.IncludesHidden {
-			cs.cachedRowsVer = snap.Version
-			cs.cachedRowsHidden = snap.IncludesHidden
-			cs.cachedViewRows = make(map[string][]noteops.NoteSummary, 4)
-		} else if cached, ok := cs.cachedViewRows[cacheKey]; ok {
-			return cached
-		}
-	}
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
-	filtered := filterCollectionRowsIndexed(allRows, props, valMap, filterCfg, idx)
-	rows := sortCollectionRowsIndexed(filtered, props, valMap, sortRules, idx)
-	if snap.Version > 0 {
-		if cs.cachedViewRows == nil {
-			cs.cachedViewRows = make(map[string][]noteops.NoteSummary, 4)
-		}
-		cs.cachedViewRows[cacheKey] = rows
-	}
+	dbIdx := idx.ensureDBIndex(snap, dbID)
+	rows, _ := a.cachedViewSortedRowsWithVer(snap, idx, dbIdx, activeView, filterCfg, sortRules)
 	return rows
 }
 
@@ -2425,6 +3309,7 @@ type preparedFilterRule struct {
 	wantNum     float64
 	wantNumOK   bool
 	hasProp     bool
+	dbPropIdx   int
 	prop        model.PropertyDefinition
 	opts        []collectionPropDraftOption
 }
@@ -2432,10 +3317,18 @@ type preparedFilterRule struct {
 func evalPreparedFilterRule(
 	row noteops.NoteSummary,
 	rowVals map[string]model.NotePropertyValue,
-	rowDec map[string]decodedCellVal,
-	useDecoded bool,
+	dbIdx *dbCollectionIndex,
+	rowIdx int,
 	pr *preparedFilterRule,
 ) bool {
+	getDecoded := func(propID string) decodedCellVal {
+		if rowIdx >= 0 && pr.dbPropIdx >= 0 {
+			return dbIdx.decodedCellAt(rowIdx, pr.dbPropIdx)
+		}
+		dv, _ := dbIdx.decodedCell(row.ID, propID)
+		return dv
+	}
+	useDecoded := dbIdx != nil
 	op := pr.op
 	want := pr.want
 
@@ -2533,7 +3426,7 @@ func evalPreparedFilterRule(
 	case "date":
 		var txt string
 		if useDecoded {
-			txt = rowDec[prop.ID].Text
+			txt = getDecoded(prop.ID).Text
 		} else {
 			txt, _ = decodeCellRawValue("date", rowVals[prop.ID].ValueJSON)
 		}
@@ -2541,7 +3434,7 @@ func evalPreparedFilterRule(
 	case "checkbox":
 		var b bool
 		if useDecoded {
-			b = rowDec[prop.ID].Bool
+			b = getDecoded(prop.ID).Bool
 		} else {
 			_, b = decodeCellRawValue("checkbox", rowVals[prop.ID].ValueJSON)
 		}
@@ -2558,7 +3451,7 @@ func evalPreparedFilterRule(
 	case "select", "status":
 		var txt string
 		if useDecoded {
-			txt = rowDec[prop.ID].Text
+			txt = getDecoded(prop.ID).Text
 		} else {
 			txt, _ = decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
 		}
@@ -2577,7 +3470,7 @@ func evalPreparedFilterRule(
 	case "multi_select":
 		var ids []string
 		if useDecoded {
-			ids = rowDec[prop.ID].MultiIDs
+			ids = getDecoded(prop.ID).MultiIDs
 		} else {
 			ids = decodeMultiSelectIDs(rowVals[prop.ID].ValueJSON)
 		}
@@ -2601,7 +3494,7 @@ func evalPreparedFilterRule(
 	case "number":
 		var txt string
 		if useDecoded {
-			txt = rowDec[prop.ID].Text
+			txt = getDecoded(prop.ID).Text
 		} else {
 			txt, _ = decodeCellRawValue("number", rowVals[prop.ID].ValueJSON)
 		}
@@ -2639,7 +3532,7 @@ func evalPreparedFilterRule(
 		// text, url, email, phone
 		var txt string
 		if useDecoded {
-			txt = rowDec[prop.ID].Text
+			txt = getDecoded(prop.ID).Text
 		} else {
 			txt, _ = decodeCellRawValue(prop.Type, rowVals[prop.ID].ValueJSON)
 		}
@@ -2653,24 +3546,28 @@ func filterCollectionRows(
 	valMap map[string]map[string]model.NotePropertyValue,
 	cfg viewFilterConfig,
 ) []noteops.NoteSummary {
-	return filterCollectionRowsIndexed(rows, props, valMap, cfg, nil)
+	return filterCollectionRowsDB(rows, props, valMap, cfg, nil)
 }
 
-func filterCollectionRowsIndexed(
+func filterCollectionRowsDB(
 	rows []noteops.NoteSummary,
 	props []model.PropertyDefinition,
 	valMap map[string]map[string]model.NotePropertyValue,
 	cfg viewFilterConfig,
-	idx *workspaceIndex,
+	dbIdx *dbCollectionIndex,
 ) []noteops.NoteSummary {
 	if len(cfg.Rules) == 0 {
 		return rows
 	}
-	propByID := make(map[string]model.PropertyDefinition, len(props))
-	for _, p := range props {
-		propByID[p.ID] = p
+	var propByID map[string]model.PropertyDefinition
+	if dbIdx != nil && dbIdx.propByID != nil {
+		propByID = dbIdx.propByID
+	} else {
+		propByID = make(map[string]model.PropertyDefinition, len(props))
+		for _, p := range props {
+			propByID[p.ID] = p
+		}
 	}
-	useDecoded := idx != nil && idx.colReady
 	var parsedOptsCache map[string][]collectionPropDraftOption
 	prepared := make([]preparedFilterRule, 0, len(cfg.Rules))
 	for _, r := range cfg.Rules {
@@ -2686,18 +3583,22 @@ func filterCollectionRowsIndexed(
 			wantLower:   strings.ToLower(want),
 			wantDateKey: normalizeFilterDateKey(want),
 			wantTag:     strings.TrimSpace(strings.TrimLeft(want, "#")),
+			dbPropIdx:   -1,
 		}
 		if p, ok := propByID[r.PropID]; ok {
 			pr.hasProp = true
 			pr.prop = p
+			if dbIdx != nil {
+				pr.dbPropIdx = dbIdx.propIndex(p.ID)
+			}
 			if p.Type == "number" && op != "is_empty" && op != "is_not_empty" {
 				if num, err := strconv.ParseFloat(want, 64); err == nil {
 					pr.wantNum = num
 					pr.wantNumOK = true
 				}
 			} else if isOptionBasedPropType(p.Type) && op != "is_empty" && op != "is_not_empty" {
-				if useDecoded {
-					if meta, okm := idx.propMeta[p.ID]; okm {
+				if dbIdx != nil {
+					if meta, okm := dbIdx.propMeta[p.ID]; okm && meta.HasOptions {
 						pr.opts = meta.Options
 					}
 				}
@@ -2721,17 +3622,22 @@ func filterCollectionRowsIndexed(
 	}
 	isOR := strings.ToLower(strings.TrimSpace(cfg.MatchMode)) == "or"
 	out := make([]noteops.NoteSummary, 0, len(rows))
-	for _, row := range rows {
+	sameSlice := dbIdx != nil && len(rows) == len(dbIdx.rows) && len(rows) > 0 && &rows[0] == &dbIdx.rows[0]
+	for i, row := range rows {
 		var rowVals map[string]model.NotePropertyValue
-		var rowDec map[string]decodedCellVal
-		if useDecoded {
-			rowDec = idx.decodedCells[row.ID]
+		rowIdx := -1
+		if dbIdx != nil {
+			if sameSlice {
+				rowIdx = i
+			} else {
+				rowIdx = dbIdx.rowIndex(row.ID)
+			}
 		} else {
 			rowVals = valMap[row.ID]
 		}
 		matched := !isOR
-		for i := range prepared {
-			ok := evalPreparedFilterRule(row, rowVals, rowDec, useDecoded, &prepared[i])
+		for pi := range prepared {
+			ok := evalPreparedFilterRule(row, rowVals, dbIdx, rowIdx, &prepared[pi])
 			if isOR {
 				if ok {
 					matched = true
@@ -2771,13 +3677,14 @@ type colSortKey struct {
 }
 
 type preparedSortRule struct {
-	propID  string
-	desc    bool
-	kind    colSortKeyKind
-	prop    model.PropertyDefinition
-	hasMeta bool
-	meta    parsedPropMeta
-	opts    []collectionPropDraftOption
+	propID    string
+	desc      bool
+	kind      colSortKeyKind
+	dbPropIdx int
+	prop      model.PropertyDefinition
+	hasMeta   bool
+	meta      parsedPropMeta
+	opts      []collectionPropDraftOption
 }
 
 func sortCollectionRows(
@@ -2786,15 +3693,15 @@ func sortCollectionRows(
 	valMap map[string]map[string]model.NotePropertyValue,
 	sortRules []viewSortRule,
 ) []noteops.NoteSummary {
-	return sortCollectionRowsIndexed(rows, props, valMap, sortRules, nil)
+	return sortCollectionRowsDB(rows, props, valMap, sortRules, nil)
 }
 
-func sortCollectionRowsIndexed(
+func sortCollectionRowsDB(
 	rows []noteops.NoteSummary,
 	props []model.PropertyDefinition,
 	valMap map[string]map[string]model.NotePropertyValue,
 	sortRules []viewSortRule,
-	idx *workspaceIndex,
+	dbIdx *dbCollectionIndex,
 ) []noteops.NoteSummary {
 	if len(rows) <= 1 {
 		return append([]noteops.NoteSummary(nil), rows...)
@@ -2810,19 +3717,25 @@ func sortCollectionRowsIndexed(
 		return out
 	}
 
-	propByID := make(map[string]model.PropertyDefinition, len(props))
-	for _, p := range props {
-		propByID[p.ID] = p
+	var propByID map[string]model.PropertyDefinition
+	if dbIdx != nil && dbIdx.propByID != nil {
+		propByID = dbIdx.propByID
+	} else {
+		propByID = make(map[string]model.PropertyDefinition, len(props))
+		for _, p := range props {
+			propByID[p.ID] = p
+		}
 	}
-	useDecoded := idx != nil && idx.colReady
+	useDecoded := dbIdx != nil
 	var fallbackOpts map[string][]collectionPropDraftOption
 
 	ruleCount := len(sortRules)
 	prepRules := make([]preparedSortRule, ruleCount)
 	for ri, sr := range sortRules {
 		pr := preparedSortRule{
-			propID: sr.PropID,
-			desc:   sr.Dir == "desc",
+			propID:    sr.PropID,
+			desc:      sr.Dir == "desc",
+			dbPropIdx: -1,
 		}
 		switch sr.PropID {
 		case viewSysPropTitle:
@@ -2834,6 +3747,9 @@ func sortCollectionRowsIndexed(
 		default:
 			if p, ok := propByID[sr.PropID]; ok {
 				pr.prop = p
+				if useDecoded {
+					pr.dbPropIdx = dbIdx.propIndex(p.ID)
+				}
 				switch p.Type {
 				case "created_time", "updated_time":
 					pr.kind = colSortInt
@@ -2844,7 +3760,10 @@ func sortCollectionRowsIndexed(
 				case "select", "status", "multi_select":
 					pr.kind = colSortStrEmptyLast
 					if useDecoded {
-						pr.meta, pr.hasMeta = idx.propMeta[p.ID]
+						if m, okm := dbIdx.propMeta[p.ID]; okm && m.HasOptions {
+							pr.meta = m
+							pr.hasMeta = true
+						}
 					}
 					if !pr.hasMeta {
 						if fallbackOpts == nil {
@@ -2868,11 +3787,16 @@ func sortCollectionRowsIndexed(
 	// Schwartzian transform: decode and normalize sort keys ONCE per row before sorting.
 	keys := make([]colSortKey, len(rows)*ruleCount)
 	var msLbls []string
+	sameSlice := useDecoded && len(rows) == len(dbIdx.rows) && &rows[0] == &dbIdx.rows[0]
 	for rowIdx, row := range rows {
-		var rowDec map[string]decodedCellVal
+		dbRowIdx := -1
 		var rowVals map[string]model.NotePropertyValue
 		if useDecoded {
-			rowDec = idx.decodedCells[row.ID]
+			if sameSlice {
+				dbRowIdx = rowIdx
+			} else {
+				dbRowIdx = dbIdx.rowIndex(row.ID)
+			}
 		} else {
 			rowVals = valMap[row.ID]
 		}
@@ -2899,6 +3823,14 @@ func sortCollectionRowsIndexed(
 					break
 				}
 				p := pr.prop
+				var dv decodedCellVal
+				if useDecoded {
+					if dbRowIdx >= 0 && pr.dbPropIdx >= 0 {
+						dv = dbIdx.decodedCellAt(dbRowIdx, pr.dbPropIdx)
+					} else {
+						dv, _ = dbIdx.decodedCell(row.ID, p.ID)
+					}
+				}
 				switch p.Type {
 				case "created_time":
 					k.i64 = row.CreatedAt
@@ -2906,14 +3838,14 @@ func sortCollectionRowsIndexed(
 					k.i64 = row.UpdatedAt
 				case "checkbox":
 					if useDecoded {
-						k.b = rowDec[p.ID].Bool
+						k.b = dv.Bool
 					} else {
 						_, k.b = decodeCellRawValue("checkbox", rowVals[p.ID].ValueJSON)
 					}
 				case "number":
 					var txt string
 					if useDecoded {
-						txt = rowDec[p.ID].Text
+						txt = dv.Text
 					} else {
 						txt, _ = decodeCellRawValue("number", rowVals[p.ID].ValueJSON)
 					}
@@ -2930,7 +3862,7 @@ func sortCollectionRowsIndexed(
 				case "date":
 					var txt string
 					if useDecoded {
-						txt = rowDec[p.ID].Text
+						txt = dv.Text
 					} else {
 						txt, _ = decodeCellRawValue("date", rowVals[p.ID].ValueJSON)
 					}
@@ -2941,17 +3873,21 @@ func sortCollectionRowsIndexed(
 						k.str = d
 					}
 				case "select", "status":
-					var txt string
-					if useDecoded {
-						txt = rowDec[p.ID].Text
-					} else {
-						txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-					}
 					var lbl string
-					if pr.hasMeta {
-						lbl, _ = pr.meta.resolveDisplay(txt)
+					if useDecoded && pr.hasMeta {
+						lbl = dv.DisplayText
 					} else {
-						lbl, _ = resolveSelectOptionDisplay(pr.opts, txt)
+						var txt string
+						if useDecoded {
+							txt = dv.Text
+						} else {
+							txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
+						}
+						if pr.hasMeta {
+							lbl, _ = pr.meta.resolveDisplay(txt)
+						} else {
+							lbl, _ = resolveSelectOptionDisplay(pr.opts, txt)
+						}
 					}
 					if lbl == "" {
 						k.empty = true
@@ -2959,33 +3895,47 @@ func sortCollectionRowsIndexed(
 						k.str = strings.ToLower(lbl)
 					}
 				case "multi_select":
-					var ids []string
-					if useDecoded {
-						ids = rowDec[p.ID].MultiIDs
-					} else {
-						ids = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
-					}
-					if len(ids) == 0 {
-						k.empty = true
-					} else {
-						msLbls = msLbls[:0]
-						for _, id := range ids {
-							var l string
-							if pr.hasMeta {
-								l, _ = pr.meta.resolveDisplay(id)
-							} else {
-								l, _ = resolveSelectOptionDisplay(pr.opts, id)
+					if useDecoded && pr.hasMeta {
+						if len(dv.MultiIDs) == 0 {
+							k.empty = true
+						} else {
+							msLbls = msLbls[:0]
+							for _, b := range dv.MultiBadges {
+								if b.Label != "" {
+									msLbls = append(msLbls, strings.ToLower(b.Label))
+								}
 							}
-							if l != "" {
-								msLbls = append(msLbls, strings.ToLower(l))
-							}
+							k.str = strings.Join(msLbls, ",")
 						}
-						k.str = strings.Join(msLbls, ",")
+					} else {
+						var ids []string
+						if useDecoded {
+							ids = dv.MultiIDs
+						} else {
+							ids = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
+						}
+						if len(ids) == 0 {
+							k.empty = true
+						} else {
+							msLbls = msLbls[:0]
+							for _, id := range ids {
+								var l string
+								if pr.hasMeta {
+									l, _ = pr.meta.resolveDisplay(id)
+								} else {
+									l, _ = resolveSelectOptionDisplay(pr.opts, id)
+								}
+								if l != "" {
+									msLbls = append(msLbls, strings.ToLower(l))
+								}
+							}
+							k.str = strings.Join(msLbls, ",")
+						}
 					}
 				default:
 					var txt string
 					if useDecoded {
-						txt = rowDec[p.ID].Text
+						txt = dv.Text
 					} else {
 						txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
 					}
@@ -3236,8 +4186,8 @@ func (a *App) clearViewSorts(db model.Database, view model.View) {
 	}
 }
 
-func filterCollectionRowsByQuery(
-	idx *workspaceIndex,
+func filterCollectionRowsByQueryDB(
+	dbIdx *dbCollectionIndex,
 	rows []noteops.NoteSummary,
 	props []model.PropertyDefinition,
 	query string,
@@ -3247,6 +4197,13 @@ func filterCollectionRowsByQuery(
 		return rows
 	}
 	out := make([]noteops.NoteSummary, 0, len(rows))
+	var propIdxBuf [32]int
+	propIdxs := propIdxBuf[:0]
+	if dbIdx != nil {
+		for _, p := range props {
+			propIdxs = append(propIdxs, dbIdx.propIndex(p.ID))
+		}
+	}
 	for _, r := range rows {
 		if strings.Contains(strings.ToLower(r.Title), q) || strings.Contains(strings.ToLower(r.Excerpt), q) {
 			out = append(out, r)
@@ -3259,10 +4216,17 @@ func filterCollectionRowsByQuery(
 				break
 			}
 		}
-		if !matched && idx != nil && idx.colReady {
-			rowDec := idx.decodedCells[r.ID]
-			for _, p := range props {
-				dv, ok := rowDec[p.ID]
+		if !matched && dbIdx != nil {
+			dbRowIdx := dbIdx.rowIndex(r.ID)
+			for i, p := range props {
+				var dv decodedCellVal
+				var ok bool
+				if dbRowIdx >= 0 && propIdxs[i] >= 0 {
+					dv = dbIdx.decodedCellAt(dbRowIdx, propIdxs[i])
+					ok = dv.HasValue
+				} else {
+					dv, ok = dbIdx.decodedCell(r.ID, p.ID)
+				}
 				if !ok {
 					continue
 				}
@@ -3270,22 +4234,20 @@ func filterCollectionRowsByQuery(
 					matched = true
 					break
 				}
-				if meta, hasMeta := idx.propMeta[p.ID]; hasMeta {
-					if dv.Text != "" {
-						if lbl, _ := meta.resolveDisplay(dv.Text); lbl != "" && strings.Contains(strings.ToLower(lbl), q) {
-							matched = true
-							break
-						}
-					}
-					for _, oid := range dv.MultiIDs {
-						if lbl, _ := meta.resolveDisplay(oid); lbl != "" && strings.Contains(strings.ToLower(lbl), q) {
-							matched = true
-							break
-						}
-					}
-				}
-				if matched {
+				if (p.Type == "select" || p.Type == "status") && dv.DisplayText != "" && strings.Contains(strings.ToLower(dv.DisplayText), q) {
+					matched = true
 					break
+				}
+				if p.Type == "multi_select" {
+					for _, b := range dv.MultiBadges {
+						if b.Label != "" && strings.Contains(strings.ToLower(b.Label), q) {
+							matched = true
+							break
+						}
+					}
+					if matched {
+						break
+					}
 				}
 			}
 		}
@@ -3330,6 +4292,8 @@ func (a *App) renderCollectionView(
 		cs.tableScrollX = ui.ScrollState{}
 		clear(cs.selectedRows)
 		clear(cs.filterDrafts)
+		clear(cs.cellRects)
+		clear(cs.prevCellRects)
 		if peekFlushed {
 			cs.peekNoteID = ""
 			cs.peekDBID = ""
@@ -3348,12 +4312,12 @@ func (a *App) renderCollectionView(
 	}
 
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	dbIdx := idx.ensureDBIndex(snap, db.ID)
 	sysProps := idx.dbSystemProps(db)
-	props := idx.propsByDB[db.ID]
-	views := idx.viewsByDB[db.ID]
-	allRows := idx.rowsByDB[db.ID]
-	valMap := idx.getPropValueMap(snap)
+	props := dbIdx.props
+	views := dbIdx.views
+	allRows := dbIdx.rows
+	lookup := newDBCellLookup(dbIdx)
 
 	// Resolve active view (always has at least 1 default Table view).
 	var activeView model.View
@@ -3372,14 +4336,12 @@ func (a *App) renderCollectionView(
 
 	filterCfg := idx.viewFilterConfig(activeView)
 	sortRules := idx.viewSortRules(activeView)
-	rows := a.cachedViewSortedRows(snap, db.ID, activeView, allRows, props, valMap, filterCfg, sortRules)
+	rows, sortedVer := a.cachedViewSortedRowsWithVer(snap, idx, dbIdx, activeView, filterCfg, sortRules)
 	quickQuery := ""
 	if cs.searchQuery != nil {
 		quickQuery = strings.TrimSpace(cs.searchQuery[db.ID])
 	}
-	if quickQuery != "" {
-		rows = filterCollectionRowsByQuery(idx, rows, props, quickQuery)
-	}
+	rows, rowsVer := a.cachedViewQueryRows(snap, dbIdx, activeView.ID, filterCfg, activeView.SortJSON, quickQuery, rows, sortedVer)
 
 	// Prune stale selections only when snapshot version advances.
 	if len(cs.selectedRows) > 0 && (snap.Version == 0 || cs.lastPrunedSelVer != snap.Version) {
@@ -3419,7 +4381,7 @@ func (a *App) renderCollectionView(
 			}
 			isTableLayout := activeView.ViewType != "board" && activeView.ViewType != "gallery" && activeView.ViewType != "list" && activeView.ViewType != "calendar"
 			if isTableLayout {
-				a.renderCollectionTableForBlock(c, snap, prefs, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false, "", 0, true, bottomPad)
+				a.renderCollectionTableForBlock(c, snap, prefs, dbIdx, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), lookup, false, "", 0, cs.tableScrollX.X, true, bottomPad)
 			} else {
 				sc := ui.Scroll(c).Key("col-scroll-" + db.ID).TrackScroll(&cs.viewScroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 				if vh := sc.Bounds().H; vh > 0 {
@@ -3435,7 +4397,6 @@ func (a *App) renderCollectionView(
 						Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
 						FillWidth().
 						Padding(0, 28, bottomPad, 28).
-						Transition(design.WithMotion(c, design.TransitionRouteFade())).
 						Children(func() {
 							if quickQuery != "" && len(rows) == 0 && len(allRows) > 0 {
 								a.renderCollectionSearchEmptyBanner(c, db.ID, quickQuery)
@@ -3443,21 +4404,21 @@ func (a *App) renderCollectionView(
 							}
 							switch activeView.ViewType {
 							case "board":
-								a.renderCollectionBoardPlaceholderOrView(c, snap, db, activeView, props, visibleProps, showTags, showEdited, showCreated, rows, len(allRows), valMap)
+								a.renderCollectionBoardPlaceholderOrView(c, snap, dbIdx, db, activeView, props, visibleProps, showTags, showEdited, showCreated, rows, rowsVer, len(allRows))
 							case "gallery":
 								if len(allRows) == 0 {
 									a.renderCollectionEmptyState(c, db, activeView, props)
 									return
 								}
-								a.renderCollectionGalleryPlaceholderOrView(c, snap, db, activeView, sysProps, props, visibleProps, showTags, showEdited, showCreated, rows, len(allRows), valMap)
+								a.renderCollectionGalleryPlaceholderOrView(c, snap, dbIdx, db, activeView, sysProps, props, visibleProps, showTags, showEdited, showCreated, rows, rowsVer, len(allRows))
 							case "calendar":
-								a.renderCollectionCalendarView(c, snap, db, activeView, props, rows, len(allRows), valMap, false, "")
+								a.renderCollectionCalendarView(c, snap, dbIdx, db, activeView, props, rows, rowsVer, len(allRows), false, "")
 							case "list":
 								if len(allRows) == 0 {
 									a.renderCollectionEmptyState(c, db, activeView, props)
 									return
 								}
-								a.renderCollectionListView(c, snap, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), valMap, false, "")
+								a.renderCollectionListView(c, snap, dbIdx, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), false, "")
 							}
 						})
 				})
@@ -3465,13 +4426,13 @@ func (a *App) renderCollectionView(
 		})
 
 		// Floating Structured Side-Peek Overlay Drawer (Record or Collection Template Editor)
-		if cs.editingTemplateID != "" && (cs.tplEditDBID == db.ID || cs.tplEditDBID != "") {
+		if cs.editingTemplateID != "" && cs.tplEditDBID != "" {
 			if tplDB, ok := a.findDatabaseForSnap(snap, cs.tplEditDBID); ok {
-				tplProps := idx.propsByDB[tplDB.ID]
-				a.renderCollectionTemplateSidePeek(c, snap, prefs, tplDB, tplProps)
+				tplDBIdx := idx.ensureDBIndex(snap, tplDB.ID)
+				a.renderCollectionTemplateSidePeek(c, snap, prefs, tplDB, tplDBIdx.props)
 			}
 		} else if cs.peekNoteID != "" {
-			a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
+			a.renderCollectionSidePeek(c, snap, prefs, dbIdx, db, sysProps, props, lookup)
 		}
 
 		// Schema-agnostic Floating Batch Bar (ZIndex(25) stays cleanly above Side-Peek ZIndex(20))
@@ -3487,15 +4448,11 @@ func (a *App) renderCollectionView(
 			})
 	})
 
-	// Expose template property drafts to Select / Status / Multi-select cell popovers while editing a template.
+	// Expose template property drafts via a lightweight 1-entry overlay (zero map cloning).
+	popoverLookup := lookup
 	if cs.editingTemplateID != "" && cs.tplEditDBID != "" {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
-		overlayMap := make(map[string]map[string]model.NotePropertyValue, len(valMap)+1)
-		for k, v := range valMap {
-			overlayMap[k] = v
-		}
-		overlayMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
-		valMap = overlayMap
+		popoverLookup = lookup.withTemplateDrafts(tplKey, cs.tplEditProps, idx.ensureDBIndex(snap, cs.tplEditDBID))
 	}
 
 	// Floating Anchored Popovers for Collection (Zero heavy blocking modals!)
@@ -3510,8 +4467,8 @@ func (a *App) renderCollectionView(
 	a.renderBoardColumnMenuPopover(c, db, views, props, "")
 	a.renderCalendarDatePropPopover(c, db, views, props, "")
 	a.renderPropertyEditorPopover(c, db, "")
-	a.renderSelectCellPopover(c, db, props, valMap, "")
-	a.renderMultiSelectCellPopover(c, db, props, valMap, "")
+	a.renderSelectCellPopover(c, db, props, popoverLookup, "")
+	a.renderMultiSelectCellPopover(c, db, props, popoverLookup, "")
 	a.renderDatePickerPopover(c, db, activeView, props, "")
 	a.renderBatchEditPropertyPopover(c, db, props)
 	a.renderRecordPropVisibilityPopover(c, db, props)
@@ -3898,6 +4855,10 @@ func (a *App) renderCollectionHeaderAndToolbar(
 }
 
 func formatFilterRuleChipSummary(rule viewFilterRule, fields []filterFieldMeta) string {
+	return formatFilterRuleChipSummaryDB(rule, fields, nil)
+}
+
+func formatFilterRuleChipSummaryDB(rule viewFilterRule, fields []filterFieldMeta, dbIdx *dbCollectionIndex) string {
 	fm := findFilterFieldMeta(fields, rule.PropID)
 	opLbl := filterOpLabel(fm.Kind, rule.Op)
 	if isUnaryFilterOp(rule.Op) {
@@ -3907,7 +4868,16 @@ func formatFilterRuleChipSummary(rule viewFilterRule, fields []filterFieldMeta) 
 	if fm.Kind == "tags" && valDisp != "" {
 		valDisp = "#" + strings.TrimLeft(valDisp, "#")
 	} else if isOptionBasedPropType(fm.Kind) && valDisp != "" {
-		if lbl, _ := resolveSelectOptionDisplay(parsePropertyOptionsOrdered(fm.ConfigJSON), valDisp); lbl != "" {
+		var lbl string
+		if dbIdx != nil {
+			if meta, ok := dbIdx.propMeta[fm.ID]; ok && meta.HasOptions {
+				lbl, _ = meta.resolveDisplay(valDisp)
+			}
+		}
+		if lbl == "" {
+			lbl, _ = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(fm.ConfigJSON), valDisp)
+		}
+		if lbl != "" {
 			valDisp = lbl
 		}
 	} else if (fm.Kind == "date" || fm.Kind == "created_time" || fm.Kind == "updated_time") && valDisp != "" {
@@ -3966,6 +4936,7 @@ func (a *App) renderCollectionActiveFilterAndSortChips(
 	targetBlock string,
 ) {
 	cs := a.colState()
+	dbIdx := a.activeDBIndex(db.ID)
 	fields := buildCollectionFilterFields(props)
 	joinText := "AND"
 	if cfg.MatchMode == "or" {
@@ -4005,7 +4976,7 @@ func (a *App) renderCollectionActiveFilterAndSortChips(
 						SingleLine()
 				}
 				renderedChips++
-				summary := formatFilterRuleChipSummary(rule, fields)
+				summary := formatFilterRuleChipSummaryDB(rule, fields, dbIdx)
 				var chipWrap ui.Element
 				chipWrap = ui.Row(c).Key("col-flt-chip-"+rule.ID).
 					Padding(2, 4, 2, 10).
@@ -4277,14 +5248,14 @@ func (a *App) stepCollectionTableCellForBlock(dbID, blockID, rowID, currentPropI
 	stepRowIDs := cs.tableStepRowIDs
 	stepPropIDs := cs.tableStepPropIDs
 	stepPropMap := cs.tableStepPropMap
-	stepValMap := cs.tableStepValMap
+	stepLookup := cs.tableStepLookup
 	stepRowTitles := cs.tableStepRowTitles
 	if ctx, ok := cs.tableStepByBlock[blockID]; ok && ctx != nil {
 		stepDBID = ctx.dbID
 		stepRowIDs = ctx.rowIDs
 		stepPropIDs = ctx.propIDs
 		stepPropMap = ctx.propMap
-		stepValMap = ctx.valMap
+		stepLookup = ctx.lookup
 		stepRowTitles = ctx.rowTitles
 	}
 	if stepDBID != dbID || len(stepRowIDs) == 0 || len(stepPropIDs) == 0 {
@@ -4329,7 +5300,7 @@ func (a *App) stepCollectionTableCellForBlock(dbID, blockID, rowID, currentPropI
 		return true
 	}
 	if targetPropID == viewSysPropTags {
-		anchor := cs.cellRects[cellRectKey{blockID: blockID, rowID: targetRowID, propID: viewSysPropTags}]
+		anchor := cs.lookupCellRect(cellRectKey{blockID: blockID, rowID: targetRowID, propID: viewSysPropTags})
 		a.openMultiSelectCellPopover(dbID, targetRowID, viewSysPropTags, anchor)
 		cs.multiSelectBlockID = blockID
 		return true
@@ -4339,8 +5310,9 @@ func (a *App) stepCollectionTableCellForBlock(dbID, blockID, rowID, currentPropI
 	if !ok {
 		return false
 	}
-	anchor := cs.cellRects[cellRectKey{blockID: blockID, rowID: targetRowID, propID: prop.ID}]
-	textVal, _ := decodeCellRawValue(prop.Type, stepValMap[targetRowID][prop.ID].ValueJSON)
+	anchor := cs.lookupCellRect(cellRectKey{blockID: blockID, rowID: targetRowID, propID: prop.ID})
+	dv, _ := stepLookup.get(targetRowID, prop.ID, prop.Type)
+	textVal := dv.Text
 	switch prop.Type {
 	case "checkbox":
 		cs.editingRowID = targetRowID
@@ -4386,6 +5358,41 @@ func (a *App) stepCollectionTableCellFromPopover(dbID, rowID, propID string, del
 	return a.stepCollectionTableCellForBlock(dbID, blk, rowID, propID, delta)
 }
 
+type tableScrollColKind uint8
+
+const (
+	tableColCustom tableScrollColKind = iota
+	tableColTags
+	tableColEdited
+	tableColCreated
+)
+
+type tableScrollColSpec struct {
+	kind    tableScrollColKind
+	propIdx int
+	dbPIdx  int
+	width   float32
+	propID  string
+}
+
+type tableRenderColors struct {
+	uiFont      string
+	fg          ui.Color
+	muted       ui.Color
+	placeholder ui.Color
+	link        ui.Color
+	accent      ui.Color
+	destructive ui.Color
+	surfaceCard ui.Color
+	cardBorder  ui.Color
+	surfaceRim  ui.Color
+	accentSoft  ui.Color
+	washHover   ui.Color
+	fieldPH     ui.Color
+	caret       ui.Color
+	selection   ui.Color
+}
+
 func (a *App) renderCollectionTable(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
@@ -4403,7 +5410,13 @@ func (a *App) renderCollectionTable(
 	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
 ) {
-	a.renderCollectionTableForBlock(c, snap, prefs, db, activeView, sysProps, showTags, showEdited, showCreated, allProps, visibleProps, rows, totalRows, valMap, isEmbedded, "", 0, false, 0)
+	dbIdx := a.workspaceIdx(snap).ensureDBIndex(snap, db.ID)
+	lookup := newDBCellLookup(dbIdx)
+	if valMap != nil {
+		lookup = newMapCellLookup(valMap)
+		lookup.dbIdx = dbIdx
+	}
+	a.renderCollectionTableForBlock(c, snap, prefs, dbIdx, db, activeView, sysProps, showTags, showEdited, showCreated, allProps, visibleProps, rows, totalRows, lookup, isEmbedded, "", 0, 0, false, 0)
 }
 
 func (a *App) renderCollectionTableWithViewport(
@@ -4424,13 +5437,20 @@ func (a *App) renderCollectionTableWithViewport(
 	isEmbedded bool,
 	embedViewportW float32,
 ) {
-	a.renderCollectionTableForBlock(c, snap, prefs, db, activeView, sysProps, showTags, showEdited, showCreated, allProps, visibleProps, rows, totalRows, valMap, isEmbedded, "", embedViewportW, false, 0)
+	dbIdx := a.workspaceIdx(snap).ensureDBIndex(snap, db.ID)
+	lookup := newDBCellLookup(dbIdx)
+	if valMap != nil {
+		lookup = newMapCellLookup(valMap)
+		lookup.dbIdx = dbIdx
+	}
+	a.renderCollectionTableForBlock(c, snap, prefs, dbIdx, db, activeView, sysProps, showTags, showEdited, showCreated, allProps, visibleProps, rows, totalRows, lookup, isEmbedded, "", embedViewportW, 0, false, 0)
 }
 
 func (a *App) renderCollectionTableForBlock(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	sysProps model.CollectionSystemProps,
@@ -4441,23 +5461,35 @@ func (a *App) renderCollectionTableForBlock(
 	visibleProps []model.PropertyDefinition,
 	rows []noteops.NoteSummary,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
+	lookup cellLookup,
 	isEmbedded bool,
 	blockID string,
 	embedViewportW float32,
+	embedScrollX float32,
 	pinnedHeader bool,
 	bottomPad float32,
 ) {
 	cs := a.colState()
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	if dbIdx == nil {
+		dbIdx = idx.ensureDBIndex(snap, db.ID)
+	}
+	if lookup.dbIdx == nil {
+		lookup.dbIdx = dbIdx
+	}
 	keyScope := ""
 	if blockID != "" {
 		keyScope = blockID + ":"
 	}
+	quickQuery := ""
+	if cs.searchQuery != nil {
+		quickQuery = strings.TrimSpace(cs.searchQuery[db.ID])
+	}
 	const embedRowCap = 40
 	embedCapKey := "tbl:" + keyScope + db.ID + ":" + activeView.ID
-	embedCapped := isEmbedded && len(rows) > embedRowCap && !cs.embedExpandedRows[embedCapKey]
+	embedExpanded := isEmbedded && cs.embedExpandedRows[embedCapKey]
+	embedCapped := isEmbedded && len(rows) > embedRowCap && !embedExpanded
+	embedVirt := embedExpanded && len(rows) > embedExpandedVirtThreshold
 	stepRows := rows
 	if embedCapped {
 		stepRows = rows[:embedRowCap]
@@ -4472,6 +5504,7 @@ func (a *App) renderCollectionTableForBlock(
 	stepHit := prevStep != nil &&
 		snap.Version > 0 &&
 		prevStep.ver == snap.Version &&
+		prevStep.dbGen == dbIdx.gen &&
 		prevStep.hidden == snap.IncludesHidden &&
 		prevStep.dbID == db.ID &&
 		prevStep.viewID == activeView.ID &&
@@ -4481,6 +5514,7 @@ func (a *App) renderCollectionTableForBlock(
 		prevStep.filterRaw == activeView.FilterJSON &&
 		prevStep.sortRaw == activeView.SortJSON &&
 		prevStep.visRaw == activeView.VisiblePropsJSON &&
+		prevStep.quickQuery == quickQuery &&
 		(len(stepRows) == 0 || (len(prevStep.rowIDs) > 0 && prevStep.rowIDs[0] == stepRows[0].ID))
 	if !stepHit {
 		stepCols := make([]string, 0, len(visibleProps)+2)
@@ -4503,21 +5537,23 @@ func (a *App) renderCollectionTableForBlock(
 			stepRowTitles[r.ID] = r.Title
 		}
 		stepCtx := &tableStepContext{
-			dbID:      db.ID,
-			viewID:    activeView.ID,
-			rowIDs:    stepRowIDs,
-			propIDs:   stepCols,
-			propMap:   stepPropMap,
-			valMap:    valMap,
-			rowTitles: stepRowTitles,
-			ver:       snap.Version,
-			hidden:    snap.IncludesHidden,
-			rowLen:    len(stepRows),
-			visLen:    len(visibleProps),
-			showTags:  showTags,
-			filterRaw: activeView.FilterJSON,
-			sortRaw:   activeView.SortJSON,
-			visRaw:    activeView.VisiblePropsJSON,
+			dbID:       db.ID,
+			dbGen:      dbIdx.gen,
+			viewID:     activeView.ID,
+			rowIDs:     stepRowIDs,
+			propIDs:    stepCols,
+			propMap:    stepPropMap,
+			lookup:     lookup,
+			rowTitles:  stepRowTitles,
+			ver:        snap.Version,
+			hidden:     snap.IncludesHidden,
+			rowLen:     len(stepRows),
+			visLen:     len(visibleProps),
+			showTags:   showTags,
+			filterRaw:  activeView.FilterJSON,
+			sortRaw:    activeView.SortJSON,
+			visRaw:     activeView.VisiblePropsJSON,
+			quickQuery: quickQuery,
 		}
 		cs.tableStepByBlock[blockID] = stepCtx
 		if !isEmbedded || cs.tableStepBlockID == blockID {
@@ -4525,7 +5561,7 @@ func (a *App) renderCollectionTableForBlock(
 			cs.tableStepRowIDs = stepRowIDs
 			cs.tableStepPropIDs = stepCols
 			cs.tableStepPropMap = stepPropMap
-			cs.tableStepValMap = valMap
+			cs.tableStepLookup = lookup
 			cs.tableStepRowTitles = stepRowTitles
 		}
 		if snap.Version > 0 && !isEmbedded {
@@ -4539,6 +5575,7 @@ func (a *App) renderCollectionTableForBlock(
 			cs.stepCacheFilterRaw = activeView.FilterJSON
 			cs.stepCacheSortRaw = activeView.SortJSON
 			cs.stepCacheVisRaw = activeView.VisiblePropsJSON
+			cs.stepCacheQuickQuery = quickQuery
 		}
 	}
 
@@ -4576,23 +5613,46 @@ func (a *App) renderCollectionTableForBlock(
 		return defaultCollectionColumnWidth(colKey, propType)
 	}
 	nameColW := resolveColW(viewSysPropTitle, "title")
-	propColWidths := make([]float32, len(visibleProps))
+	var colSpecBuf [32]tableScrollColSpec
+	var scrollColWBuf [32]float32
+	colSpecs := colSpecBuf[:0]
+	scrollColWidths := scrollColWBuf[:0]
 	var sumCustomW float32
 	for i, p := range visibleProps {
 		w := resolveColW(p.ID, p.Type)
-		propColWidths[i] = w
 		sumCustomW += w
+		colSpecs = append(colSpecs, tableScrollColSpec{
+			kind:    tableColCustom,
+			propIdx: i,
+			dbPIdx:  dbIdx.propIndex(p.ID),
+			width:   w,
+			propID:  p.ID,
+		})
+		scrollColWidths = append(scrollColWidths, w)
 	}
 	tagsColW := resolveColW(viewSysPropTags, "tags")
 	editedColW := resolveColW(viewSysPropEdited, "date")
 	createdColW := resolveColW(viewSysPropCreated, "date")
+	if showTags {
+		colSpecs = append(colSpecs, tableScrollColSpec{kind: tableColTags, propIdx: -1, dbPIdx: -1, width: tagsColW, propID: viewSysPropTags})
+		scrollColWidths = append(scrollColWidths, tagsColW)
+	}
+	if showEdited {
+		colSpecs = append(colSpecs, tableScrollColSpec{kind: tableColEdited, propIdx: -1, dbPIdx: -1, width: editedColW, propID: viewSysPropEdited})
+		scrollColWidths = append(scrollColWidths, editedColW)
+	}
+	if showCreated {
+		colSpecs = append(colSpecs, tableScrollColSpec{kind: tableColCreated, propIdx: -1, dbPIdx: -1, width: createdColW, propID: viewSysPropCreated})
+		scrollColWidths = append(scrollColWidths, createdColW)
+	}
 
 	leadingCbW := float32(32)
 	if isEmbedded {
 		// Calm 12pt left breathing margin aligned with embedded card header (no dead-end batch checkboxes).
 		leadingCbW = 12
 	}
-	minTableW := leadingCbW + nameColW + sumCustomW + 44
+	prefixColW := leadingCbW + nameColW
+	minTableW := prefixColW + sumCustomW + 44
 	if showTags {
 		minTableW += tagsColW
 	}
@@ -4605,7 +5665,11 @@ func (a *App) renderCollectionTableForBlock(
 
 	var tableOuter ui.Element
 	availW := embedViewportW
+	measuredHViewportW := float32(0)
+	hScrollX := embedScrollX
 	if !isEmbedded {
+		hScrollX = cs.tableScrollX.X
+		measuredHViewportW = cs.tableViewportW[db.ID]
 		if pinnedHeader {
 			tableOuter = ui.Column(c).Key("col-table-wrap-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 			if bw := tableOuter.Bounds().W; bw > 56 {
@@ -4614,6 +5678,37 @@ func (a *App) renderCollectionTableForBlock(
 		} else {
 			tableOuter = ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
 			availW = tableOuter.Bounds().W
+		}
+	} else if blockID != "" && embedViewportW > 0 {
+		measuredHViewportW = embedViewportW
+	}
+	firstCol, lastCol, leftColW, rightColW := computeHorizontalVisibleWindow(scrollColWidths, 0, prefixColW, hScrollX, measuredHViewportW, 1)
+	if measuredHViewportW > 0 && cs.tableStepScrollKey.blockID == blockID && cs.tableStepScrollKey.propID != "" && cs.tableStepScrollKey.propID != "__title__" {
+		colX := prefixColW
+		for ci, sp := range colSpecs {
+			if sp.propID == cs.tableStepScrollKey.propID {
+				if ci < firstCol || ci >= lastCol {
+					targetX := max(0, colX-prefixColW)
+					hScrollX = targetX
+					if !isEmbedded {
+						cs.tableScrollX.X = targetX
+					} else if blockID != "" {
+						cs.getScrollState(&cs.embedHScroll, blockID).X = targetX
+					}
+					firstCol, lastCol, leftColW, rightColW = computeHorizontalVisibleWindow(scrollColWidths, 0, prefixColW, hScrollX, measuredHViewportW, 1)
+				}
+				break
+			}
+			colX += sp.width
+		}
+	}
+	sysTagsHdrLbl := "Tags"
+	if showTags {
+		for _, p := range allProps {
+			if strings.EqualFold(strings.TrimSpace(p.Name), "Tags") {
+				sysTagsHdrLbl = "Tags (global)"
+				break
+			}
 		}
 	}
 	if availW <= 0 {
@@ -4721,208 +5816,206 @@ func (a *App) renderCollectionTableForBlock(
 				a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropTitle, "Name", "title", nameColW, hdrHovered || nameHdrHovered)
 			})
 
-			// Visible Custom Property Column Headers (explicit resizable width + non-overlapping 6pt drag handle!)
-			for i, p := range visibleProps {
-				prop := p
-				colW := propColWidths[i]
-				propSorted := primarySortProp == prop.ID
-				hdrCell := ui.Row(c).Key("col-hdr-cell-" + keyScope + prop.ID).
-					Width(colW).Shrink(0).FillHeight().
-					AlignItems(ui.Center)
-				hdrCellHovered := hdrCell.Hovered()
-				hdrCell.Children(func() {
-					hdrBtn := ui.ButtonBase(c.Key("col-hdr-"+keyScope+prop.ID)).
-						Label("Column options: "+prop.Name).
-						Tooltip("Column options").
-						Grow(1).Shrink(1).MinWidth(0).FillHeight().
-						Padding(0, 4, 0, 10).
-						Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer)
-					hdrBtn.OnClick(func() {
-						targetBlk := blockID
-						wasSame := cs.colHdrMenuOpen && cs.colHdrMenuPropID == prop.ID && cs.colHdrMenuViewID == activeView.ID && cs.colHdrMenuTargetBlock == targetBlk
-						a.closeCollectionPopovers()
-						if !wasSame {
-							cs.colHdrMenuOpen = true
-							cs.colHdrMenuDBID = db.ID
-							cs.colHdrMenuViewID = activeView.ID
-							cs.colHdrMenuPropID = prop.ID
-							cs.colHdrMenuTargetBlock = targetBlk
-							cs.colHdrMenuRect = hdrCell.Bounds()
-							cs.colHdrMenuIdx = 0
-							a.st.Invalidate()
-						}
-					})
-					if hdrBtn.Hovered() || (cs.colHdrMenuOpen && cs.colHdrMenuPropID == prop.ID && cs.colHdrMenuViewID == activeView.ID && cs.colHdrMenuTargetBlock == blockID) {
-						hdrBtn.Background(design.ColorWashHover())
-					}
-					hdrBtn.Children(func() {
-						fg := design.ColorMutedForeground()
-						icCol := design.ColorMutedForeground()
-						if propSorted {
-							fg = design.ColorForeground()
-							icCol = design.ColorBrandAccent()
-						}
-						design.Icon(c, propTypeIcon(prop.Type), 13, icCol)
-						ui.Text(c, prop.Name).
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(fg).
-							SingleLine().
-							Shrink(1)
-						if propSorted {
-							sIcon := "arrow-up"
-							if primarySortDir == "desc" {
-								sIcon = "arrow-down"
-							}
-							design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
-						}
-					})
-
-					a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, prop.ID, prop.Name, prop.Type, colW, hdrHovered || hdrCellHovered)
-				})
+			// Visible Scrollable Column Headers (2D horizontal virtualization with exact left/right spacers)
+			if leftColW > 0 {
+				ui.Box(c).Width(leftColW).Shrink(0)
 			}
+			for ci := firstCol; ci < lastCol; ci++ {
+				spec := colSpecs[ci]
+				switch spec.kind {
+				case tableColCustom:
+					prop := visibleProps[spec.propIdx]
+					colW := spec.width
+					propSorted := primarySortProp == prop.ID
+					hdrCell := ui.Row(c).Key("col-hdr-cell-" + keyScope + prop.ID).
+						Width(colW).Shrink(0).FillHeight().
+						AlignItems(ui.Center)
+					hdrCellHovered := hdrCell.Hovered()
+					hdrCell.Children(func() {
+						hdrBtn := ui.ButtonBase(c.Key("col-hdr-"+keyScope+prop.ID)).
+							Label("Column options: "+prop.Name).
+							Tooltip("Column options").
+							Grow(1).Shrink(1).MinWidth(0).FillHeight().
+							Padding(0, 4, 0, 10).
+							Row().Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer)
+						hdrBtn.OnClick(func() {
+							targetBlk := blockID
+							wasSame := cs.colHdrMenuOpen && cs.colHdrMenuPropID == prop.ID && cs.colHdrMenuViewID == activeView.ID && cs.colHdrMenuTargetBlock == targetBlk
+							a.closeCollectionPopovers()
+							if !wasSame {
+								cs.colHdrMenuOpen = true
+								cs.colHdrMenuDBID = db.ID
+								cs.colHdrMenuViewID = activeView.ID
+								cs.colHdrMenuPropID = prop.ID
+								cs.colHdrMenuTargetBlock = targetBlk
+								cs.colHdrMenuRect = hdrCell.Bounds()
+								cs.colHdrMenuIdx = 0
+								a.st.Invalidate()
+							}
+						})
+						if hdrBtn.Hovered() || (cs.colHdrMenuOpen && cs.colHdrMenuPropID == prop.ID && cs.colHdrMenuViewID == activeView.ID && cs.colHdrMenuTargetBlock == blockID) {
+							hdrBtn.Background(design.ColorWashHover())
+						}
+						hdrBtn.Children(func() {
+							fg := design.ColorMutedForeground()
+							icCol := design.ColorMutedForeground()
+							if propSorted {
+								fg = design.ColorForeground()
+								icCol = design.ColorBrandAccent()
+							}
+							design.Icon(c, propTypeIcon(prop.Type), 13, icCol)
+							ui.Text(c, prop.Name).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(fg).
+								SingleLine().
+								Shrink(1)
+							if propSorted {
+								sIcon := "arrow-up"
+								if primarySortDir == "desc" {
+									sIcon = "arrow-down"
+								}
+								design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
+							}
+						})
 
-			if showTags {
-				sysTagsHdrLbl := "Tags"
-				for _, p := range allProps {
-					if strings.EqualFold(strings.TrimSpace(p.Name), "Tags") {
-						sysTagsHdrLbl = "Tags (global)"
-						break
-					}
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, prop.ID, prop.Name, prop.Type, colW, hdrHovered || hdrCellHovered)
+					})
+				case tableColTags:
+					tgHdr := ui.Row(c).Key("col-hdr-cell-tags").
+						Width(tagsColW).Shrink(0).FillHeight().AlignItems(ui.Center)
+					tgHovered := tgHdr.Hovered()
+					tgHdr.Children(func() {
+						tgSorted := primarySortProp == viewSysPropTags
+						tgBtn := ui.ButtonBase(c.Key("col-hdr-tags")).
+							Label(sysTagsHdrLbl).
+							Tooltip("Sort by global Tags").
+							Grow(1).Shrink(1).MinWidth(0).FillHeight().
+							Padding(0, 4, 0, 10).
+							Row().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							Transition(design.WithMotion(c, design.TransitionColors())).
+							OnClick(func() {
+								a.toggleViewSystemHeaderSort(db, activeView, viewSysPropTags)
+							})
+						if tgBtn.Hovered() {
+							tgBtn.Background(design.ColorWashHover())
+						}
+						tgBtn.Children(func() {
+							fg := design.ColorMutedForeground()
+							if tgSorted {
+								fg = design.ColorForeground()
+							}
+							design.Icon(c, "hash", 11.5, fg)
+							ui.Text(c, sysTagsHdrLbl).
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(fg).
+								SingleLine().
+								Shrink(1)
+							if tgSorted {
+								sIcon := "arrow-up"
+								if primarySortDir == "desc" {
+									sIcon = "arrow-down"
+								}
+								design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
+							}
+						})
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropTags, sysTagsHdrLbl, "tags", tagsColW, hdrHovered || tgHovered)
+					})
+				case tableColEdited:
+					edHdr := ui.Row(c).Key("col-hdr-cell-edited").
+						Width(editedColW).Shrink(0).FillHeight().AlignItems(ui.Center)
+					edHovered := edHdr.Hovered()
+					edHdr.Children(func() {
+						edSorted := primarySortProp == viewSysPropEdited
+						edBtn := ui.ButtonBase(c.Key("col-hdr-edited")).
+							Label("Last edited").
+							Tooltip("Sort by Last edited").
+							Grow(1).Shrink(1).MinWidth(0).FillHeight().
+							Padding(0, 4, 0, 10).
+							Row().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								a.toggleViewSystemHeaderSort(db, activeView, viewSysPropEdited)
+							})
+						if edBtn.Hovered() {
+							edBtn.Background(design.ColorWashHover())
+						}
+						edBtn.Children(func() {
+							fg := design.ColorMutedForeground()
+							if edSorted {
+								fg = design.ColorForeground()
+							}
+							ui.Text(c, "Last edited").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(fg).
+								SingleLine().
+								Shrink(1)
+							if edSorted {
+								sIcon := "arrow-up"
+								if primarySortDir == "desc" {
+									sIcon = "arrow-down"
+								}
+								design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
+							}
+						})
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropEdited, "Last edited", "date", editedColW, hdrHovered || edHovered)
+					})
+				case tableColCreated:
+					crHdr := ui.Row(c).Key("col-hdr-cell-created").
+						Width(createdColW).Shrink(0).FillHeight().AlignItems(ui.Center)
+					crHovered := crHdr.Hovered()
+					crHdr.Children(func() {
+						crSorted := primarySortProp == viewSysPropCreated
+						crBtn := ui.ButtonBase(c.Key("col-hdr-created")).
+							Label("Created").
+							Tooltip("Sort by Created").
+							Grow(1).Shrink(1).MinWidth(0).FillHeight().
+							Padding(0, 4, 0, 10).
+							Row().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
+							FocusRing(false).
+							Cursor(ui.CursorPointer).
+							OnClick(func() {
+								a.toggleViewSystemHeaderSort(db, activeView, viewSysPropCreated)
+							})
+						if crBtn.Hovered() {
+							crBtn.Background(design.ColorWashHover())
+						}
+						crBtn.Children(func() {
+							fg := design.ColorMutedForeground()
+							if crSorted {
+								fg = design.ColorForeground()
+							}
+							ui.Text(c, "Created").
+								Font(theme.UIFamily()).
+								FontSize(design.TextXS).
+								FontWeight(500).
+								TextColor(fg).
+								SingleLine().
+								Shrink(1)
+							if crSorted {
+								sIcon := "arrow-up"
+								if primarySortDir == "desc" {
+									sIcon = "arrow-down"
+								}
+								design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
+							}
+						})
+						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropCreated, "Created", "date", createdColW, hdrHovered || crHovered)
+					})
 				}
-				tgHdr := ui.Row(c).Key("col-hdr-cell-tags").
-					Width(tagsColW).Shrink(0).FillHeight().AlignItems(ui.Center)
-				tgHovered := tgHdr.Hovered()
-				tgHdr.Children(func() {
-					tgSorted := primarySortProp == viewSysPropTags
-					tgBtn := ui.ButtonBase(c.Key("col-hdr-tags")).
-						Label(sysTagsHdrLbl).
-						Tooltip("Sort by global Tags").
-						Grow(1).Shrink(1).MinWidth(0).FillHeight().
-						Padding(0, 4, 0, 10).
-						Row().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						Transition(design.WithMotion(c, design.TransitionColors())).
-						OnClick(func() {
-							a.toggleViewSystemHeaderSort(db, activeView, viewSysPropTags)
-						})
-					if tgBtn.Hovered() {
-						tgBtn.Background(design.ColorWashHover())
-					}
-					tgBtn.Children(func() {
-						fg := design.ColorMutedForeground()
-						if tgSorted {
-							fg = design.ColorForeground()
-						}
-						design.Icon(c, "hash", 11.5, fg)
-						ui.Text(c, sysTagsHdrLbl).
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(fg).
-							SingleLine().
-							Shrink(1)
-						if tgSorted {
-							sIcon := "arrow-up"
-							if primarySortDir == "desc" {
-								sIcon = "arrow-down"
-							}
-							design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
-						}
-					})
-					a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropTags, sysTagsHdrLbl, "tags", tagsColW, hdrHovered || tgHovered)
-				})
 			}
-
-			if showEdited {
-				edHdr := ui.Row(c).Key("col-hdr-cell-edited").
-					Width(editedColW).Shrink(0).FillHeight().AlignItems(ui.Center)
-				edHovered := edHdr.Hovered()
-				edHdr.Children(func() {
-					edSorted := primarySortProp == viewSysPropEdited
-					edBtn := ui.ButtonBase(c.Key("col-hdr-edited")).
-						Label("Last edited").
-						Tooltip("Sort by Last edited").
-						Grow(1).Shrink(1).MinWidth(0).FillHeight().
-						Padding(0, 4, 0, 10).
-						Row().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() {
-							a.toggleViewSystemHeaderSort(db, activeView, viewSysPropEdited)
-						})
-					if edBtn.Hovered() {
-						edBtn.Background(design.ColorWashHover())
-					}
-					edBtn.Children(func() {
-						fg := design.ColorMutedForeground()
-						if edSorted {
-							fg = design.ColorForeground()
-						}
-						ui.Text(c, "Last edited").
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(fg).
-							SingleLine().
-							Shrink(1)
-						if edSorted {
-							sIcon := "arrow-up"
-							if primarySortDir == "desc" {
-								sIcon = "arrow-down"
-							}
-							design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
-						}
-					})
-					a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropEdited, "Last edited", "date", editedColW, hdrHovered || edHovered)
-				})
-			}
-			if showCreated {
-				crHdr := ui.Row(c).Key("col-hdr-cell-created").
-					Width(createdColW).Shrink(0).FillHeight().AlignItems(ui.Center)
-				crHovered := crHdr.Hovered()
-				crHdr.Children(func() {
-					crSorted := primarySortProp == viewSysPropCreated
-					crBtn := ui.ButtonBase(c.Key("col-hdr-created")).
-						Label("Created").
-						Tooltip("Sort by Created").
-						Grow(1).Shrink(1).MinWidth(0).FillHeight().
-						Padding(0, 4, 0, 10).
-						Row().Gap(4).Justify(ui.Start).AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						OnClick(func() {
-							a.toggleViewSystemHeaderSort(db, activeView, viewSysPropCreated)
-						})
-					if crBtn.Hovered() {
-						crBtn.Background(design.ColorWashHover())
-					}
-					crBtn.Children(func() {
-						fg := design.ColorMutedForeground()
-						if crSorted {
-							fg = design.ColorForeground()
-						}
-						ui.Text(c, "Created").
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(fg).
-							SingleLine().
-							Shrink(1)
-						if crSorted {
-							sIcon := "arrow-up"
-							if primarySortDir == "desc" {
-								sIcon = "arrow-down"
-							}
-							design.Icon(c, sIcon, 11.5, design.ColorBrandAccent())
-						}
-					})
-					a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropCreated, "Created", "date", createdColW, hdrHovered || crHovered)
-				})
+			if rightColW > 0 {
+				ui.Box(c).Width(rightColW).Shrink(0)
 			}
 
 			// Trailing "+" Column (Grow 1, MinWidth 44 -> places "+" right beside last column while extending header hairline 100% edge-to-edge!)
@@ -5004,55 +6097,100 @@ func (a *App) renderCollectionTableForBlock(
 		}
 
 		// Data Rows (Height 40, 0.5px edge-to-edge hairline, hover & selected wash)
-		// Virtualize large tables (>36 rows) via scroll window + overscan spacers so 500-20,000 rows render at 120fps.
+		// Virtualize large standalone tables (>36 rows) and expanded embedded tables (>20 rows)
+		// using cached Fenwick tree windows so 500-20,000 rows render smoothly at 120fps.
 		const tableRowH float32 = 40
 		const tableVirtThreshold = 36
 		const tableOverscan = 8
-		if !isEmbedded {
-			clear(cs.cellRects)
+		if blockID == "" {
+			cs.beginStandaloneCellRectPass()
 		}
 		firstRow := 0
 		lastRow := len(rows)
+		var topRowH, botRowH float32
+		standaloneVirt := !isEmbedded && len(rows) > tableVirtThreshold
 		if embedCapped {
 			lastRow = embedRowCap
-		} else if !isEmbedded && len(rows) > tableVirtThreshold {
+		} else if embedVirt {
+			embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedCapKey)
+			vh := cs.embedBodyViewportH[embedCapKey]
+			if vh <= 0 {
+				vh = embedExpandedMaxHeight
+			}
+			firstRow, lastRow, topRowH, botRowH = cs.uniformWindowBIT(&cs.tableBITs, embedCapKey, len(rows), tableRowH, 0, embVScroll.Y, vh, tableOverscan)
+		} else if standaloneVirt {
 			vh := cs.viewViewportH
 			if vh <= 0 {
 				vh = 680
 			}
-			scrollY := cs.viewScroll.Y
 			hdrOff := float32(36)
 			if pinnedHeader {
 				hdrOff = 0
 			}
-			firstRow = max(0, int((scrollY-hdrOff)/tableRowH)-tableOverscan)
-			lastRow = min(len(rows), int((scrollY+vh)/tableRowH)+1+tableOverscan)
-			if firstRow > lastRow {
-				firstRow = lastRow
+			scrollY := max(0, cs.viewScroll.Y-hdrOff)
+			tblBITKey := db.ID + ":" + activeView.ID
+			firstRow, lastRow, topRowH, botRowH = cs.uniformWindowBIT(&cs.tableBITs, tblBITKey, len(rows), tableRowH, 0, scrollY, vh, tableOverscan)
+		}
+		if topRowH > 0 {
+			ui.Box(c).Key("col-table-virt-top").FillWidth().Height(topRowH).Shrink(0)
+		}
+		colors := tableRenderColors{
+			uiFont:      theme.UIFamily(),
+			fg:          design.ColorForeground(),
+			muted:       design.ColorMutedForeground(),
+			placeholder: design.ColorPlaceholder(),
+			link:        theme.Link(),
+			accent:      design.ColorBrandAccent(),
+			destructive: design.ColorDestructive(),
+			surfaceCard: design.ColorSurfaceCard(),
+			cardBorder:  design.ColorCardBorder(),
+			surfaceRim:  design.ColorSurfaceRim(),
+			accentSoft:  design.ColorBrandAccentSoft(),
+			washHover:   design.ColorWashHover(),
+			fieldPH:     design.ColorFieldPlaceholder(),
+			caret:       theme.Caret(),
+			selection:   theme.Selection(),
+		}
+		rowColorTransition := design.WithMotion(c, design.TransitionColors())
+		controlRadius := design.SurfaceRadiusControl()
+		dbID := db.ID
+		sameDBRowOrder := len(rows) == len(dbIdx.rows) && len(rows) > 0 && &rows[0] == &dbIdx.rows[0]
+		useStandaloneKeys := blockID == ""
+		visibleColSpecs := colSpecs[firstCol:lastCol]
+		for ri := firstRow; ri < lastRow; ri++ {
+			row := &rows[ri]
+			rowID := row.ID
+			dbRowIdx := ri
+			if !sameDBRowOrder {
+				dbRowIdx = dbIdx.rowIndex(rowID)
 			}
-		}
-		if firstRow > 0 {
-			ui.Box(c).Key("col-table-virt-top").FillWidth().Height(float32(firstRow) * tableRowH).Shrink(0)
-		}
-		for _, r := range rows[firstRow:lastRow] {
-			row := r
-			isSel := cs.selectedRows[row.ID]
-			isPeek := cs.peekNoteID == row.ID
-			tr := ui.Row(c).Key("col-row-"+keyScope+row.ID).
+			var rk *cachedTableRowKeys
+			rowKey := ""
+			if useStandaloneKeys {
+				rk = dbIdx.tableRowKeys(dbRowIdx, row)
+			}
+			if rk != nil {
+				rowKey = rk.rowKey
+			} else {
+				rowKey = "col-row-" + keyScope + rowID
+			}
+			isSel := hasSelection && cs.selectedRows[rowID]
+			isPeek := cs.peekNoteID == rowID
+			tr := ui.Row(c).Key(rowKey).
 				FillWidth().
 				Height(40).
 				BorderWidth(0, 0, 0.5, 0).
-				BorderColor(design.ColorSurfaceRim()).
+				BorderColor(colors.surfaceRim).
 				AlignItems(ui.Center).
-				Transition(design.WithMotion(c, design.TransitionColors()))
+				Transition(rowColorTransition)
 			hovered := tr.Hovered()
 			if isSel || isPeek {
-				tr.Background(design.ColorBrandAccentSoft())
+				tr.Background(colors.accentSoft)
 				if isPeek {
-					tr.InsetShadow(2.5, 0, 0, 0, design.ColorBrandAccent())
+					tr.InsetShadow(2.5, 0, 0, 0, colors.accent)
 				}
 			} else if hovered {
-				tr.Background(design.ColorWashHover())
+				tr.Background(colors.washHover)
 			}
 
 			tr.Children(func() {
@@ -5064,56 +6202,68 @@ func (a *App) renderCollectionTableForBlock(
 					if isSel || hovered || hasSelection {
 						cbOpacity = 1
 					}
-					cbSlot := ui.Row(c).Key("col-sel-slot-" + row.ID).Width(32).FillHeight().Center().Shrink(0)
+					selSlotKey, selKey := "", ""
+					if rk != nil {
+						selSlotKey = rk.selSlotKey
+						selKey = rk.selKey
+					} else {
+						selSlotKey = "col-sel-slot-" + rowID
+						selKey = "col-sel-" + rowID
+					}
+					cbSlot := ui.Row(c).Key(selSlotKey).Width(32).FillHeight().Center().Shrink(0)
 					design.AnimateOpacity(c, cbSlot, cbOpacity).Children(func() {
 						design.Checkbox(c, isSel,
-							design.WithCheckboxID("col-sel-"+row.ID),
+							design.WithCheckboxID(selKey),
 							design.WithSurfaceStyle(),
 							design.WithCheckboxOnClick(func() {
-								a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
+								a.toggleCollectionRowSelection(rowID, rows, c.Modifiers()&ui.Shift != 0)
 							}),
 						)
 					})
 				}
 
 				// 2. Name Cell (explicit Width(nameColW).Shrink(0)): inline edit title + hover-revealed "Open" chip button
-				titleCellKey := cellRectKey{blockID: blockID, rowID: row.ID, propID: "__title__"}
-				titleCell := ui.Row(c).Key("col-title-cell-"+keyScope+row.ID).
+				titleCellKey := cellRectKey{blockID: blockID, rowID: rowID, propID: "__title__"}
+				titleElKey := ""
+				if rk != nil {
+					titleElKey = rk.titleCellKey
+				} else {
+					titleElKey = "col-title-cell-" + keyScope + rowID
+				}
+				titleCell := ui.Row(c).Key(titleElKey).
 					Width(nameColW).Shrink(0).
 					FillHeight().
 					Padding(0, 8, 0, 6).
 					Gap(8).
 					AlignItems(ui.Center)
-				if cs.cellRects == nil {
-					cs.cellRects = make(map[cellRectKey]ui.Rect)
-				}
-				cs.cellRects[titleCellKey] = titleCell.Bounds()
+				cs.recordCellRect(titleCellKey, titleCell.Bounds())
 				if cs.tableStepScrollKey == titleCellKey {
 					design.ScrollMenuRowIntoView(c, titleCell, false)
 					cs.tableStepScrollKey = cellRectKey{}
 				}
 				titleCell.Children(func() {
-					if cs.editingBlockID == blockID && cs.editingRowID == row.ID && cs.editingPropID == "__title__" {
+					if cs.editingBlockID == blockID && cs.editingRowID == rowID && cs.editingPropID == "__title__" {
+						origTitle := row.Title
 						tabStepped := false
-						inp := ui.TextInputBase(c.Key("col-title-inp-"+keyScope+row.ID), &cs.editingText).
+						inp := ui.TextInputBase(c.Key("col-title-inp-"+keyScope+rowID), &cs.editingText).
 							Grow(1).FillHeight().MinWidth(0).
-							Font(theme.UIFamily()).FontSize(design.TextSM).FontWeight(500).
-							TextColor(design.ColorForeground()).
-							Placeholder("Untitled").PlaceholderColor(design.ColorFieldPlaceholder()).
-							CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+							Font(colors.uiFont).FontSize(design.TextSM).FontWeight(500).
+							TextColor(colors.fg).
+							Placeholder("Untitled").PlaceholderColor(colors.fieldPH).
+							CaretColor(colors.caret).SelectionColor(colors.selection).
 							FocusRing(false).
 							OnTextKey(func(k ui.TextKey) bool {
 								if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
 									cs.editingText = k.Text()
 									nextTitle := strings.TrimSpace(cs.editingText)
-									if nextTitle != row.Title {
-										a.RenameNote(row.ID, nextTitle)
+									if nextTitle != origTitle {
+										a.RenameNote(rowID, nextTitle)
 									}
 									delta := 1
 									if k.Mods&ui.Shift != 0 {
 										delta = -1
 									}
-									if a.stepCollectionTableCellForBlock(db.ID, blockID, row.ID, "__title__", delta) {
+									if a.stepCollectionTableCellForBlock(dbID, blockID, rowID, "__title__", delta) {
 										tabStepped = true
 										return true
 									}
@@ -5139,35 +6289,50 @@ func (a *App) renderCollectionTableForBlock(
 							nextTitle := strings.TrimSpace(cs.editingText)
 							cs.editingRowID = ""
 							cs.editingPropID = ""
-							if nextTitle != row.Title {
-								a.RenameNote(row.ID, nextTitle)
+							if nextTitle != origTitle {
+								a.RenameNote(rowID, nextTitle)
 							}
 						}
 					} else {
-						disp := noteDisplayTitle(row.Title, row.Excerpt)
-						isEmptyTitle := strings.TrimSpace(row.Title) == "" && strings.TrimSpace(row.Excerpt) == ""
-						fg := design.ColorForeground()
-						if isEmptyTitle {
-							fg = design.ColorMutedForeground()
+						var disp, titleBtnKey, openSlotKey, openPeekKey, openLabel string
+						var isEmptyTitle bool
+						if rk != nil {
+							disp = rk.dispTitle
+							isEmptyTitle = rk.isEmptyTitle
+							titleBtnKey = rk.titleBtnKey
+							openSlotKey = rk.openSlotKey
+							openPeekKey = rk.openPeekKey
+							openLabel = rk.openLabel
+						} else {
+							disp = noteDisplayTitle(row.Title, row.Excerpt)
+							isEmptyTitle = strings.TrimSpace(row.Title) == "" && strings.TrimSpace(row.Excerpt) == ""
+							titleBtnKey = "col-title-btn-" + keyScope + rowID
+							openSlotKey = "col-open-slot-" + keyScope + rowID
+							openPeekKey = "col-open-peek-" + keyScope + rowID
+							openLabel = "Open: " + disp
 						}
-						tBtn := ui.ButtonBase(c.Key("col-title-btn-" + keyScope + row.ID)).
+						fg := colors.fg
+						if isEmptyTitle {
+							fg = colors.muted
+						}
+						tBtn := ui.ButtonBase(c.Key(titleBtnKey)).
 							Label(disp).
 							Grow(1).Shrink(1).MinWidth(0).FillHeight().
 							Row().Justify(ui.Start).AlignItems(ui.Center).
 							FocusRing(false).
-							Cursor(ui.CursorText).
-							OnClick(func() {
-								cs.tableStepBlockID = blockID
-								cs.editingBlockID = blockID
-								cs.editingRowID = row.ID
-								cs.editingPropID = "__title__"
-								cs.editingText = row.Title
-								cs.editingFocus = true
-								a.st.Invalidate()
-							})
+							Cursor(ui.CursorText)
+						if tBtn.Clicked() {
+							cs.tableStepBlockID = blockID
+							cs.editingBlockID = blockID
+							cs.editingRowID = rowID
+							cs.editingPropID = "__title__"
+							cs.editingText = row.Title
+							cs.editingFocus = true
+							a.st.Invalidate()
+						}
 						tBtn.Children(func() {
 							ui.Text(c, disp).
-								Font(theme.UIFamily()).
+								Font(colors.uiFont).
 								FontSize(design.TextSM).
 								FontWeight(500).
 								TextColor(fg).
@@ -5179,100 +6344,109 @@ func (a *App) renderCollectionTableForBlock(
 						if hovered || isPeek {
 							openOpacity = 1
 						}
-						openSlot := ui.Box(c).Key("col-open-slot-" + keyScope + row.ID).Shrink(0)
+						openSlot := ui.Box(c).Key(openSlotKey).Shrink(0)
 						design.AnimateOpacity(c, openSlot, openOpacity).Children(func() {
-							var openBtn ui.Element
-							openBtn = ui.ButtonBase(c.Key("col-open-peek-"+keyScope+row.ID)).
-								Label("Open: "+disp).
+							openBtn := ui.ButtonBase(c.Key(openPeekKey)).
+								Label(openLabel).
 								Tooltip("Open record (⌘Click for full page)").
 								Height(22).
 								Padding(0, 8).
-								Radius(design.SurfaceRadiusControl()).
-								Background(design.ColorSurfaceCard()).
-								Border(0.5, design.ColorCardBorder()).
+								Radius(controlRadius).
+								Background(colors.surfaceCard).
+								Border(0.5, colors.cardBorder).
 								Row().Center().
 								FocusRing(false).
-								Cursor(ui.CursorPointer).
-								OnClick(func() {
-									a.openCollectionRecordOnClick(c, openBtn, row.ID)
-								})
+								Cursor(ui.CursorPointer)
+							if openBtn.Clicked() {
+								a.openCollectionRecordOnClick(c, openBtn, rowID)
+							}
 							if openBtn.Pressed() {
 								cs.peekTriggerPressed = true
 							}
 							if openBtn.Hovered() {
-								openBtn.Background(design.ColorWashHover())
+								openBtn.Background(colors.washHover)
 							}
 							openBtn.Children(func() {
 								ui.Text(c, "Open").
-									Font(theme.UIFamily()).
+									Font(colors.uiFont).
 									FontSize(11).
 									FontWeight(500).
-									TextColor(design.ColorMutedForeground()).
+									TextColor(colors.muted).
 									SingleLine()
 							})
 						})
 					}
 				})
 
-				// 3. Custom Property Cells (explicit Width(colW).Shrink(0))
-				rowVals := valMap[row.ID]
-				for i, p := range visibleProps {
-					a.renderCollectionTableCell(c, idx, db, blockID, row, p, rowVals[p.ID], propColWidths[i])
+				// 3. Visible Scrollable Custom & System Cells (with exact left/right spacers)
+				if leftColW > 0 {
+					ui.Box(c).Width(leftColW).Shrink(0)
 				}
-
-				// 4. Optional System Columns (Global Tags / Last edited / Created)
-				if showTags {
-					tagsCellKey := cellRectKey{blockID: blockID, rowID: row.ID, propID: viewSysPropTags}
-					cellWrap := ui.Row(c).Key("cell-wrap-tags-"+keyScope+row.ID).
-						Width(tagsColW).Shrink(0).FillHeight().
-						Padding(0, 10).
-						AlignItems(ui.Center).
-						Clip()
-					if cs.cellRects == nil {
-						cs.cellRects = make(map[cellRectKey]ui.Rect)
-					}
-					cs.cellRects[tagsCellKey] = cellWrap.Bounds()
-					if cs.tableStepScrollKey == tagsCellKey {
-						design.ScrollMenuRowIntoView(c, cellWrap, false)
-						cs.tableStepScrollKey = cellRectKey{}
-					}
-					cellWrap.Children(func() {
-						var btn ui.Element
-						btn = ui.ButtonBase(c.Key("cell-tags-" + keyScope + row.ID)).
-							Label("Edit Tags " + row.ID).
-							FillWidth().FillHeight().
-							Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).Clip().
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							OnClick(func() {
+				for ci := range visibleColSpecs {
+					spec := visibleColSpecs[ci]
+					switch spec.kind {
+					case tableColCustom:
+						a.renderCollectionTableCell(c, cs, dbIdx, dbID, blockID, keyScope, row, dbRowIdx, &visibleProps[spec.propIdx], spec.dbPIdx, lookup, spec.width, &colors)
+					case tableColTags:
+						tagsCellKey := cellRectKey{blockID: blockID, rowID: rowID, propID: viewSysPropTags}
+						tagsWrapKey, tagsBtnKey, tagsLabel := "", "", ""
+						if rk != nil {
+							tagsWrapKey = rk.tagsWrapKey
+							tagsBtnKey = rk.tagsBtnKey
+							tagsLabel = rk.tagsLabel
+						} else {
+							tagsWrapKey = "cell-wrap-tags-" + keyScope + rowID
+							tagsBtnKey = "cell-tags-" + keyScope + rowID
+							tagsLabel = "Edit Tags " + rowID
+						}
+						cellWrap := ui.Row(c).Key(tagsWrapKey).
+							Width(tagsColW).Shrink(0).FillHeight().
+							Padding(0, 10).
+							AlignItems(ui.Center).
+							Clip()
+						cs.recordCellRect(tagsCellKey, cellWrap.Bounds())
+						if cs.tableStepScrollKey == tagsCellKey {
+							design.ScrollMenuRowIntoView(c, cellWrap, false)
+							cs.tableStepScrollKey = cellRectKey{}
+						}
+						cellWrap.Children(func() {
+							btn := ui.ButtonBase(c.Key(tagsBtnKey)).
+								Label(tagsLabel).
+								FillWidth().FillHeight().
+								Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).Clip().
+								FocusRing(false).
+								Cursor(ui.CursorPointer)
+							if btn.Clicked() {
 								cs.tableStepBlockID = blockID
-								a.openMultiSelectCellPopover(db.ID, row.ID, viewSysPropTags, btn.Bounds())
+								a.openMultiSelectCellPopover(dbID, rowID, viewSysPropTags, btn.Bounds())
 								cs.multiSelectBlockID = blockID
+							}
+							btn.Children(func() {
+								if len(row.Tags) == 0 {
+									ui.Text(c, "—").Font(colors.uiFont).FontSize(design.TextXS).TextColor(colors.placeholder).SingleLine()
+									return
+								}
+								for _, tag := range row.Tags {
+									a.renderCollectionGlobalTagPill(c, snap, tag)
+								}
 							})
-						btn.Children(func() {
-							if len(row.Tags) == 0 {
-								ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
-								return
-							}
-							for _, tag := range row.Tags {
-								a.renderCollectionGlobalTagPill(c, snap, tag)
-							}
 						})
-					})
+					case tableColEdited:
+						ui.Row(c).Width(editedColW).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, formatRelativeTime(row.UpdatedAt)).
+									Font(colors.uiFont).FontSize(design.TextXS).TextColor(colors.muted).SingleLine().Shrink(1)
+							})
+					case tableColCreated:
+						ui.Row(c).Width(createdColW).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, formatRelativeTime(row.CreatedAt)).
+									Font(colors.uiFont).FontSize(design.TextXS).TextColor(colors.muted).SingleLine().Shrink(1)
+							})
+					}
 				}
-				if showEdited {
-					ui.Row(c).Width(editedColW).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, formatRelativeTime(row.UpdatedAt)).
-								Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
-						})
-				}
-				if showCreated {
-					ui.Row(c).Width(createdColW).Shrink(0).FillHeight().Padding(0, 10).AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, formatRelativeTime(row.CreatedAt)).
-								Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
-						})
+				if rightColW > 0 {
+					ui.Box(c).Width(rightColW).Shrink(0)
 				}
 
 				// Trailing flex cell so row hairline AND full-row hover highlight stretch 100% edge-to-edge!
@@ -5308,10 +6482,8 @@ func (a *App) renderCollectionTableForBlock(
 					TextColor(design.ColorBrandAccent()).
 					SingleLine()
 			})
-		} else if !isEmbedded {
-			if rem := len(rows) - lastRow; rem > 0 {
-				ui.Box(c).Key("col-table-virt-bot").FillWidth().Height(float32(rem) * tableRowH).Shrink(0)
-			}
+		} else if botRowH > 0 {
+			ui.Box(c).Key("col-table-virt-bot").FillWidth().Height(botRowH).Shrink(0)
 		}
 
 		// Bottom "+ New record" Row (Height 36, calm structured full-width row; omitted in read-only previews)
@@ -5322,7 +6494,7 @@ func (a *App) renderCollectionTableForBlock(
 			}
 			newRowBtn := ui.ButtonBase(c.Key("col-table-new-row-"+keyScope+db.ID)).
 				Label("New record").
-				Tooltip(newRecordTooltip(snap, db.ID)).
+				Tooltip(newRecordTooltipIndexed(dbIdx)).
 				FillWidth().
 				Height(36).
 				Padding(0, 10, 0, newRowPadL).
@@ -5360,6 +6532,21 @@ func (a *App) renderCollectionTableForBlock(
 		cs.lastTableRect[db.ID] = tableBox.Bounds()
 		tableBox.Children(func() {
 			renderHeaderRow()
+			if embedVirt {
+				embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedCapKey)
+				vsc := ui.Scroll(c).Key("embed-tbl-vscroll-" + keyScope + activeView.ID).
+					TrackScroll(embVScroll).
+					FillWidth().
+					MaxHeight(embedExpandedMaxHeight)
+				if mh := vsc.Bounds().H; mh > 0 {
+					cs.setViewportDim(&cs.embedBodyViewportH, embedCapKey, mh)
+				}
+				design.ApplyScrollbar(vsc, 0)
+				vsc.Children(func() {
+					ui.Column(c).FillWidth().Children(renderBodyRows)
+				})
+				return
+			}
 			renderBodyRows()
 		})
 	}
@@ -5400,12 +6587,14 @@ func (a *App) renderCollectionTableForBlock(
 					Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
 					FillWidth().
 					Padding(0, 28, bottomPad, 28).
-					Transition(design.WithMotion(c, design.TransitionRouteFade())).
 					Children(func() {
 						hsc := design.ApplyScrollbar(
 							ui.ScrollHorizontal(c).Key("col-table-hscroll-"+db.ID).TrackScroll(&cs.tableScrollX).FillWidth(),
 							0,
 						)
+						if hw := hsc.Bounds().W; hw > 0 {
+							cs.setViewportDim(&cs.tableViewportW, db.ID, hw)
+						}
 						hsc.Children(func() {
 							bodyBox := ui.Column(c).Key("col-table-" + db.ID).FillWidth().MinWidth(targetTableW)
 							cs.lastTableRect[db.ID] = bodyBox.Bounds()
@@ -5418,6 +6607,9 @@ func (a *App) renderCollectionTableForBlock(
 	}
 	tableOuter.Children(func() {
 		hsc := design.ApplyScrollbar(ui.ScrollHorizontal(c).Key("col-table-hscroll-"+db.ID).TrackScroll(&cs.tableScrollX).FillWidth(), 0)
+		if hw := hsc.Bounds().W; hw > 0 {
+			cs.setViewportDim(&cs.tableViewportW, db.ID, hw)
+		}
 		hsc.Children(renderTableColumns)
 	})
 }
@@ -5487,64 +6679,86 @@ func (a *App) renderCellTrailingActionBtn(
 
 func (a *App) renderCollectionTableCell(
 	c *ui.Context,
-	idx *workspaceIndex,
-	db model.Database,
+	cs *collectionViewState,
+	dbIdx *dbCollectionIndex,
+	dbID string,
 	blockID string,
-	row noteops.NoteSummary,
-	prop model.PropertyDefinition,
-	pv model.NotePropertyValue,
+	keyScope string,
+	row *noteops.NoteSummary,
+	dbRowIdx int,
+	prop *model.PropertyDefinition,
+	dbPropIdx int,
+	lookup cellLookup,
 	colW float32,
+	colors *tableRenderColors,
 ) {
-	cs := a.colState()
-	keyScope := ""
-	if blockID != "" {
-		keyScope = blockID + ":"
+	rowID := row.ID
+	propID := prop.ID
+	propType := prop.Type
+	var wrapKey, innerKey, label string
+	if blockID == "" && dbIdx != nil {
+		wrapKey, innerKey, label = dbIdx.tableCellKeys(dbRowIdx, dbPropIdx, rowID, propID, propType, prop.Name)
+	} else {
+		suffix := keyScope + rowID + "-" + propID
+		wrapKey = "cell-" + suffix
+		switch propType {
+		case "checkbox":
+			innerKey = "cell-cb-" + suffix
+			label = "cell-cb-host-" + suffix
+		case "select", "status":
+			innerKey = "cell-sel-" + suffix
+			label = "Select " + prop.Name + " " + rowID
+		case "multi_select":
+			innerKey = "cell-ms-" + suffix
+			label = "Select " + prop.Name + " " + rowID
+		case "date":
+			innerKey = "cell-date-" + suffix
+			label = "Edit " + prop.Name + " " + rowID
+		case "created_time", "updated_time":
+		default:
+			innerKey = "cell-btn-" + suffix
+			label = "Edit " + prop.Name + " " + rowID
+		}
 	}
-	cKey := cellRectKey{blockID: blockID, rowID: row.ID, propID: prop.ID}
-	cell := ui.Row(c).Key("cell-"+keyScope+row.ID+"-"+prop.ID).
+
+	cKey := cellRectKey{blockID: blockID, rowID: rowID, propID: propID}
+	cell := ui.Row(c).Key(wrapKey).
 		Width(colW).Shrink(0).FillHeight().
 		Padding(0, 10).AlignItems(ui.Center).Gap(4)
-	if cs.cellRects == nil {
-		cs.cellRects = make(map[cellRectKey]ui.Rect)
-	}
-	cs.cellRects[cKey] = cell.Bounds()
+	cs.recordCellRect(cKey, cell.Bounds())
 	if cs.tableStepScrollKey == cKey {
 		design.ScrollMenuRowIntoView(c, cell, false)
 		cs.tableStepScrollKey = cellRectKey{}
 	}
-	cellHovered := cell.Hovered()
 
 	var (
-		textVal  string
-		boolVal  bool
-		multiIDs []string
-		meta     parsedPropMeta
-		hasMeta  bool
+		dv      decodedCellVal
+		hasMeta bool
 	)
-	if idx != nil && idx.colReady {
-		if rowDec, ok := idx.decodedCells[row.ID]; ok {
-			if dv, ok2 := rowDec[prop.ID]; ok2 {
-				textVal = dv.Text
-				boolVal = dv.Bool
-				multiIDs = dv.MultiIDs
+	if propType != "created_time" && propType != "updated_time" {
+		if dbIdx != nil && lookup.overrideNote == "" && lookup.fallbackMap == nil && lookup.singleRow == nil && dbRowIdx >= 0 && dbPropIdx >= 0 {
+			dv = dbIdx.decodedCellAt(dbRowIdx, dbPropIdx)
+			hasMeta = dbIdx.propMetaSlice[dbPropIdx].HasOptions
+		} else {
+			dv, _ = lookup.get(rowID, propID, propType)
+			if dbIdx != nil && dbPropIdx >= 0 && dbPropIdx < len(dbIdx.propMetaSlice) {
+				hasMeta = dbIdx.propMetaSlice[dbPropIdx].HasOptions
 			}
 		}
-		meta, hasMeta = idx.propMeta[prop.ID]
-	} else if prop.Type == "multi_select" {
-		multiIDs = decodeMultiSelectIDs(pv.ValueJSON)
-	} else if prop.Type != "created_time" && prop.Type != "updated_time" {
-		textVal, boolVal = decodeCellRawValue(prop.Type, pv.ValueJSON)
 	}
+	textVal := dv.Text
+	boolVal := dv.Bool
+	uiFont := colors.uiFont
 
 	cell.Children(func() {
-		switch prop.Type {
+		switch propType {
 		case "checkbox":
 			next := !boolVal
-			cbActive := cs.editingBlockID == blockID && cs.editingRowID == row.ID && cs.editingPropID == prop.ID
-			cbHost := ui.Row(c).Key("cell-cb-host-" + keyScope + row.ID + "-" + prop.ID).
+			cbActive := cs.editingBlockID == blockID && cs.editingRowID == rowID && cs.editingPropID == propID
+			cbHost := ui.Row(c).Key(label).
 				Padding(2).Radius(5).Center().Focusable().FocusRing(false)
 			if cbActive || cbHost.Focused() {
-				cbHost.Border(1.5, design.ColorBrandAccent())
+				cbHost.Border(1.5, colors.accent)
 			}
 			justFocused := false
 			if cbActive && cs.editingFocus {
@@ -5557,14 +6771,14 @@ func (a *App) renderCollectionTableCell(
 					cs.editingRowID = ""
 					cs.editingPropID = ""
 				} else if cbHost.Shortcut(0, ui.KeySpace) || cbHost.Shortcut(0, ui.KeyEnter) {
-					a.saveCollectionCellValue(row.ID, prop, "", next)
+					a.saveCollectionCellValue(rowID, *prop, "", next)
 				} else if cbHost.Shortcut(0, ui.KeyTab) {
-					if !a.stepCollectionTableCellForBlock(db.ID, blockID, row.ID, prop.ID, 1) {
+					if !a.stepCollectionTableCellForBlock(dbID, blockID, rowID, propID, 1) {
 						cs.editingRowID = ""
 						cs.editingPropID = ""
 					}
 				} else if cbHost.Shortcut(ui.Shift, ui.KeyTab) {
-					if !a.stepCollectionTableCellForBlock(db.ID, blockID, row.ID, prop.ID, -1) {
+					if !a.stepCollectionTableCellForBlock(dbID, blockID, rowID, propID, -1) {
 						cs.editingRowID = ""
 						cs.editingPropID = ""
 					}
@@ -5572,139 +6786,145 @@ func (a *App) renderCollectionTableCell(
 			}
 			cbHost.Children(func() {
 				design.Checkbox(c, boolVal,
-					design.WithCheckboxID("cell-cb-"+keyScope+row.ID+"-"+prop.ID),
+					design.WithCheckboxID(innerKey),
 					design.WithSurfaceStyle(),
 					design.WithCheckboxOnClick(func() {
 						cs.tableStepBlockID = blockID
-						a.saveCollectionCellValue(row.ID, prop, "", next)
+						if dbIdx != nil {
+							if pDef, ok := dbIdx.propByID[propID]; ok {
+								a.saveCollectionCellValue(rowID, pDef, "", next)
+								return
+							}
+						}
+						a.saveCollectionCellValue(rowID, model.PropertyDefinition{ID: propID, Type: propType}, "", next)
 					}),
 				)
 			})
 
 		case "select", "status":
-			var optLabel, optColor string
-			if hasMeta {
-				optLabel, optColor = meta.resolveDisplay(textVal)
-			} else {
+			optLabel, optColor := dv.DisplayText, dv.DisplayColor
+			if !hasMeta && textVal != "" {
 				optLabel, optColor = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(prop.ConfigJSON), textVal)
 			}
-			btn := ui.ButtonBase(c.Key("cell-sel-" + keyScope + row.ID + "-" + prop.ID)).
-				Label("Select " + prop.Name + " " + row.ID).
+			btn := ui.ButtonBase(c.Key(innerKey)).
+				Label(label).
 				FillWidth().FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).
 				FocusRing(false).
 				Cursor(ui.CursorPointer)
-			btn.OnClick(func() {
+			if btn.Clicked() {
 				cs.tableStepBlockID = blockID
-				a.openSelectCellPopover(db.ID, row.ID, prop.ID, btn.Bounds())
+				a.openSelectCellPopover(dbID, rowID, propID, btn.Bounds())
 				cs.selectCellBlockID = blockID
-			})
+			}
 			btn.Children(func() {
 				if optLabel != "" {
 					renderSemanticPill(c, optLabel, optColor)
 				} else {
-					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
+					ui.Text(c, "—").Font(uiFont).FontSize(design.TextXS).TextColor(colors.placeholder).SingleLine()
 				}
 			})
 
 		case "multi_select":
-			var fallbackOpts []collectionPropDraftOption
-			if !hasMeta {
-				fallbackOpts = parsePropertyOptionsOrdered(prop.ConfigJSON)
-			}
-			btn := ui.ButtonBase(c.Key("cell-ms-" + keyScope + row.ID + "-" + prop.ID)).
-				Label("Select " + prop.Name + " " + row.ID).
+			btn := ui.ButtonBase(c.Key(innerKey)).
+				Label(label).
 				FillWidth().FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).Clip().
 				FocusRing(false).
 				Cursor(ui.CursorPointer)
-			btn.OnClick(func() {
+			if btn.Clicked() {
 				cs.tableStepBlockID = blockID
-				a.openMultiSelectCellPopover(db.ID, row.ID, prop.ID, btn.Bounds())
+				a.openMultiSelectCellPopover(dbID, rowID, propID, btn.Bounds())
 				cs.multiSelectBlockID = blockID
-			})
+			}
 			btn.Children(func() {
-				if len(multiIDs) == 0 {
-					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
+				if len(dv.MultiIDs) == 0 {
+					ui.Text(c, "—").Font(uiFont).FontSize(design.TextXS).TextColor(colors.placeholder).SingleLine()
 					return
 				}
-				for _, id := range multiIDs {
-					var lbl, col string
-					if hasMeta {
-						lbl, col = meta.resolveDisplay(id)
-					} else {
-						lbl, col = resolveSelectOptionDisplay(fallbackOpts, id)
+				if hasMeta {
+					for i := range dv.MultiBadges {
+						renderSemanticPill(c, dv.MultiBadges[i].Label, dv.MultiBadges[i].Color)
 					}
-					if lbl != "" {
+					return
+				}
+				fallbackOpts := parsePropertyOptionsOrdered(prop.ConfigJSON)
+				for _, id := range dv.MultiIDs {
+					if lbl, col := resolveSelectOptionDisplay(fallbackOpts, id); lbl != "" {
 						renderSemanticPill(c, lbl, col)
 					}
 				}
 			})
 
 		case "date":
-			btn := ui.ButtonBase(c.Key("cell-date-" + keyScope + row.ID + "-" + prop.ID)).
-				Label("Edit " + prop.Name + " " + row.ID).
+			btn := ui.ButtonBase(c.Key(innerKey)).
+				Label(label).
 				FillWidth().FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(5).
 				FocusRing(false).
 				Cursor(ui.CursorPointer)
-			btn.OnClick(func() {
+			if btn.Clicked() {
 				cs.tableStepBlockID = blockID
-				a.openDatePickerPopover("cell", db.ID, row.ID, prop.ID, "", textVal, btn.Bounds())
+				a.openDatePickerPopover("cell", dbID, rowID, propID, "", textVal, btn.Bounds())
 				cs.datePickerBlockID = blockID
-			})
+			}
 			btn.Children(func() {
 				if textVal == "" {
-					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
+					ui.Text(c, "—").Font(uiFont).FontSize(design.TextXS).TextColor(colors.placeholder).SingleLine()
 				} else {
-					design.Icon(c, "calendar", 11.5, design.ColorMutedForeground())
-					ui.Text(c, formatDisplayDate(textVal)).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+					dispDate := dv.DisplayText
+					if dispDate == "" {
+						dispDate = formatDisplayDate(textVal)
+					}
+					design.Icon(c, "calendar", 11.5, colors.muted)
+					ui.Text(c, dispDate).Font(uiFont).FontSize(design.TextXS).TextColor(colors.fg).SingleLine().Shrink(1)
 				}
 			})
 
 		case "created_time":
-			ui.Text(c, formatPropertyTimestamp(row.CreatedAt)).
-				Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
+			ui.Text(c, dbIdx.tableRowCreatedTS(dbRowIdx, row.CreatedAt)).
+				Font(uiFont).FontSize(design.TextXS).TextColor(colors.muted).SingleLine().Shrink(1)
 
 		case "updated_time":
-			ui.Text(c, formatPropertyTimestamp(row.UpdatedAt)).
-				Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine().Shrink(1)
+			ui.Text(c, dbIdx.tableRowUpdatedTS(dbRowIdx, row.UpdatedAt)).
+				Font(uiFont).FontSize(design.TextXS).TextColor(colors.muted).SingleLine().Shrink(1)
 
 		default:
 			// text, number, url, email, phone: click for inline edit + hover trailing 20x20 action icon button
-			if cs.editingBlockID == blockID && cs.editingRowID == row.ID && cs.editingPropID == prop.ID {
-				ph := placeholderForPropType(prop.Type)
+			if cs.editingBlockID == blockID && cs.editingRowID == rowID && cs.editingPropID == propID {
+				propCopy := *prop
+				ph := placeholderForPropType(propType)
 				tabStepped := false
 				numInvalid := false
-				if prop.Type == "number" {
-					_, nErr := validateAndEncodeCellValueJSON(prop.Type, cs.editingText, false)
+				if propType == "number" {
+					_, nErr := validateAndEncodeCellValueJSON(propType, cs.editingText, false)
 					numInvalid = nErr != nil
 				}
 				if numInvalid {
-					cell.InsetShadow(0, -1.5, 0, 0, design.ColorDestructive()).
+					cell.InsetShadow(0, -1.5, 0, 0, colors.destructive).
 						Tooltip("Enter a valid number (Esc to cancel)")
 				}
-				inp := ui.TextInputBase(c.Key("cell-inp-"+keyScope+row.ID+"-"+prop.ID), &cs.editingText).
+				inp := ui.TextInputBase(c.Key("cell-inp-"+keyScope+rowID+"-"+propID), &cs.editingText).
 					Grow(1).FillHeight().MinWidth(0).
-					Font(theme.UIFamily()).FontSize(design.TextXS).
-					TextColor(design.ColorForeground()).
-					Placeholder(ph).PlaceholderColor(design.ColorFieldPlaceholder()).
-					CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+					Font(uiFont).FontSize(design.TextXS).
+					TextColor(colors.fg).
+					Placeholder(ph).PlaceholderColor(colors.fieldPH).
+					CaretColor(colors.caret).SelectionColor(colors.selection).
 					FocusRing(false).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods&^ui.Shift == 0 {
 							val := k.Text()
 							cs.editingText = val
-							if _, vErr := validateAndEncodeCellValueJSON(prop.Type, val, false); vErr != nil {
+							if _, vErr := validateAndEncodeCellValueJSON(propCopy.Type, val, false); vErr != nil {
 								a.st.Invalidate()
 								return true
 							}
-							a.saveCollectionCellValue(row.ID, prop, val, false)
+							a.saveCollectionCellValue(rowID, propCopy, val, false)
 							delta := 1
 							if k.Mods&ui.Shift != 0 {
 								delta = -1
 							}
-							if a.stepCollectionTableCellForBlock(db.ID, blockID, row.ID, prop.ID, delta) {
+							if a.stepCollectionTableCellForBlock(dbID, blockID, rowID, propID, delta) {
 								tabStepped = true
 								return true
 							}
@@ -5717,8 +6937,8 @@ func (a *App) renderCollectionTableCell(
 					})
 				if numInvalid {
 					ui.Text(c, "Number").
-						Font(theme.UIFamily()).FontSize(9.5).FontWeight(500).
-						TextColor(design.ColorDestructive()).SingleLine().Shrink(0)
+						Font(uiFont).FontSize(9.5).FontWeight(500).
+						TextColor(colors.destructive).SingleLine().Shrink(0)
 				}
 				justFocused := false
 				if cs.editingFocus {
@@ -5731,7 +6951,7 @@ func (a *App) renderCollectionTableCell(
 					cs.editingPropID = ""
 				} else if !tabStepped && (inp.Submitted() || (!justFocused && inp.FocusLeft())) {
 					val := cs.editingText
-					if _, vErr := validateAndEncodeCellValueJSON(prop.Type, val, false); vErr != nil {
+					if _, vErr := validateAndEncodeCellValueJSON(propCopy.Type, val, false); vErr != nil {
 						if inp.Submitted() {
 							cs.editingFocus = true
 						}
@@ -5740,39 +6960,40 @@ func (a *App) renderCollectionTableCell(
 					}
 					cs.editingRowID = ""
 					cs.editingPropID = ""
-					a.saveCollectionCellValue(row.ID, prop, val, false)
+					a.saveCollectionCellValue(rowID, propCopy, val, false)
 				}
 				return
 			}
 
-			btn := ui.ButtonBase(c.Key("cell-btn-" + keyScope + row.ID + "-" + prop.ID)).
-				Label("Edit " + prop.Name + " " + row.ID).
+			btn := ui.ButtonBase(c.Key(innerKey)).
+				Label(label).
 				Grow(1).Shrink(1).MinWidth(0).FillHeight().
 				Row().Justify(ui.Start).AlignItems(ui.Center).Gap(4).
 				FocusRing(false).
-				Cursor(ui.CursorText).
-				OnClick(func() {
-					cs.tableStepBlockID = blockID
-					cs.editingBlockID = blockID
-					cs.editingRowID = row.ID
-					cs.editingPropID = prop.ID
-					cs.editingText = textVal
-					cs.editingFocus = true
-					a.st.Invalidate()
-				})
+				Cursor(ui.CursorText)
+			if btn.Clicked() {
+				cs.tableStepBlockID = blockID
+				cs.editingBlockID = blockID
+				cs.editingRowID = rowID
+				cs.editingPropID = propID
+				cs.editingText = textVal
+				cs.editingFocus = true
+				a.st.Invalidate()
+			}
 			btn.Children(func() {
 				if textVal == "" {
-					ui.Text(c, "—").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder()).SingleLine()
-				} else if prop.Type == "url" {
-					ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(theme.Link()).SingleLine().Shrink(1)
+					ui.Text(c, "—").Font(uiFont).FontSize(design.TextXS).TextColor(colors.placeholder).SingleLine()
+				} else if propType == "url" {
+					ui.Text(c, textVal).Font(uiFont).FontSize(design.TextXS).TextColor(colors.link).SingleLine().Shrink(1)
 				} else {
-					ui.Text(c, textVal).Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorForeground()).SingleLine().Shrink(1)
+					ui.Text(c, textVal).Font(uiFont).FontSize(design.TextXS).TextColor(colors.fg).SingleLine().Shrink(1)
 				}
 			})
 
-			a.renderCellTrailingActionBtn(c, "cell-act-"+row.ID+"-"+prop.ID, prop, textVal, cellHovered)
+			if textVal != "" && (propType == "url" || propType == "email" || propType == "phone") {
+				a.renderCellTrailingActionBtn(c, "cell-act-"+rowID+"-"+propID, *prop, textVal, cell.Hovered())
+			}
 		}
-		_ = db
 	})
 }
 
@@ -6659,6 +7880,7 @@ func (a *App) renderAddViewPopover(c *ui.Context, db model.Database, targetBlock
 func (a *App) renderCollectionListView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	_ model.CollectionSystemProps,
@@ -6669,13 +7891,14 @@ func (a *App) renderCollectionListView(
 	visibleProps []model.PropertyDefinition,
 	rows []noteops.NoteSummary,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
 	blockID string,
 ) {
 	cs := a.colState()
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	if dbIdx == nil {
+		dbIdx = idx.ensureDBIndex(snap, db.ID)
+	}
 	keyScope := ""
 	if blockID != "" {
 		keyScope = blockID + ":"
@@ -6708,260 +7931,279 @@ func (a *App) renderCollectionListView(
 		const embedListRowCap = 40
 		firstList := 0
 		lastList := len(rows)
+		var topListH, botListH float32
 		embedListCapKey := "list:" + db.ID + ":" + activeView.ID
+		embedListScrollKey := "list:" + keyScope + db.ID + ":" + activeView.ID
+		embedListExpanded := isEmbedded && cs.embedExpandedRows[embedListCapKey]
 		embedListCapped := false
-		if isEmbedded && len(rows) > embedListRowCap && !cs.embedExpandedRows[embedListCapKey] {
+		embedListVirt := false
+		if isEmbedded && len(rows) > embedListRowCap && !embedListExpanded {
 			lastList = embedListRowCap
 			embedListCapped = true
+		} else if embedListExpanded && len(rows) > embedExpandedVirtThreshold {
+			embedListVirt = true
+			embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedListScrollKey)
+			vh := cs.embedBodyViewportH[embedListScrollKey]
+			if vh <= 0 {
+				vh = embedExpandedMaxHeight
+			}
+			firstList, lastList, topListH, botListH = cs.uniformWindowBIT(&cs.listBITs, embedListScrollKey, len(rows), listRowH, 0, embVScroll.Y, vh, listOverscan)
 		} else if !isEmbedded && len(rows) > listVirtThreshold {
 			vh := cs.viewViewportH
 			if vh <= 0 {
 				vh = 680
 			}
-			scrollY := cs.viewScroll.Y
-			firstList = max(0, int(scrollY/listRowH)-listOverscan)
-			lastList = min(len(rows), int((scrollY+vh)/listRowH)+1+listOverscan)
-			if firstList > lastList {
-				firstList = lastList
-			}
+			firstList, lastList, topListH, botListH = cs.uniformWindowBIT(&cs.listBITs, db.ID+":"+activeView.ID, len(rows), listRowH, 0, cs.viewScroll.Y, vh, listOverscan)
 		}
-		if firstList > 0 {
-			ui.Box(c).Key("col-list-virt-top").FillWidth().Height(float32(firstList) * listRowH).Shrink(0)
+		var visPropIdxBuf [32]int
+		visPropIdxs := visPropIdxBuf[:0]
+		for _, p := range visibleProps {
+			visPropIdxs = append(visPropIdxs, dbIdx.propIndex(p.ID))
 		}
-
-		for _, r := range rows[firstList:lastList] {
-			row := r
-			disp := noteDisplayTitle(row.Title, row.Excerpt)
-			isEmptyTitle := strings.TrimSpace(row.Title) == "" && strings.TrimSpace(row.Excerpt) == ""
-			isPeek := cs.peekNoteID == row.ID
-			isSel := cs.selectedRows[row.ID]
-			rowVals := valMap[row.ID]
-			chkClicked := false
-
-			var rowBtn ui.Element
-			rowBtn = ui.ButtonBase(c.Key("list-row-"+keyScope+row.ID)).
-				Label("List item: "+disp).
-				FillWidth().
-				Height(38).
-				Padding(0, 10).
-				Radius(design.SurfaceRadiusControl()).
-				Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).
-				FocusRing(false).
-				Cursor(ui.CursorPointer).
-				OnClick(func() {
-					if chkClicked {
-						return
-					}
-					if !isEmbedded && (rowBtn.ClickModifiers()&ui.Shift != 0 || c.Modifiers()&ui.Shift != 0) {
-						a.toggleCollectionRowSelection(row.ID, rows, true)
-						return
-					}
-					a.openCollectionRecordOnClick(c, rowBtn, row.ID)
-				})
-			rowHovered := rowBtn.Hovered()
-			if rowBtn.Pressed() {
-				cs.peekTriggerPressed = true
-			}
-			if isPeek || isSel {
-				rowBtn.Background(design.ColorBrandAccentSoft())
-			} else if rowHovered {
-				rowBtn.Background(design.ColorWashHover())
+		renderListRows := func() {
+			if topListH > 0 {
+				ui.Box(c).Key("col-list-virt-top").FillWidth().Height(topListH).Shrink(0)
 			}
 
-			rowBtn.Children(func() {
-				// Left: Reserved 18pt icon/checkbox slot (0pt jitter) + bold record title
-				fg := design.ColorForeground()
-				if isEmptyTitle {
-					fg = design.ColorMutedForeground()
-				}
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Box(c).Width(18).Height(18).Center().Shrink(0).Children(func() {
-						if !isEmbedded && (isSel || rowHovered || len(cs.selectedRows) > 0) {
-							design.Checkbox(c, isSel,
-								design.WithCheckboxID("list-chk-"+row.ID),
-								design.WithCheckboxOnClick(func() {
-									chkClicked = true
-									a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
-								}),
-							)
-						} else {
-							design.Icon(c, "file-text", 14, design.ColorMutedForeground())
+			for ri := firstList; ri < lastList; ri++ {
+				row := rows[ri]
+				dbRowIdx := dbIdx.rowIndex(row.ID)
+				disp := noteDisplayTitle(row.Title, row.Excerpt)
+				isEmptyTitle := strings.TrimSpace(row.Title) == "" && strings.TrimSpace(row.Excerpt) == ""
+				isPeek := cs.peekNoteID == row.ID
+				isSel := cs.selectedRows[row.ID]
+				chkClicked := false
+
+				var rowBtn ui.Element
+				rowBtn = ui.ButtonBase(c.Key("list-row-"+keyScope+row.ID)).
+					Label("List item: "+disp).
+					FillWidth().
+					Height(38).
+					Padding(0, 10).
+					Radius(design.SurfaceRadiusControl()).
+					Row().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						if chkClicked {
+							return
 						}
+						if !isEmbedded && (rowBtn.ClickModifiers()&ui.Shift != 0 || c.Modifiers()&ui.Shift != 0) {
+							a.toggleCollectionRowSelection(row.ID, rows, true)
+							return
+						}
+						a.openCollectionRecordOnClick(c, rowBtn, row.ID)
 					})
-					ui.Text(c, disp).
-						Font(theme.UIFamily()).
-						FontSize(design.TextSM).
-						FontWeight(600).
-						TextColor(fg).
-						SingleLine().
-						Shrink(1)
-				})
+				rowHovered := rowBtn.Hovered()
+				if rowBtn.Pressed() {
+					cs.peekTriggerPressed = true
+				}
+				if isPeek || isSel {
+					rowBtn.Background(design.ColorBrandAccentSoft())
+				} else if rowHovered {
+					rowBtn.Background(design.ColorWashHover())
+				}
 
-				// Right: Compact capped inline chips/values (overflow folds into a +N badge with tooltip) + optional timestamps
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					var rowDec map[string]decodedCellVal
-					if idx != nil && idx.colReady {
-						rowDec = idx.decodedCells[row.ID]
+				rowBtn.Children(func() {
+					// Left: Reserved 18pt icon/checkbox slot (0pt jitter) + bold record title
+					fg := design.ColorForeground()
+					if isEmptyTitle {
+						fg = design.ColorMutedForeground()
 					}
-					type listPropItem struct {
-						kind    string // "pill" | "check" | "text"
-						label   string
-						color   string
-						summary string
-					}
-					var inlineItems []listPropItem
-					for _, p := range visibleProps {
-						var (
-							txt      string
-							b        bool
-							multiIDs []string
-							meta     parsedPropMeta
-							hasMeta  bool
-						)
-						if idx != nil && idx.colReady {
-							if dv, ok := rowDec[p.ID]; ok {
-								txt = dv.Text
-								b = dv.Bool
-								multiIDs = dv.MultiIDs
-							}
-							meta, hasMeta = idx.propMeta[p.ID]
-						} else if p.Type == "multi_select" {
-							multiIDs = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
-						} else if p.Type != "created_time" && p.Type != "updated_time" {
-							txt, b = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-						}
-						switch p.Type {
-						case "select", "status":
-							var lbl, col string
-							if hasMeta {
-								lbl, col = meta.resolveDisplay(txt)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Box(c).Width(18).Height(18).Center().Shrink(0).Children(func() {
+							if !isEmbedded && (isSel || rowHovered || len(cs.selectedRows) > 0) {
+								design.Checkbox(c, isSel,
+									design.WithCheckboxID("list-chk-"+row.ID),
+									design.WithCheckboxOnClick(func() {
+										chkClicked = true
+										a.toggleCollectionRowSelection(row.ID, rows, c.Modifiers()&ui.Shift != 0)
+									}),
+								)
 							} else {
-								lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt)
+								design.Icon(c, "file-text", 14, design.ColorMutedForeground())
 							}
-							if lbl != "" {
-								inlineItems = append(inlineItems, listPropItem{kind: "pill", label: lbl, color: col, summary: p.Name + ": " + lbl})
+						})
+						ui.Text(c, disp).
+							Font(theme.UIFamily()).
+							FontSize(design.TextSM).
+							FontWeight(600).
+							TextColor(fg).
+							SingleLine().
+							Shrink(1)
+					})
+
+					// Right: Compact capped inline chips/values (overflow folds into a +N badge with tooltip) + optional timestamps
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						type listPropItem struct {
+							kind    string // "pill" | "check" | "text"
+							label   string
+							color   string
+							summary string
+						}
+						var inlineBuf [8]listPropItem
+						inlineItems := inlineBuf[:0]
+						for pi, p := range visibleProps {
+							var dv decodedCellVal
+							hasMeta := false
+							if dbRowIdx >= 0 && visPropIdxs[pi] >= 0 {
+								dv = dbIdx.decodedCellAt(dbRowIdx, visPropIdxs[pi])
+								hasMeta = dbIdx.propMetaSlice[visPropIdxs[pi]].HasOptions
+							} else if p.Type != "created_time" && p.Type != "updated_time" {
+								dv, _ = dbIdx.decodedCell(row.ID, p.ID)
+								hasMeta = dbIdx.propMeta[p.ID].HasOptions
 							}
-						case "multi_select":
-							var fallbackOpts []collectionPropDraftOption
-							if !hasMeta {
-								fallbackOpts = parsePropertyOptionsOrdered(p.ConfigJSON)
-							}
-							for _, id := range multiIDs {
-								var lbl, col string
-								if hasMeta {
-									lbl, col = meta.resolveDisplay(id)
-								} else {
-									lbl, col = resolveSelectOptionDisplay(fallbackOpts, id)
+							txt := dv.Text
+							switch p.Type {
+							case "select", "status":
+								lbl, col := dv.DisplayText, dv.DisplayColor
+								if !hasMeta && txt != "" {
+									lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt)
 								}
 								if lbl != "" {
 									inlineItems = append(inlineItems, listPropItem{kind: "pill", label: lbl, color: col, summary: p.Name + ": " + lbl})
 								}
-							}
-						case "checkbox":
-							if b {
-								inlineItems = append(inlineItems, listPropItem{kind: "check", label: p.Name, summary: p.Name + ": Yes"})
-							}
-						case "date":
-							if strings.TrimSpace(txt) != "" {
-								dispDate := formatDisplayDate(txt)
-								inlineItems = append(inlineItems, listPropItem{kind: "text", label: dispDate, summary: p.Name + ": " + dispDate})
-							}
-						case "created_time":
-							if row.CreatedAt > 0 {
-								ts := formatPropertyTimestamp(row.CreatedAt)
-								inlineItems = append(inlineItems, listPropItem{kind: "text", label: ts, summary: p.Name + ": " + ts})
-							}
-						case "updated_time":
-							if row.UpdatedAt > 0 {
-								ts := formatPropertyTimestamp(row.UpdatedAt)
-								inlineItems = append(inlineItems, listPropItem{kind: "text", label: ts, summary: p.Name + ": " + ts})
-							}
-						default:
-							if strings.TrimSpace(txt) != "" {
-								inlineItems = append(inlineItems, listPropItem{kind: "text", label: truncateRunes(txt, 24), summary: p.Name + ": " + txt})
+							case "multi_select":
+								if hasMeta {
+									for _, b := range dv.MultiBadges {
+										inlineItems = append(inlineItems, listPropItem{kind: "pill", label: b.Label, color: b.Color, summary: p.Name + ": " + b.Label})
+									}
+								} else if len(dv.MultiIDs) > 0 {
+									fallbackOpts := parsePropertyOptionsOrdered(p.ConfigJSON)
+									for _, id := range dv.MultiIDs {
+										if lbl, col := resolveSelectOptionDisplay(fallbackOpts, id); lbl != "" {
+											inlineItems = append(inlineItems, listPropItem{kind: "pill", label: lbl, color: col, summary: p.Name + ": " + lbl})
+										}
+									}
+								}
+							case "checkbox":
+								if dv.Bool {
+									inlineItems = append(inlineItems, listPropItem{kind: "check", label: p.Name, summary: p.Name + ": Yes"})
+								}
+							case "date":
+								if strings.TrimSpace(txt) != "" {
+									dispDate := dv.DisplayText
+									if dispDate == "" {
+										dispDate = formatDisplayDate(txt)
+									}
+									inlineItems = append(inlineItems, listPropItem{kind: "text", label: dispDate, summary: p.Name + ": " + dispDate})
+								}
+							case "created_time":
+								if row.CreatedAt > 0 {
+									ts := formatPropertyTimestamp(row.CreatedAt)
+									inlineItems = append(inlineItems, listPropItem{kind: "text", label: ts, summary: p.Name + ": " + ts})
+								}
+							case "updated_time":
+								if row.UpdatedAt > 0 {
+									ts := formatPropertyTimestamp(row.UpdatedAt)
+									inlineItems = append(inlineItems, listPropItem{kind: "text", label: ts, summary: p.Name + ": " + ts})
+								}
+							default:
+								if strings.TrimSpace(txt) != "" {
+									inlineItems = append(inlineItems, listPropItem{kind: "text", label: truncateRunes(txt, 24), summary: p.Name + ": " + txt})
+								}
 							}
 						}
-					}
-					maxInline := 3
-					if isEmbedded {
-						maxInline = 2
-					}
-					shownItems := inlineItems
-					var hiddenSummaries []string
-					if len(inlineItems) > maxInline {
-						shownItems = inlineItems[:maxInline]
-						hiddenSummaries = make([]string, 0, len(inlineItems)-maxInline)
-						for _, hi := range inlineItems[maxInline:] {
-							hiddenSummaries = append(hiddenSummaries, hi.summary)
+						maxInline := 3
+						if isEmbedded {
+							maxInline = 2
 						}
-					}
-					for _, it := range shownItems {
-						switch it.kind {
-						case "pill":
-							renderSemanticPill(c, it.label, it.color)
-						case "check":
-							ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
-								design.Icon(c, "check", 11, design.ColorBrandAccent())
-								ui.Text(c, it.label).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
-							})
-						default:
-							ui.Text(c, it.label).
+						shownItems := inlineItems
+						var hiddenSummaries []string
+						if len(inlineItems) > maxInline {
+							shownItems = inlineItems[:maxInline]
+							hiddenSummaries = make([]string, 0, len(inlineItems)-maxInline)
+							for _, hi := range inlineItems[maxInline:] {
+								hiddenSummaries = append(hiddenSummaries, hi.summary)
+							}
+						}
+						for _, it := range shownItems {
+							switch it.kind {
+							case "pill":
+								renderSemanticPill(c, it.label, it.color)
+							case "check":
+								ui.Row(c).Padding(2, 6).Radius(4).Background(design.ColorSurfaceSubtle()).Gap(4).AlignItems(ui.Center).Children(func() {
+									design.Icon(c, "check", 11, design.ColorBrandAccent())
+									ui.Text(c, it.label).Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorForeground()).SingleLine()
+								})
+							default:
+								ui.Text(c, it.label).
+									Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
+							}
+						}
+						if len(hiddenSummaries) > 0 {
+							ui.Row(c).Key("list-more-props-"+keyScope+row.ID).
+								Padding(1, 6).
+								Radius(design.RadiusPill).
+								Background(design.ColorSurfaceSubtle()).
+								Border(0.5, design.ColorBorder()).
+								Tooltip(strings.Join(hiddenSummaries, "\n")).
+								AlignItems(ui.Center).
+								Children(func() {
+									ui.Text(c, fmt.Sprintf("+%d", len(hiddenSummaries))).
+										Font(theme.UIFamily()).
+										FontSize(10.5).
+										FontWeight(500).
+										TextColor(design.ColorMutedForeground()).
+										SingleLine()
+								})
+						}
+
+						if showTags && len(row.Tags) > 0 {
+							shownTags := row.Tags
+							extra := 0
+							if len(shownTags) > 2 {
+								extra = len(shownTags) - 2
+								shownTags = shownTags[:2]
+							}
+							for _, t := range shownTags {
+								a.renderCollectionGlobalTagPill(c, snap, t)
+							}
+							if extra > 0 {
+								ui.Text(c, fmt.Sprintf("+%d", extra)).
+									Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine()
+							}
+						}
+
+						bothTimestamps := showEdited && showCreated && row.UpdatedAt > 0 && row.CreatedAt > 0
+						if showEdited && row.UpdatedAt > 0 {
+							ts := formatRelativeTime(row.UpdatedAt)
+							if bothTimestamps {
+								ts = "Edited " + ts
+							}
+							ui.Text(c, ts).
 								Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
 						}
-					}
-					if len(hiddenSummaries) > 0 {
-						ui.Row(c).Key("list-more-props-"+keyScope+row.ID).
-							Padding(1, 6).
-							Radius(design.RadiusPill).
-							Background(design.ColorSurfaceSubtle()).
-							Border(0.5, design.ColorBorder()).
-							Tooltip(strings.Join(hiddenSummaries, "\n")).
-							AlignItems(ui.Center).
-							Children(func() {
-								ui.Text(c, fmt.Sprintf("+%d", len(hiddenSummaries))).
-									Font(theme.UIFamily()).
-									FontSize(10.5).
-									FontWeight(500).
-									TextColor(design.ColorMutedForeground()).
-									SingleLine()
-							})
-					}
-
-					if showTags && len(row.Tags) > 0 {
-						shownTags := row.Tags
-						extra := 0
-						if len(shownTags) > 2 {
-							extra = len(shownTags) - 2
-							shownTags = shownTags[:2]
+						if showCreated && row.CreatedAt > 0 {
+							ts := formatRelativeTime(row.CreatedAt)
+							if bothTimestamps {
+								ts = "Created " + ts
+							}
+							ui.Text(c, ts).
+								Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
 						}
-						for _, t := range shownTags {
-							a.renderCollectionGlobalTagPill(c, snap, t)
-						}
-						if extra > 0 {
-							ui.Text(c, fmt.Sprintf("+%d", extra)).
-								Font(theme.UIFamily()).FontSize(11).TextColor(design.ColorMutedForeground()).SingleLine()
-						}
-					}
-
-					bothTimestamps := showEdited && showCreated && row.UpdatedAt > 0 && row.CreatedAt > 0
-					if showEdited && row.UpdatedAt > 0 {
-						ts := formatRelativeTime(row.UpdatedAt)
-						if bothTimestamps {
-							ts = "Edited " + ts
-						}
-						ui.Text(c, ts).
-							Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
-					}
-					if showCreated && row.CreatedAt > 0 {
-						ts := formatRelativeTime(row.CreatedAt)
-						if bothTimestamps {
-							ts = "Created " + ts
-						}
-						ui.Text(c, ts).
-							Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground()).SingleLine()
-					}
+					})
 				})
+			}
+			if botListH > 0 {
+				ui.Box(c).Key("col-list-virt-bot").FillWidth().Height(botListH).Shrink(0)
+			}
+		}
+		if embedListVirt {
+			embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedListScrollKey)
+			vsc := ui.Scroll(c).Key("embed-list-vscroll-" + keyScope + activeView.ID).
+				TrackScroll(embVScroll).
+				FillWidth().
+				MaxHeight(embedExpandedMaxHeight)
+			if mh := vsc.Bounds().H; mh > 0 {
+				cs.setViewportDim(&cs.embedBodyViewportH, embedListScrollKey, mh)
+			}
+			design.ApplyScrollbar(vsc, 0)
+			vsc.Children(func() {
+				ui.Column(c).FillWidth().Gap(1).Children(renderListRows)
 			})
+		} else {
+			renderListRows()
 		}
 		if embedListCapped {
 			showAllBtn := ui.ButtonBase(c.Key("embed-list-show-all-"+activeView.ID)).
@@ -6991,17 +8233,13 @@ func (a *App) renderCollectionListView(
 					TextColor(design.ColorBrandAccent()).
 					SingleLine()
 			})
-		} else if !isEmbedded {
-			if rem := len(rows) - lastList; rem > 0 {
-				ui.Box(c).Key("col-list-virt-bot").FillWidth().Height(float32(rem) * listRowH).Shrink(0)
-			}
 		}
 
 		// Calm "+ New record" bottom row (omitted in read-only previews)
 		if !(isEmbedded && cs.embedReadOnly) {
 			newBtn := ui.ButtonBase(c.Key("col-list-new-row-"+db.ID)).
 				Label("New record").
-				Tooltip(newRecordTooltip(snap, db.ID)).
+				Tooltip(newRecordTooltipIndexed(dbIdx)).
 				FillWidth().
 				Height(36).
 				Padding(0, 10).
@@ -7276,9 +8514,22 @@ func (a *App) renderBoardAddGroupPopover(c *ui.Context, db model.Database, views
 	})
 }
 
+type boardLaneSpec struct {
+	colKey        string
+	optID         string
+	label         string
+	colorName     string
+	optIdx        int
+	colRows       []noteops.NoteSummary
+	dropClearHint bool
+	collapsed     bool
+	width         float32
+}
+
 func (a *App) renderCollectionBoardPlaceholderOrView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	props []model.PropertyDefinition,
@@ -7287,16 +8538,17 @@ func (a *App) renderCollectionBoardPlaceholderOrView(
 	showEdited bool,
 	showCreated bool,
 	rows []noteops.NoteSummary,
+	rowsVer uint64,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
 ) {
 	idx := a.workspaceIdx(snap)
-	a.renderCollectionBoardView(c, snap, db, activeView, idx.dbSystemProps(db), props, visibleProps, showTags, showEdited, showCreated, rows, totalRows, valMap, false, "")
+	a.renderCollectionBoardView(c, snap, dbIdx, db, activeView, idx.dbSystemProps(db), props, visibleProps, showTags, showEdited, showCreated, rows, rowsVer, totalRows, false, "")
 }
 
 func (a *App) renderCollectionBoardView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	sysProps model.CollectionSystemProps,
@@ -7306,18 +8558,21 @@ func (a *App) renderCollectionBoardView(
 	showEdited bool,
 	showCreated bool,
 	rows []noteops.NoteSummary,
+	rowsVer uint64,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
 	blockID string,
 ) {
 	cs := a.colState()
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	if dbIdx == nil {
+		dbIdx = idx.ensureDBIndex(snap, db.ID)
+	}
 	keyScope := ""
 	if blockID != "" {
 		keyScope = blockID + ":"
 	}
+	boardScopeKey := keyScope + activeView.ID
 	filterCfg := idx.viewFilterConfig(activeView)
 	var groupableProps []model.PropertyDefinition
 	for _, p := range allProps {
@@ -7339,7 +8594,7 @@ func (a *App) renderCollectionBoardView(
 				}
 			}
 		}
-		if meta, ok := idx.propMeta[groupProp.ID]; ok {
+		if meta, ok := dbIdx.propMeta[groupProp.ID]; ok && meta.HasOptions {
 			opts = meta.Options
 		} else {
 			opts = parsePropertyOptionsOrdered(groupProp.ConfigJSON)
@@ -7437,38 +8692,128 @@ func (a *App) renderCollectionBoardView(
 			return
 		}
 
-		// Bucket rows by groupProp value when groupable property exists, else all rows go into "No status".
-		buckets := make(map[string][]noteops.NoteSummary, len(opts)+1)
-		optIDByVal := make(map[string]string, len(opts)*2)
-		for _, o := range opts {
-			optIDByVal[o.ID] = o.ID
-			optIDByVal[o.Label] = o.ID
+		// Memoize Board lane buckets keyed by (effectiveRowsVer, groupByPropID, propsSig).
+		bKey := boardBucketsCacheKey{
+			effectiveRowsVer: rowsVer,
+			groupByPropID:    groupProp.ID,
+			propsSig:         dbIdx.propsSig,
+			hasGroupProp:     hasGroupProp,
 		}
-		var ungrouped []noteops.NoteSummary
-		if hasGroupProp {
-			for _, r := range rows {
-				val := idx.decodedCells[r.ID][groupProp.ID].Text
-				if oid, ok := optIDByVal[val]; ok {
-					buckets[oid] = append(buckets[oid], r)
-				} else {
-					ungrouped = append(ungrouped, r)
+		var (
+			buckets    map[string][]noteops.NoteSummary
+			optIDByVal map[string]string
+			ungrouped  []noteops.NoteSummary
+		)
+		if snap.Version > 0 && rowsVer > 0 {
+			if cached := cs.boardBucketsCache[boardScopeKey]; cached != nil && cached.key == bKey {
+				buckets = cached.buckets
+				optIDByVal = cached.optIDByVal
+				ungrouped = cached.ungrouped
+			}
+		}
+		if optIDByVal == nil {
+			buckets = make(map[string][]noteops.NoteSummary, len(opts)+1)
+			optIDByVal = make(map[string]string, len(opts)*2)
+			for _, o := range opts {
+				optIDByVal[o.ID] = o.ID
+				optIDByVal[o.Label] = o.ID
+			}
+			if hasGroupProp {
+				gpIdx := dbIdx.propIndex(groupProp.ID)
+				for _, r := range rows {
+					var val string
+					if ri := dbIdx.rowIndex(r.ID); ri >= 0 && gpIdx >= 0 {
+						val = dbIdx.decodedCellAt(ri, gpIdx).Text
+					} else if dv, ok := dbIdx.decodedCell(r.ID, groupProp.ID); ok {
+						val = dv.Text
+					}
+					if oid, ok := optIDByVal[val]; ok {
+						buckets[oid] = append(buckets[oid], r)
+					} else {
+						ungrouped = append(ungrouped, r)
+					}
+				}
+			} else {
+				ungrouped = rows
+			}
+			if snap.Version > 0 && rowsVer > 0 {
+				if cs.boardBucketsCache == nil {
+					cs.boardBucketsCache = make(map[string]*cachedBoardBuckets, 4)
+				} else if len(cs.boardBucketsCache) >= 16 {
+					clear(cs.boardBucketsCache)
+				}
+				cs.boardBucketsCache[boardScopeKey] = &cachedBoardBuckets{
+					key:        bKey,
+					buckets:    buckets,
+					optIDByVal: optIDByVal,
+					ungrouped:  ungrouped,
 				}
 			}
-		} else {
-			ungrouped = rows
 		}
 
-		// Horizontal columns layout
-		colScroll := ui.ScrollHorizontal(c).Key("board-hscroll-" + keyScope + activeView.ID).FillWidth()
+		// Horizontal columns layout with lane virtualization (+1 lane overscan).
+		var laneBuf [16]boardLaneSpec
+		var laneWBuf [16]float32
+		lanes := laneBuf[:0]
+		laneWidths := laneWBuf[:0]
+		appendLane := func(colKey, optID, label, colorName string, optIdx int, colRows []noteops.NoteSummary, dropClearHint bool) {
+			collapsed := slices.Contains(filterCfg.CollapsedCols, colKey) && !dropClearHint
+			colW := float32(256)
+			if collapsed {
+				colW = 48
+			}
+			lanes = append(lanes, boardLaneSpec{
+				colKey:        colKey,
+				optID:         optID,
+				label:         label,
+				colorName:     colorName,
+				optIdx:        optIdx,
+				colRows:       colRows,
+				dropClearHint: dropClearHint,
+				collapsed:     collapsed,
+				width:         colW,
+			})
+			laneWidths = append(laneWidths, colW)
+		}
+		if !hasGroupProp {
+			appendLane("no-status", "", "Ungrouped", "slate", -1, ungrouped, false)
+		} else {
+			for i, o := range opts {
+				colRows := buckets[o.ID]
+				if filterCfg.HideEmptyCols && len(colRows) == 0 && !wasDraggingBoard {
+					continue
+				}
+				appendLane(o.ID, o.ID, o.Label, o.Color, i, colRows, false)
+			}
+			emptyGroupLabel := "Ungrouped"
+			if gpName := strings.TrimSpace(groupProp.Name); gpName != "" {
+				emptyGroupLabel = "No " + strings.ToLower(gpName)
+			}
+			if len(ungrouped) > 0 || len(opts) == 0 {
+				appendLane("no-status", "", emptyGroupLabel, "slate", -1, ungrouped, false)
+			} else if wasDraggingBoard {
+				appendLane("no-status", "", emptyGroupLabel, "slate", -1, nil, true)
+			}
+		}
+		boardHState := cs.getScrollState(&cs.boardHScroll, boardScopeKey)
+		const boardLaneGap float32 = 12
+		colScroll := ui.ScrollHorizontal(c).Key("board-hscroll-" + boardScopeKey).TrackScroll(boardHState).FillWidth()
+		if bw := colScroll.Bounds().W; bw > 0 {
+			cs.setViewportDim(&cs.boardViewportW, boardScopeKey, bw)
+		}
+		laneVPW := cs.boardViewportW[boardScopeKey]
+		if wasDraggingBoard {
+			laneVPW = 0 // Keep all drop-target lanes live while actively dragging a card.
+		}
+		firstLane, lastLane, leftLaneW, rightLaneW := computeHorizontalVisibleWindow(laneWidths, boardLaneGap, 0, boardHState.X, laneVPW, 1)
 		design.ApplyScrollbar(colScroll, 0)
 		colScroll.Children(func() {
-			ui.Row(c).Gap(12).AlignItems(ui.Start).Padding(2, 2, 8, 2).Children(func() {
-				renderColumn := func(colKey, optID, label, colorName string, optIdx int, colRows []noteops.NoteSummary, dropClearHint bool) {
-					collapsed := slices.Contains(filterCfg.CollapsedCols, colKey) && !dropClearHint
-					colW := float32(256)
-					if collapsed {
-						colW = 48
-					}
+			ui.Row(c).Gap(0).AlignItems(ui.Start).Padding(2, 2, 8, 2).Children(func() {
+				boardHeightLRU := cs.getHeightLRU(&cs.boardCardHeights, activeView.ID)
+				renderColumn := func(lane boardLaneSpec) {
+					colKey, optID, label, colorName, optIdx, colRows, dropClearHint := lane.colKey, lane.optID, lane.label, lane.colorName, lane.optIdx, lane.colRows, lane.dropClearHint
+					collapsed := lane.collapsed
+					colW := lane.width
 					colBox := ui.Column(c).Key("board-col-"+keyScope+colKey).
 						Width(colW).
 						Shrink(0).
@@ -7488,8 +8833,8 @@ func (a *App) renderCollectionBoardView(
 							dragOver = true
 						}
 						if p, ok := ui.Drop[boardCardDragPayload](colBox); ok && p.NoteID != "" && p.DBID == db.ID {
-							curVal := idx.decodedCells[p.NoteID][groupProp.ID].Text
-							curOptID := optIDByVal[curVal]
+							dv, _ := dbIdx.decodedCell(p.NoteID, groupProp.ID)
+							curOptID := optIDByVal[dv.Text]
 							if curOptID != optID {
 								a.saveCollectionCellValue(p.NoteID, groupProp, optID, false)
 							}
@@ -7654,7 +8999,7 @@ func (a *App) renderCollectionBoardView(
 								})
 
 								if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
-									exPlain, exSegs := parseMiniPlainWithInlineMath(row.Excerpt, 72)
+									exPlain, exSegs := cs.parseMiniPlainCached(row.Excerpt, 72)
 									a.renderMiniTextBlock(c, "", exPlain, exSegs, miniTextOpts{
 										fontSize:   11.5,
 										lineHeight: 16,
@@ -7667,7 +9012,7 @@ func (a *App) renderCollectionBoardView(
 								if hasGroupProp {
 									excludeID = groupProp.ID
 								}
-								a.renderCardPropSummaryChips(c, idx, row, visibleProps, excludeID, valMap[row.ID])
+								a.renderCardPropSummaryChips(c, dbIdx, row, visibleProps, excludeID)
 
 								if showTags && len(row.Tags) > 0 {
 									ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
@@ -7702,15 +9047,8 @@ func (a *App) renderCollectionBoardView(
 						}
 
 						if len(colRows) > boardColVirtThreshold {
-							colStateKey := activeView.ID + ":" + colKey
-							if cs.boardColScroll == nil {
-								cs.boardColScroll = make(map[string]*ui.ScrollState)
-							}
-							vscState := cs.boardColScroll[colStateKey]
-							if vscState == nil {
-								vscState = &ui.ScrollState{}
-								cs.boardColScroll[colStateKey] = vscState
-							}
+							colStateKey := keyScope + activeView.ID + ":" + colKey
+							vscState := cs.getScrollState(&cs.boardColScroll, colStateKey)
 							colMaxH := float32(480)
 							if !isEmbedded {
 								vh := cs.viewViewportH
@@ -7726,20 +9064,18 @@ func (a *App) renderCollectionBoardView(
 							if showEdited {
 								defaultCardH += 16
 							}
-							cardKeyPrefix := activeView.ID + ":"
-							firstC, lastC, topH, botH := computePrefixSumWindow(
-								len(colRows),
-								vscState.Y,
-								colMaxH,
-								boardCardGap,
-								boardColOverscan,
-								func(i int) float32 {
-									if h := cs.boardCardHeights[cardKeyPrefix+colRows[i].ID]; h > 0 {
+							laneBIT := cs.getHeightBIT(&cs.boardLaneBITs, colStateKey)
+							if rowsVer == 0 || laneBIT.gen != rowsVer || laneBIT.n != len(colRows) || laneBIT.defH != defaultCardH || laneBIT.gap != float64(boardCardGap) {
+								laneBIT.gen = rowsVer
+								laneBIT.defH = defaultCardH
+								laneBIT.reset(len(colRows), boardCardGap, func(i int) float32 {
+									if h, ok := boardHeightLRU.Get(colRows[i].ID); ok && h > 0 {
 										return h
 									}
 									return defaultCardH
-								},
-							)
+								})
+							}
+							firstC, lastC, topH, botH := laneBIT.window(vscState.Y, colMaxH, boardColOverscan)
 
 							vsc := ui.Scroll(c).Key("board-col-vscroll-" + colStateKey).TrackScroll(vscState).FillWidth().MaxHeight(colMaxH)
 							design.ApplyScrollbar(vsc, 0)
@@ -7750,11 +9086,13 @@ func (a *App) renderCollectionBoardView(
 									}
 									if firstC < lastC {
 										ui.Column(c).FillWidth().Gap(boardCardGap).Children(func() {
-											for _, r := range colRows[firstC:lastC] {
+											for ci := firstC; ci < lastC; ci++ {
+												r := colRows[ci]
 												cardEl := renderBoardCard(r)
 												if h := cardEl.Bounds().H; h > 20 {
-													hKey := cardKeyPrefix + r.ID
-													recordVirtHeight(&cs.boardCardHeights, hKey, h)
+													if prev, existed := boardHeightLRU.Set(r.ID, h); !existed || math.Abs(float64(h-prev)) >= 0.25 {
+														laneBIT.update(ci, h)
+													}
 												}
 											}
 										})
@@ -7774,7 +9112,7 @@ func (a *App) renderCollectionBoardView(
 						if !(isEmbedded && cs.embedReadOnly) {
 							newCardBtn := ui.ButtonBase(c.Key("board-new-"+colKey)).
 								Label("New card in "+label).
-								Tooltip(newRecordTooltip(snap, db.ID)).
+								Tooltip(newRecordTooltipIndexed(dbIdx)).
 								FillWidth().
 								Height(30).
 								Padding(0, 8).
@@ -7808,30 +9146,27 @@ func (a *App) renderCollectionBoardView(
 					})
 				}
 
-				if !hasGroupProp {
-					renderColumn("no-status", "", "Ungrouped", "slate", -1, ungrouped, false)
-				} else {
-					for i, o := range opts {
-						colRows := buckets[o.ID]
-						if filterCfg.HideEmptyCols && len(colRows) == 0 && !wasDraggingBoard {
-							continue
+				if leftLaneW > 0 {
+					ui.Box(c).Width(leftLaneW).Shrink(0)
+				}
+				if firstLane < lastLane {
+					ui.Row(c).Gap(boardLaneGap).AlignItems(ui.Start).Children(func() {
+						for li := firstLane; li < lastLane; li++ {
+							renderColumn(lanes[li])
 						}
-						renderColumn(o.ID, o.ID, o.Label, o.Color, i, colRows, false)
-					}
-					emptyGroupLabel := "Ungrouped"
-					if gpName := strings.TrimSpace(groupProp.Name); gpName != "" {
-						emptyGroupLabel = "No " + strings.ToLower(gpName)
-					}
-					if len(ungrouped) > 0 || len(opts) == 0 {
-						renderColumn("no-status", "", emptyGroupLabel, "slate", -1, ungrouped, false)
-					} else if wasDraggingBoard {
-						renderColumn("no-status", "", emptyGroupLabel, "slate", -1, nil, true)
-					}
+					})
+				}
+				if rightLaneW > 0 {
+					ui.Box(c).Width(rightLaneW).Shrink(0)
 				}
 
 				// Trailing structured calm muted "+ Add group" column button (omitted in read-only previews)
 				if !(isEmbedded && cs.embedReadOnly) {
-					ui.Column(c).Key("board-add-group-col-"+keyScope+activeView.ID).Width(200).Shrink(0).Padding(4, 0, 0, 0).Children(func() {
+					addCol := ui.Column(c).Key("board-add-group-col-"+keyScope+activeView.ID).Width(200).Shrink(0).Padding(4, 0, 0, 0)
+					if len(lanes) > 0 {
+						addCol.Margin(0, 0, 0, boardLaneGap)
+					}
+					addCol.Children(func() {
 						addGroupBtn := ui.ButtonBase(c.Key("board-add-group-"+keyScope+activeView.ID)).
 							Label("Add group").
 							Height(30).
@@ -7912,7 +9247,7 @@ func (a *App) renderBoardColumnMenuPopover(
 	var opts []collectionPropDraftOption
 	optIdx := -1
 	if isOptionCol {
-		opts = parsePropertyOptionsOrdered(groupProp.ConfigJSON)
+		opts = a.cachedPropOptions(db.ID, *groupProp)
 		for i, o := range opts {
 			if o.ID == colKey {
 				optIdx = i
@@ -8129,6 +9464,7 @@ func (a *App) renderBoardColumnMenuPopover(
 func (a *App) renderCollectionGalleryPlaceholderOrView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	sysProps model.CollectionSystemProps,
@@ -8138,15 +9474,16 @@ func (a *App) renderCollectionGalleryPlaceholderOrView(
 	showEdited bool,
 	showCreated bool,
 	rows []noteops.NoteSummary,
+	rowsVer uint64,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
 ) {
-	a.renderCollectionGalleryView(c, snap, db, activeView, sysProps, props, visibleProps, showTags, showEdited, showCreated, rows, totalRows, valMap, false, "")
+	a.renderCollectionGalleryView(c, snap, dbIdx, db, activeView, sysProps, props, visibleProps, showTags, showEdited, showCreated, rows, rowsVer, totalRows, false, "")
 }
 
 func (a *App) renderCollectionGalleryView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	sysProps model.CollectionSystemProps,
@@ -8156,14 +9493,16 @@ func (a *App) renderCollectionGalleryView(
 	showEdited bool,
 	showCreated bool,
 	rows []noteops.NoteSummary,
+	rowsVer uint64,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
 	blockID string,
 ) {
 	cs := a.colState()
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	if dbIdx == nil {
+		dbIdx = idx.ensureDBIndex(snap, db.ID)
+	}
 	keyScope := ""
 	if blockID != "" {
 		keyScope = blockID + ":"
@@ -8214,12 +9553,15 @@ func (a *App) renderCollectionGalleryView(
 
 	// Find first visible Select / Status property for top tag badge (reusing pre-parsed propMeta).
 	var firstSelect *model.PropertyDefinition
-	var firstSelectMeta parsedPropMeta
-	var hasFirstSelectMeta bool
+	firstSelectPIdx := -1
+	hasFirstSelectMeta := false
 	for i := range visibleProps {
 		if isSelectLikePropType(visibleProps[i].Type) {
 			firstSelect = &visibleProps[i]
-			firstSelectMeta, hasFirstSelectMeta = idx.propMeta[firstSelect.ID]
+			firstSelectPIdx = dbIdx.propIndex(firstSelect.ID)
+			if meta, ok := dbIdx.propMeta[firstSelect.ID]; ok && meta.HasOptions {
+				hasFirstSelectMeta = true
+			}
 			break
 		}
 	}
@@ -8228,9 +9570,11 @@ func (a *App) renderCollectionGalleryView(
 	const galleryGap float32 = 12
 	const embedGalleryCap = 40
 	embedGalCapKey := "gal:" + db.ID + ":" + activeView.ID
+	embedGalScrollKey := "gal:" + keyScope + db.ID + ":" + activeView.ID
+	embedGalExpanded := isEmbedded && cs.embedExpandedRows[embedGalCapKey]
 	displayRows := rows
 	embedCapped := false
-	if isEmbedded && len(rows) > embedGalleryCap && !cs.embedExpandedRows[embedGalCapKey] {
+	if isEmbedded && len(rows) > embedGalleryCap && !embedGalExpanded {
 		displayRows = rows[:embedGalleryCap]
 		embedCapped = true
 	}
@@ -8243,15 +9587,20 @@ func (a *App) renderCollectionGalleryView(
 	firstGridRow := 0
 	lastGridRow := totalGridRows
 	var topSpacerH, botSpacerH float32
-	virtualized := !isEmbedded && len(displayRows) > galleryVirtThreshold
-	galKeyPrefix := activeView.ID + ":" + strconv.Itoa(cols) + ":"
-	galleryRowKey := func(gr int) string {
+	embedGalVirt := embedGalExpanded && len(displayRows) > embedExpandedVirtThreshold
+	virtualized := (!isEmbedded && len(displayRows) > galleryVirtThreshold) || embedGalVirt
+	colsStr := strconv.Itoa(cols)
+	galLRUKey := activeView.ID + ":" + colsStr
+	galKeyPrefix := galLRUKey + ":"
+	galleryRowItemID := func(gr int) string {
 		start := gr * cols
 		if start < len(displayRows) {
-			return galKeyPrefix + displayRows[start].ID
+			return displayRows[start].ID
 		}
-		return galKeyPrefix + "__new__"
+		return "__new__"
 	}
+	var galHeightLRU *virtHeightLRU
+	var galBIT *heightBIT
 	if virtualized {
 		defaultRowH := float32(98)
 		if sysProps.Content {
@@ -8260,37 +9609,46 @@ func (a *App) renderCollectionGalleryView(
 		if showEdited {
 			defaultRowH += 18
 		}
+		scrollY := cs.viewScroll.Y
 		vh := cs.viewViewportH
-		if vh <= 0 {
+		if embedGalVirt {
+			scrollY = cs.getScrollState(&cs.embedBodyScroll, embedGalScrollKey).Y
+			vh = cs.embedBodyViewportH[embedGalScrollKey]
+			if vh <= 0 {
+				vh = embedExpandedMaxHeight
+			}
+		} else if vh <= 0 {
 			vh = 680
 		}
-		firstGridRow, lastGridRow, topSpacerH, botSpacerH = computePrefixSumWindow(
-			totalGridRows,
-			cs.viewScroll.Y,
-			vh,
-			galleryGap,
-			2,
-			func(gr int) float32 {
-				if h := cs.galleryRowHeights[galleryRowKey(gr)]; h > 0 {
+		galHeightLRU = cs.getHeightLRU(&cs.galleryRowHeights, galLRUKey)
+		galBITKey := keyScope + galLRUKey
+		galBIT = cs.getHeightBIT(&cs.galleryBITs, galBITKey)
+		if rowsVer == 0 || galBIT.gen != rowsVer || galBIT.n != totalGridRows || galBIT.defH != defaultRowH || galBIT.extraInt != cols || galBIT.gap != float64(galleryGap) {
+			galBIT.gen = rowsVer
+			galBIT.defH = defaultRowH
+			galBIT.extraInt = cols
+			galBIT.reset(totalGridRows, galleryGap, func(gr int) float32 {
+				if h, ok := galHeightLRU.Get(galleryRowItemID(gr)); ok && h > 0 {
 					return h
 				}
 				return defaultRowH
-			},
-		)
+			})
+		}
+		firstGridRow, lastGridRow, topSpacerH, botSpacerH = galBIT.window(scrollY, vh, 2)
 	}
 
 	renderGridRows := func() {
 		for gr := firstGridRow; gr < lastGridRow; gr++ {
 			start := gr * cols
 			end := min(totalSlots, start+cols)
-			rKey := galleryRowKey(gr)
-			rowEl := ui.Row(c).Key("gal-row-" + rKey).FillWidth().Gap(galleryGap).AlignItems(ui.Stretch)
+			rowItemID := galleryRowItemID(gr)
+			rowEl := ui.Row(c).Key("gal-row-" + galKeyPrefix + rowItemID).FillWidth().Gap(galleryGap).AlignItems(ui.Stretch)
 			rowEl.Children(func() {
 				for i := start; i < end; i++ {
 					if i == len(displayRows) {
 						newCard := ui.ButtonBase(c.Key("gal-new-card-"+keyScope+db.ID)).
 							Label("New gallery record").
-							Tooltip(newRecordTooltip(snap, db.ID)).
+							Tooltip(newRecordTooltipIndexed(dbIdx)).
 							Grow(1).Shrink(1).Basis(0).MinWidth(0).
 							MinHeight(88).
 							Padding(14, 16).
@@ -8324,8 +9682,7 @@ func (a *App) renderCollectionGalleryView(
 					}
 
 					row := displayRows[i]
-					rowVals := valMap[row.ID]
-					rowDec := idx.decodedCells[row.ID]
+					dbRowIdx := dbIdx.rowIndex(row.ID)
 					isSel := cs.selectedRows[row.ID]
 					isPeek := cs.peekNoteID == row.ID
 					galCardR := design.SurfaceRadiusCard()
@@ -8388,12 +9745,15 @@ func (a *App) renderCollectionGalleryView(
 								TextColor(design.ColorForeground()).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 							ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 								if firstSelect != nil {
-									v := rowDec[firstSelect.ID].Text
-									var lbl, col string
-									if hasFirstSelectMeta {
-										lbl, col = firstSelectMeta.resolveDisplay(v)
+									var dv decodedCellVal
+									if dbRowIdx >= 0 && firstSelectPIdx >= 0 {
+										dv = dbIdx.decodedCellAt(dbRowIdx, firstSelectPIdx)
 									} else {
-										lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(firstSelect.ConfigJSON), v)
+										dv, _ = dbIdx.decodedCell(row.ID, firstSelect.ID)
+									}
+									lbl, col := dv.DisplayText, dv.DisplayColor
+									if !hasFirstSelectMeta && dv.Text != "" {
+										lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(firstSelect.ConfigJSON), dv.Text)
 									}
 									if lbl != "" {
 										renderSemanticPill(c, lbl, col)
@@ -8424,7 +9784,7 @@ func (a *App) renderCollectionGalleryView(
 						})
 
 						if sysProps.Content && strings.TrimSpace(row.Excerpt) != "" {
-							exPlain, exSegs := parseMiniPlainWithInlineMath(row.Excerpt, 96)
+							exPlain, exSegs := cs.parseMiniPlainCached(row.Excerpt, 96)
 							a.renderMiniTextBlock(c, "", exPlain, exSegs, miniTextOpts{
 								fontSize:   12,
 								lineHeight: 17,
@@ -8437,7 +9797,7 @@ func (a *App) renderCollectionGalleryView(
 						if firstSelect != nil {
 							excludeID = firstSelect.ID
 						}
-						a.renderCardPropSummaryChips(c, idx, row, visibleProps, excludeID, rowVals)
+						a.renderCardPropSummaryChips(c, dbIdx, row, visibleProps, excludeID)
 
 						if showTags && len(row.Tags) > 0 {
 							ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
@@ -8476,7 +9836,9 @@ func (a *App) renderCollectionGalleryView(
 			})
 			if virtualized {
 				if h := rowEl.Bounds().H; h > 30 {
-					recordVirtHeight(&cs.galleryRowHeights, rKey, h)
+					if prev, existed := galHeightLRU.Set(rowItemID, h); !existed || math.Abs(float64(h-prev)) >= 0.25 {
+						galBIT.update(gr, h)
+					}
 				}
 			}
 		}
@@ -8484,17 +9846,33 @@ func (a *App) renderCollectionGalleryView(
 
 	galOuter.Children(func() {
 		if virtualized {
-			ui.Column(c).Key("col-gallery-" + keyScope + db.ID).FillWidth().Gap(0).Children(func() {
-				if topSpacerH > 0 {
-					ui.Box(c).Key("col-gal-virt-top-" + keyScope + db.ID).FillWidth().Height(topSpacerH).Shrink(0)
+			renderVirtCol := func() {
+				ui.Column(c).Key("col-gallery-" + keyScope + db.ID).FillWidth().Gap(0).Children(func() {
+					if topSpacerH > 0 {
+						ui.Box(c).Key("col-gal-virt-top-" + keyScope + db.ID).FillWidth().Height(topSpacerH).Shrink(0)
+					}
+					if firstGridRow < lastGridRow {
+						ui.Column(c).Key("col-gal-virt-window-" + keyScope + db.ID).FillWidth().Gap(galleryGap).Children(renderGridRows)
+					}
+					if botSpacerH > 0 {
+						ui.Box(c).Key("col-gal-virt-bot-" + keyScope + db.ID).FillWidth().Height(botSpacerH).Shrink(0)
+					}
+				})
+			}
+			if embedGalVirt {
+				embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedGalScrollKey)
+				vsc := ui.Scroll(c).Key("embed-gal-vscroll-" + keyScope + activeView.ID).
+					TrackScroll(embVScroll).
+					FillWidth().
+					MaxHeight(embedExpandedMaxHeight)
+				if mh := vsc.Bounds().H; mh > 0 {
+					cs.setViewportDim(&cs.embedBodyViewportH, embedGalScrollKey, mh)
 				}
-				if firstGridRow < lastGridRow {
-					ui.Column(c).Key("col-gal-virt-window-" + keyScope + db.ID).FillWidth().Gap(galleryGap).Children(renderGridRows)
-				}
-				if botSpacerH > 0 {
-					ui.Box(c).Key("col-gal-virt-bot-" + keyScope + db.ID).FillWidth().Height(botSpacerH).Shrink(0)
-				}
-			})
+				design.ApplyScrollbar(vsc, 0)
+				vsc.Children(renderVirtCol)
+			} else {
+				renderVirtCol()
+			}
 		} else {
 			ui.Column(c).Key("col-gallery-" + keyScope + db.ID).FillWidth().Gap(galleryGap).Children(func() {
 				renderGridRows()
@@ -8534,18 +9912,21 @@ func (a *App) renderCollectionGalleryView(
 func (a *App) renderCollectionCalendarView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	activeView model.View,
 	allProps []model.PropertyDefinition,
 	rows []noteops.NoteSummary,
+	rowsVer uint64,
 	totalRows int,
-	valMap map[string]map[string]model.NotePropertyValue,
 	isEmbedded bool,
 	blockID string,
 ) {
 	cs := a.colState()
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	if dbIdx == nil {
+		dbIdx = idx.ensureDBIndex(snap, db.ID)
+	}
 	keyScope := ""
 	if blockID != "" {
 		keyScope = blockID + ":"
@@ -8632,20 +10013,48 @@ func (a *App) renderCollectionCalendarView(
 		cs.calendarMonth[viewKey] = month
 	}
 
-	byDay := make(map[string][]noteops.NoteSummary)
+	calKey := calendarBucketsCacheKey{
+		effectiveRowsVer: rowsVer,
+		year:             year,
+		month:            month,
+		datePropID:       dateProp.ID,
+	}
+	var byDay map[string][]noteops.NoteSummary
 	undatedCount := 0
-	for _, r := range rows {
-		raw := ""
-		if idx != nil && idx.colReady {
-			raw = idx.decodedCells[r.ID][dateProp.ID].Text
-		} else {
-			raw, _ = decodeCellRawValue("date", valMap[r.ID][dateProp.ID].ValueJSON)
+	if snap.Version > 0 && rowsVer > 0 {
+		if cached := cs.calendarBucketsCache[viewKey]; cached != nil && cached.key == calKey {
+			byDay = cached.byDay
+			undatedCount = cached.undatedCount
 		}
-		if t, ok := parseISODate(raw); ok {
-			k := t.Format("2006-01-02")
-			byDay[k] = append(byDay[k], r)
-		} else {
-			undatedCount++
+	}
+	if byDay == nil {
+		byDay = make(map[string][]noteops.NoteSummary)
+		dpIdx := dbIdx.propIndex(dateProp.ID)
+		for _, r := range rows {
+			var raw string
+			if ri := dbIdx.rowIndex(r.ID); ri >= 0 && dpIdx >= 0 {
+				raw = dbIdx.decodedCellAt(ri, dpIdx).Text
+			} else if dv, ok := dbIdx.decodedCell(r.ID, dateProp.ID); ok {
+				raw = dv.Text
+			}
+			if t, ok := parseISODate(raw); ok {
+				k := t.Format("2006-01-02")
+				byDay[k] = append(byDay[k], r)
+			} else {
+				undatedCount++
+			}
+		}
+		if snap.Version > 0 && rowsVer > 0 {
+			if cs.calendarBucketsCache == nil {
+				cs.calendarBucketsCache = make(map[string]*cachedCalendarBuckets, 4)
+			} else if len(cs.calendarBucketsCache) >= 16 {
+				clear(cs.calendarBucketsCache)
+			}
+			cs.calendarBucketsCache[viewKey] = &cachedCalendarBuckets{
+				key:          calKey,
+				byDay:        byDay,
+				undatedCount: undatedCount,
+			}
 		}
 	}
 
@@ -8904,47 +10313,60 @@ func (a *App) renderCollectionCalendarView(
 								if expanded || len(dayRows) <= maxChips {
 									limit = len(dayRows)
 								}
-								for _, r := range dayRows[:limit] {
-									row := r
-									isPeek := cs.peekNoteID == row.ID
-									isSel := cs.selectedRows[row.ID]
-									title := noteDisplayTitle(row.Title, row.Excerpt)
-									var chip ui.Element
-									chip = ui.ButtonBase(c.Key("cal-chip-"+viewKey+"-"+row.ID)).
-										Label("Calendar record: "+title).
-										Tooltip(title).
-										FillWidth().
-										Padding(3, 6).
-										Radius(6).
-										Row().AlignItems(ui.Center).Justify(ui.Start).
-										FocusRing(false).
-										Cursor(ui.CursorPointer).
-										Transition(design.WithMotion(c, design.TransitionColors())).
-										OnClick(func() {
-											a.openCollectionRecordOnClick(c, chip, row.ID)
+								renderDayChips := func() {
+									for _, r := range dayRows[:limit] {
+										row := r
+										isPeek := cs.peekNoteID == row.ID
+										isSel := cs.selectedRows[row.ID]
+										title := noteDisplayTitle(row.Title, row.Excerpt)
+										var chip ui.Element
+										chip = ui.ButtonBase(c.Key("cal-chip-"+viewKey+"-"+row.ID)).
+											Label("Calendar record: "+title).
+											Tooltip(title).
+											FillWidth().
+											Padding(3, 6).
+											Radius(6).
+											Row().AlignItems(ui.Center).Justify(ui.Start).
+											FocusRing(false).
+											Cursor(ui.CursorPointer).
+											Transition(design.WithMotion(c, design.TransitionColors())).
+											OnClick(func() {
+												a.openCollectionRecordOnClick(c, chip, row.ID)
+											})
+										if chip.Pressed() {
+											cs.peekTriggerPressed = true
+										}
+										if isPeek || isSel {
+											chip.Background(design.ColorBrandAccentSoft()).
+												Border(0.75, design.ColorBrandAccent())
+										} else if chip.Hovered() {
+											chip.Background(design.ColorWashHover()).
+												Border(0.5, design.ColorBorder())
+										} else {
+											chip.Background(design.ColorSurfaceCard()).
+												Border(0.5, design.ColorSurfaceRim())
+										}
+										chip.Children(func() {
+											ui.Text(c, title).
+												Font(theme.UIFamily()).
+												FontSize(11).
+												FontWeight(500).
+												TextColor(design.ColorForeground()).
+												SingleLine().
+												Shrink(1)
 										})
-									if chip.Pressed() {
-										cs.peekTriggerPressed = true
 									}
-									if isPeek || isSel {
-										chip.Background(design.ColorBrandAccentSoft()).
-											Border(0.75, design.ColorBrandAccent())
-									} else if chip.Hovered() {
-										chip.Background(design.ColorWashHover()).
-											Border(0.5, design.ColorBorder())
-									} else {
-										chip.Background(design.ColorSurfaceCard()).
-											Border(0.5, design.ColorSurfaceRim())
-									}
-									chip.Children(func() {
-										ui.Text(c, title).
-											Font(theme.UIFamily()).
-											FontSize(11).
-											FontWeight(500).
-											TextColor(design.ColorForeground()).
-											SingleLine().
-											Shrink(1)
+								}
+								if expanded && limit > 6 {
+									dayScroll := ui.Scroll(c).Key("cal-day-scroll-" + viewKey + "-" + iso).
+										FillWidth().
+										MaxHeight(220)
+									design.ApplyScrollbar(dayScroll, 0)
+									dayScroll.Children(func() {
+										ui.Column(c).FillWidth().Gap(4).Children(renderDayChips)
 									})
+								} else {
+									renderDayChips()
 								}
 								if rem := len(dayRows) - limit; rem > 0 {
 									moreBtn := ui.ButtonBase(c.Key("cal-more-"+viewKey+"-"+iso)).
@@ -9087,94 +10509,65 @@ type cardSummaryChip struct {
 
 func (a *App) renderCardPropSummaryChips(
 	c *ui.Context,
-	idx *workspaceIndex,
+	dbIdx *dbCollectionIndex,
 	row noteops.NoteSummary,
 	visibleProps []model.PropertyDefinition,
 	excludePropID string,
-	rowVals map[string]model.NotePropertyValue,
 ) {
-	useDecoded := idx != nil && idx.colReady
-	var rowDec map[string]decodedCellVal
-	if useDecoded {
-		rowDec = idx.decodedCells[row.ID]
-	}
-
+	dbRowIdx := dbIdx.rowIndex(row.ID)
 	var chipBuf [12]cardSummaryChip
 	chips := chipBuf[:0]
 	for _, p := range visibleProps {
 		if p.ID == excludePropID {
 			continue
 		}
+		var dv decodedCellVal
+		hasMeta := false
+		if dbIdx != nil && p.Type != "created_time" && p.Type != "updated_time" {
+			if pi := dbIdx.propIndex(p.ID); dbRowIdx >= 0 && pi >= 0 {
+				dv = dbIdx.decodedCellAt(dbRowIdx, pi)
+				hasMeta = dbIdx.propMetaSlice[pi].HasOptions
+			} else {
+				dv, _ = dbIdx.decodedCell(row.ID, p.ID)
+				hasMeta = dbIdx.propMeta[p.ID].HasOptions
+			}
+		}
 		switch p.Type {
 		case "select", "status":
-			var txt string
-			if useDecoded {
-				txt = rowDec[p.ID].Text
-			} else {
-				txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-			}
-			var lbl, col string
-			if useDecoded {
-				if meta, ok := idx.propMeta[p.ID]; ok {
-					lbl, col = meta.resolveDisplay(txt)
-				} else {
-					lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt)
-				}
-			} else {
-				lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), txt)
+			lbl, col := dv.DisplayText, dv.DisplayColor
+			if !hasMeta && dv.Text != "" {
+				lbl, col = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(p.ConfigJSON), dv.Text)
 			}
 			if lbl != "" {
 				chips = append(chips, cardSummaryChip{kind: summaryChipPill, label: lbl, color: col})
 			}
 		case "multi_select":
-			var ids []string
-			if useDecoded {
-				ids = rowDec[p.ID].MultiIDs
-			} else {
-				ids = decodeMultiSelectIDs(rowVals[p.ID].ValueJSON)
-			}
-			if len(ids) == 0 {
+			if len(dv.MultiIDs) == 0 {
 				continue
 			}
-			var meta parsedPropMeta
-			var hasMeta bool
-			var fallbackOpts []collectionPropDraftOption
-			if useDecoded {
-				meta, hasMeta = idx.propMeta[p.ID]
-			}
-			if !hasMeta {
-				fallbackOpts = parsePropertyOptionsOrdered(p.ConfigJSON)
-			}
-			for _, id := range ids {
-				var lbl, col string
-				if hasMeta {
-					lbl, col = meta.resolveDisplay(id)
-				} else {
-					lbl, col = resolveSelectOptionDisplay(fallbackOpts, id)
+			if hasMeta {
+				for _, b := range dv.MultiBadges {
+					chips = append(chips, cardSummaryChip{kind: summaryChipPill, label: b.Label, color: b.Color})
 				}
-				if lbl != "" {
-					chips = append(chips, cardSummaryChip{kind: summaryChipPill, label: lbl, color: col})
+			} else {
+				fallbackOpts := parsePropertyOptionsOrdered(p.ConfigJSON)
+				for _, id := range dv.MultiIDs {
+					if lbl, col := resolveSelectOptionDisplay(fallbackOpts, id); lbl != "" {
+						chips = append(chips, cardSummaryChip{kind: summaryChipPill, label: lbl, color: col})
+					}
 				}
 			}
 		case "checkbox":
-			var b bool
-			if useDecoded {
-				b = rowDec[p.ID].Bool
-			} else {
-				_, b = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-			}
-			if b {
+			if dv.Bool {
 				chips = append(chips, cardSummaryChip{kind: summaryChipCheckbox, label: p.Name})
 			}
 		case "date":
-			var txt string
-			if useDecoded {
-				txt = rowDec[p.ID].Text
-			} else {
-				txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-			}
-			if strings.TrimSpace(txt) != "" {
-				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: formatDisplayDate(txt)})
+			if strings.TrimSpace(dv.Text) != "" {
+				disp := dv.DisplayText
+				if disp == "" {
+					disp = formatDisplayDate(dv.Text)
+				}
+				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: disp})
 			}
 		case "created_time":
 			if row.CreatedAt > 0 {
@@ -9185,14 +10578,8 @@ func (a *App) renderCardPropSummaryChips(
 				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: formatPropertyTimestamp(row.UpdatedAt)})
 			}
 		default:
-			var txt string
-			if useDecoded {
-				txt = rowDec[p.ID].Text
-			} else {
-				txt, _ = decodeCellRawValue(p.Type, rowVals[p.ID].ValueJSON)
-			}
-			if strings.TrimSpace(txt) != "" {
-				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: truncateRunes(txt, 20)})
+			if strings.TrimSpace(dv.Text) != "" {
+				chips = append(chips, cardSummaryChip{kind: summaryChipKV, label: p.Name, value: truncateRunes(dv.Text, 20)})
 			}
 		}
 	}
@@ -9276,6 +10663,9 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 	}()
 
 	occIdx := len(cs.embedBlockOrder)
+	if occIdx == 0 {
+		cs.beginEmbedCellRectPass(a.activeNoteID)
+	}
 	cs.embedBlockOrder = append(cs.embedBlockOrder, blockID)
 
 	db, found := a.findDatabaseForSnap(snap, dbID)
@@ -9319,12 +10709,12 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 	}
 
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	dbIdx := idx.ensureDBIndex(snap, db.ID)
 	sysProps := idx.dbSystemProps(db)
-	props := idx.propsByDB[db.ID]
-	views := idx.viewsByDB[db.ID]
-	allRows := idx.rowsByDB[db.ID]
-	valMap := idx.getPropValueMap(snap)
+	props := dbIdx.props
+	views := dbIdx.views
+	allRows := dbIdx.rows
+	lookup := newDBCellLookup(dbIdx)
 
 	var activeView model.View
 	if len(views) > 0 {
@@ -9343,14 +10733,12 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 
 	filterCfg := idx.viewFilterConfig(activeView)
 	sortRules := idx.viewSortRules(activeView)
-	rows := a.cachedViewSortedRows(snap, db.ID, activeView, allRows, props, valMap, filterCfg, sortRules)
+	rows, sortedVer := a.cachedViewSortedRowsWithVer(snap, idx, dbIdx, activeView, filterCfg, sortRules)
 	quickQuery := ""
 	if cs.searchQuery != nil {
 		quickQuery = strings.TrimSpace(cs.searchQuery[db.ID])
 	}
-	if quickQuery != "" {
-		rows = filterCollectionRowsByQuery(idx, rows, props, quickQuery)
-	}
+	rows, rowsVer := a.cachedViewQueryRows(snap, dbIdx, activeView.ID, filterCfg, activeView.SortJSON, quickQuery, rows, sortedVer)
 
 	title := strings.TrimSpace(db.Name)
 	if title == "" {
@@ -9704,7 +11092,6 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 			}
 			ui.Column(c).Key("embed-stage:" + blockID + ":" + activeView.ID + ":" + activeView.ViewType).
 				FillWidth().
-				Transition(design.WithMotion(c, design.TransitionRouteFade())).
 				Children(func() {
 					switch activeView.ViewType {
 					case "board":
@@ -9717,7 +11104,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 								a.renderEmbeddedCollectionEmptyState(c, blockID, db, activeView, props, readOnly, compact)
 								return
 							}
-							a.renderCollectionBoardView(c, snap, db, activeView, sysProps, props, embedVisProps, embedShowTags, embedShowEdited, embedShowCreated, rows, len(allRows), valMap, true, blockID)
+							a.renderCollectionBoardView(c, snap, dbIdx, db, activeView, sysProps, props, embedVisProps, embedShowTags, embedShowEdited, embedShowCreated, rows, rowsVer, len(allRows), true, blockID)
 						})
 					case "gallery":
 						wrap := ui.Column(c).FillWidth().Padding(8, bodyPadX, 10, bodyPadX)
@@ -9729,7 +11116,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 								a.renderEmbeddedCollectionEmptyState(c, blockID, db, activeView, props, readOnly, compact)
 								return
 							}
-							a.renderCollectionGalleryView(c, snap, db, activeView, sysProps, props, embedVisProps, embedShowTags, embedShowEdited, embedShowCreated, rows, len(allRows), valMap, true, blockID)
+							a.renderCollectionGalleryView(c, snap, dbIdx, db, activeView, sysProps, props, embedVisProps, embedShowTags, embedShowEdited, embedShowCreated, rows, rowsVer, len(allRows), true, blockID)
 						})
 					case "calendar":
 						wrap := ui.Column(c).FillWidth().Padding(4, bodyPadX, 10, bodyPadX)
@@ -9737,7 +11124,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 							wrap.IgnoreInput(true)
 						}
 						wrap.Children(func() {
-							a.renderCollectionCalendarView(c, snap, db, activeView, props, rows, len(allRows), valMap, true, blockID)
+							a.renderCollectionCalendarView(c, snap, dbIdx, db, activeView, props, rows, rowsVer, len(allRows), true, blockID)
 						})
 					case "list":
 						wrap := ui.Column(c).FillWidth().Padding(6, bodyPadX, 10, bodyPadX)
@@ -9749,12 +11136,13 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 								a.renderEmbeddedCollectionEmptyState(c, blockID, db, activeView, props, readOnly, compact)
 								return
 							}
-							a.renderCollectionListView(c, snap, db, activeView, sysProps, embedShowTags, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), valMap, true, blockID)
+							a.renderCollectionListView(c, snap, dbIdx, db, activeView, sysProps, embedShowTags, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), true, blockID)
 						})
 					default:
 						ui.Column(c).FillWidth().Padding(2, 0, 6, 0).Children(func() {
+							embHState := cs.getScrollState(&cs.embedHScroll, blockID)
 							embedHScroll := design.ApplyScrollbar(
-								ui.ScrollHorizontal(c).Key("embed-col-hscroll-"+blockID).FillWidth(),
+								ui.ScrollHorizontal(c).Key("embed-col-hscroll-"+blockID).TrackScroll(embHState).FillWidth(),
 								0,
 							)
 							viewportW := embedHScroll.Bounds().W
@@ -9767,7 +11155,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 									inner.IgnoreInput(true)
 								}
 								inner.Children(func() {
-									a.renderCollectionTableForBlock(c, snap, a.st.Prefs(), db, activeView, sysProps, embedShowTags, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), valMap, true, blockID, viewportW, false, 0)
+									a.renderCollectionTableForBlock(c, snap, a.st.Prefs(), dbIdx, db, activeView, sysProps, embedShowTags, embedShowEdited, embedShowCreated, props, embedVisProps, rows, len(allRows), lookup, true, blockID, viewportW, embHState.X, false, 0)
 								})
 							})
 						})
@@ -9802,8 +11190,8 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 	a.renderCollectionPropsPopover(c, db, activeView, sysProps, props, blockID)
 	a.renderCollectionColumnHeaderPopover(c, db, activeView, sysProps, props, blockID)
 	if cs.peekNoteID == "" && cs.editingTemplateID == "" {
-		a.renderSelectCellPopover(c, db, props, valMap, blockID)
-		a.renderMultiSelectCellPopover(c, db, props, valMap, blockID)
+		a.renderSelectCellPopover(c, db, props, lookup, blockID)
+		a.renderMultiSelectCellPopover(c, db, props, lookup, blockID)
 		a.renderPropertyEditorPopover(c, db, blockID)
 	}
 	if (cs.peekNoteID == "" && cs.editingTemplateID == "") || cs.datePickerKind == "filter" {
@@ -10196,27 +11584,22 @@ func (a *App) renderRouteNoteCollectionSidePeek(
 		return
 	}
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
+	dbIdx := idx.ensureDBIndex(snap, db.ID)
 	sysProps := idx.dbSystemProps(db)
-	props := idx.propsByDB[db.ID]
-	valMap := idx.getPropValueMap(snap)
+	props := dbIdx.props
+	lookup := newDBCellLookup(dbIdx)
 	if cs.editingTemplateID != "" && cs.tplEditDBID == db.ID {
 		tplKey := templateEditRowKey(cs.editingTemplateID)
-		overlayMap := make(map[string]map[string]model.NotePropertyValue, len(valMap)+1)
-		for k, v := range valMap {
-			overlayMap[k] = v
-		}
-		overlayMap[tplKey] = templateDraftsToPropValues(tplKey, cs.tplEditProps)
-		valMap = overlayMap
+		lookup = lookup.withTemplateDrafts(tplKey, cs.tplEditProps, dbIdx)
 		a.renderCollectionTemplateSidePeek(c, snap, prefs, db, props)
 	} else if cs.peekNoteID != "" {
-		a.renderCollectionSidePeek(c, snap, prefs, db, sysProps, props, valMap)
+		a.renderCollectionSidePeek(c, snap, prefs, dbIdx, db, sysProps, props, lookup)
 	}
 
 	// Mount Side-Peek's interactive popovers strictly ABOVE the drawer.
 	a.renderPropertyEditorPopover(c, db, "")
-	a.renderSelectCellPopover(c, db, props, valMap, "")
-	a.renderMultiSelectCellPopover(c, db, props, valMap, "")
+	a.renderSelectCellPopover(c, db, props, lookup, "")
+	a.renderMultiSelectCellPopover(c, db, props, lookup, "")
 	a.renderDatePickerPopover(c, db, model.View{}, props, "")
 	a.renderRecordPropVisibilityPopover(c, db, props)
 	a.renderRecordLayoutPopover(c, db)
@@ -10287,11 +11670,256 @@ func (a *App) openCollectionSidePeek(noteID string, focusTitle bool) {
 	a.st.Invalidate()
 }
 
+func (a *App) stopPeekSaveTimer(cs *collectionViewState) {
+	if cs == nil {
+		return
+	}
+	cs.peekSaveMu.Lock()
+	if cs.peekSaveTimer != nil {
+		cs.peekSaveTimer.Stop()
+		cs.peekSaveTimer = nil
+	}
+	cs.peekSaveTimerGen++
+	cs.peekSaveDue = false
+	cs.peekSaveMu.Unlock()
+}
+
+func (a *App) resetPeekSaveState(cs *collectionViewState, noteID string, origJSON json.RawMessage) {
+	if cs == nil {
+		return
+	}
+	cs.peekSaveMu.Lock()
+	if cs.peekSaveTimer != nil {
+		cs.peekSaveTimer.Stop()
+		cs.peekSaveTimer = nil
+	}
+	cs.peekSaveTimerGen++
+	cs.peekSaveSeq++
+	cs.peekSavedSeq = cs.peekSaveSeq
+	cs.peekSaveNoteID = noteID
+	cs.peekSaveOrigJSON = append(json.RawMessage(nil), origJSON...)
+	cs.peekPendingBody = false
+	cs.peekSaveDue = false
+	cs.peekHasAsyncRes = false
+	cs.peekAsyncNoteID = ""
+	cs.peekAsyncJSON = nil
+	cs.peekAsyncSeq = 0
+	cs.peekAsyncErr = ""
+	cs.peekSaveMu.Unlock()
+}
+
+func (a *App) isPeekBodyPending(cs *collectionViewState) bool {
+	if cs == nil {
+		return false
+	}
+	cs.peekSaveMu.Lock()
+	pending := cs.peekPendingBody
+	cs.peekSaveMu.Unlock()
+	return pending
+}
+
+func (a *App) markPeekBodyDirty(rowID string) {
+	cs := a.colState()
+	if cs == nil || strings.TrimSpace(rowID) == "" || a.isClosed() {
+		return
+	}
+	cs.peekDirty = true
+	cs.peekSaveMu.Lock()
+	cs.peekSaveNoteID = rowID
+	cs.peekPendingBody = true
+	cs.peekSaveDue = false
+	cs.peekSaveSeq++
+	seq := cs.peekSaveSeq
+	cs.peekSaveTimerGen++
+	gen := cs.peekSaveTimerGen
+	if cs.peekSaveTimer != nil {
+		cs.peekSaveTimer.Stop()
+	}
+	cs.peekSaveTimer = time.AfterFunc(noteAutosaveDebounce, func() {
+		a.onPeekAutosaveTimer(cs, rowID, gen, seq)
+	})
+	cs.peekSaveMu.Unlock()
+}
+
+func (a *App) onPeekAutosaveTimer(cs *collectionViewState, rowID string, gen, seq uint64) {
+	if cs == nil || a.isClosed() {
+		return
+	}
+	cs.peekSaveMu.Lock()
+	if cs.peekSaveNoteID != rowID || cs.peekSaveTimerGen != gen || !cs.peekPendingBody {
+		cs.peekSaveMu.Unlock()
+		return
+	}
+	cs.peekSaveMu.Unlock()
+
+	var rawCopy json.RawMessage
+	captured := false
+	ok := a.peekEditorGate.trySnapshot(func() {
+		cs.peekSaveMu.Lock()
+		valid := !a.isClosed() && cs.peekSaveNoteID == rowID && cs.peekSaveTimerGen == gen && cs.peekPendingBody
+		cs.peekSaveMu.Unlock()
+		if !valid || a.peekEditor == nil {
+			return
+		}
+		raw := a.peekEditor.GetDocumentJSON()
+		rawCopy = append(json.RawMessage(nil), raw...)
+		cs.peekSaveMu.Lock()
+		if cs.peekSaveNoteID == rowID && cs.peekSaveTimerGen == gen && cs.peekPendingBody {
+			cs.peekPendingBody = false
+			cs.peekSaveDue = false
+			captured = true
+		}
+		cs.peekSaveMu.Unlock()
+	})
+	if !ok {
+		cs.peekSaveMu.Lock()
+		if !a.isClosed() && cs.peekSaveNoteID == rowID && cs.peekSaveTimerGen == gen && cs.peekPendingBody {
+			cs.peekSaveDue = true
+		}
+		cs.peekSaveMu.Unlock()
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return
+	}
+	if captured {
+		a.persistPeekBodyAsync(cs, rowID, rawCopy, seq)
+	}
+}
+
+func (a *App) drainDuePeekAutosave(cs *collectionViewState) {
+	if cs == nil || a.isClosed() {
+		return
+	}
+	cs.peekSaveMu.Lock()
+	if !cs.peekSaveDue || !cs.peekPendingBody {
+		cs.peekSaveDue = false
+		cs.peekSaveMu.Unlock()
+		return
+	}
+	rowID := cs.peekSaveNoteID
+	seq := cs.peekSaveSeq
+	cs.peekSaveDue = false
+	cs.peekPendingBody = false
+	cs.peekSaveMu.Unlock()
+
+	if rowID == "" || rowID != cs.peekLoadedID || a.peekEditor == nil {
+		return
+	}
+	var rawCopy json.RawMessage
+	a.peekEditorGate.withUI(func() {
+		rawCopy = append(json.RawMessage(nil), a.peekEditor.GetDocumentJSON()...)
+	})
+	cs.peekContentJSON = append(json.RawMessage(nil), rawCopy...)
+	go a.persistPeekBodyAsync(cs, rowID, rawCopy, seq)
+}
+
+func (a *App) persistPeekBodyAsync(cs *collectionViewState, rowID string, rawCopy json.RawMessage, seq uint64) {
+	if cs == nil || a.isClosed() || a.st == nil {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	cs.peekSaveWriteMu.Lock()
+	defer cs.peekSaveWriteMu.Unlock()
+
+	if a.isClosed() {
+		return
+	}
+	cs.peekSaveMu.Lock()
+	if cs.peekSaveNoteID != rowID || seq <= cs.peekSavedSeq {
+		cs.peekSaveMu.Unlock()
+		return
+	}
+	unchanged := bytes.Equal(bytes.TrimSpace(rawCopy), bytes.TrimSpace(cs.peekSaveOrigJSON))
+	if unchanged {
+		cs.peekSavedSeq = seq
+		cs.peekHasAsyncRes = true
+		cs.peekAsyncNoteID = rowID
+		cs.peekAsyncJSON = append(json.RawMessage(nil), cs.peekSaveOrigJSON...)
+		cs.peekAsyncSeq = seq
+		cs.peekAsyncErr = ""
+		cs.peekSaveMu.Unlock()
+		a.st.Invalidate()
+		return
+	}
+	cs.peekSaveMu.Unlock()
+
+	raw := append(json.RawMessage(nil), rawCopy...)
+	updated, err := ops.UpdateNote(context.Background(), rowID, noteops.UpdateNoteInput{
+		ContentJSON:  &raw,
+		SkipMarkdown: true,
+	})
+	cs.peekSaveMu.Lock()
+	if !a.isClosed() && cs.peekSaveNoteID == rowID && seq >= cs.peekSavedSeq {
+		if err != nil {
+			cs.peekHasAsyncRes = true
+			cs.peekAsyncNoteID = rowID
+			cs.peekAsyncSeq = seq
+			cs.peekAsyncErr = err.Error()
+		} else {
+			saved := rawCopy
+			if updated != nil {
+				saved = updated.ContentJSON
+			}
+			savedCopy := append(json.RawMessage(nil), saved...)
+			cs.peekSavedSeq = seq
+			cs.peekSaveOrigJSON = savedCopy
+			cs.peekHasAsyncRes = true
+			cs.peekAsyncNoteID = rowID
+			cs.peekAsyncJSON = savedCopy
+			cs.peekAsyncSeq = seq
+			cs.peekAsyncErr = ""
+		}
+	}
+	cs.peekSaveMu.Unlock()
+	a.st.Invalidate()
+}
+
+func (a *App) applyPeekAsyncSaveResult(cs *collectionViewState) {
+	if cs == nil {
+		return
+	}
+	cs.peekSaveMu.Lock()
+	if !cs.peekHasAsyncRes {
+		cs.peekSaveMu.Unlock()
+		return
+	}
+	noteID := cs.peekAsyncNoteID
+	savedJSON := cs.peekAsyncJSON
+	seq := cs.peekAsyncSeq
+	errMsg := cs.peekAsyncErr
+	latestSeq := cs.peekSaveSeq
+	pending := cs.peekPendingBody
+	cs.peekHasAsyncRes = false
+	cs.peekAsyncNoteID = ""
+	cs.peekAsyncJSON = nil
+	cs.peekAsyncErr = ""
+	cs.peekSaveMu.Unlock()
+
+	if noteID == "" || noteID != cs.peekLoadedID {
+		return
+	}
+	if errMsg != "" {
+		cs.peekDirty = true
+		a.ToastError("Failed to save record", errMsg)
+		return
+	}
+	cs.peekOrigJSON = append(json.RawMessage(nil), savedJSON...)
+	if !pending && seq == latestSeq {
+		cs.peekContentJSON = append(json.RawMessage(nil), savedJSON...)
+		cs.peekDirty = strings.TrimSpace(cs.peekTitle) != strings.TrimSpace(cs.peekOrigTitle)
+	}
+}
+
 func (a *App) ensurePeekNoteLoaded(noteID string) {
 	cs := a.colState()
 	if cs.peekLoadedID == noteID || cs.peekLoadFailedID == noteID {
 		return
 	}
+	a.stopPeekSaveTimer(cs)
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return
@@ -10306,8 +11934,11 @@ func (a *App) ensurePeekNoteLoaded(noteID string) {
 		cs.peekContentJSON = append(json.RawMessage(nil), empty...)
 		cs.peekOrigJSON = append(json.RawMessage(nil), empty...)
 		cs.peekDirty = false
+		a.resetPeekSaveState(cs, "", empty)
 		if a.peekEditor != nil {
-			a.peekEditor.SetDocument(noteID, empty)
+			a.peekEditorGate.withUI(func() {
+				a.peekEditor.SetDocument(noteID, empty)
+			})
 		}
 		errMsg := "Record could not be loaded"
 		if err != nil {
@@ -10330,52 +11961,90 @@ func (a *App) ensurePeekNoteLoaded(noteID string) {
 	cs.peekContentJSON = append(json.RawMessage(nil), raw...)
 	cs.peekOrigJSON = append(json.RawMessage(nil), raw...)
 	cs.peekDirty = false
-	if a.peekEditor != nil {
-		a.peekEditor.SetDocument(detail.ID, raw)
+	a.resetPeekSaveState(cs, detail.ID, raw)
+	if peekEd := a.ensurePeekEditor(); peekEd != nil {
+		a.peekEditorGate.withUI(func() {
+			peekEd.SetDocument(detail.ID, raw)
+		})
 	}
 }
 
 func (a *App) flushPeekNote() bool {
 	cs := a.colState()
+	a.stopPeekSaveTimer(cs)
 	if cs.peekLoadedID == "" {
 		return true
 	}
-	if a.peekEditor != nil {
-		a.peekEditor.Flush()
-	}
-	if !cs.peekDirty && cs.peekTitle == cs.peekOrigTitle {
+	var pulledJSON json.RawMessage
+	hasPulled := false
+	a.peekEditorGate.withUI(func() {
+		if a.peekEditor != nil {
+			a.peekEditor.Flush()
+			if cs.peekDirty || a.isPeekBodyPending(cs) || cs.peekTitle != cs.peekOrigTitle {
+				pulledJSON = append(json.RawMessage(nil), a.peekEditor.GetDocumentJSON()...)
+				hasPulled = true
+			}
+		}
+	})
+
+	cs.peekSaveWriteMu.Lock()
+	a.applyPeekAsyncSaveResult(cs)
+	cs.peekSaveMu.Lock()
+	pending := cs.peekPendingBody
+	cs.peekPendingBody = false
+	cs.peekSaveDue = false
+	cs.peekSaveSeq++
+	seq := cs.peekSaveSeq
+	cs.peekSaveMu.Unlock()
+
+	if !cs.peekDirty && !pending && cs.peekTitle == cs.peekOrigTitle {
+		cs.peekSaveWriteMu.Unlock()
 		return true
 	}
-	if a.peekEditor != nil {
-		cs.peekContentJSON = a.peekEditor.GetDocumentJSON()
+	if hasPulled {
+		cs.peekContentJSON = pulledJSON
 	}
 	if cs.peekTitle == cs.peekOrigTitle && bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON)) {
 		cs.peekDirty = false
+		cs.peekSaveMu.Lock()
+		cs.peekSavedSeq = seq
+		cs.peekSaveMu.Unlock()
+		cs.peekSaveWriteMu.Unlock()
 		return true
 	}
 	ops := a.st.NoteOps()
 	if ops == nil {
+		cs.peekSaveWriteMu.Unlock()
 		return false
 	}
 	title := cs.peekTitle
 	raw := cs.peekContentJSON
 	updated, err := ops.UpdateNote(context.Background(), cs.peekLoadedID, noteops.UpdateNoteInput{
-		Title:       &title,
-		ContentJSON: &raw,
+		Title:        &title,
+		ContentJSON:  &raw,
+		SkipMarkdown: true,
 	})
 	if err != nil {
 		cs.peekDirty = true
+		cs.peekSaveWriteMu.Unlock()
 		a.ToastError("Failed to save record", err.Error())
 		return false
 	}
+	var savedCopy json.RawMessage
 	if updated != nil {
 		cs.peekOrigTitle = updated.Title
-		cs.peekOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
+		savedCopy = append(json.RawMessage(nil), updated.ContentJSON...)
 	} else {
 		cs.peekOrigTitle = title
-		cs.peekOrigJSON = append(json.RawMessage(nil), raw...)
+		savedCopy = append(json.RawMessage(nil), raw...)
 	}
+	cs.peekOrigJSON = savedCopy
 	cs.peekDirty = false
+	cs.peekSaveMu.Lock()
+	cs.peekSavedSeq = seq
+	cs.peekSaveOrigJSON = append(json.RawMessage(nil), savedCopy...)
+	cs.peekSaveMu.Unlock()
+	cs.peekSaveWriteMu.Unlock()
 	return true
 }
 
@@ -10383,13 +12052,16 @@ func (a *App) renderCollectionSidePeek(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	prefs state.UIPrefs,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	sysProps model.CollectionSystemProps,
 	props []model.PropertyDefinition,
-	valMap map[string]map[string]model.NotePropertyValue,
+	lookup cellLookup,
 ) {
 	cs := a.colState()
+	a.applyPeekAsyncSaveResult(cs)
 	a.ensurePeekNoteLoaded(cs.peekNoteID)
+	a.drainDuePeekAutosave(cs)
 	rowID := cs.peekNoteID
 	isRightLayout := sysProps.EffectiveRecordLayout() == model.RecordLayoutRightDetails
 
@@ -10456,7 +12128,11 @@ func (a *App) renderCollectionSidePeek(
 					// Resolve active view's sorted rows for subtle Prev / Next record stepping.
 					var prevRowID, nextRowID string
 					if idx := a.workspaceIdx(snap); idx != nil {
-						views := collectionViewsForDB(snap, db.ID)
+						stepDBIdx := dbIdx
+						if stepDBIdx == nil {
+							stepDBIdx = idx.ensureDBIndex(snap, db.ID)
+						}
+						views := stepDBIdx.views
 						if len(views) > 0 {
 							stepView := views[0]
 							for _, v := range views {
@@ -10465,8 +12141,7 @@ func (a *App) renderCollectionSidePeek(
 									break
 								}
 							}
-							allDBRows := collectionRowsForDB(snap, db.ID)
-							stepRows := a.cachedViewSortedRows(snap, db.ID, stepView, allDBRows, props, valMap, idx.viewFilterConfig(stepView), idx.viewSortRules(stepView))
+							stepRows, _ := a.cachedViewSortedRowsWithVer(snap, idx, stepDBIdx, stepView, idx.viewFilterConfig(stepView), idx.viewSortRules(stepView))
 							for i, sr := range stepRows {
 								if sr.ID == rowID {
 									if i > 0 {
@@ -10679,7 +12354,7 @@ func (a *App) renderCollectionSidePeek(
 						peekHdrCol.Children(func() {
 							persistPeekTitle := func() {
 								clean := strings.TrimSpace(cs.peekTitle)
-								bodyDirty := !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
+								bodyDirty := a.isPeekBodyPending(cs) || !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
 								if clean == cs.peekOrigTitle {
 									cs.peekTitle = clean
 									cs.peekDirty = bodyDirty
@@ -10720,7 +12395,7 @@ func (a *App) renderCollectionSidePeek(
 									if k.Key == ui.KeyEscape {
 										cs.peekTitle = cs.peekOrigTitle
 										cs.peekTitleEscCanceled = true
-										cs.peekDirty = !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
+										cs.peekDirty = a.isPeekBodyPending(cs) || !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
 										k.SetText(cs.peekOrigTitle)
 										a.st.Invalidate()
 										return true
@@ -10742,7 +12417,7 @@ func (a *App) renderCollectionSidePeek(
 									persistPeekTitle()
 								}
 							} else if cs.peekTitle != prevTitle {
-								bodyDirty := !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
+								bodyDirty := a.isPeekBodyPending(cs) || !bytes.Equal(bytes.TrimSpace(cs.peekContentJSON), bytes.TrimSpace(cs.peekOrigJSON))
 								cs.peekDirty = bodyDirty || strings.TrimSpace(cs.peekTitle) != cs.peekOrigTitle
 							}
 							if sysProps.Content && (titleInp.Submitted() || titleInp.Shortcut(0, ui.KeyDown)) && a.peekEditor != nil {
@@ -10756,7 +12431,7 @@ func (a *App) renderCollectionSidePeek(
 							a.renderPageCommentsSection(c, snap, rowID, peekTags, peekComments, peekHdrHovered)
 
 							if !isRightLayout {
-								a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, valMap[rowID], true, false)
+								a.renderRecordPropertiesList(c, dbIdx, db, rowID, updatedAt, createdAt, props, lookup, true, false)
 								ui.Box(c).FillWidth().Height(0.5).Margin(4, 0, 0, 0).Background(design.ColorSurfaceRim())
 							}
 						})
@@ -10804,7 +12479,6 @@ func (a *App) renderCollectionSidePeek(
 								SidePeek:              true,
 								ReadOnly:              false,
 								ShowTOC:               false,
-								EmitJSONOnly:          true,
 								Typography:            prefs.Typography,
 								PageWidth:             "full",
 								Placeholder:           "Press '/' for commands, or start writing…",
@@ -10823,25 +12497,9 @@ func (a *App) renderCollectionSidePeek(
 								OnToastUndo: func(msg, undoLabel string, undo func()) {
 									a.showToastUndoWithLabel(msg, undoLabel, undo)
 								},
-								OnChange: func(ch contracts.EditorChange) {
-									if bytes.Equal(bytes.TrimSpace(ch.ContentJSON), bytes.TrimSpace(cs.peekOrigJSON)) {
-										return
-									}
-									cs.peekContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
-									cs.peekDirty = true
-									if ops := a.st.NoteOps(); ops != nil {
-										raw := ch.ContentJSON
-										updated, err := ops.UpdateNote(context.Background(), rowID, noteops.UpdateNoteInput{
-											ContentJSON: &raw,
-										})
-										if err != nil {
-											cs.peekDirty = true
-											a.ToastError("Failed to save record", err.Error())
-										} else if updated != nil {
-											cs.peekOrigJSON = append(json.RawMessage(nil), updated.ContentJSON...)
-											cs.peekDirty = strings.TrimSpace(cs.peekTitle) != strings.TrimSpace(cs.peekOrigTitle)
-										}
-									}
+								OnChange: nil,
+								OnDirty: func() {
+									a.markPeekBodyDirty(rowID)
 								},
 							})
 						})
@@ -10866,7 +12524,7 @@ func (a *App) renderCollectionSidePeek(
 				})
 
 				design.HorizontalDisclosure(c, "peek-det-disclosure-"+rowID, isRightLayout && cs.rightDetailsOpen, 232, func() {
-					a.renderRecordRightDetailsPanel(c, db, sysProps, rowID, updatedAt, createdAt, props, valMap[rowID], true)
+					a.renderRecordRightDetailsPanelWithDB(c, dbIdx, db, sysProps, rowID, updatedAt, createdAt, props, lookup, true)
 				})
 			})
 		})
@@ -10895,9 +12553,9 @@ func (a *App) renderFullPageRecordProperties(
 	fullWidth bool,
 ) {
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
-	props := idx.propsByDB[db.ID]
-	valMap := idx.getPropValueMap(snap)
+	dbIdx := idx.ensureDBIndex(snap, db.ID)
+	props := dbIdx.props
+	lookup := newDBCellLookup(dbIdx)
 
 	ui.Column(c).Key("fullpage-rec-props-"+note.ID).
 		FillWidth().
@@ -10910,7 +12568,7 @@ func (a *App) renderFullPageRecordProperties(
 				col.MaxWidth(colMaxW + 2*editor.EditorTopHandleGutterWidth)
 			}
 			col.Children(func() {
-				a.renderRecordPropertiesList(c, db, note.ID, note.UpdatedAt, note.CreatedAt, props, valMap[note.ID], false, false)
+				a.renderRecordPropertiesList(c, dbIdx, db, note.ID, note.UpdatedAt, note.CreatedAt, props, lookup, false, false)
 				ui.Box(c).FillWidth().Height(0.5).Margin(2, 0, 0, 0).Background(design.ColorSurfaceRim())
 			})
 		})
@@ -10924,11 +12582,11 @@ func (a *App) renderCollectionRecordOverlays(c *ui.Context, snap state.Workspace
 		return
 	}
 	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
-	props := idx.propsByDB[db.ID]
-	valMap := idx.getPropValueMap(snap)
-	a.renderSelectCellPopover(c, db, props, valMap, "")
-	a.renderMultiSelectCellPopover(c, db, props, valMap, "")
+	dbIdx := idx.ensureDBIndex(snap, db.ID)
+	props := dbIdx.props
+	lookup := newDBCellLookup(dbIdx)
+	a.renderSelectCellPopover(c, db, props, lookup, "")
+	a.renderMultiSelectCellPopover(c, db, props, lookup, "")
 	a.renderDatePickerPopover(c, db, model.View{}, props, "")
 	a.renderPropertyEditorPopover(c, db, "")
 	a.renderRecordPropVisibilityPopover(c, db, props)
@@ -10944,6 +12602,22 @@ func (a *App) renderRecordRightDetailsPanel(
 	createdAt int64,
 	props []model.PropertyDefinition,
 	rowVals map[string]model.NotePropertyValue,
+	inPeek bool,
+) {
+	dbIdx := a.activeDBIndex(db.ID)
+	a.renderRecordRightDetailsPanelWithDB(c, dbIdx, db, sysProps, rowID, updatedAt, createdAt, props, newSingleRowCellLookup(dbIdx, rowID, rowVals), inPeek)
+}
+
+func (a *App) renderRecordRightDetailsPanelWithDB(
+	c *ui.Context,
+	dbIdx *dbCollectionIndex,
+	db model.Database,
+	sysProps model.CollectionSystemProps,
+	rowID string,
+	updatedAt int64,
+	createdAt int64,
+	props []model.PropertyDefinition,
+	lookup cellLookup,
 	inPeek bool,
 ) {
 	panelW := float32(260)
@@ -10976,7 +12650,7 @@ func (a *App) renderRecordRightDetailsPanel(
 						SingleLine()
 				})
 
-				a.renderRecordPropertiesList(c, db, rowID, updatedAt, createdAt, props, rowVals, inPeek, true)
+				a.renderRecordPropertiesList(c, dbIdx, db, rowID, updatedAt, createdAt, props, lookup, inPeek, true)
 
 				if (sysProps.Edited && updatedAt > 0) || (sysProps.Created && createdAt > 0) {
 					ui.Box(c).FillWidth().Height(0.5).Background(design.ColorSurfaceRim())
@@ -11002,12 +12676,13 @@ func (a *App) renderRecordRightDetailsPanel(
 
 func (a *App) renderRecordPropertiesList(
 	c *ui.Context,
+	dbIdx *dbCollectionIndex,
 	db model.Database,
 	rowID string,
 	updatedAt int64,
 	createdAt int64,
 	props []model.PropertyDefinition,
-	rowVals map[string]model.NotePropertyValue,
+	lookup cellLookup,
 	inPeek bool,
 	compactStack bool,
 ) {
@@ -11019,7 +12694,7 @@ func (a *App) renderRecordPropertiesList(
 
 	var primaryProps, hiddenProps []model.PropertyDefinition
 	for _, p := range props {
-		if isPropertyVisibleOnRecord(p, rowVals) {
+		if isPropertyVisibleOnRecordLookup(p, rowID, dbIdx, lookup) {
 			primaryProps = append(primaryProps, p)
 		} else {
 			hiddenProps = append(hiddenProps, p)
@@ -11027,9 +12702,16 @@ func (a *App) renderRecordPropertiesList(
 	}
 
 	renderPropItem := func(prop model.PropertyDefinition, mutedHidden bool) {
-		pv := rowVals[prop.ID]
-		textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
-		vis := parsePropertyRecordVisibility(prop.ConfigJSON)
+		dv, _ := lookup.get(rowID, prop.ID, prop.Type)
+		textVal, boolVal := dv.Text, dv.Bool
+		var meta parsedPropMeta
+		if dbIdx != nil {
+			meta = dbIdx.propMeta[prop.ID]
+		}
+		vis := meta.RecordVis
+		if vis == "" {
+			vis = parsePropertyRecordVisibility(prop.ConfigJSON)
+		}
 
 		renderLabelBtn := func(fillW bool) {
 			lblBtn := ui.ButtonBase(c.Key(prefix+"-prop-lbl-"+prop.ID)).
@@ -11082,8 +12764,10 @@ func (a *App) renderRecordPropertiesList(
 					design.WithCheckboxOnClick(func() { a.saveCollectionCellValue(rowID, prop, "", next) }),
 				)
 			case "select", "status":
-				opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-				optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
+				optLabel, optColor := dv.DisplayText, dv.DisplayColor
+				if !meta.HasOptions && textVal != "" {
+					optLabel, optColor = resolveSelectOptionDisplay(lookup.optionsFor(prop), textVal)
+				}
 				selBtn := ui.ButtonBase(c.Key(prefix+"-sel-"+rowID+"-"+prop.ID)).
 					Label("Select "+prop.Name).
 					Height(26).Padding(0, 6).Radius(6).
@@ -11103,8 +12787,11 @@ func (a *App) renderRecordPropertiesList(
 					}
 				})
 			case "multi_select":
-				ids := decodeMultiSelectIDs(pv.ValueJSON)
-				opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
+				ids := dv.MultiIDs
+				var fallbackOpts []collectionPropDraftOption
+				if !meta.HasOptions && len(ids) > 0 {
+					fallbackOpts = lookup.optionsFor(prop)
+				}
 				msBtn := ui.ButtonBase(c.Key(prefix+"-ms-"+rowID+"-"+prop.ID)).
 					Label("Select "+prop.Name).
 					Grow(1).MinHeight(26).Padding(3, 6).Radius(6).
@@ -11121,8 +12808,14 @@ func (a *App) renderRecordPropertiesList(
 						ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 						return
 					}
+					if meta.HasOptions {
+						for _, b := range dv.MultiBadges {
+							renderSemanticPill(c, b.Label, b.Color)
+						}
+						return
+					}
 					for _, id := range ids {
-						if lbl, col := resolveSelectOptionDisplay(opts, id); lbl != "" {
+						if lbl, col := resolveSelectOptionDisplay(fallbackOpts, id); lbl != "" {
 							renderSemanticPill(c, lbl, col)
 						}
 					}
@@ -12795,7 +14488,7 @@ func (a *App) renderSelectCellPopover(
 	c *ui.Context,
 	db model.Database,
 	props []model.PropertyDefinition,
-	valMap map[string]map[string]model.NotePropertyValue,
+	lookup cellLookup,
 	targetBlock string,
 ) {
 	cs := a.colState()
@@ -12818,8 +14511,9 @@ func (a *App) renderSelectCellPopover(
 		cs.selectCellDBID = ""
 		return
 	}
-	opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-	curVal, _ := decodeCellRawValue(prop.Type, valMap[cs.selectCellRow][prop.ID].ValueJSON)
+	opts := lookup.optionsFor(*prop)
+	curDV, _ := lookup.get(cs.selectCellRow, prop.ID, prop.Type)
+	curVal := curDV.Text
 	rowID := cs.selectCellRow
 	propCopy := *prop
 
@@ -13738,7 +15432,7 @@ func (a *App) renderMultiSelectCellPopover(
 	c *ui.Context,
 	db model.Database,
 	props []model.PropertyDefinition,
-	valMap map[string]map[string]model.NotePropertyValue,
+	lookup cellLookup,
 	targetBlock string,
 ) {
 	cs := a.colState()
@@ -13768,8 +15462,9 @@ func (a *App) renderMultiSelectCellPopover(
 
 	rowID := cs.multiSelectRow
 	propCopy := *prop
-	opts := parsePropertyOptionsOrdered(propCopy.ConfigJSON)
-	selectedIDs := decodeMultiSelectIDs(valMap[rowID][propCopy.ID].ValueJSON)
+	opts := lookup.optionsFor(propCopy)
+	selDV, _ := lookup.get(rowID, propCopy.ID, propCopy.Type)
+	selectedIDs := selDV.MultiIDs
 	selectedSet := make(map[string]bool, len(selectedIDs))
 	for _, id := range selectedIDs {
 		selectedSet[id] = true
@@ -14951,7 +16646,7 @@ func (a *App) renderCollectionFilterPopover(
 												design.Icon(c, optChev, 11, design.ColorMutedForeground())
 											})
 										} else if isOptionBasedPropType(fm.Kind) {
-											opts := parsePropertyOptionsOrdered(fm.ConfigJSON)
+											opts := a.cachedPropOptionsByID(db.ID, fm.ID, fm.ConfigJSON)
 											selLbl, selCol := resolveSelectOptionDisplay(opts, rule.Value)
 											optOpen := cs.filterSubPickerRuleID == rule.ID && cs.filterSubPickerKind == "opt"
 											valDisp := selLbl
@@ -15286,7 +16981,7 @@ func (a *App) renderCollectionFilterPopover(
 														}
 														break
 													}
-													opts := parsePropertyOptionsOrdered(fm.ConfigJSON)
+													opts := a.cachedPropOptionsByID(db.ID, fm.ID, fm.ConfigJSON)
 													if len(opts) == 0 {
 														var targetProp *model.PropertyDefinition
 														for i := range props {
@@ -15981,7 +17676,7 @@ func (a *App) renderBatchEditPropertyPopover(
 
 					switch propCopy.Type {
 					case "select", "status":
-						opts := parsePropertyOptionsOrdered(propCopy.ConfigJSON)
+						opts := a.cachedPropOptions(db.ID, propCopy)
 						if len(opts) == 0 {
 							ui.Column(c).FillWidth().Padding(8, 6).Gap(6).AlignItems(ui.Start).Children(func() {
 								design.MutedLabel(c, "No options yet.")
@@ -16022,7 +17717,7 @@ func (a *App) renderBatchEditPropertyPopover(
 							Render(c).FillWidth()
 
 					case "multi_select":
-						opts := parsePropertyOptionsOrdered(propCopy.ConfigJSON)
+						opts := a.cachedPropOptions(db.ID, propCopy)
 						if len(opts) == 0 {
 							ui.Column(c).FillWidth().Padding(8, 6).Gap(6).AlignItems(ui.Start).Children(func() {
 								design.MutedLabel(c, "No options yet.")
@@ -16387,12 +18082,13 @@ func (a *App) saveMultiSelectCellValue(noteID string, prop model.PropertyDefinit
 		ValueType: "multi_select",
 		ValueJSON: &vj,
 	})
+	postSeq := a.currentBrokerSeq()
 	if err != nil {
 		a.ToastError("Failed to save property", err.Error())
 		return
 	}
 	if pv != nil {
-		a.st.PatchNotePropertyValues(*pv)
+		a.st.PatchNotePropertyValuesSeq([]model.NotePropertyValue{*pv}, postSeq)
 	} else {
 		_ = a.st.Refresh(context.Background())
 	}
@@ -16488,51 +18184,108 @@ func (a *App) applyBatchGlobalTags(mode, rawInput string) {
 		tags   []string
 	}
 	ctx := context.Background()
-	var prevs []prevTagsSnap
-	updated := 0
-	failed := 0
-	var lastErr error
+	noteIDs := make([]string, 0, len(cs.selectedRows))
 	for rowID := range cs.selectedRows {
+		noteIDs = append(noteIDs, rowID)
+	}
+	sort.Strings(noteIDs)
+	prevs := make([]prevTagsSnap, 0, len(noteIDs))
+	allFound := true
+	var clearRemove []string
+	var clearSeen map[string]struct{}
+	if mode == "clear" {
+		clearSeen = make(map[string]struct{})
+	}
+	for _, rowID := range noteIDs {
 		var orig []string
 		if sum, ok := a.st.FindNoteAny(rowID); ok {
 			orig = append([]string(nil), sum.Tags...)
-		}
-		var in noteops.UpdateNoteInput
-		switch mode {
-		case "add":
-			in.AddTags = tokens
-		case "remove":
-			in.RemoveTags = tokens
-		case "clear":
-			empty := []string{}
-			in.Tags = &empty
-		default:
-			return
-		}
-		res, err := ops.UpdateNote(ctx, rowID, in)
-		if err != nil {
-			failed++
-			lastErr = err
-			continue
-		}
-		updated++
-		prevs = append(prevs, prevTagsSnap{noteID: rowID, tags: orig})
-		if res != nil {
-			a.mu.Lock()
-			if a.activeNote != nil && a.activeNote.ID == rowID {
-				a.activeNote.Tags = append([]string(nil), res.Tags...)
+			if mode == "clear" {
+				for _, t := range orig {
+					if _, dup := clearSeen[t]; !dup {
+						clearSeen[t] = struct{}{}
+						clearRemove = append(clearRemove, t)
+					}
+				}
 			}
-			a.mu.Unlock()
+		} else {
+			allFound = false
 		}
+		prevs = append(prevs, prevTagsSnap{noteID: rowID, tags: orig})
+	}
+	var (
+		updated int
+		failed  int
+		lastErr error
+	)
+	switch mode {
+	case "add":
+		updated, lastErr = ops.BatchUpdateNoteTags(ctx, noteIDs, tokens, nil)
+		if lastErr != nil {
+			failed = len(noteIDs)
+		}
+	case "remove":
+		updated, lastErr = ops.BatchUpdateNoteTags(ctx, noteIDs, nil, tokens)
+		if lastErr != nil {
+			failed = len(noteIDs)
+		}
+	case "clear":
+		if allFound {
+			if len(clearRemove) > 0 {
+				updated, lastErr = ops.BatchUpdateNoteTags(ctx, noteIDs, nil, clearRemove)
+				if lastErr != nil {
+					failed = len(noteIDs)
+				}
+			}
+		} else {
+			prevs = prevs[:0]
+			for _, rowID := range noteIDs {
+				var orig []string
+				if sum, ok := a.st.FindNoteAny(rowID); ok {
+					orig = append([]string(nil), sum.Tags...)
+				}
+				empty := []string{}
+				if _, err := ops.UpdateNote(ctx, rowID, noteops.UpdateNoteInput{Tags: &empty}); err != nil {
+					failed++
+					lastErr = err
+					continue
+				}
+				updated++
+				prevs = append(prevs, prevTagsSnap{noteID: rowID, tags: orig})
+			}
+		}
+	default:
+		return
 	}
 	if updated == 0 && failed > 0 {
 		a.ToastError("Failed to update tags", lastErr.Error())
 		return
 	}
+	selectedSet := make(map[string]struct{}, len(noteIDs))
+	for _, id := range noteIDs {
+		selectedSet[id] = struct{}{}
+	}
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
 	cs.batchEditValue = ""
 	_ = a.st.Refresh(ctx)
+	a.mu.Lock()
+	var activeID string
+	if a.activeNote != nil {
+		if _, touched := selectedSet[a.activeNote.ID]; touched {
+			activeID = a.activeNote.ID
+		}
+	}
+	a.mu.Unlock()
+	if activeID != "" {
+		if sum, ok := a.st.FindNoteAny(activeID); ok {
+			a.mu.Lock()
+			if a.activeNote != nil && a.activeNote.ID == activeID {
+				a.activeNote.Tags = append([]string(nil), sum.Tags...)
+			}
+			a.mu.Unlock()
+		}
+	}
 	msg := fmt.Sprintf("Updated tags on %s", formatItemCount(updated))
 	if mode == "clear" {
 		msg = fmt.Sprintf("Cleared tags on %s", formatItemCount(updated))
@@ -16570,26 +18323,61 @@ func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []st
 	}
 	prevByRow := snapshotBatchPropValues(a.st.Snapshot(), cs.selectedRows, prop)
 	vj := encodeMultiSelectJSON(ids)
+	noteIDs := make([]string, 0, len(cs.selectedRows))
+	for rowID := range cs.selectedRows {
+		noteIDs = append(noteIDs, rowID)
+	}
+	sort.Strings(noteIDs)
+	dbID := ""
+	if prop.DatabaseID != nil {
+		dbID = strings.TrimSpace(*prop.DatabaseID)
+	}
+	if dbID == "" && len(noteIDs) > 0 {
+		if sum, ok := a.st.FindNoteAny(noteIDs[0]); ok && sum.DatabaseID != nil {
+			dbID = strings.TrimSpace(*sum.DatabaseID)
+		}
+	}
 	updated := 0
 	failed := 0
-	var lastErr error
-	patched := make([]model.NotePropertyValue, 0, len(cs.selectedRows))
-	changedPrevs := make([]batchPropPrevSnapshot, 0, len(cs.selectedRows))
-	for rowID := range cs.selectedRows {
-		pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
-			ValueType: "multi_select",
-			ValueJSON: &vj,
-		})
+	var (
+		lastErr      error
+		postSeq      uint64
+		patched      []model.NotePropertyValue
+		changedPrevs []batchPropPrevSnapshot
+	)
+	if dbID != "" {
+		res, err := ops.BatchSetNotePropertyValue(context.Background(), dbID, noteIDs, prop.ID, json.RawMessage(vj))
+		postSeq = a.currentBrokerSeq()
 		if err != nil {
-			failed++
-			lastErr = err
-			continue
+			a.ToastError("Failed to update "+prop.Name, err.Error())
+			return
 		}
-		updated++
-		changedPrevs = append(changedPrevs, prevByRow[rowID])
-		if pv != nil {
-			patched = append(patched, *pv)
+		patched = res
+		updated = len(res)
+		changedPrevs = make([]batchPropPrevSnapshot, 0, len(noteIDs))
+		for _, rowID := range noteIDs {
+			changedPrevs = append(changedPrevs, prevByRow[rowID])
 		}
+	} else {
+		patched = make([]model.NotePropertyValue, 0, len(noteIDs))
+		changedPrevs = make([]batchPropPrevSnapshot, 0, len(noteIDs))
+		for _, rowID := range noteIDs {
+			pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+				ValueType: "multi_select",
+				ValueJSON: &vj,
+			})
+			if err != nil {
+				failed++
+				lastErr = err
+				continue
+			}
+			updated++
+			changedPrevs = append(changedPrevs, prevByRow[rowID])
+			if pv != nil {
+				patched = append(patched, *pv)
+			}
+		}
+		postSeq = a.currentBrokerSeq()
 	}
 	if updated == 0 && failed > 0 {
 		a.ToastError("Failed to update "+prop.Name, lastErr.Error())
@@ -16599,7 +18387,7 @@ func (a *App) applyBatchMultiSelectValue(prop model.PropertyDefinition, ids []st
 	cs.batchEditPropID = ""
 	cs.batchEditMultiIDs = nil
 	if len(patched) > 0 {
-		a.st.PatchNotePropertyValues(patched...)
+		a.st.PatchNotePropertyValuesSeq(patched, postSeq)
 	} else {
 		_ = a.st.Refresh(context.Background())
 	}
@@ -16636,12 +18424,13 @@ func (a *App) saveCollectionCellValue(noteID string, prop model.PropertyDefiniti
 		ValueType: prop.Type,
 		ValueJSON: &vj,
 	})
+	postSeq := a.currentBrokerSeq()
 	if err != nil {
 		a.ToastError("Failed to save property", err.Error())
 		return
 	}
 	if pv != nil {
-		a.st.PatchNotePropertyValues(*pv)
+		a.st.PatchNotePropertyValuesSeq([]model.NotePropertyValue{*pv}, postSeq)
 	} else {
 		_ = a.st.Refresh(context.Background())
 	}
@@ -16683,26 +18472,61 @@ func (a *App) applyBatchPropertyValue(prop model.PropertyDefinition, rawVal stri
 		return
 	}
 	prevByRow := snapshotBatchPropValues(a.st.Snapshot(), cs.selectedRows, prop)
+	noteIDs := make([]string, 0, len(cs.selectedRows))
+	for rowID := range cs.selectedRows {
+		noteIDs = append(noteIDs, rowID)
+	}
+	sort.Strings(noteIDs)
+	dbID := ""
+	if prop.DatabaseID != nil {
+		dbID = strings.TrimSpace(*prop.DatabaseID)
+	}
+	if dbID == "" && len(noteIDs) > 0 {
+		if sum, ok := a.st.FindNoteAny(noteIDs[0]); ok && sum.DatabaseID != nil {
+			dbID = strings.TrimSpace(*sum.DatabaseID)
+		}
+	}
 	updated := 0
 	failed := 0
-	var lastErr error
-	patched := make([]model.NotePropertyValue, 0, len(cs.selectedRows))
-	changedPrevs := make([]batchPropPrevSnapshot, 0, len(cs.selectedRows))
-	for rowID := range cs.selectedRows {
-		pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
-			ValueType: prop.Type,
-			ValueJSON: &vj,
-		})
+	var (
+		lastErr      error
+		postSeq      uint64
+		patched      []model.NotePropertyValue
+		changedPrevs []batchPropPrevSnapshot
+	)
+	if dbID != "" {
+		res, err := ops.BatchSetNotePropertyValue(context.Background(), dbID, noteIDs, prop.ID, json.RawMessage(vj))
+		postSeq = a.currentBrokerSeq()
 		if err != nil {
-			failed++
-			lastErr = err
-			continue
+			a.ToastError("Failed to update "+prop.Name, err.Error())
+			return
 		}
-		updated++
-		changedPrevs = append(changedPrevs, prevByRow[rowID])
-		if pv != nil {
-			patched = append(patched, *pv)
+		patched = res
+		updated = len(res)
+		changedPrevs = make([]batchPropPrevSnapshot, 0, len(noteIDs))
+		for _, rowID := range noteIDs {
+			changedPrevs = append(changedPrevs, prevByRow[rowID])
 		}
+	} else {
+		patched = make([]model.NotePropertyValue, 0, len(noteIDs))
+		changedPrevs = make([]batchPropPrevSnapshot, 0, len(noteIDs))
+		for _, rowID := range noteIDs {
+			pv, err := ops.SetNotePropertyValue(context.Background(), rowID, prop.ID, noteops.SetPropertyValueInput{
+				ValueType: prop.Type,
+				ValueJSON: &vj,
+			})
+			if err != nil {
+				failed++
+				lastErr = err
+				continue
+			}
+			updated++
+			changedPrevs = append(changedPrevs, prevByRow[rowID])
+			if pv != nil {
+				patched = append(patched, *pv)
+			}
+		}
+		postSeq = a.currentBrokerSeq()
 	}
 	if updated == 0 && failed > 0 {
 		a.ToastError("Failed to update "+prop.Name, lastErr.Error())
@@ -16711,7 +18535,7 @@ func (a *App) applyBatchPropertyValue(prop model.PropertyDefinition, rawVal stri
 	cs.batchEditOpen = false
 	cs.batchEditPropID = ""
 	if len(patched) > 0 {
-		a.st.PatchNotePropertyValues(patched...)
+		a.st.PatchNotePropertyValuesSeq(patched, postSeq)
 	} else {
 		_ = a.st.Refresh(context.Background())
 	}

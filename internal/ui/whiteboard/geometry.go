@@ -140,32 +140,71 @@ func GetElementAnchors(el Element) []ElementAnchor {
 	}
 }
 
+func checkElementNearestAnchor(pt Point, el *Element, threshold float64, best *AnchorHit) *AnchorHit {
+	if !IsBindableElement(*el) {
+		return best
+	}
+	if pt.X < el.X-threshold || pt.X > el.X+el.Width+threshold ||
+		pt.Y < el.Y-threshold || pt.Y > el.Y+el.Height+threshold {
+		return best
+	}
+	cx := el.X + el.Width/2
+	cy := el.Y + el.Height/2
+	anchors := [5]ElementAnchor{
+		{Anchor: AnchorTop, Point: Point{X: cx, Y: el.Y}},
+		{Anchor: AnchorRight, Point: Point{X: el.X + el.Width, Y: cy}},
+		{Anchor: AnchorBottom, Point: Point{X: cx, Y: el.Y + el.Height}},
+		{Anchor: AnchorLeft, Point: Point{X: el.X, Y: cy}},
+		{Anchor: AnchorCenter, Point: Point{X: cx, Y: cy}},
+	}
+	for _, cand := range anchors {
+		d := Distance(pt, cand.Point)
+		if d <= threshold && (best == nil || d < best.Distance) {
+			best = &AnchorHit{
+				ElementID: el.ID,
+				Anchor:    cand.Anchor,
+				Point:     cand.Point,
+				Distance:  d,
+			}
+		}
+	}
+	return best
+}
+
 // FindNearestAnchor finds the closest bindable element anchor within threshold (world units).
 func FindNearestAnchor(pt Point, elements []Element, excludeIDs map[string]bool, threshold float64) *AnchorHit {
+	return findNearestAnchorWithSpatial(pt, elements, nil, excludeIDs, threshold)
+}
+
+func findNearestAnchorWithSpatial(pt Point, elements []Element, grid *spatialGrid, excludeIDs map[string]bool, threshold float64) *AnchorHit {
 	if threshold <= 0 {
 		threshold = 22
 	}
 	var best *AnchorHit
-	for i := len(elements) - 1; i >= 0; i-- {
-		el := elements[i]
-		if !IsBindableElement(el) || excludeIDs[el.ID] {
-			continue
+	if grid != nil {
+		queryRect := RectBounds{
+			X:      pt.X - threshold,
+			Y:      pt.Y - threshold,
+			Width:  threshold * 2,
+			Height: threshold * 2,
 		}
-		if pt.X < el.X-threshold || pt.X > el.X+el.Width+threshold ||
-			pt.Y < el.Y-threshold || pt.Y > el.Y+el.Height+threshold {
-			continue
-		}
-		for _, cand := range GetElementAnchors(el) {
-			d := Distance(pt, cand.Point)
-			if d <= threshold && (best == nil || d < best.Distance) {
-				best = &AnchorHit{
-					ElementID: el.ID,
-					Anchor:    cand.Anchor,
-					Point:     cand.Point,
-					Distance:  d,
-				}
+		candidates := grid.querySorted(queryRect, grid.scratch)
+		grid.scratch = candidates
+		for k := len(candidates) - 1; k >= 0; k-- {
+			el := &elements[candidates[k]]
+			if excludeIDs[el.ID] {
+				continue
 			}
+			best = checkElementNearestAnchor(pt, el, threshold, best)
 		}
+		return best
+	}
+	for i := len(elements) - 1; i >= 0; i-- {
+		el := &elements[i]
+		if excludeIDs[el.ID] {
+			continue
+		}
+		best = checkElementNearestAnchor(pt, el, threshold, best)
 	}
 	return best
 }
@@ -196,6 +235,25 @@ func ResolveConnectorEndpoints(el Element, byID map[string]Element) (Point, Poin
 	if el.EndBinding != nil {
 		if target, ok := byID[el.EndBinding.ElementID]; ok {
 			end = GetElementAnchorPoint(target, el.EndBinding.Anchor)
+		}
+	}
+	return start, end
+}
+
+func resolveConnectorEndpointsPtr(el *Element, byID map[string]*Element) (Point, Point) {
+	start := el.StartPoint
+	end := el.EndPoint
+	if byID == nil {
+		return start, end
+	}
+	if el.StartBinding != nil {
+		if target := byID[el.StartBinding.ElementID]; target != nil {
+			start = GetElementAnchorPoint(*target, el.StartBinding.Anchor)
+		}
+	}
+	if el.EndBinding != nil {
+		if target := byID[el.EndBinding.ElementID]; target != nil {
+			end = GetElementAnchorPoint(*target, el.EndBinding.Anchor)
 		}
 	}
 	return start, end
@@ -319,67 +377,85 @@ func ConnectorTangent(start, end Point, routing ConnectorRouting, atStart bool) 
 // SyncBoundConnectors updates the persisted startPoint/endPoint and bounds of any arrow/line
 // bound to elements in movedIDs (or all connectors if movedIDs is nil).
 func SyncBoundConnectors(elements []Element, movedIDs map[string]bool) {
-	byID := make(map[string]Element, len(elements))
-	for _, el := range elements {
-		byID[el.ID] = el
+	if !hasAnyConnector(elements) {
+		return
 	}
-	for i := range elements {
-		el := &elements[i]
-		if el.Type != ElementArrow && el.Type != ElementLine {
-			continue
+	SyncBoundConnectorsWithIndex(elements, indexElementsPtr(elements), nil, movedIDs)
+}
+
+func syncSingleConnectorWithIndex(el *Element, byID map[string]*Element, movedIDs map[string]bool) {
+	if el == nil || (el.Type != ElementArrow && el.Type != ElementLine) {
+		return
+	}
+	changed := false
+	if el.StartBinding != nil && (movedIDs == nil || movedIDs[el.StartBinding.ElementID]) {
+		if target := byID[el.StartBinding.ElementID]; target != nil {
+			el.StartPoint = GetElementAnchorPoint(*target, el.StartBinding.Anchor)
+			changed = true
 		}
-		changed := false
-		if el.StartBinding != nil && (movedIDs == nil || movedIDs[el.StartBinding.ElementID]) {
-			if target, ok := byID[el.StartBinding.ElementID]; ok {
-				el.StartPoint = GetElementAnchorPoint(target, el.StartBinding.Anchor)
-				changed = true
-			}
+	}
+	if el.EndBinding != nil && (movedIDs == nil || movedIDs[el.EndBinding.ElementID]) {
+		if target := byID[el.EndBinding.ElementID]; target != nil {
+			el.EndPoint = GetElementAnchorPoint(*target, el.EndBinding.Anchor)
+			changed = true
 		}
-		if el.EndBinding != nil && (movedIDs == nil || movedIDs[el.EndBinding.ElementID]) {
-			if target, ok := byID[el.EndBinding.ElementID]; ok {
-				el.EndPoint = GetElementAnchorPoint(target, el.EndBinding.Anchor)
-				changed = true
-			}
-		}
-		if changed {
-			b := ComputeConnectorBounds(el.StartPoint, el.EndPoint)
-			el.X, el.Y, el.Width, el.Height = b.X, b.Y, b.Width, b.Height
-		}
+	}
+	if changed {
+		b := ComputeConnectorBounds(el.StartPoint, el.EndPoint)
+		el.X, el.Y, el.Width, el.Height = b.X, b.Y, b.Width, b.Height
 	}
 }
 
-// ElementBounds computes the exact world bounding box for any element (resolving connector curves & bindings).
-func ElementBounds(el Element, byID map[string]Element) RectBounds {
-	if el.Type == ElementArrow || el.Type == ElementLine {
-		start, end := ResolveConnectorEndpoints(el, byID)
-		minX := math.Min(start.X, end.X)
-		minY := math.Min(start.Y, end.Y)
-		maxX := math.Max(start.X, end.X)
-		maxY := math.Max(start.Y, end.Y)
-		if el.Routing == RoutingCurved {
-			mid := ConnectorMidpoint(start, end, el.Routing)
-			minX = math.Min(minX, mid.X)
-			minY = math.Min(minY, mid.Y)
-			maxX = math.Max(maxX, mid.X)
-			maxY = math.Max(maxY, mid.Y)
+// SyncBoundConnectorsWithIndex updates bound arrows/lines using a prebuilt pointer index and
+// optional reverse adjacency map (target element ID -> bound connector IDs) so dragging runs in O(deg).
+func SyncBoundConnectorsWithIndex(elements []Element, byID map[string]*Element, boundConnectors map[string][]string, movedIDs map[string]bool) {
+	if movedIDs != nil && boundConnectors != nil {
+		if len(movedIDs) == 0 || len(boundConnectors) == 0 {
+			return
 		}
-		if lbl := strings.TrimSpace(el.Label); lbl != "" {
-			lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
-			lh := 24.0
-			lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
-			minX = math.Min(minX, lc.X-lw/2)
-			minY = math.Min(minY, lc.Y-lh/2)
-			maxX = math.Max(maxX, lc.X+lw/2)
-			maxY = math.Max(maxY, lc.Y+lh/2)
+		for targetID := range movedIDs {
+			for _, connID := range boundConnectors[targetID] {
+				syncSingleConnectorWithIndex(byID[connID], byID, movedIDs)
+			}
 		}
-		pad := math.Max(6, el.StrokeWidth*2)
-		return RectBounds{
-			X:      minX - pad,
-			Y:      minY - pad,
-			Width:  math.Max(1, maxX-minX+pad*2),
-			Height: math.Max(1, maxY-minY+pad*2),
-		}
+		return
 	}
+	for i := range elements {
+		syncSingleConnectorWithIndex(&elements[i], byID, movedIDs)
+	}
+}
+
+func elementBoundsFromEndpoints(el *Element, start, end Point) RectBounds {
+	minX := math.Min(start.X, end.X)
+	minY := math.Min(start.Y, end.Y)
+	maxX := math.Max(start.X, end.X)
+	maxY := math.Max(start.Y, end.Y)
+	if el.Routing == RoutingCurved {
+		mid := ConnectorMidpoint(start, end, el.Routing)
+		minX = math.Min(minX, mid.X)
+		minY = math.Min(minY, mid.Y)
+		maxX = math.Max(maxX, mid.X)
+		maxY = math.Max(maxY, mid.Y)
+	}
+	if lbl := strings.TrimSpace(el.Label); lbl != "" {
+		lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
+		lh := 24.0
+		lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		minX = math.Min(minX, lc.X-lw/2)
+		minY = math.Min(minY, lc.Y-lh/2)
+		maxX = math.Max(maxX, lc.X+lw/2)
+		maxY = math.Max(maxY, lc.Y+lh/2)
+	}
+	pad := math.Max(6, el.StrokeWidth*2)
+	return RectBounds{
+		X:      minX - pad,
+		Y:      minY - pad,
+		Width:  math.Max(1, maxX-minX+pad*2),
+		Height: math.Max(1, maxY-minY+pad*2),
+	}
+}
+
+func nonConnectorElementBounds(el *Element) RectBounds {
 	if el.Type == ElementPen && len(el.Points) > 0 {
 		minX, maxX := el.X+el.Points[0].X, el.X+el.Points[0].X
 		minY, maxY := el.Y+el.Points[0].Y, el.Y+el.Points[0].Y
@@ -414,17 +490,45 @@ func ElementBounds(el Element, byID map[string]Element) RectBounds {
 	}
 }
 
+func elementBoundsPtr(el *Element, byID map[string]*Element) RectBounds {
+	if el.Type == ElementArrow || el.Type == ElementLine {
+		start, end := resolveConnectorEndpointsPtr(el, byID)
+		return elementBoundsFromEndpoints(el, start, end)
+	}
+	return nonConnectorElementBounds(el)
+}
+
+// ElementBounds computes the exact world bounding box for any element (resolving connector curves & bindings).
+func ElementBounds(el Element, byID map[string]Element) RectBounds {
+	if el.Type == ElementArrow || el.Type == ElementLine {
+		start, end := ResolveConnectorEndpoints(el, byID)
+		return elementBoundsFromEndpoints(&el, start, end)
+	}
+	return nonConnectorElementBounds(&el)
+}
+
 // SceneBounds computes the combined bounding box of all elements in the scene.
 func SceneBounds(elements []Element) (RectBounds, bool) {
 	if len(elements) == 0 {
 		return RectBounds{}, false
 	}
-	byID := indexElements(elements)
-	first := ElementBounds(elements[0], byID)
+	var byID map[string]*Element
+	if hasAnyConnector(elements) {
+		byID = indexElementsPtr(elements)
+	}
+	return SceneBoundsWithIndex(elements, byID)
+}
+
+// SceneBoundsWithIndex computes the combined bounding box of all elements using a prebuilt pointer index.
+func SceneBoundsWithIndex(elements []Element, byID map[string]*Element) (RectBounds, bool) {
+	if len(elements) == 0 {
+		return RectBounds{}, false
+	}
+	first := elementBoundsPtr(&elements[0], byID)
 	minX, minY := first.X, first.Y
 	maxX, maxY := first.X+first.Width, first.Y+first.Height
-	for _, el := range elements[1:] {
-		b := ElementBounds(el, byID)
+	for i := 1; i < len(elements); i++ {
+		b := elementBoundsPtr(&elements[i], byID)
 		if b.X < minX {
 			minX = b.X
 		}
@@ -451,22 +555,53 @@ func SelectionBounds(elements []Element, selected map[string]bool) (RectBounds, 
 	if len(selected) == 0 {
 		return RectBounds{}, false
 	}
-	byID := indexElements(elements)
+	var byID map[string]*Element
+	if hasAnyConnector(elements) {
+		byID = indexElementsPtr(elements)
+	}
+	return SelectionBoundsWithIndex(elements, selected, byID)
+}
+
+// SelectionBoundsWithIndex computes the union bounding box of selected element IDs using a prebuilt pointer index.
+func SelectionBoundsWithIndex(elements []Element, selected map[string]bool, byID map[string]*Element) (RectBounds, bool) {
+	if len(selected) == 0 {
+		return RectBounds{}, false
+	}
 	found := false
 	var minX, minY, maxX, maxY float64
-	for _, el := range elements {
-		if !selected[el.ID] {
-			continue
+	if byID != nil {
+		for id := range selected {
+			el := byID[id]
+			if el == nil {
+				continue
+			}
+			b := elementBoundsPtr(el, byID)
+			if !found {
+				minX, minY, maxX, maxY = b.X, b.Y, b.X+b.Width, b.Y+b.Height
+				found = true
+			} else {
+				minX = math.Min(minX, b.X)
+				minY = math.Min(minY, b.Y)
+				maxX = math.Max(maxX, b.X+b.Width)
+				maxY = math.Max(maxY, b.Y+b.Height)
+			}
 		}
-		b := ElementBounds(el, byID)
-		if !found {
-			minX, minY, maxX, maxY = b.X, b.Y, b.X+b.Width, b.Y+b.Height
-			found = true
-		} else {
-			minX = math.Min(minX, b.X)
-			minY = math.Min(minY, b.Y)
-			maxX = math.Max(maxX, b.X+b.Width)
-			maxY = math.Max(maxY, b.Y+b.Height)
+	} else {
+		for i := range elements {
+			el := &elements[i]
+			if !selected[el.ID] {
+				continue
+			}
+			b := elementBoundsPtr(el, nil)
+			if !found {
+				minX, minY, maxX, maxY = b.X, b.Y, b.X+b.Width, b.Y+b.Height
+				found = true
+			} else {
+				minX = math.Min(minX, b.X)
+				minY = math.Min(minY, b.Y)
+				maxX = math.Max(maxX, b.X+b.Width)
+				maxY = math.Max(maxY, b.Y+b.Height)
+			}
 		}
 	}
 	if !found {
@@ -499,47 +634,63 @@ func ComputeFitViewport(bounds RectBounds, viewW, viewH, padding float64) Viewpo
 }
 
 // HitTestElement checks whether world point pt hits el within tolerance (world units).
-// Uses ui.Path.Contains for freehand pen strokes and geometric precision for diamonds, ellipses, frames, and arrows.
+// Uses cached local-space ui.Path.Contains for freehand pen strokes and geometric precision for diamonds, ellipses, frames, and arrows.
 func HitTestElement(pt Point, el Element, byID map[string]Element, tolerance float64) bool {
+	if el.Type == ElementArrow || el.Type == ElementLine {
+		start, end := ResolveConnectorEndpoints(el, byID)
+		return hitTestConnector(pt, &el, start, end, tolerance)
+	}
+	return hitTestNonConnector(pt, &el, nil, tolerance)
+}
+
+func hitTestElementPtr(pt Point, el *Element, byID map[string]*Element, penCache *canvasPenPathCache, tolerance float64) bool {
+	if el.Type == ElementArrow || el.Type == ElementLine {
+		start, end := resolveConnectorEndpointsPtr(el, byID)
+		return hitTestConnector(pt, el, start, end, tolerance)
+	}
+	return hitTestNonConnector(pt, el, penCache, tolerance)
+}
+
+func hitTestConnector(pt Point, el *Element, start, end Point, tolerance float64) bool {
+	if tolerance < 4 {
+		tolerance = 4
+	}
+	hitDist := math.Max(tolerance, el.StrokeWidth*1.5+6)
+	if el.Routing == RoutingCurved {
+		ctrl := ConnectorControlPoint(start, end, el.Routing)
+		if distToQuadBezier(pt, start, ctrl, end) <= hitDist {
+			return true
+		}
+	} else {
+		if distToSegment(pt, start, end) <= hitDist {
+			return true
+		}
+	}
+	if lbl := strings.TrimSpace(el.Label); lbl != "" {
+		lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
+		lh := 24.0
+		lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		if pt.X >= lc.X-lw/2 && pt.X <= lc.X+lw/2 && pt.Y >= lc.Y-lh/2 && pt.Y <= lc.Y+lh/2 {
+			return true
+		}
+	}
+	return false
+}
+
+func hitTestNonConnector(pt Point, el *Element, penCache *canvasPenPathCache, tolerance float64) bool {
 	if tolerance < 4 {
 		tolerance = 4
 	}
 	switch el.Type {
-	case ElementArrow, ElementLine:
-		start, end := ResolveConnectorEndpoints(el, byID)
-		hitDist := math.Max(tolerance, el.StrokeWidth*1.5+6)
-		if el.Routing == RoutingCurved {
-			ctrl := ConnectorControlPoint(start, end, el.Routing)
-			if distToQuadBezier(pt, start, ctrl, end) <= hitDist {
-				return true
-			}
-		} else {
-			if distToSegment(pt, start, end) <= hitDist {
-				return true
-			}
-		}
-		if lbl := strings.TrimSpace(el.Label); lbl != "" {
-			lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
-			lh := 24.0
-			lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
-			if pt.X >= lc.X-lw/2 && pt.X <= lc.X+lw/2 && pt.Y >= lc.Y-lh/2 && pt.Y <= lc.Y+lh/2 {
-				return true
-			}
-		}
-		return false
-
 	case ElementPen:
-		b := ElementBounds(el, byID)
+		b := nonConnectorElementBounds(el)
 		if pt.X < b.X-tolerance || pt.X > b.X+b.Width+tolerance ||
 			pt.Y < b.Y-tolerance || pt.Y > b.Y+b.Height+tolerance {
 			return false
 		}
-		outline := GetElementPenOutline(el)
-		if len(outline) >= 3 {
-			path := BuildPenPath(outline, el.X, el.Y)
-			if path.Contains(float32(pt.X), float32(pt.Y)) {
-				return true
-			}
+		path := cachedElementPenPathForCanvas(penCache, el)
+		if path != nil && path.Contains(float32(pt.X-el.X), float32(pt.Y-el.Y)) {
+			return true
 		}
 		hitDist := math.Max(tolerance, el.StrokeWidth*1.5+4)
 		for i := 1; i < len(el.Points); i++ {
@@ -594,12 +745,56 @@ func HitTestElement(pt Point, el Element, byID map[string]Element, tolerance flo
 // HitTestTopmost finds the topmost element under world point pt.
 // Non-frame elements are checked front-to-back first, then frames front-to-back.
 func HitTestTopmost(pt Point, elements []Element, tolerance float64) *Element {
-	byID := indexElements(elements)
+	var byID map[string]*Element
+	if hasAnyConnector(elements) {
+		byID = indexElementsPtr(elements)
+	}
+	return HitTestTopmostWithIndex(pt, elements, byID, tolerance)
+}
+
+// HitTestTopmostWithIndex finds the topmost element under world point pt using a prebuilt pointer index.
+func HitTestTopmostWithIndex(pt Point, elements []Element, byID map[string]*Element, tolerance float64) *Element {
+	return hitTestTopmostWithSpatial(pt, elements, byID, nil, nil, tolerance)
+}
+
+func hitTestTopmostWithSpatial(pt Point, elements []Element, byID map[string]*Element, penCache *canvasPenPathCache, grid *spatialGrid, tolerance float64) *Element {
+	if grid != nil {
+		pad := math.Max(4, tolerance)
+		queryRect := RectBounds{
+			X:      pt.X - pad,
+			Y:      pt.Y - pad,
+			Width:  pad * 2,
+			Height: pad * 2,
+		}
+		candidates := grid.querySorted(queryRect, grid.scratch)
+		grid.scratch = candidates
+		for k := len(candidates) - 1; k >= 0; k-- {
+			el := &elements[candidates[k]]
+			if el.Type == ElementFrame {
+				continue
+			}
+			if hitTestElementPtr(pt, el, byID, penCache, tolerance) {
+				cp := *el
+				return &cp
+			}
+		}
+		for k := len(candidates) - 1; k >= 0; k-- {
+			el := &elements[candidates[k]]
+			if el.Type != ElementFrame {
+				continue
+			}
+			if hitTestElementPtr(pt, el, byID, penCache, tolerance) {
+				cp := *el
+				return &cp
+			}
+		}
+		return nil
+	}
 	for i := len(elements) - 1; i >= 0; i-- {
 		if elements[i].Type == ElementFrame {
 			continue
 		}
-		if HitTestElement(pt, elements[i], byID, tolerance) {
+		if hitTestElementPtr(pt, &elements[i], byID, penCache, tolerance) {
 			el := elements[i]
 			return &el
 		}
@@ -608,7 +803,7 @@ func HitTestTopmost(pt Point, elements []Element, tolerance float64) *Element {
 		if elements[i].Type != ElementFrame {
 			continue
 		}
-		if HitTestElement(pt, elements[i], byID, tolerance) {
+		if hitTestElementPtr(pt, &elements[i], byID, penCache, tolerance) {
 			el := elements[i]
 			return &el
 		}
@@ -843,11 +1038,35 @@ func ElementsInsideFrame(frame Element, all []Element) []string {
 
 // ElementsInMarquee returns all elements intersecting marquee rect.
 func ElementsInMarquee(marquee RectBounds, elements []Element) []string {
+	var byID map[string]*Element
+	if hasAnyConnector(elements) {
+		byID = indexElementsPtr(elements)
+	}
+	return ElementsInMarqueeWithIndex(marquee, elements, byID)
+}
+
+// ElementsInMarqueeWithIndex returns all elements intersecting marquee rect using a prebuilt pointer index.
+func ElementsInMarqueeWithIndex(marquee RectBounds, elements []Element, byID map[string]*Element) []string {
+	return elementsInMarqueeWithSpatial(marquee, elements, byID, nil)
+}
+
+func elementsInMarqueeWithSpatial(marquee RectBounds, elements []Element, byID map[string]*Element, grid *spatialGrid) []string {
 	norm := normalizeRectBounds(marquee)
-	byID := indexElements(elements)
 	out := make([]string, 0)
-	for _, el := range elements {
-		b := ElementBounds(el, byID)
+	if grid != nil {
+		candidates := grid.querySorted(norm, grid.scratch)
+		grid.scratch = candidates
+		for _, idx := range candidates {
+			el := &elements[idx]
+			if rectsIntersect(norm, elementBoundsPtr(el, byID)) {
+				out = append(out, el.ID)
+			}
+		}
+		return out
+	}
+	for i := range elements {
+		el := &elements[i]
+		b := elementBoundsPtr(el, byID)
 		if rectsIntersect(norm, b) {
 			out = append(out, el.ID)
 		}
@@ -858,10 +1077,31 @@ func ElementsInMarquee(marquee RectBounds, elements []Element) []string {
 // ComputeAlignmentGuides snaps a moving bounding box against sibling edges & centers
 // within threshold (world units) and returns the snap delta and visual guide lines.
 func ComputeAlignmentGuides(moving RectBounds, others []Element, exclude map[string]bool, threshold float64) (dx, dy float64, guides []AlignmentGuide) {
+	var byID map[string]*Element
+	if hasAnyConnector(others) {
+		byID = indexElementsPtr(others)
+	}
+	return ComputeAlignmentGuidesWithIndex(moving, others, byID, exclude, threshold)
+}
+
+// ComputeAlignmentGuidesWithIndex snaps a moving bounding box against sibling edges & centers
+// using a prebuilt pointer index instead of copying elements into a temporary map.
+func ComputeAlignmentGuidesWithIndex(moving RectBounds, others []Element, byID map[string]*Element, exclude map[string]bool, threshold float64) (dx, dy float64, guides []AlignmentGuide) {
+	return computeAlignmentGuidesWithSpatial(moving, others, byID, nil, RectBounds{}, exclude, threshold)
+}
+
+func computeAlignmentGuidesWithSpatial(
+	moving RectBounds,
+	others []Element,
+	byID map[string]*Element,
+	grid *spatialGrid,
+	viewport RectBounds,
+	exclude map[string]bool,
+	threshold float64,
+) (dx, dy float64, guides []AlignmentGuide) {
 	if threshold <= 0 {
 		threshold = 6
 	}
-	byID := indexElements(others)
 
 	mXs := [3]float64{moving.X, moving.X + moving.Width/2, moving.X + moving.Width}
 	mYs := [3]float64{moving.Y, moving.Y + moving.Height/2, moving.Y + moving.Height}
@@ -871,11 +1111,26 @@ func ComputeAlignmentGuides(moving RectBounds, others []Element, exclude map[str
 	var bestXGuide *AlignmentGuide
 	var bestYGuide *AlignmentGuide
 
-	for _, el := range others {
-		if exclude[el.ID] {
-			continue
+	hasViewport := viewport.Width > 0 && viewport.Height > 0
+	var paddedVP RectBounds
+	if hasViewport {
+		normVP := normalizeRectBounds(viewport)
+		paddedVP = RectBounds{
+			X:      normVP.X - threshold,
+			Y:      normVP.Y - threshold,
+			Width:  normVP.Width + threshold*2,
+			Height: normVP.Height + threshold*2,
 		}
-		b := ElementBounds(el, byID)
+	}
+
+	consider := func(el *Element) {
+		if exclude[el.ID] {
+			return
+		}
+		b := elementBoundsPtr(el, byID)
+		if hasViewport && !rectsIntersect(paddedVP, b) {
+			return
+		}
 		oXs := [3]float64{b.X, b.X + b.Width/2, b.X + b.Width}
 		for _, mx := range mXs {
 			for _, ox := range oXs {
@@ -906,6 +1161,18 @@ func ComputeAlignmentGuides(moving RectBounds, others []Element, exclude map[str
 					}
 				}
 			}
+		}
+	}
+
+	if hasViewport && grid != nil {
+		candidates := grid.querySorted(paddedVP, grid.scratch)
+		grid.scratch = candidates
+		for _, idx := range candidates {
+			consider(&others[idx])
+		}
+	} else {
+		for i := range others {
+			consider(&others[i])
 		}
 	}
 
@@ -1044,6 +1311,24 @@ func FindNonOverlappingPosition(elements []Element, width, height float64, prefe
 }
 
 // --- internal geometry helpers ---
+
+func hasAnyConnector(elements []Element) bool {
+	for i := range elements {
+		t := elements[i].Type
+		if t == ElementArrow || t == ElementLine {
+			return true
+		}
+	}
+	return false
+}
+
+func indexElementsPtr(elements []Element) map[string]*Element {
+	m := make(map[string]*Element, len(elements))
+	for i := range elements {
+		m[elements[i].ID] = &elements[i]
+	}
+	return m
+}
 
 func indexElements(elements []Element) map[string]Element {
 	m := make(map[string]Element, len(elements))

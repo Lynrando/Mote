@@ -209,20 +209,20 @@ var (
 		{Y: 24, Blur: 54, Spread: -8, Color: theme.RGBF(32, 92, 220, 0.26)},
 	}
 	shadowTahoeFloatLight = []ShadowSpec{
-		{Y: 4, Blur: 16, Spread: -2, Color: theme.RGBF(18, 44, 94, 0.10)},
-		{Y: 20, Blur: 52, Spread: -10, Color: theme.RGBF(28, 62, 132, 0.18)},
+		{Y: 4, Blur: 14, Spread: -2, Color: theme.RGBF(18, 44, 94, 0.10)},
+		{Y: 14, Blur: 28, Spread: -6, Color: theme.RGBF(28, 62, 132, 0.18)},
 	}
 	shadowTahoeFloatDark = []ShadowSpec{
-		{Y: 6, Blur: 18, Spread: -2, Color: theme.RGBF(0, 0, 0, 0.48)},
-		{Y: 24, Blur: 60, Spread: -8, Color: theme.RGBF(2, 6, 20, 0.68)},
+		{Y: 5, Blur: 16, Spread: -2, Color: theme.RGBF(0, 0, 0, 0.48)},
+		{Y: 16, Blur: 32, Spread: -6, Color: theme.RGBF(2, 6, 20, 0.66)},
 	}
 	shadowTahoeSheetLight = []ShadowSpec{
-		{Y: 8, Blur: 24, Spread: -4, Color: theme.RGBF(16, 42, 96, 0.12)},
-		{Y: 30, Blur: 76, Spread: -12, Color: theme.RGBF(24, 58, 128, 0.24)},
+		{Y: 6, Blur: 18, Spread: -3, Color: theme.RGBF(16, 42, 96, 0.12)},
+		{Y: 20, Blur: 38, Spread: -8, Color: theme.RGBF(24, 58, 128, 0.24)},
 	}
 	shadowTahoeSheetDark = []ShadowSpec{
-		{Y: 10, Blur: 28, Spread: -4, Color: theme.RGBF(0, 0, 0, 0.58)},
-		{Y: 36, Blur: 84, Spread: -10, Color: theme.RGBF(1, 4, 16, 0.78)},
+		{Y: 8, Blur: 20, Spread: -3, Color: theme.RGBF(0, 0, 0, 0.58)},
+		{Y: 22, Blur: 42, Spread: -8, Color: theme.RGBF(1, 4, 16, 0.76)},
 	}
 	shadowTahoeAccentLight = []ShadowSpec{
 		{Y: 2, Blur: 6, Spread: -1, Color: theme.RGBF(0, 108, 255, 0.18)},
@@ -259,72 +259,144 @@ func ShadowLiquidCardHover() []ShadowSpec {
 // and luminous pearl-iris bounce reflection at bottom-right.
 func GlassSpecularGradient(dark, strong bool) ui.LinearGradient {
 	if dark {
-		hi, tintA, mid, lo := float32(0.46), float32(0.24), float32(0.11), float32(0.30)
+		hi, tintA, mid, waist, lo := float32(0.46), float32(0.24), float32(0.11), float32(0.20), float32(0.30)
 		if strong {
-			hi, tintA, mid, lo = 0.62, 0.34, 0.15, 0.40
+			hi, tintA, mid, waist, lo = 0.62, 0.34, 0.15, 0.27, 0.40
 		}
 		return ui.LinearGradient{
 			Angle: 132,
-			Oklab: true,
 			Stops: []ui.GradientStop{
 				{Color: theme.RGBF(242, 249, 255, hi), At: 0.0},
 				{Color: theme.RGBF(158, 214, 255, tintA), At: 0.26},
 				{Color: theme.RGBF(170, 200, 250, mid), At: 0.52},
+				{Color: theme.RGBF(192, 202, 252, waist), At: 0.76},
 				{Color: theme.RGBF(214, 204, 255, lo), At: 1.0},
 			},
 		}
 	}
-	hi, tintA, mid, lo := float32(0.98), float32(0.76), float32(0.38), float32(0.88)
+	hi, tintA, mid, waist, lo := float32(0.98), float32(0.76), float32(0.38), float32(0.64), float32(0.88)
 	if strong {
-		hi, tintA, mid, lo = 1.0, 0.88, 0.50, 0.96
+		hi, tintA, mid, waist, lo = 1.0, 0.88, 0.50, 0.74, 0.96
 	}
 	return ui.LinearGradient{
 		Angle: 132,
-		Oklab: true,
 		Stops: []ui.GradientStop{
 			{Color: theme.RGBF(255, 255, 255, hi), At: 0.0},
 			{Color: theme.RGBF(228, 244, 255, tintA), At: 0.28},
 			{Color: theme.RGBF(196, 218, 248, mid), At: 0.52},
+			{Color: theme.RGBF(230, 234, 252, waist), At: 0.76},
 			{Color: theme.RGBF(255, 248, 255, lo), At: 1.0},
 		},
 	}
 }
 
+// ApplyGlassPillRim paints a vertically balanced Fresnel rim for low-profile pill tracks and
+// active segmented bubbles so upper caustic highlights never make the top inset look tighter
+// than the bottom edge. Zero-blur inset shadows keep Metal on the direct coverage path instead
+// of the 4-tap continuous-corner regula-falsi boxShadow loop.
+func ApplyGlassPillRim(el ui.Element, width float32, strong bool) ui.Element {
+	dark := theme.Dark()
+	if dark {
+		rim := float32(0.20)
+		if strong {
+			rim = 0.28
+		}
+		return el.
+			Border(width, theme.RGBF(215, 234, 255, 0.22)).
+			BorderLinearGradient(GlassSpecularGradient(true, strong)).
+			InsetShadow(0, 0.75, 0, 0, theme.RGBF(236, 246, 255, rim)).
+			InsetShadow(0, -0.75, 0, 0, theme.RGBF(236, 246, 255, rim))
+	}
+	rim := float32(0.38)
+	if strong {
+		rim = 0.48
+	}
+	return el.
+		Border(width, theme.RGBF(255, 255, 255, 0.82)).
+		BorderLinearGradient(GlassSpecularGradient(false, false)).
+		InsetShadow(0, 0.75, 0, 0, theme.RGBF(255, 255, 255, rim)).
+		InsetShadow(0, -0.75, 0, 0, theme.RGBF(255, 255, 255, rim))
+}
+
+// GlassSidebarDockedGradient returns the calibrated translucent frosted wash used by
+// GlassSidebarDocked over the baked aurora mesh in live Liquid Glass mode, reserving live GPU
+// backdrop refraction strictly for GlassSidebarFloat.
+func GlassSidebarDockedGradient(dark bool) ui.LinearGradient {
+	if dark {
+		return ui.LinearGradient{
+			Angle: 170,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(24, 35, 58, 0.72), At: 0.0},
+				{Color: theme.RGBF(18, 27, 46, 0.64), At: 0.48},
+				{Color: theme.RGBF(16, 24, 42, 0.74), At: 1.0},
+			},
+		}
+	}
+	return ui.LinearGradient{
+		Angle: 170,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(248, 252, 255, 0.72), At: 0.0},
+			{Color: theme.RGBF(242, 248, 254, 0.64), At: 0.48},
+			{Color: theme.RGBF(246, 250, 255, 0.74), At: 1.0},
+		},
+	}
+}
+
+// GlassCardSurfaceGradient returns the calibrated translucent diagonal frosted glass fill used by
+// GlassCard in live Liquid Glass mode. Because content cards sit over already-soft ambient meshes
+// or flat translucent planes, painting a layered optical wash avoids a per-card Metal backdrop
+// readback pass while preserving Fresnel rim luster and ambient hue bleed-through.
+func GlassCardSurfaceGradient(dark bool) ui.LinearGradient {
+	if dark {
+		return ui.LinearGradient{
+			Angle: 148,
+			Stops: []ui.GradientStop{
+				{Color: theme.RGBF(34, 48, 78, 0.68), At: 0.0},
+				{Color: theme.RGBF(22, 33, 56, 0.60), At: 0.48},
+				{Color: theme.RGBF(18, 28, 49, 0.70), At: 1.0},
+			},
+		}
+	}
+	return ui.LinearGradient{
+		Angle: 148,
+		Stops: []ui.GradientStop{
+			{Color: theme.RGBF(255, 255, 255, 0.82), At: 0.0},
+			{Color: theme.RGBF(248, 252, 255, 0.74), At: 0.48},
+			{Color: theme.RGBF(244, 249, 255, 0.84), At: 1.0},
+		},
+	}
+}
+
 // ApplyGlassSpecularRim paints a sculpted convex Tahoe Liquid Glass optical rim:
-// prismatic diagonal Fresnel stroke, razor upper caustic meniscus, soft upper dome inner glow,
-// and subtle lower internal bounce reflection.
+// prismatic 5-stop diagonal Fresnel stroke, crisp zero-blur upper caustic meniscus,
+// and subtle zero-blur lower internal bounce reflection (avoiding Metal's 4-tap blurred
+// continuous-corner inset shadow integration).
 func ApplyGlassSpecularRim(el ui.Element, width float32, strong bool) ui.Element {
 	dark := theme.Dark()
 	if dark {
 		topLine := float32(0.28)
-		topBloom := float32(0.09)
 		botBounce := float32(0.14)
 		if strong {
 			topLine = 0.40
-			topBloom = 0.14
 			botBounce = 0.20
 		}
 		return el.
 			Border(width, theme.RGBF(215, 234, 255, 0.22)).
 			BorderLinearGradient(GlassSpecularGradient(true, strong)).
-			InsetShadow(0, 1.15, 1.0, 0, theme.RGBF(240, 248, 255, topLine)).
-			InsetShadow(0, 5.0, 11.0, -4.0, theme.RGBF(176, 218, 255, topBloom)).
-			InsetShadow(0, -1.1, 1.4, 0, theme.RGBF(176, 206, 255, botBounce))
+			InsetShadow(0, 1.0, 0, 0, theme.RGBF(240, 248, 255, topLine)).
+			InsetShadow(0, -0.9, 0, 0, theme.RGBF(176, 206, 255, botBounce))
 	}
 	topLine := float32(0.90)
-	topBloom := float32(0.38)
 	botBounce := float32(0.62)
 	if strong {
 		topLine = 1.0
-		topBloom = 0.56
 		botBounce = 0.78
 	}
 	return el.
 		Border(width, theme.RGBF(255, 255, 255, 0.85)).
 		BorderLinearGradient(GlassSpecularGradient(false, strong)).
-		InsetShadow(0, 1.25, 0.9, 0, theme.RGBF(255, 255, 255, topLine)).
-		InsetShadow(0, 5.5, 11.0, -4.0, theme.RGBF(255, 255, 255, topBloom)).
-		InsetShadow(0, -1.1, 1.5, 0, theme.RGBF(236, 246, 255, botBounce))
+		InsetShadow(0, 1.0, 0, 0, theme.RGBF(255, 255, 255, topLine)).
+		InsetShadow(0, -0.9, 0, 0, theme.RGBF(236, 246, 255, botBounce))
 }
 
 // ApplyGlassBubblePill styles an active selected segmented pill or droplet capsule so it
@@ -357,38 +429,70 @@ func ApplyGlassBubblePillFor(c *ui.Context, el ui.Element) ui.Element {
 	}
 	if dark {
 		el.Background(theme.RGBF(255, 255, 255, 0.15))
-		ApplyGlassSpecularRim(el, 0.8, false)
+		ApplyGlassPillRim(el, 0.8, false)
 		ApplyShadows(el, shadowBubblePillDark)
 		return el
 	}
-	el.Background(theme.RGBF(255, 255, 255, 0.84))
-	ApplyGlassSpecularRim(el, 0.8, true)
+	el.Background(theme.RGBF(255, 255, 255, 0.88))
+	ApplyGlassPillRim(el, 0.8, false)
 	el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.07))
 	ApplyShadows(el, shadowBubblePillLight)
 	return el
 }
 
-// ApplyButtonGlassSheen adds a curved upper convex glass dome highlight and reflected lower
-// caustic bounce to prominent filled brand-blue buttons.
+// ApplyButtonGlassSheen adds crisp zero-blur upper highlight and lower reflected caustic hairlines
+// to prominent filled brand-blue buttons without triggering Metal's blurred inset shadow loop.
 func ApplyButtonGlassSheen(el ui.Element, accent bool) ui.Element {
 	topLine := float32(0.46)
-	topBloom := float32(0.18)
 	botGlow := float32(0.22)
 	if accent {
 		topLine = 0.72
-		topBloom = 0.30
 		botGlow = 0.28
 	} else if theme.Dark() {
 		topLine = 0.26
-		topBloom = 0.10
 		botGlow = 0.20
 	}
 	return el.
 		Border(0.75, theme.RGBF(255, 255, 255, topLine*0.58)).
-		InsetShadow(0, 1.2, 0.9, 0, theme.RGBF(255, 255, 255, topLine)).
-		InsetShadow(0, 4.5, 9.0, -3.0, theme.RGBF(214, 238, 255, topBloom)).
-		InsetShadow(0, -1.1, 1.5, 0, theme.RGBF(132, 202, 255, botGlow))
+		InsetShadow(0, 1.0, 0, 0, theme.RGBF(255, 255, 255, topLine)).
+		InsetShadow(0, -0.9, 0, 0, theme.RGBF(132, 202, 255, botGlow))
 }
+
+// scissoredGlass wraps glass.Glass inside a tight rectangular p.Clip around the element's painted
+// box (padded slightly for interactive press swell). In mygo v0.10.0, effect batches inherit the
+// enclosing clip scissor (internal/gpu/gpu.go:1137), so clipping right at PaintMaterial narrows
+// Batch.Scissor from the window viewport to the glass surface itself—letting disjoint partial
+// damage rects skip Metal endEncoding + readBackdrop without altering element child trees,
+// border/inset-shadow paint order, idempotency, interactive animations, or ui.Scroll popovers.
+type scissoredGlass struct {
+	spec  glass.Glass
+	built ui.Material
+}
+
+func (s scissoredGlass) BuildMaterial(e ui.Element) ui.Material {
+	s.built = s.spec.BuildMaterial(e)
+	return s
+}
+
+func (s scissoredGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	mat := s.built
+	if mat == nil {
+		mat = s.spec
+	}
+	clip := box
+	if s.spec.Interactive {
+		// Accommodate glass.pressed max swell (1.1 DIP horizontal, 0.45 DIP vertical).
+		clip.X -= 2
+		clip.Y -= 1
+		clip.W += 4
+		clip.H += 2
+	}
+	p.Clip(clip, 0, func() {
+		mat.PaintMaterial(p, box, radii)
+	})
+}
+
+func (s scissoredGlass) String() string { return s.spec.String() }
 
 // ApplyLiquidGlass styles el with genuine GPU Liquid Glass refraction (backdrop blur, curved
 // squircle 1.5 IOR Snell-law bezel distortion, prismatic Fresnel specular rim, convex upper dome
@@ -400,12 +504,32 @@ func ApplyLiquidGlass(c *ui.Context, el ui.Element, tier GlassTier, radius float
 	spec, fallback, borderW, shadows := glassSpecFor(tier, dark)
 	el.Radius(radius)
 	if UseLiquidGlass(c) {
-		el.Material(spec)
+		switch tier {
+		case GlassCard:
+			el.LinearGradient(GlassCardSurfaceGradient(dark))
+		case GlassSidebarDocked:
+			el.LinearGradient(GlassSidebarDockedGradient(dark))
+		default:
+			el.Material(scissoredGlass{spec: spec})
+		}
 		if tier == GlassAccent {
 			ApplyButtonGlassSheen(el, true)
+		} else if tier == GlassPill || tier == GlassPillInteractive {
+			ApplyGlassPillRim(el, borderW, true)
+			if !dark {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.095))
+			} else {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.42))
+			}
+		} else if tier == GlassCard {
+			ApplyGlassPillRim(el, borderW, false)
+			if !dark {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.095))
+			} else {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.42))
+			}
 		} else {
-			strong := tier != GlassCard
-			ApplyGlassSpecularRim(el, borderW, strong)
+			ApplyGlassSpecularRim(el, borderW, true)
 			if !dark {
 				el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.095))
 			} else {
@@ -416,6 +540,13 @@ func ApplyLiquidGlass(c *ui.Context, el ui.Element, tier GlassTier, radius float
 		el.Background(fallback)
 		if tier == GlassAccent {
 			ApplyButtonGlassSheen(el, true)
+		} else if tier == GlassCard || tier == GlassPill || tier == GlassPillInteractive {
+			ApplyGlassPillRim(el, borderW, false)
+			if !dark {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(18, 36, 70, 0.11))
+			} else {
+				el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.46))
+			}
 		} else {
 			ApplyGlassSpecularRim(el, borderW, false)
 			if !dark {
@@ -566,33 +697,37 @@ func NewGlassGroup(c *ui.Context, radius, merge float32) *glass.Group {
 }
 
 // StyleGlassGroupPane decorates a direct child registered with glass.Group.Pane with matching
-// Fresnel rim highlights and drop elevation without invoking a second nested refraction pass.
+// balanced 0.9pt Fresnel rim highlights and drop elevation without invoking a second nested refraction pass.
 func StyleGlassGroupPane(el ui.Element, radius float32, strong bool) ui.Element {
 	el.Radius(radius)
-	ApplyGlassSpecularRim(el, 0.85, strong)
+	ApplyGlassPillRim(el, 0.9, strong)
 	if theme.Dark() {
-		el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.36))
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.40))
 		ApplyShadows(el, shadowTahoePillDark)
 	} else {
-		el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.085))
+		el.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.09))
 		ApplyShadows(el, shadowTahoePillLight)
 	}
 	return el
 }
 
-// PaintLiquidGlassPocket renders crystal-clear curved optical refraction plus a calibrated
-// Gaussian frost blur inside custom clipped Painter geometry (e.g. frosted front folder pockets),
-// letting peeking sheets remain visibly diffused and prism-bent behind the glass flap.
+// PaintLiquidGlassPocket renders a single-pass calibrated Gaussian frost blur (plus translucent
+// glass tint) inside rounded Painter geometry (e.g. frosted front folder pockets), letting peeking
+// sheets remain visibly diffused without issuing back-to-back backdrop readback passes per folder.
 func PaintLiquidGlassPocket(p *ui.Painter, r ui.Rect, radius float32, blurRadius float32, tint ui.Color) {
 	if theme.OpaqueWindow() || (p != nil && p.Preferences().ReduceTransparency) {
 		return
 	}
 	if blurRadius > 0 {
 		(glass.Blur{Radius: blurRadius}).PaintMaterial(p, r, [4]float32{radius, radius, radius, radius})
+		if tint.A > 0 {
+			p.Fill(r, tint, radius)
+		}
+		return
 	}
 	glass.Paint(p, r, radius, glass.Glass{
-		Style:   glass.Clear,
-		Clarity: 0.78,
+		Style:   glass.Regular,
+		Clarity: 0.72,
 		Tint:    tint,
 	})
 }
@@ -622,16 +757,28 @@ func ApplyScrollEdge(c *ui.Context, el ui.Element, bottom, hard bool, bg ui.Colo
 		if hard {
 			return el.Material(glass.ScrollEdge{Bottom: bottom, Hard: true, Background: bg})
 		}
-		opaque := ui.RGB(0, 0, 0)
-		return el.Material(glass.Blur{
-			Radius: 15,
-			Mask: &ui.LinearGradient{
+		// Match macOS 26 Tahoe's default soft scroll edge effect (zero Metal backdrop blur passes;
+		// floating glass pills layered above still run live GPU refraction and blur).
+		if bg.A > 0 {
+			return el.LinearGradient(ui.LinearGradient{
 				Angle: angle,
 				Stops: []ui.GradientStop{
-					{Color: opaque, At: 0.0},
-					{Color: Alpha(opaque, 0.72), At: 0.45},
+					{Color: Alpha(bg, 0.88), At: 0.0},
+					{Color: Alpha(bg, 0.44), At: 0.54},
 					{Color: ui.Transparent, At: 1.0},
 				},
+			})
+		}
+		mist := theme.RGBF(232, 242, 255, 0.54)
+		if theme.Dark() {
+			mist = theme.RGBF(14, 22, 42, 0.56)
+		}
+		return el.LinearGradient(ui.LinearGradient{
+			Angle: angle,
+			Stops: []ui.GradientStop{
+				{Color: mist, At: 0.0},
+				{Color: Alpha(mist, 0.44), At: 0.52},
+				{Color: ui.Transparent, At: 1.0},
 			},
 		})
 	}

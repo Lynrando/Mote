@@ -12,29 +12,30 @@ import (
 // --- SQLStore read methods for Comments ---
 
 func (s *SQLStore) ListCommentThreadsByNote(ctx context.Context, noteID string, includeDeleted bool) ([]model.CommentThread, error) {
-	return listCommentThreadsByNote(ctx, s.reader, noteID, includeDeleted)
+	return listCommentThreadsByNote(ctx, s.readDB(ctx), noteID, includeDeleted)
 }
 
 func (s *SQLStore) ListCommentThreads(ctx context.Context, includeDeleted bool) ([]model.CommentThread, error) {
-	return listCommentThreads(ctx, s.reader, includeDeleted)
+	return listCommentThreads(ctx, s.readDB(ctx), includeDeleted)
 }
 
 func (s *SQLStore) GetCommentThread(ctx context.Context, id string) (*model.CommentThread, error) {
-	return getCommentThread(ctx, s.reader, id)
+	return getCommentThread(ctx, s.readDB(ctx), id)
 }
 
 // GetCommentThreadByID performs a single-row lookup for a comment thread and its active messages.
 func (s *SQLStore) GetCommentThreadByID(ctx context.Context, id string) (*model.CommentThread, error) {
-	return getCommentThread(ctx, s.reader, id)
+	return getCommentThread(ctx, s.readDB(ctx), id)
 }
 
 // ListAllCommentIDs returns active thread and message IDs without loading message bodies or thread quotes.
 func (s *SQLStore) ListAllCommentIDs(ctx context.Context) (threadIDs []string, messageIDs []string, err error) {
-	threadIDs, err = queryStringIDs(ctx, s.reader, `SELECT id FROM comment_threads WHERE deleted_at IS NULL`)
+	q := s.readDB(ctx)
+	threadIDs, err = queryStringIDs(ctx, q, `SELECT id FROM comment_threads WHERE deleted_at IS NULL`)
 	if err != nil {
 		return nil, nil, err
 	}
-	messageIDs, err = queryStringIDs(ctx, s.reader, `SELECT id FROM comment_messages WHERE deleted_at IS NULL`)
+	messageIDs, err = queryStringIDs(ctx, q, `SELECT id FROM comment_messages WHERE deleted_at IS NULL`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -42,15 +43,15 @@ func (s *SQLStore) ListAllCommentIDs(ctx context.Context) (threadIDs []string, m
 }
 
 func (s *SQLStore) ListCommentMessages(ctx context.Context, includeDeleted bool) ([]model.CommentMessage, error) {
-	return listCommentMessages(ctx, s.reader, includeDeleted)
+	return listCommentMessages(ctx, s.readDB(ctx), includeDeleted)
 }
 
 func (s *SQLStore) GetCommentMessage(ctx context.Context, id string) (*model.CommentMessage, error) {
-	return getCommentMessage(ctx, s.reader, id)
+	return getCommentMessage(ctx, s.readDB(ctx), id)
 }
 
 func (s *SQLStore) ListAllOpenCommentCounts(ctx context.Context) (map[string]int, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.readDB(ctx).QueryContext(ctx, `
 		SELECT t.note_id, COUNT(*)
 		FROM comment_threads t
 		INNER JOIN notes n ON n.id = t.note_id

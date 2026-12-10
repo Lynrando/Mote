@@ -14,7 +14,10 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/syncfolder"
+	"github.com/Lynrando/Mote/internal/ui/state"
 )
+
+const syncStatusCacheTTL = 2 * time.Second
 
 type pendingSyncActionKind uint8
 
@@ -29,13 +32,16 @@ type syncUIState struct {
 	localMigrator      func() (string, error)
 	saveRecoveryFileFn func(defaultPath string) (string, error)
 
-	cachedDiskDir    string
-	cachedDiskStatus syncfolder.SyncStatus
-	cachedDiskAt     time.Time
-	cachedMgrVer     uint64
-	cachedMgrStatus  syncfolder.SyncStatus
-	cachedMgrAt      time.Time
-	cachedMgrPtr     *syncfolder.Manager
+	cachedDiskDir         string
+	cachedDiskSettingsVer uint64
+	cachedDiskStatus      syncfolder.SyncStatus
+	cachedDiskAt          time.Time
+	cachedMgrSettingsVer  uint64
+	cachedMgrStatus       syncfolder.SyncStatus
+	cachedMgrAt           time.Time
+	cachedMgrPtr          *syncfolder.Manager
+	refreshing            bool
+	refreshWanted         bool
 
 	pendingKind           pendingSyncActionKind
 	pendingDir            string
@@ -227,54 +233,136 @@ func (a *App) MigrateLocalStorageToDefault() (string, error) {
 	return config.DefaultDataDir(), nil
 }
 
-// SyncStatus returns the current Sync Folder status snapshot.
-// Caches SQLite/disk status probes per workspace snapshot version (with 1s TTL) so
-// 120fps desktop render frames never stall on disk or SQLite I/O.
+// SyncStatus returns the last cached Sync Folder status snapshot synchronously without
+// blocking render frames on disk or SQLite I/O. When stale (TTL >= 2s, target changed, or
+// workspace SettingsVer changed), a single-flight background refresh is scheduled and triggers
+// a coalesced main-window invalidation if the probed status changes.
 func (a *App) SyncStatus() syncfolder.SyncStatus {
+	if a == nil {
+		return syncfolder.SyncStatus{}
+	}
 	st := a.syncCtrl()
 	now := time.Now()
-	var snapVer uint64
-	if a != nil && a.st != nil {
-		snapVer = a.st.SnapshotVersion()
-	}
+	settingsVer := a.currentSettingsVer()
 	if mgr := a.SyncManager(); mgr != nil {
 		syncCtrlMu.Lock()
-		if st.cachedMgrPtr == mgr && st.cachedMgrVer == snapVer && !st.cachedMgrAt.IsZero() && now.Sub(st.cachedMgrAt) < time.Second {
-			res := st.cachedMgrStatus
-			syncCtrlMu.Unlock()
-			return res
+		var res syncfolder.SyncStatus
+		sameTarget := st.cachedMgrPtr == mgr
+		if sameTarget {
+			res = st.cachedMgrStatus
+		}
+		stale := !sameTarget ||
+			st.cachedMgrSettingsVer != settingsVer ||
+			st.cachedMgrAt.IsZero() ||
+			now.Sub(st.cachedMgrAt) >= syncStatusCacheTTL
+		if stale {
+			a.scheduleSyncStatusRefreshLocked(st)
 		}
 		syncCtrlMu.Unlock()
+		return res
+	}
+	dataDir := a.ActiveOrProposedDataDir()
+	syncCtrlMu.Lock()
+	var res syncfolder.SyncStatus
+	sameTarget := st.cachedDiskDir == dataDir
+	if sameTarget {
+		res = st.cachedDiskStatus
+	}
+	stale := !sameTarget ||
+		st.cachedDiskSettingsVer != settingsVer ||
+		st.cachedDiskAt.IsZero() ||
+		now.Sub(st.cachedDiskAt) >= syncStatusCacheTTL
+	if stale {
+		a.scheduleSyncStatusRefreshLocked(st)
+	}
+	syncCtrlMu.Unlock()
+	return res
+}
 
-		res := mgr.Status()
+func (a *App) currentSettingsVer() uint64 {
+	if a == nil || a.st == nil {
+		return 0
+	}
+	return a.st.Snapshot().SettingsVer
+}
+
+func (a *App) scheduleSyncStatusRefreshLocked(st *syncUIState) {
+	if st.refreshing {
+		st.refreshWanted = true
+		return
+	}
+	st.refreshing = true
+	st.refreshWanted = false
+	go a.runSyncStatusRefresh(st)
+}
+
+func (a *App) runSyncStatusRefresh(st *syncUIState) {
+	for {
+		if a.isClosed() {
+			syncCtrlMu.Lock()
+			st.refreshing = false
+			st.refreshWanted = false
+			syncCtrlMu.Unlock()
+			return
+		}
+		changed := a.probeAndStoreSyncStatus(st)
+		if changed && a.st != nil && !a.isClosed() {
+			a.st.InvalidateCoalesced(state.InvalidateMain, "")
+		}
 		syncCtrlMu.Lock()
+		if !st.refreshWanted {
+			st.refreshing = false
+			syncCtrlMu.Unlock()
+			return
+		}
+		st.refreshWanted = false
+		syncCtrlMu.Unlock()
+	}
+}
+
+func (a *App) probeAndStoreSyncStatus(st *syncUIState) bool {
+	if a == nil || st == nil {
+		return false
+	}
+	settingsVer := a.currentSettingsVer()
+	syncCtrlMu.Lock()
+	mgr := st.mgr
+	syncCtrlMu.Unlock()
+	if mgr != nil {
+		res := mgr.Status()
+		now := time.Now()
+		syncCtrlMu.Lock()
+		if st.mgr != mgr {
+			st.refreshWanted = true
+			syncCtrlMu.Unlock()
+			return false
+		}
+		hadPrev := st.cachedMgrPtr == mgr && !st.cachedMgrAt.IsZero()
+		changed := !hadPrev || st.cachedMgrStatus != res
 		st.cachedMgrPtr = mgr
-		st.cachedMgrVer = snapVer
+		st.cachedMgrSettingsVer = settingsVer
 		st.cachedMgrStatus = res
 		st.cachedMgrAt = now
 		syncCtrlMu.Unlock()
-		return res
+		return changed
 	}
-	dataDir := ""
-	if a != nil {
-		dataDir = a.ActiveOrProposedDataDir()
-	}
-	syncCtrlMu.Lock()
-	if st.cachedDiskDir == dataDir && st.cachedMgrVer == snapVer && !st.cachedDiskAt.IsZero() && now.Sub(st.cachedDiskAt) < time.Second {
-		res := st.cachedDiskStatus
-		syncCtrlMu.Unlock()
-		return res
-	}
-	syncCtrlMu.Unlock()
-
+	dataDir := a.ActiveOrProposedDataDir()
 	res := syncfolder.StatusFromConfig(dataDir)
+	now := time.Now()
 	syncCtrlMu.Lock()
+	if st.mgr != nil {
+		st.refreshWanted = true
+		syncCtrlMu.Unlock()
+		return false
+	}
+	hadPrev := st.cachedDiskDir == dataDir && !st.cachedDiskAt.IsZero()
+	changed := !hadPrev || st.cachedDiskStatus != res
 	st.cachedDiskDir = dataDir
-	st.cachedMgrVer = snapVer
+	st.cachedDiskSettingsVer = settingsVer
 	st.cachedDiskStatus = res
 	st.cachedDiskAt = now
 	syncCtrlMu.Unlock()
-	return res
+	return changed
 }
 
 func (a *App) invalidateSyncStatusCache() {
@@ -293,6 +381,7 @@ func (a *App) invalidateSyncStatusAndUI() {
 		return
 	}
 	a.invalidateSyncStatusCache()
+	a.probeAndStoreSyncStatus(a.syncCtrl())
 	if a.st != nil {
 		a.st.Invalidate()
 	}

@@ -298,6 +298,7 @@ type BlockEditorProps struct {
 	ViewportWidth          float32 // Known workspace content viewport width (prevents Frame-0 winW overestimate when sidebar is open)
 	Templates              []TemplateSummary
 	CommentThreads         []model.CommentThread
+	CommentThreadsVersion  uint64 // Optional monotonic version bypassing per-frame thread body digesting when non-zero.
 	OpenCommentThreads     map[string]bool
 	ActiveCommentThreadID  string
 	// RightOverlayWidth reserves right-edge space covered by floating host drawers (e.g. Comments/History)
@@ -337,6 +338,7 @@ type BlockEditorHandle interface {
 	CanRedo() bool
 	ScrollToHeading(heading string)
 	ScrollToCommentThread(threadID, blockID string, openPopover bool)
+	ScrollY() float32
 }
 
 // BlockEditorFactory constructs a new BlockEditorHandle wired to deps.
@@ -383,6 +385,7 @@ type WhiteboardDeps struct {
 // WhiteboardProps configures per-frame rendering of a native whiteboard instance.
 type WhiteboardProps struct {
 	WhiteboardID  string
+	NotesVersion  uint64 // Optional workspace notes version bypassing per-frame full-note-list hashing when non-zero.
 	ReadOnly      bool
 	Embedded      bool // true when rendered inline inside a note's moteWhiteboard block
 	Height        float32
@@ -406,6 +409,7 @@ type WhiteboardHandle interface {
 	ExportSVG() string
 	ExportPNG() ([]byte, error)
 	FlushSave() error
+	FlushSaveAsync()
 	AttachNote(noteID string, x, y float64, mode string) error
 }
 

@@ -17,6 +17,20 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
+const (
+	hiddenTrashVirtThreshold         = 24
+	hiddenTrashVirtOverscan          = 4
+	hiddenTrashRowH          float32 = 54
+	hiddenTrashSepH          float32 = 1
+)
+
+type hiddenTrashRow struct {
+	kind      string
+	id        string
+	title     string
+	deletedAt int64
+}
+
 type hiddenViewState struct {
 	searchQuery string
 	searchFocus bool
@@ -36,11 +50,42 @@ type hiddenViewState struct {
 	rowMenuRect  ui.Rect
 	scroll       ui.ScrollState
 
-	rowsCacheValid    bool
-	rowsCacheSnapVer  uint64
-	rowsCacheFolderID string
-	rowsCacheQuery    string
-	rowsCacheRows     []hiddenListRow
+	rowsCacheValid          bool
+	rowsCacheSnapVer        uint64
+	rowsCacheIncludesHidden bool
+	rowsCacheFolderID       string
+	rowsCacheQuery          string
+	rowsCacheRows           []hiddenListRow
+
+	filteredCacheValid          bool
+	filteredCacheSnapVer        uint64
+	filteredCacheIncludesHidden bool
+	filteredCacheFolderID       string
+	filteredCacheQuery          string
+	filteredCacheKind           string
+	filteredCacheEffectiveKind  string
+	filteredCacheCounts         map[string]int
+	filteredCacheAllCount       int
+	filteredCacheRows           []hiddenListRow
+
+	trashCacheValid     bool
+	trashCacheSnapVer   uint64
+	trashCacheHidden    bool
+	trashCacheFolderLen int
+	trashCacheDBLen     int
+	trashCacheWBLen     int
+	trashCacheNoteLen   int
+	trashCacheRows      []hiddenTrashRow
+}
+
+func (hs *hiddenViewState) invalidateCachesLocked() {
+	hs.rowsCacheValid = false
+	hs.rowsCacheRows = nil
+	hs.filteredCacheValid = false
+	hs.filteredCacheCounts = nil
+	hs.filteredCacheRows = nil
+	hs.trashCacheValid = false
+	hs.trashCacheRows = nil
 }
 
 var (
@@ -65,6 +110,17 @@ func cleanupHiddenState(a *App) {
 	hiddenStateMu.Unlock()
 }
 
+func (a *App) clearHiddenViewCaches() {
+	if a == nil {
+		return
+	}
+	hiddenStateMu.Lock()
+	if st, ok := hiddenStateMap[a]; ok {
+		st.invalidateCachesLocked()
+	}
+	hiddenStateMu.Unlock()
+}
+
 // OpenHidden enters the dedicated Hidden Space view (RouteHidden) directly.
 func (a *App) OpenHidden() {
 	a.flushActiveWork()
@@ -81,7 +137,7 @@ func (a *App) OpenHidden() {
 	hs.selectedIdx = -1
 	hiddenStateMu.Unlock()
 
-	a.route = RouteHidden
+	a.setRoute(RouteHidden)
 	a.st.Invalidate()
 }
 
@@ -90,7 +146,7 @@ func (a *App) OpenHidden() {
 func (a *App) CloseHidden() {
 	a.resetHiddenViewState()
 	if a.route == RouteHidden {
-		a.route = routeForTarget(a.st.History().Current())
+		a.setRoute(routeForTarget(a.st.History().Current()))
 		a.st.Invalidate()
 	}
 }
@@ -115,8 +171,7 @@ func (a *App) resetHiddenViewState() {
 	hs.rowMenuKind = ""
 	hs.rowMenuID = ""
 	hs.rowMenuTitle = ""
-	hs.rowsCacheValid = false
-	hs.rowsCacheRows = nil
+	hs.invalidateCachesLocked()
 	hiddenStateMu.Unlock()
 
 	if openKind == "note" && openID != "" && a.activeNoteID == openID {
@@ -147,7 +202,7 @@ func (a *App) OnMainWindowHidden() {
 	a.FlushAll()
 	a.resetHiddenViewState()
 	if a.route == RouteHidden {
-		a.route = routeForTarget(a.st.History().Current())
+		a.setRoute(routeForTarget(a.st.History().Current()))
 	}
 }
 
@@ -265,8 +320,7 @@ func (a *App) clearHiddenOpenItem(kind, id string) {
 		hs.openKind = ""
 		hs.openID = ""
 		hs.rowMenuID = ""
-		hs.rowsCacheValid = false
-		hs.rowsCacheRows = nil
+		hs.invalidateCachesLocked()
 	}
 	hiddenStateMu.Unlock()
 	if a.st != nil {
@@ -350,8 +404,7 @@ func (a *App) stepBackInsideHidden() bool {
 		hs.openKind = ""
 		hs.openID = ""
 		hs.rowMenuID = ""
-		hs.rowsCacheValid = false
-		hs.rowsCacheRows = nil
+		hs.invalidateCachesLocked()
 		hiddenStateMu.Unlock()
 		a.st.Invalidate()
 		return true
@@ -999,7 +1052,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					FontWeight(600).
 					TextColor(design.ColorForeground())
 			} else if folderID != "" {
-				chain := folderBreadcrumbChain(snap.HiddenFolders, folderID)
+				chain := folderBreadcrumbChainFromMap(a.workspaceIdx(snap).getHiddenFolderByID(snap), folderID)
 				renderHiddenAnc := func(anc noteops.FolderInfo) {
 					renderCrumbSep(c)
 					design.GhostButton("tb-hidden-folder-crumb-" + anc.ID).
@@ -1348,6 +1401,7 @@ func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query stri
 		hiddenStateMu.Lock()
 		if hs.rowsCacheValid &&
 			hs.rowsCacheSnapVer == snap.Version &&
+			hs.rowsCacheIncludesHidden == snap.IncludesHidden &&
 			hs.rowsCacheFolderID == folderID &&
 			hs.rowsCacheQuery == trimmed {
 			cached := hs.rowsCacheRows
@@ -1362,6 +1416,7 @@ func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query stri
 			hiddenStateMu.Lock()
 			hs.rowsCacheValid = true
 			hs.rowsCacheSnapVer = snap.Version
+			hs.rowsCacheIncludesHidden = snap.IncludesHidden
 			hs.rowsCacheFolderID = folderID
 			hs.rowsCacheQuery = trimmed
 			hs.rowsCacheRows = res
@@ -1628,6 +1683,136 @@ func (a *App) buildHiddenRows(snap state.WorkspaceSnapshot, folderID, query stri
 	return storeCache(rows)
 }
 
+func (a *App) buildHiddenFilteredRows(snap state.WorkspaceSnapshot, folderID, query, kindFilter string) (rows []hiddenListRow, kindCounts map[string]int, allCount int, effectiveFilter string) {
+	trimmed := strings.TrimSpace(query)
+	hs := a.hiddenUI()
+	if snap.Version > 0 {
+		hiddenStateMu.Lock()
+		if hs.filteredCacheValid &&
+			hs.filteredCacheSnapVer == snap.Version &&
+			hs.filteredCacheIncludesHidden == snap.IncludesHidden &&
+			hs.filteredCacheFolderID == folderID &&
+			hs.filteredCacheQuery == trimmed &&
+			hs.filteredCacheKind == kindFilter {
+			rows = hs.filteredCacheRows
+			kindCounts = hs.filteredCacheCounts
+			allCount = hs.filteredCacheAllCount
+			effectiveFilter = hs.filteredCacheEffectiveKind
+			hiddenStateMu.Unlock()
+			return rows, kindCounts, allCount, effectiveFilter
+		}
+		hiddenStateMu.Unlock()
+	}
+
+	allRows := a.buildHiddenRows(snap, folderID, trimmed)
+	kindCounts = make(map[string]int, 4)
+	for _, r := range allRows {
+		kindCounts[r.kind]++
+	}
+	effectiveFilter = kindFilter
+	if effectiveFilter != "" && kindCounts[effectiveFilter] == 0 {
+		effectiveFilter = ""
+	}
+	rows = allRows
+	if trimmed == "" && effectiveFilter != "" {
+		filtered := make([]hiddenListRow, 0, kindCounts[effectiveFilter])
+		for _, r := range allRows {
+			if r.kind == effectiveFilter {
+				filtered = append(filtered, r)
+			}
+		}
+		rows = filtered
+	}
+	allCount = len(allRows)
+	if snap.Version > 0 {
+		hiddenStateMu.Lock()
+		hs.filteredCacheValid = true
+		hs.filteredCacheSnapVer = snap.Version
+		hs.filteredCacheIncludesHidden = snap.IncludesHidden
+		hs.filteredCacheFolderID = folderID
+		hs.filteredCacheQuery = trimmed
+		hs.filteredCacheKind = kindFilter
+		hs.filteredCacheEffectiveKind = effectiveFilter
+		hs.filteredCacheCounts = kindCounts
+		hs.filteredCacheAllCount = allCount
+		hs.filteredCacheRows = rows
+		hiddenStateMu.Unlock()
+	}
+	return rows, kindCounts, allCount, effectiveFilter
+}
+
+func (a *App) buildHiddenTrashRows(snap state.WorkspaceSnapshot) []hiddenTrashRow {
+	hs := a.hiddenUI()
+	fLen := len(snap.DeletedHiddenFolders)
+	dbLen := len(snap.DeletedHiddenDatabases)
+	wbLen := len(snap.DeletedHiddenWhiteboards)
+	nLen := len(snap.DeletedHiddenNotes)
+	if snap.Version > 0 {
+		hiddenStateMu.Lock()
+		if hs.trashCacheValid &&
+			hs.trashCacheSnapVer == snap.Version &&
+			hs.trashCacheHidden == snap.IncludesHidden &&
+			hs.trashCacheFolderLen == fLen &&
+			hs.trashCacheDBLen == dbLen &&
+			hs.trashCacheWBLen == wbLen &&
+			hs.trashCacheNoteLen == nLen {
+			cached := hs.trashCacheRows
+			hiddenStateMu.Unlock()
+			return cached
+		}
+		hiddenStateMu.Unlock()
+	}
+
+	items := make([]hiddenTrashRow, 0, fLen+dbLen+wbLen+nLen)
+	for _, f := range snap.DeletedHiddenFolders {
+		var da int64
+		if f.DeletedAt != nil {
+			da = *f.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "folder", id: f.ID, title: f.Name, deletedAt: da})
+	}
+	for _, db := range snap.DeletedHiddenDatabases {
+		var da int64
+		if db.DeletedAt != nil {
+			da = *db.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "collection", id: db.ID, title: collectionDisplayTitle(db), deletedAt: da})
+	}
+	for _, wb := range snap.DeletedHiddenWhiteboards {
+		var da int64
+		if wb.DeletedAt != nil {
+			da = *wb.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "whiteboard", id: wb.ID, title: whiteboardDisplayTitle(wb.Title), deletedAt: da})
+	}
+	for _, n := range snap.DeletedHiddenNotes {
+		var da int64
+		if n.DeletedAt != nil {
+			da = *n.DeletedAt
+		}
+		items = append(items, hiddenTrashRow{kind: "note", id: n.ID, title: noteDisplayTitle(n.Title, n.Excerpt), deletedAt: da})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].deletedAt != items[j].deletedAt {
+			return items[i].deletedAt > items[j].deletedAt
+		}
+		return items[i].id < items[j].id
+	})
+	if snap.Version > 0 {
+		hiddenStateMu.Lock()
+		hs.trashCacheValid = true
+		hs.trashCacheSnapVer = snap.Version
+		hs.trashCacheHidden = snap.IncludesHidden
+		hs.trashCacheFolderLen = fLen
+		hs.trashCacheDBLen = dbLen
+		hs.trashCacheWBLen = wbLen
+		hs.trashCacheNoteLen = nLen
+		hs.trashCacheRows = items
+		hiddenStateMu.Unlock()
+	}
+	return items
+}
+
 func hiddenKindTint(kind string, dark bool) (bg, fg ui.Color) {
 	colorKey := "slate"
 	switch kind {
@@ -1664,29 +1849,12 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 	}
 
 	trimmedQuery := strings.TrimSpace(query)
-	allRows := a.buildHiddenRows(snap, folderID, trimmedQuery)
-
-	// Count entity kinds to decide whether to show the calm segmented type filter strip.
-	kindCounts := map[string]int{}
-	for _, r := range allRows {
-		kindCounts[r.kind]++
-	}
-	if kindFilter != "" && kindCounts[kindFilter] == 0 {
-		kindFilter = ""
+	rows, kindCounts, allCount, effectiveFilter := a.buildHiddenFilteredRows(snap, folderID, trimmedQuery, kindFilter)
+	if effectiveFilter != kindFilter {
+		kindFilter = effectiveFilter
 		hiddenStateMu.Lock()
-		hs.kindFilter = ""
+		hs.kindFilter = effectiveFilter
 		hiddenStateMu.Unlock()
-	}
-
-	rows := allRows
-	if trimmedQuery == "" && kindFilter != "" {
-		filtered := make([]hiddenListRow, 0, len(allRows))
-		for _, r := range allRows {
-			if r.kind == kindFilter {
-				filtered = append(filtered, r)
-			}
-		}
-		rows = filtered
 	}
 
 	openHiddenRow := func(chosen hiddenListRow) {
@@ -1815,16 +1983,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 										if trimmed == "" && selectedIdx < 0 {
 											return
 										}
-										liveRows := a.buildHiddenRows(snap, folderID, trimmed)
-										if trimmed == "" && kindFilter != "" {
-											filtered := make([]hiddenListRow, 0, len(liveRows))
-											for _, r := range liveRows {
-												if r.kind == kindFilter {
-													filtered = append(filtered, r)
-												}
-											}
-											liveRows = filtered
-										}
+										liveRows, _, _, _ := a.buildHiddenFilteredRows(snap, folderID, trimmed, kindFilter)
 										if len(liveRows) == 0 {
 											return
 										}
@@ -1846,7 +2005,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 								count int
 							}
 							tabs := []filterTab{
-								{key: "", label: "All", count: len(allRows)},
+								{key: "", label: "All", count: allCount},
 							}
 							if n := kindCounts["folder"]; n > 0 {
 								tabs = append(tabs, filterTab{key: "folder", label: "Folders", count: n})
@@ -2280,50 +2439,18 @@ func (a *App) renderHiddenRowMenu(c *ui.Context, kind, id, title string, anchor 
 }
 
 func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot) {
-	type hiddenTrashRow struct {
-		kind      string
-		id        string
-		title     string
-		deletedAt int64
-	}
-	var items []hiddenTrashRow
-	for _, f := range snap.DeletedHiddenFolders {
-		var da int64
-		if f.DeletedAt != nil {
-			da = *f.DeletedAt
-		}
-		items = append(items, hiddenTrashRow{kind: "folder", id: f.ID, title: f.Name, deletedAt: da})
-	}
-	for _, db := range snap.DeletedHiddenDatabases {
-		var da int64
-		if db.DeletedAt != nil {
-			da = *db.DeletedAt
-		}
-		items = append(items, hiddenTrashRow{kind: "collection", id: db.ID, title: collectionDisplayTitle(db), deletedAt: da})
-	}
-	for _, wb := range snap.DeletedHiddenWhiteboards {
-		var da int64
-		if wb.DeletedAt != nil {
-			da = *wb.DeletedAt
-		}
-		items = append(items, hiddenTrashRow{kind: "whiteboard", id: wb.ID, title: whiteboardDisplayTitle(wb.Title), deletedAt: da})
-	}
-	for _, n := range snap.DeletedHiddenNotes {
-		var da int64
-		if n.DeletedAt != nil {
-			da = *n.DeletedAt
-		}
-		items = append(items, hiddenTrashRow{kind: "note", id: n.ID, title: noteDisplayTitle(n.Title, n.Excerpt), deletedAt: da})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].deletedAt != items[j].deletedAt {
-			return items[i].deletedAt > items[j].deletedAt
-		}
-		return items[i].id < items[j].id
-	})
+	items := a.buildHiddenTrashRows(snap)
 
 	hs := a.hiddenUI()
 	sc := ui.Scroll(c).Key("hidden-trash-scroll").TrackScroll(&hs.scroll).Fill()
+	vh := sc.Bounds().H
+	if vh <= 0 {
+		if _, winH := c.Size(); winH > 0 {
+			vh = winH
+		} else {
+			vh = 760
+		}
+	}
 	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(HeaderH+26, 32, 44, 32).Children(func() {
@@ -2375,100 +2502,142 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 				}
 
 				ops := a.st.NoteOps()
+				renderTrashRow := func(it hiddenTrashRow, fixedHeight bool) {
+					iconName := "doc"
+					switch it.kind {
+					case "folder":
+						iconName = "folder"
+					case "whiteboard":
+						iconName = "board"
+					case "collection":
+						iconName = "layers"
+					}
+					badgeBg, badgeFg := hiddenKindTint(it.kind, theme.Dark())
+					row := ui.Row(c).Key("hidden-trash-row-"+it.kind+"-"+it.id).
+						FillWidth().Padding(10, 16).Gap(12).AlignItems(ui.Center)
+					if fixedHeight {
+						row.Height(hiddenTrashRowH).Shrink(0)
+					} else {
+						row.MinHeight(hiddenTrashRowH)
+					}
+					row.Children(func() {
+						ui.Row(c).Size(32, 32).Radius(8).Center().Shrink(0).Background(badgeBg).Children(func() {
+							design.Icon(c, iconName, 15, badgeFg)
+						})
+						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Text(c, it.title).SingleLine().Font(theme.UIFamily()).FontSize(13.5).FontWeight(500).TextColor(design.ColorForeground())
+							if it.deletedAt > 0 {
+								if rel := formatRelativeTime(it.deletedAt); rel != "" {
+									ui.Text(c, "Deleted "+rel).SingleLine().Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground())
+								}
+							}
+						})
+						design.OutlineButton("ht-restore-" + it.kind + "-" + it.id).
+							Size(design.ButtonXs).
+							Label("Restore").
+							OnClick(func() {
+								if ops == nil {
+									return
+								}
+								ctx := context.Background()
+								var err error
+								switch it.kind {
+								case "folder":
+									_, err = ops.RestoreFolder(ctx, it.id)
+								case "whiteboard":
+									_, err = ops.RestoreWhiteboard(ctx, it.id)
+								case "collection":
+									err = a.st.RestoreDatabase(ctx, it.id)
+								default:
+									_, err = ops.RestoreNote(ctx, it.id)
+								}
+								if err != nil {
+									a.ToastError("Failed to restore item", err.Error())
+									return
+								}
+								_ = a.st.Refresh(ctx)
+								a.ToastSuccess("Restored", it.title)
+							}).
+							Render(c)
+						design.GhostButton("ht-purge-" + it.kind + "-" + it.id).
+							Size(design.ButtonXs).
+							Icon("trash-2").
+							Tooltip("Delete permanently").
+							OnClick(func() {
+								a.OpenConfirmDialog(
+									fmt.Sprintf("Delete %q permanently?", it.title),
+									"This hidden item will be permanently removed and cannot be recovered.",
+									"Delete permanently",
+									true,
+									func() {
+										if ops == nil {
+											return
+										}
+										ctx := context.Background()
+										var err error
+										switch it.kind {
+										case "folder":
+											_, err = ops.DeleteFolder(ctx, it.id, true)
+										case "whiteboard":
+											_, err = ops.DeleteWhiteboard(ctx, it.id, true)
+										case "collection":
+											err = a.st.PurgeDatabase(ctx, it.id)
+										default:
+											_, err = ops.DeleteNote(ctx, it.id, true)
+										}
+										if err != nil {
+											a.ToastError("Failed to delete permanently", err.Error())
+											return
+										}
+										_ = a.st.Refresh(ctx)
+										a.ToastInfo("Deleted permanently")
+									},
+								)
+							}).
+							Render(c).
+							Label("Delete permanently")
+					})
+				}
 				renderSettingsCardShell(c, "hidden-trash-card", func() {
+					if len(items) > hiddenTrashVirtThreshold {
+						// Outer top padding (HeaderH+26) + header row line height (28) + inner gap (14).
+						listTopY := HeaderH + 26 + 28 + 14
+						firstIdx, lastIdx, topH, bottomH := calcUniformVirtRange(
+							len(items),
+							hs.scroll.Y-listTopY,
+							vh,
+							hiddenTrashRowH,
+							hiddenTrashSepH,
+							hiddenTrashVirtOverscan,
+						)
+						if firstIdx >= lastIdx {
+							if totalH := topH + bottomH; totalH > 0 {
+								ui.Box(c).Key("hidden-trash-virt-top").FillWidth().Height(totalH).Shrink(0)
+							}
+							return
+						}
+						if firstIdx > 0 {
+							if spacerH := topH - hiddenTrashSepH; spacerH > 0 {
+								ui.Box(c).Key("hidden-trash-virt-top").FillWidth().Height(spacerH).Shrink(0)
+							}
+							design.Separator(c)
+						}
+						for i := firstIdx; i < lastIdx; i++ {
+							if i > firstIdx {
+								design.Separator(c)
+							}
+							renderTrashRow(items[i], true)
+						}
+						if bottomH > 0 {
+							ui.Box(c).Key("hidden-trash-virt-bot").FillWidth().Height(bottomH).Shrink(0)
+						}
+						return
+					}
 					for i, item := range items {
-						it := item
 						if i > 0 {
 							design.Separator(c)
 						}
-						iconName := "doc"
-						switch it.kind {
-						case "folder":
-							iconName = "folder"
-						case "whiteboard":
-							iconName = "board"
-						case "collection":
-							iconName = "layers"
-						}
-						badgeBg, badgeFg := hiddenKindTint(it.kind, theme.Dark())
-						ui.Row(c).Key("hidden-trash-row-"+it.kind+"-"+it.id).
-							FillWidth().MinHeight(54).Padding(10, 16).Gap(12).AlignItems(ui.Center).Children(func() {
-							ui.Row(c).Size(32, 32).Radius(8).Center().Shrink(0).Background(badgeBg).Children(func() {
-								design.Icon(c, iconName, 15, badgeFg)
-							})
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, it.title).SingleLine().Font(theme.UIFamily()).FontSize(13.5).FontWeight(500).TextColor(design.ColorForeground())
-								if it.deletedAt > 0 {
-									if rel := formatRelativeTime(it.deletedAt); rel != "" {
-										ui.Text(c, "Deleted "+rel).SingleLine().Font(theme.UIFamily()).FontSize(11.5).TextColor(design.ColorMutedForeground())
-									}
-								}
-							})
-							design.OutlineButton("ht-restore-" + it.kind + "-" + it.id).
-								Size(design.ButtonXs).
-								Label("Restore").
-								OnClick(func() {
-									if ops == nil {
-										return
-									}
-									ctx := context.Background()
-									var err error
-									switch it.kind {
-									case "folder":
-										_, err = ops.RestoreFolder(ctx, it.id)
-									case "whiteboard":
-										_, err = ops.RestoreWhiteboard(ctx, it.id)
-									case "collection":
-										err = a.st.RestoreDatabase(ctx, it.id)
-									default:
-										_, err = ops.RestoreNote(ctx, it.id)
-									}
-									if err != nil {
-										a.ToastError("Failed to restore item", err.Error())
-										return
-									}
-									_ = a.st.Refresh(ctx)
-									a.ToastSuccess("Restored", it.title)
-								}).
-								Render(c)
-							design.GhostButton("ht-purge-" + it.kind + "-" + it.id).
-								Size(design.ButtonXs).
-								Icon("trash-2").
-								Tooltip("Delete permanently").
-								OnClick(func() {
-									a.OpenConfirmDialog(
-										fmt.Sprintf("Delete %q permanently?", it.title),
-										"This hidden item will be permanently removed and cannot be recovered.",
-										"Delete permanently",
-										true,
-										func() {
-											if ops == nil {
-												return
-											}
-											ctx := context.Background()
-											var err error
-											switch it.kind {
-											case "folder":
-												_, err = ops.DeleteFolder(ctx, it.id, true)
-											case "whiteboard":
-												_, err = ops.DeleteWhiteboard(ctx, it.id, true)
-											case "collection":
-												err = a.st.PurgeDatabase(ctx, it.id)
-											default:
-												_, err = ops.DeleteNote(ctx, it.id, true)
-											}
-											if err != nil {
-												a.ToastError("Failed to delete permanently", err.Error())
-												return
-											}
-											_ = a.st.Refresh(ctx)
-											a.ToastInfo("Deleted permanently")
-										},
-									)
-								}).
-								Render(c).
-								Label("Delete permanently")
-						})
+						renderTrashRow(item, false)
 					}
 				})
 			})

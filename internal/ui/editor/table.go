@@ -1085,11 +1085,14 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 	draggingThis := e.tableDrag.pressed && e.tableDrag.tableID == blk.ID
 	colWidths := resolveTableColumnWidths(blk, availInnerW, &e.tableResize)
 	colLefts := make([]float32, numCols)
+	colAligns := make([]string, numCols)
 	var innerTotalW float32
 	for i, w := range colWidths {
 		colLefts[i] = innerTotalW
 		innerTotalW += w
+		colAligns[i] = TableColumnAlign(blk, i)
 	}
+	sortCol, sortAsc, hasSort := TableSortState(blk)
 	gridOuterW := innerTotalW + 2
 	viewportW := min(gridOuterW, availGridW)
 	scrollSt := e.tableScrollState(blk.ID)
@@ -1287,8 +1290,12 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 									if cIdx == 0 {
 										padLeft = 14 // breathing room beside shifted left-border row grip pill
 									}
-									colAlign := TableColumnAlign(blk, cIdx)
-									sortCol, sortAsc, hasSort := TableSortState(blk)
+									var colAlign string
+									if cIdx < len(colAligns) {
+										colAlign = colAligns[cIdx]
+									} else {
+										colAlign = TableColumnAlign(blk, cIdx)
+									}
 									isSortedCol := hasSort && sortCol == cIdx
 									canSortCol := !props.Compact && rIdx == 0 && isHeader && len(blk.Children) > 1
 									padRight := float32(10)
@@ -1503,7 +1510,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 										startX:      handleLeft - scrollSt.X + ev.X,
 										startWidths: startW,
 										liveWidths:  slices.Clone(startW),
-										beforeDoc:   e.doc.Clone(),
+										beforeDoc:   e.snapshotBeforeArbitraryMutation(),
 									}
 									e.invalidate()
 									return true
@@ -1535,7 +1542,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 											intW[i] = clampInt(int(math.Round(float64(w))), int(tableMinColWidth), int(tableMaxColWidth))
 										}
 										if e.flushPendingEditsToHistory(false) {
-											drag.beforeDoc = e.doc.Clone()
+											drag.beforeDoc = e.snapshotBeforeArbitraryMutation()
 										}
 										if SetTableColumnWidths(blk, intW) {
 											if drag.beforeDoc != nil {

@@ -451,8 +451,9 @@ type ExternalMDWindowManagerConfig struct {
 	// actions always invalidate directly via ExternalMDHooks.Invalidate regardless of this hook.
 	// When nil, all visible AddInvalidateSource notifications pass through so callers that do
 	// not supply ReadAppearance never miss ThemeMode or PageWidth changes made via UpdatePrefs.
-	ReadAppearance func() ExternalMDAppearance
-	OnAfterPaint   func()
+	ReadAppearance      func() ExternalMDAppearance
+	SharedHTMLResources *SharedHTMLPoolResources
+	OnAfterPaint        func()
 	OnFileOpened   func(filePath string)
 	OnWindowClosed func(filePath string)
 }
@@ -735,6 +736,12 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 				return
 			}
 			mw.Invalidate()
+		}, HTMLPoolConfig{
+			MaxLiveWebViews:    DefaultSecondaryMaxLiveHTMLWebViews,
+			SharedResources:    m.cfg.SharedHTMLResources,
+			UseSharedDiskStore: false,
+			ShouldPersistSlot:  func(string) (string, bool) { return "", false },
+			IsWindowVisible:    entry.visible.Load,
 		})
 	}
 	m.mu.Unlock()
@@ -764,6 +771,8 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 			return
 		}
 		w.Invalidate()
+	}, func() {
+		m.destroyEntryLiveHTML(entry)
 	}); unsubVis != nil {
 		m.mu.Lock()
 		if entry.cleanedUp {
@@ -846,6 +855,7 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 		guard := entry.closeGuardFn
 		m.mu.Unlock()
 		if allow || guard == nil {
+			m.destroyEntryLiveHTML(entry)
 			return
 		}
 		if !guard() {
@@ -855,7 +865,9 @@ func (m *ExternalMDWindowManager) OpenFile(rawPath string) bool {
 			if !w.IsDestroyed() {
 				w.Invalidate()
 			}
+			return
 		}
+		m.destroyEntryLiveHTML(entry)
 	})
 
 	w.OnClosed(func() {
@@ -1123,6 +1135,18 @@ func (m *ExternalMDWindowManager) Shutdown() {
 		if w != nil && !w.IsDestroyed() {
 			w.Close()
 		}
+	}
+}
+
+func (m *ExternalMDWindowManager) destroyEntryLiveHTML(entry *externalMDWindowEntry) {
+	if entry == nil {
+		return
+	}
+	m.mu.Lock()
+	hp := entry.htmlPool
+	m.mu.Unlock()
+	if hp != nil {
+		hp.DestroyAllLive()
 	}
 }
 

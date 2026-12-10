@@ -25,9 +25,10 @@ const (
 	// MinPassphraseLen is the minimum character count required for a sync passphrase.
 	MinPassphraseLen = 8
 
-	defaultDebounceDelay     = 1500 * time.Millisecond
-	defaultPollInterval      = 8 * time.Second
-	defaultSnapshotThreshold = 200
+	defaultDebounceDelay       = 1500 * time.Millisecond
+	defaultPollInterval        = 8 * time.Second
+	defaultSnapshotThreshold   = 200
+	defaultStartupProbeTimeout = 1500 * time.Millisecond
 )
 
 var (
@@ -248,9 +249,12 @@ type Options struct {
 	Passphrase        string
 	Transport         Transport
 	KDFParams         *Argon2Params
-	DebounceDelay     time.Duration
-	PollInterval      time.Duration
-	SnapshotThreshold int
+	DebounceDelay       time.Duration
+	PollInterval        time.Duration
+	InitialPollDelay    time.Duration
+	DeferStartupProbe   bool
+	StartupProbeTimeout time.Duration
+	SnapshotThreshold   int
 	// OnRemoteApplied is called whenever remote ops or blobs changed local SQLite/assets
 	// (e.g. to broadcast SSE events and refresh Desktop AppState).
 	OnRemoteApplied func(report SyncReport)

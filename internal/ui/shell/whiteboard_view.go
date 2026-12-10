@@ -29,6 +29,270 @@ type wbModalTitleState struct {
 	menuRect       ui.Rect
 }
 
+const (
+	wbThumbSVGCacheCap  = 128
+	wbThumbSVGFailedCap = 256
+	embeddedWBsCap      = 8
+	wbNoteEditorsCap    = 12
+)
+
+func touchLRUKey(order []string, key string) []string {
+	for i, existing := range order {
+		if existing == key {
+			copy(order[i:], order[i+1:])
+			order[len(order)-1] = key
+			return order
+		}
+	}
+	return append(order, key)
+}
+
+func removeLRUKey(order []string, key string) []string {
+	for i, existing := range order {
+		if existing == key {
+			copy(order[i:], order[i+1:])
+			order[len(order)-1] = ""
+			return order[:len(order)-1]
+		}
+	}
+	return order
+}
+
+type evictedEmbeddedWB struct {
+	id     string
+	handle contracts.WhiteboardHandle
+}
+
+type evictedWBNoteEditor struct {
+	id     string
+	editor contracts.BlockEditorHandle
+}
+
+func (a *App) ensureWhiteboardHandle() contracts.WhiteboardHandle {
+	if a.wbHandle == nil {
+		a.wbHandle = a.newWhiteboardCanvas()
+	}
+	return a.wbHandle
+}
+
+func (a *App) putEmbeddedWB(wbID string, h contracts.WhiteboardHandle) {
+	if wbID == "" || h == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.embeddedWBs == nil {
+		a.embeddedWBs = make(map[string]contracts.WhiteboardHandle, embeddedWBsCap)
+	}
+	a.embeddedWBs[wbID] = h
+	a.embeddedWBOrder = touchLRUKey(a.embeddedWBOrder, wbID)
+	var evicted []evictedEmbeddedWB
+	remaining := len(a.embeddedWBs)
+	for remaining > embeddedWBsCap {
+		evID := ""
+		for len(a.embeddedWBOrder) > 0 {
+			cand := a.embeddedWBOrder[0]
+			copy(a.embeddedWBOrder, a.embeddedWBOrder[1:])
+			a.embeddedWBOrder[len(a.embeddedWBOrder)-1] = ""
+			a.embeddedWBOrder = a.embeddedWBOrder[:len(a.embeddedWBOrder)-1]
+			if cand != wbID {
+				if _, exists := a.embeddedWBs[cand]; exists {
+					evID = cand
+					break
+				}
+			}
+		}
+		if evID == "" {
+			for k := range a.embeddedWBs {
+				if k == wbID {
+					continue
+				}
+				dup := false
+				for _, prev := range evicted {
+					if prev.id == k {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					evID = k
+					break
+				}
+			}
+		}
+		if evID == "" {
+			break
+		}
+		evicted = append(evicted, evictedEmbeddedWB{id: evID, handle: a.embeddedWBs[evID]})
+		remaining--
+	}
+	a.mu.Unlock()
+
+	for _, ev := range evicted {
+		if ev.handle != nil {
+			ev.handle.FlushSaveAsync()
+		}
+	}
+	if len(evicted) > 0 {
+		a.mu.Lock()
+		for _, ev := range evicted {
+			if cur, exists := a.embeddedWBs[ev.id]; exists && cur == ev.handle {
+				delete(a.embeddedWBs, ev.id)
+			}
+		}
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) getOrCreateEmbeddedWB(wbID string) contracts.WhiteboardHandle {
+	a.mu.Lock()
+	if h, ok := a.embeddedWBs[wbID]; ok && h != nil {
+		a.embeddedWBOrder = touchLRUKey(a.embeddedWBOrder, wbID)
+		a.mu.Unlock()
+		return h
+	}
+	a.mu.Unlock()
+
+	h := a.newWhiteboardCanvas()
+	a.putEmbeddedWB(wbID, h)
+	return h
+}
+
+func (a *App) deleteEmbeddedWB(wbID string) {
+	if wbID == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.embeddedWBs, wbID)
+	a.embeddedWBOrder = removeLRUKey(a.embeddedWBOrder, wbID)
+	a.mu.Unlock()
+}
+
+func (a *App) putWBNoteEditor(noteID string, ed contracts.BlockEditorHandle) {
+	if noteID == "" || ed == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.wbNoteEditors == nil {
+		a.wbNoteEditors = make(map[string]contracts.BlockEditorHandle, wbNoteEditorsCap)
+	}
+	a.wbNoteEditors[noteID] = ed
+	a.wbNoteEditorOrder = touchLRUKey(a.wbNoteEditorOrder, noteID)
+	var evicted []evictedWBNoteEditor
+	remaining := len(a.wbNoteEditors)
+	for remaining > wbNoteEditorsCap {
+		evID := ""
+		for len(a.wbNoteEditorOrder) > 0 {
+			cand := a.wbNoteEditorOrder[0]
+			copy(a.wbNoteEditorOrder, a.wbNoteEditorOrder[1:])
+			a.wbNoteEditorOrder[len(a.wbNoteEditorOrder)-1] = ""
+			a.wbNoteEditorOrder = a.wbNoteEditorOrder[:len(a.wbNoteEditorOrder)-1]
+			if cand != noteID {
+				if _, exists := a.wbNoteEditors[cand]; exists {
+					evID = cand
+					break
+				}
+			}
+		}
+		if evID == "" {
+			for k := range a.wbNoteEditors {
+				if k == noteID {
+					continue
+				}
+				dup := false
+				for _, prev := range evicted {
+					if prev.id == k {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					evID = k
+					break
+				}
+			}
+		}
+		if evID == "" {
+			break
+		}
+		evicted = append(evicted, evictedWBNoteEditor{id: evID, editor: a.wbNoteEditors[evID]})
+		remaining--
+	}
+	a.mu.Unlock()
+
+	for _, ev := range evicted {
+		if ev.editor != nil {
+			ev.editor.Flush()
+		}
+	}
+	if len(evicted) > 0 {
+		a.mu.Lock()
+		for _, ev := range evicted {
+			if cur, exists := a.wbNoteEditors[ev.id]; exists && cur == ev.editor {
+				delete(a.wbNoteEditors, ev.id)
+			}
+		}
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) getOrCreateWBNoteEditor(noteID string) contracts.BlockEditorHandle {
+	a.mu.Lock()
+	if ed, ok := a.wbNoteEditors[noteID]; ok && ed != nil {
+		a.wbNoteEditorOrder = touchLRUKey(a.wbNoteEditorOrder, noteID)
+		a.mu.Unlock()
+		return ed
+	}
+	a.mu.Unlock()
+
+	ed := editor.New(a.buildEditorDeps())
+	a.wireNoteEditorDirectActions(ed)
+	a.putWBNoteEditor(noteID, ed)
+	return ed
+}
+
+func (a *App) invalidateWhiteboardThumbCacheLocked(wbID string) {
+	if wbID == "" {
+		clear(a.wbThumbCache)
+		clear(a.wbThumbFailed)
+		return
+	}
+	rawPrefix := wbID + ":"
+	verPrefix := "v:" + wbID + ":"
+	for k := range a.wbThumbCache {
+		if strings.HasPrefix(k, verPrefix) || strings.HasPrefix(k, rawPrefix) {
+			delete(a.wbThumbCache, k)
+		}
+	}
+	for k := range a.wbThumbFailed {
+		if strings.HasPrefix(k, verPrefix) || strings.HasPrefix(k, rawPrefix) {
+			delete(a.wbThumbFailed, k)
+		}
+	}
+}
+
+var darkSurfaceSVGReplacer = strings.NewReplacer(
+	"#1f2329", "#ececed",
+	"#1F2329", "#ececed",
+	"#191919", "#e4e4e7",
+	"#5c6370", "#a1a1aa",
+	"#5C6370", "#a1a1aa",
+	"#8c939f", "#71717a",
+	"#ffffff", "#242426",
+	"#FFFFFF", "#242426",
+	"#f7f7f8", "#161617",
+	"#f2f3f5", "#2a2b2f",
+	"#fdf4cf", "#3c341d",
+	"#FDF4CF", "#3c341d",
+	"#dff5e8", "#1e362a",
+	"#DFF5E8", "#1e362a",
+	"#e1effd", "#1d2f45",
+	"#E1EFFD", "#1d2f45",
+	"#fce6ea", "#3e222a",
+	"#FCE6EA", "#3e222a",
+	"#f3efe6", "#312e29",
+	"#F3EFE6", "#312e29",
+)
+
 var (
 	wbModalTitleMu  sync.Mutex
 	wbModalTitleMap = make(map[*App]*wbModalTitleState)
@@ -71,7 +335,7 @@ func (a *App) isWhiteboardContextHidden() bool {
 }
 
 func (a *App) guardWhiteboardNoteAccess(ops *noteops.Service, noteID string) (*noteops.NoteDetail, error) {
-	detail, err := ops.GetNote(context.Background(), noteID)
+	detail, err := ops.GetNoteSkipMarkdown(context.Background(), noteID)
 	if err != nil {
 		return nil, err
 	}
@@ -168,9 +432,12 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 			}
 			raw := append(json.RawMessage(nil), contentJSON...)
 			_, err := ops.UpdateNote(context.Background(), noteID, noteops.UpdateNoteInput{
-				ContentJSON: &raw,
+				ContentJSON:  &raw,
+				SkipMarkdown: true,
 			})
 			if err == nil {
+				a.noteDetailCache.delete(noteID)
+				a.searchHeadingLRU.invalidateNote(noteID)
 				a.st.RefreshAsync()
 			}
 			return err
@@ -188,6 +455,7 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 				Title: &trimmed,
 			})
 			if err == nil {
+				a.noteDetailCache.delete(noteID)
 				_ = a.st.Refresh(context.Background())
 			}
 			return err
@@ -225,12 +493,7 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 }
 
 func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts.EmbeddedNoteEditorParams) {
-	ed, ok := a.wbNoteEditors[params.NoteID]
-	if !ok || ed == nil {
-		ed = editor.New(a.buildEditorDeps())
-		a.wireNoteEditorDirectActions(ed)
-		a.wbNoteEditors[params.NoteID] = ed
-	}
+	ed := a.getOrCreateWBNoteEditor(params.NoteID)
 	prefs := a.st.Prefs()
 	ed.Render(c, contracts.BlockEditorProps{
 		NoteID:          params.NoteID,
@@ -397,15 +660,16 @@ func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, ti
 }
 
 // renderWhiteboardView mounts internal/ui/whiteboard full-bleed below the 54pt (HeaderH) topbar.
-func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbID string) {
-	if a.wbHandle == nil {
-		a.wbHandle = a.newWhiteboardCanvas()
-	} else {
-		a.wireWhiteboardErrorCallback(a.wbHandle)
+func (a *App) renderWhiteboardView(c *ui.Context, snap state.WorkspaceSnapshot, wbID string) {
+	hadHandle := a.wbHandle != nil
+	wbHandle := a.ensureWhiteboardHandle()
+	if hadHandle {
+		a.wireWhiteboardErrorCallback(wbHandle)
 	}
 	ui.Box(c).Key("calm-wb-view-" + wbID).Fill().Children(func() {
-		a.wbHandle.Render(c, contracts.WhiteboardProps{
+		wbHandle.Render(c, contracts.WhiteboardProps{
 			WhiteboardID: wbID,
+			NotesVersion: snap.NotesVer,
 			ReadOnly:     false,
 			Embedded:     false,
 			OnTitleChange: func(nextTitle string) {
@@ -417,13 +681,14 @@ func (a *App) renderWhiteboardView(c *ui.Context, _ state.WorkspaceSnapshot, wbI
 
 // renderEmbeddedWhiteboardBlock renders an inline /canvas block preview inside a note's BlockEditor.
 func (a *App) renderEmbeddedWhiteboardBlock(c *ui.Context, wbID string, height float32) {
-	h, ok := a.embeddedWBs[wbID]
-	if !ok || h == nil {
-		h = a.newWhiteboardCanvas()
-		a.embeddedWBs[wbID] = h
+	h := a.getOrCreateEmbeddedWB(wbID)
+	var notesVer uint64
+	if a.st != nil {
+		notesVer = a.st.Snapshot().NotesVer
 	}
 	h.Render(c, contracts.WhiteboardProps{
 		WhiteboardID: wbID,
+		NotesVersion: notesVer,
 		ReadOnly:     true,
 		Embedded:     true,
 		Height:       height,
@@ -440,7 +705,9 @@ func (a *App) openWhiteboardModal(wbID string) {
 	}
 	a.wbModalID = id
 	a.wbModalTitle = "Embedded Canvas"
-	if ops := a.st.NoteOps(); ops != nil {
+	if sum, ok := a.st.FindWhiteboardAny(id); ok {
+		a.wbModalTitle = whiteboardDisplayTitle(sum.Title)
+	} else if ops := a.st.NoteOps(); ops != nil {
 		if wb, err := ops.GetWhiteboard(context.Background(), id); err == nil && wb != nil {
 			a.wbModalTitle = whiteboardDisplayTitle(wb.Title)
 		}
@@ -464,12 +731,14 @@ func (a *App) closeWhiteboardModal() {
 		return
 	}
 	a.saveWhiteboardTitle(a.wbModalID, a.wbModalTitle)
-	if a.wbModalHandle != nil {
-		if err := a.wbModalHandle.FlushSave(); err != nil {
-			a.ToastError("Failed to save canvas", err.Error())
-		}
+	modalHandle := a.wbModalHandle
+	if modalHandle != nil {
+		modalHandle.FlushSaveAsync()
+		a.mu.Lock()
+		a.lastClosingWBModal = modalHandle
+		a.mu.Unlock()
 	}
-	delete(a.embeddedWBs, a.wbModalID)
+	a.deleteEmbeddedWB(a.wbModalID)
 	a.wbModalOpen = false
 	a.wbModalHandle = nil
 	st := a.wbModalTitleUI()
@@ -537,9 +806,14 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 
 			panel.Children(func() {
 				// 100% edge-to-edge frameless canvas surface
+				var modalNotesVer uint64
+				if a.st != nil {
+					modalNotesVer = a.st.Snapshot().NotesVer
+				}
 				ui.Box(c).Fill().Children(func() {
 					a.wbModalHandle.Render(c, contracts.WhiteboardProps{
 						WhiteboardID: a.wbModalID,
+						NotesVersion: modalNotesVer,
 						ReadOnly:     false,
 						Embedded:     false,
 						OnTitleChange: func(nextTitle string) {
@@ -819,11 +1093,14 @@ func (a *App) ParsedWhiteboardThumbSVGVersioned(
 	parsed, err := ui.ParseSVG([]byte(src))
 	a.mu.Lock()
 	if err != nil || parsed == nil {
+		if len(a.wbThumbFailed) >= wbThumbSVGFailedCap {
+			clear(a.wbThumbFailed)
+		}
 		a.wbThumbFailed[key] = true
 		a.mu.Unlock()
 		return nil
 	}
-	if len(a.wbThumbCache) > 256 {
+	if len(a.wbThumbCache) >= wbThumbSVGCacheCap {
 		clear(a.wbThumbCache)
 	}
 	a.wbThumbCache[key] = parsed
@@ -864,11 +1141,14 @@ func (a *App) ParsedWhiteboardThumbSVG(wbID, rawSVG string, dark bool) *ui.SVG {
 	parsed, err := ui.ParseSVG([]byte(src))
 	a.mu.Lock()
 	if err != nil || parsed == nil {
+		if len(a.wbThumbFailed) >= wbThumbSVGFailedCap {
+			clear(a.wbThumbFailed)
+		}
 		a.wbThumbFailed[key] = true
 		a.mu.Unlock()
 		return nil
 	}
-	if len(a.wbThumbCache) > 64 {
+	if len(a.wbThumbCache) >= wbThumbSVGCacheCap {
 		clear(a.wbThumbCache)
 	}
 	a.wbThumbCache[key] = parsed
@@ -877,27 +1157,5 @@ func (a *App) ParsedWhiteboardThumbSVG(wbID, rawSVG string, dark bool) *ui.SVG {
 }
 
 func adaptSVGForDarkSurface(svg string) string {
-	r := strings.NewReplacer(
-		"#1f2329", "#ececed",
-		"#1F2329", "#ececed",
-		"#191919", "#e4e4e7",
-		"#5c6370", "#a1a1aa",
-		"#5C6370", "#a1a1aa",
-		"#8c939f", "#71717a",
-		"#ffffff", "#242426",
-		"#FFFFFF", "#242426",
-		"#f7f7f8", "#161617",
-		"#f2f3f5", "#2a2b2f",
-		"#fdf4cf", "#3c341d",
-		"#FDF4CF", "#3c341d",
-		"#dff5e8", "#1e362a",
-		"#DFF5E8", "#1e362a",
-		"#e1effd", "#1d2f45",
-		"#E1EFFD", "#1d2f45",
-		"#fce6ea", "#3e222a",
-		"#FCE6EA", "#3e222a",
-		"#f3efe6", "#312e29",
-		"#F3EFE6", "#312e29",
-	)
-	return r.Replace(svg)
+	return darkSurfaceSVGReplacer.Replace(svg)
 }

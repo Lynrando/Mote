@@ -247,25 +247,28 @@ func expandFindReplacement(re *regexp.Regexp, matched, template string) string {
 }
 
 func (e *BlockEditor) documentBlockOrder() map[string]int {
-	order := make(map[string]int)
 	if e.doc == nil {
-		return order
+		return nil
 	}
-	seq := 0
-	var walk func(list []*BlockNode)
-	walk = func(list []*BlockNode) {
-		for _, b := range list {
-			if b == nil {
-				continue
-			}
-			order[b.ID] = seq
-			seq++
-			if len(b.Children) > 0 {
-				walk(b.Children)
-			}
-		}
+	docLen := len(e.doc.Blocks)
+	if e.docBlockOrder != nil &&
+		e.docBlockOrderDoc == e.doc &&
+		e.docBlockOrderVer == e.structureVersion &&
+		e.docBlockOrderLen == docLen {
+		return e.docBlockOrder
 	}
-	walk(e.doc.Blocks)
+	if e.docBlockOrder == nil {
+		e.docBlockOrder = make(map[string]int, docLen)
+	} else {
+		clear(e.docBlockOrder)
+	}
+	order := e.docBlockOrder
+	walkBlocksDFS(e.doc.Blocks, func(ord int, b *BlockNode) {
+		order[b.ID] = ord
+	})
+	e.docBlockOrderDoc = e.doc
+	e.docBlockOrderVer = e.structureVersion
+	e.docBlockOrderLen = docLen
 	return order
 }
 
@@ -1219,11 +1222,11 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 		Top(tocTop).
 		AlignItems(ui.Start).
 		Gap(6).
-		ZIndex(20).
-		Transition(design.WithMotion(c, design.TransitionOpacity()))
+		ZIndex(20)
 	tocRootHovered := tocRoot.Hovered()
+	tocAlpha := float32(1)
 	if crampedMargin && !e.tocOpen && !e.tocHoverSticky && !tocRootHovered {
-		tocRoot.Opacity(0.58)
+		tocAlpha = 0.58
 	}
 
 	tocRoot.Children(func() {
@@ -1234,14 +1237,34 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 			trigTip = "Collapse table of contents"
 		}
 		var trig ui.Element
-		pillWrap := ui.Box(c).Key("editor-toc-trigger-pill").Center()
-		design.ApplyGlassBubblePillFor(c, pillWrap)
+		pillWrap := ui.Box(c).Key("editor-toc-trigger-pill").Center().
+			Transition(design.WithMotion(c, design.TransitionColors()))
+		if tocAlpha < 1 {
+			pillWrap.NoShadow()
+			dark := theme.Dark()
+			if !design.UseLiquidGlass(c) {
+				if dark {
+					pillWrap.Background(design.Alpha(theme.Hex(0x28354f), tocAlpha))
+					pillWrap.Shadow(0, 0, 0, 0.5, theme.RGBF(0, 0, 0, 0.44*tocAlpha))
+				} else {
+					pillWrap.Background(design.Alpha(theme.Hex(design.N0), tocAlpha))
+					pillWrap.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.10*tocAlpha))
+				}
+			} else if dark {
+				pillWrap.Background(theme.RGBF(255, 255, 255, 0.15*tocAlpha))
+			} else {
+				pillWrap.Background(theme.RGBF(255, 255, 255, 0.88*tocAlpha))
+				pillWrap.Shadow(0, 0, 0, 0.5, theme.RGBF(24, 52, 108, 0.07*tocAlpha))
+			}
+			pillWrap.Border(0.9, design.Alpha(design.ColorSurfaceRim(), tocAlpha))
+		} else {
+			design.ApplyGlassBubblePillFor(c, pillWrap)
+		}
 		pillWrap.Radius(design.RadiusPill).Children(func() {
 			design.InRaised(func() {
-				trig = design.GhostButton("editor-toc-trigger").
+				btn := design.GhostButton("editor-toc-trigger").
 					Size(design.ButtonTool).
 					Radius(design.RadiusPill).
-					Icon(trigIcon).
 					Tooltip(trigTip).
 					Selected(e.tocOpen).
 					KeepFocus().
@@ -1255,8 +1278,16 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 							e.tocScrollToActive = true
 						}
 						e.invalidate()
-					}).
-					Render(c)
+					})
+				if tocAlpha < 1 {
+					iconCol := design.Alpha(design.ColorForeground(), tocAlpha)
+					btn = btn.Width(design.GeoOf().ToolH).PaddingX(0).Child(func(c *ui.Context) {
+						design.Icon(c, trigIcon, 16, iconCol)
+					})
+				} else {
+					btn = btn.Icon(trigIcon)
+				}
+				trig = btn.Render(c)
 				if !e.tocOpen && e.tocHoverSticky {
 					trig.Background(design.ColorWashHover())
 				}
@@ -1465,12 +1496,22 @@ func humanizeRegexError(raw string) string {
 }
 
 func (e *BlockEditor) scrollToHeadingRef(ref HeadingRef, props contracts.BlockEditorProps) {
-	expanded := e.doc.ExpandAncestorsOf(ref.BlockID)
+	expanded := e.expandAncestorsOf(ref.BlockID)
 	if loc, ok := e.doc.FindBlock(ref.BlockID); ok && (loc.Block.Type == "toggleHeading" || loc.Block.Type == "toggleBlock") && !loc.Block.IsToggleOpen() {
-		loc.Block.SetToggleOpen(true)
+		if w := e.ensureBlockWritable(loc.Block.ID); w != nil {
+			w.SetToggleOpen(true)
+		} else {
+			loc.Block.SetToggleOpen(true)
+		}
 		expanded = true
 	}
+	if expanded {
+		e.topBITValid = false
+	}
 	e.activeHeadingBlockID = ref.BlockID
+	e.programmaticScrollActive = true
+	e.programmaticScrollGrace = true
+	e.scrollingUpAnchorActive = false
 	e.scrollTargetBlockID = ref.BlockID
 	e.pulseBlockID = ref.BlockID
 	e.pulseStart = e.now()

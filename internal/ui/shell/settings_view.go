@@ -439,7 +439,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 								{key: settingsSecTrash, label: "Trash"},
 							}
 							tabR := design.RadiusPill
-							tabBar := ui.Row(c).Key("settings-tabs").Height(36).Padding(3).Gap(2).AlignItems(ui.Center)
+							tabBar := ui.Row(c).Key("settings-tabs").Height(36).Padding(2.1).Gap(2).AlignItems(ui.Center)
 							design.ApplyLiquidGlass(c, tabBar, design.GlassPill, tabR)
 							tabBar.Children(func() {
 								for _, tab := range tabs {
@@ -447,7 +447,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 									active := sec == t.key
 									btn := ui.ButtonBase(c.Key("settings-nav-"+t.key)).
 										Label(t.label).
-										Height(30).
+										FillHeight().
 										Padding(0, 14).
 										Radius(tabR).
 										Row().
@@ -514,10 +514,9 @@ func (a *App) renderSettingsView(c *ui.Context) {
 							})
 						})
 
-						// Active Settings Card (soft 55%->100% settle synced with tab pill glide, zero blank flash)
+						// Active Settings Card (instant stage switch without offscreen route-fade group pass)
 						ui.Column(c).Key("settings-stage-" + sec).
 							FillWidth().
-							Transition(design.WithMotion(c, design.TransitionRouteFade())).
 							Children(func() {
 								switch sec {
 								case settingsSecSyncData:
@@ -690,7 +689,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 						active := curScale == o.val
 						btn := ui.ButtonBase(c.Key("settings-font-scale-"+o.val)).
 							Label(o.label).
-							Height(27).
+							FillHeight().
 							Padding(0, 12).
 							Radius(design.RadiusPill).
 							Center().

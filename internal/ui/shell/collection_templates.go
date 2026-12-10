@@ -23,14 +23,364 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
+type tplBodySaveState struct {
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	loadedID     string
+	dbID         string
+	isCollection bool
+	origJSON     json.RawMessage
+	pendingBody  bool
+	saveDue      bool
+	timer        *time.Timer
+	timerGen     uint64
+	seq          uint64
+	savedSeq     uint64
+	hasAsyncRes  bool
+	asyncID      string
+	asyncJSON    json.RawMessage
+	asyncUpdated int64
+	asyncSeq     uint64
+	asyncErr     string
+}
+
 var (
 	tplFlushPendingMu  sync.Mutex
 	tplFlushPendingMap = make(map[*App]bool)
+	tplBodySaveMu      sync.Mutex
+	tplBodySaveMap     = make(map[*App]*tplBodySaveState)
 )
 
 const templateEditRowPrefix = "__tpl__:"
 
+func (a *App) tplBodySave() *tplBodySaveState {
+	tplBodySaveMu.Lock()
+	defer tplBodySaveMu.Unlock()
+	ts, ok := tplBodySaveMap[a]
+	if !ok {
+		ts = &tplBodySaveState{}
+		tplBodySaveMap[a] = ts
+	}
+	return ts
+}
+
+func cleanupTemplateBodySaveState(a *App) {
+	tplBodySaveMu.Lock()
+	ts, ok := tplBodySaveMap[a]
+	delete(tplBodySaveMap, a)
+	tplBodySaveMu.Unlock()
+	if !ok || ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	if ts.timer != nil {
+		ts.timer.Stop()
+		ts.timer = nil
+	}
+	ts.timerGen++
+	ts.pendingBody = false
+	ts.saveDue = false
+	ts.mu.Unlock()
+}
+
+func (a *App) stopTemplateBodySaveTimer() {
+	tplBodySaveMu.Lock()
+	ts := tplBodySaveMap[a]
+	tplBodySaveMu.Unlock()
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	if ts.timer != nil {
+		ts.timer.Stop()
+		ts.timer = nil
+	}
+	ts.timerGen++
+	ts.saveDue = false
+	ts.mu.Unlock()
+}
+
+func (a *App) resetTemplateBodySaveState(dbID, tplID string, origJSON json.RawMessage) {
+	ts := a.tplBodySave()
+	ts.mu.Lock()
+	if ts.timer != nil {
+		ts.timer.Stop()
+		ts.timer = nil
+	}
+	ts.timerGen++
+	ts.seq++
+	ts.savedSeq = ts.seq
+	ts.dbID = dbID
+	ts.loadedID = tplID
+	ts.isCollection = dbID != ""
+	ts.origJSON = append(json.RawMessage(nil), origJSON...)
+	ts.pendingBody = false
+	ts.saveDue = false
+	ts.hasAsyncRes = false
+	ts.asyncID = ""
+	ts.asyncJSON = nil
+	ts.asyncUpdated = 0
+	ts.asyncSeq = 0
+	ts.asyncErr = ""
+	ts.mu.Unlock()
+}
+
+func (a *App) isTemplateBodyPending() bool {
+	tplBodySaveMu.Lock()
+	ts := tplBodySaveMap[a]
+	tplBodySaveMu.Unlock()
+	if ts == nil {
+		return false
+	}
+	ts.mu.Lock()
+	pending := ts.pendingBody
+	ts.mu.Unlock()
+	return pending
+}
+
+func (a *App) markTemplateBodyDirty(dbID, tplID string, isCollection bool) {
+	cs := a.colState()
+	if cs == nil || strings.TrimSpace(tplID) == "" || a.isClosed() {
+		return
+	}
+	cs.tplEditDirty = true
+	ts := a.tplBodySave()
+	ts.mu.Lock()
+	ts.dbID = dbID
+	ts.loadedID = tplID
+	ts.isCollection = isCollection
+	ts.pendingBody = true
+	ts.saveDue = false
+	ts.seq++
+	seq := ts.seq
+	ts.timerGen++
+	gen := ts.timerGen
+	if ts.timer != nil {
+		ts.timer.Stop()
+	}
+	ts.timer = time.AfterFunc(noteAutosaveDebounce, func() {
+		a.onTemplateBodyTimer(ts, dbID, tplID, isCollection, gen, seq)
+	})
+	ts.mu.Unlock()
+}
+
+func (a *App) onTemplateBodyTimer(ts *tplBodySaveState, dbID, tplID string, isCollection bool, gen, seq uint64) {
+	if ts == nil || a.isClosed() {
+		return
+	}
+	ts.mu.Lock()
+	if ts.loadedID != tplID || ts.dbID != dbID || ts.timerGen != gen || !ts.pendingBody {
+		ts.mu.Unlock()
+		return
+	}
+	ts.mu.Unlock()
+
+	var rawCopy json.RawMessage
+	captured := false
+	ok := a.peekEditorGate.trySnapshot(func() {
+		ts.mu.Lock()
+		valid := !a.isClosed() && ts.loadedID == tplID && ts.dbID == dbID && ts.timerGen == gen && ts.pendingBody
+		ts.mu.Unlock()
+		if !valid || a.peekEditor == nil {
+			return
+		}
+		rawCopy = append(json.RawMessage(nil), a.peekEditor.GetDocumentJSON()...)
+		ts.mu.Lock()
+		if ts.loadedID == tplID && ts.dbID == dbID && ts.timerGen == gen && ts.pendingBody {
+			ts.pendingBody = false
+			ts.saveDue = false
+			captured = true
+		}
+		ts.mu.Unlock()
+	})
+	if !ok {
+		ts.mu.Lock()
+		if !a.isClosed() && ts.loadedID == tplID && ts.dbID == dbID && ts.timerGen == gen && ts.pendingBody {
+			ts.saveDue = true
+		}
+		ts.mu.Unlock()
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return
+	}
+	if captured {
+		a.persistTemplateBodyAsync(ts, dbID, tplID, isCollection, rawCopy, seq)
+	}
+}
+
+func (a *App) drainDueTemplateBodySave(cs *collectionViewState) {
+	if cs == nil || a.isClosed() {
+		return
+	}
+	tplBodySaveMu.Lock()
+	ts := tplBodySaveMap[a]
+	tplBodySaveMu.Unlock()
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	if !ts.saveDue || !ts.pendingBody {
+		ts.saveDue = false
+		ts.mu.Unlock()
+		return
+	}
+	dbID := ts.dbID
+	tplID := ts.loadedID
+	isCollection := ts.isCollection
+	seq := ts.seq
+	ts.saveDue = false
+	ts.pendingBody = false
+	ts.mu.Unlock()
+
+	if tplID == "" || tplID != cs.tplEditLoadedID || cs.peekLoadedID != "" || a.peekEditor == nil {
+		return
+	}
+	var rawCopy json.RawMessage
+	a.peekEditorGate.withUI(func() {
+		rawCopy = append(json.RawMessage(nil), a.peekEditor.GetDocumentJSON()...)
+	})
+	cs.tplEditContentJSON = append(json.RawMessage(nil), rawCopy...)
+	go a.persistTemplateBodyAsync(ts, dbID, tplID, isCollection, rawCopy, seq)
+}
+
+func (a *App) persistTemplateBodyAsync(ts *tplBodySaveState, dbID, tplID string, isCollection bool, rawCopy json.RawMessage, seq uint64) {
+	if ts == nil || a.isClosed() || a.st == nil {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return
+	}
+	ts.writeMu.Lock()
+	defer ts.writeMu.Unlock()
+
+	if a.isClosed() {
+		return
+	}
+	ts.mu.Lock()
+	if ts.loadedID != tplID || ts.dbID != dbID || seq <= ts.savedSeq {
+		ts.mu.Unlock()
+		return
+	}
+	if bytes.Equal(bytes.TrimSpace(rawCopy), bytes.TrimSpace(ts.origJSON)) {
+		ts.savedSeq = seq
+		ts.hasAsyncRes = true
+		ts.asyncID = tplID
+		ts.asyncJSON = append(json.RawMessage(nil), ts.origJSON...)
+		ts.asyncUpdated = 0
+		ts.asyncSeq = seq
+		ts.asyncErr = ""
+		ts.mu.Unlock()
+		a.st.Invalidate()
+		return
+	}
+	ts.mu.Unlock()
+
+	raw := append(json.RawMessage(nil), rawCopy...)
+	var (
+		updatedAt int64
+		err       error
+	)
+	if isCollection {
+		var updated *model.Template
+		updated, err = ops.UpdateCollectionTemplate(context.Background(), dbID, tplID, noteops.UpdateCollectionTemplateInput{
+			ContentJSON: &raw,
+		})
+		if updated != nil {
+			updatedAt = updated.UpdatedAt
+		}
+	} else {
+		var updated *model.Template
+		updated, err = ops.UpdateTemplate(context.Background(), tplID, noteops.UpdateTemplateInput{
+			ContentJSON: &raw,
+		})
+		if updated != nil {
+			updatedAt = updated.UpdatedAt
+		}
+	}
+
+	ts.mu.Lock()
+	if !a.isClosed() && ts.loadedID == tplID && ts.dbID == dbID && seq >= ts.savedSeq {
+		if err != nil {
+			ts.hasAsyncRes = true
+			ts.asyncID = tplID
+			ts.asyncSeq = seq
+			ts.asyncErr = err.Error()
+		} else {
+			savedCopy := append(json.RawMessage(nil), rawCopy...)
+			ts.savedSeq = seq
+			ts.origJSON = savedCopy
+			ts.hasAsyncRes = true
+			ts.asyncID = tplID
+			ts.asyncJSON = savedCopy
+			ts.asyncUpdated = updatedAt
+			ts.asyncSeq = seq
+			ts.asyncErr = ""
+		}
+	}
+	ts.mu.Unlock()
+	a.st.Invalidate()
+}
+
+func (a *App) applyTemplateBodyAsyncResult(cs *collectionViewState) {
+	if cs == nil {
+		return
+	}
+	tplBodySaveMu.Lock()
+	ts := tplBodySaveMap[a]
+	tplBodySaveMu.Unlock()
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	if !ts.hasAsyncRes {
+		ts.mu.Unlock()
+		return
+	}
+	tplID := ts.asyncID
+	savedJSON := ts.asyncJSON
+	updatedAt := ts.asyncUpdated
+	seq := ts.asyncSeq
+	errMsg := ts.asyncErr
+	latestSeq := ts.seq
+	pending := ts.pendingBody
+	ts.hasAsyncRes = false
+	ts.asyncID = ""
+	ts.asyncJSON = nil
+	ts.asyncUpdated = 0
+	ts.asyncErr = ""
+	ts.mu.Unlock()
+
+	if tplID == "" || tplID != cs.tplEditLoadedID {
+		return
+	}
+	if errMsg != "" {
+		cs.tplEditDirty = true
+		a.ToastError("Failed to save template", errMsg)
+		return
+	}
+	cs.tplEditOrigJSON = append(json.RawMessage(nil), savedJSON...)
+	if updatedAt > 0 {
+		cs.tplEditUpdatedAt = updatedAt
+	}
+	if !pending && seq == latestSeq {
+		cs.tplEditContentJSON = append(json.RawMessage(nil), savedJSON...)
+		desiredName := strings.TrimSpace(cs.tplEditName)
+		if desiredName == "" {
+			desiredName = "Untitled"
+		}
+		nameDirty := desiredName != cs.tplEditOrigName
+		patDirty := strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern
+		tagsDirty := !slices.Equal(cs.tplEditTags, cs.tplEditOrigTags)
+		cs.tplEditDirty = nameDirty || patDirty || tagsDirty
+	}
+}
+
 func (a *App) drainPendingTemplateFlush() {
+	cs := a.colState()
+	a.applyTemplateBodyAsyncResult(cs)
+	a.drainDueTemplateBodySave(cs)
 	tplFlushPendingMu.Lock()
 	pending := tplFlushPendingMap[a]
 	delete(tplFlushPendingMap, a)
@@ -246,10 +596,8 @@ func defaultCollectionTemplateForDB(snap state.WorkspaceSnapshot, dbID string) (
 }
 
 func (a *App) defaultCollectionTemplate(snap state.WorkspaceSnapshot, dbID string) (model.Template, bool) {
-	idx := a.workspaceIdx(snap)
-	idx.ensureCollectionIndex(snap)
-	tpl, ok := idx.defaultTplByDB[dbID]
-	return tpl, ok
+	dbIdx := a.workspaceIdx(snap).ensureDBIndex(snap, dbID)
+	return dbIdx.defaultTpl, dbIdx.hasDefaultTpl
 }
 
 func templateDraftsToPropValues(rowKey string, drafts map[string]model.TemplatePropertyDraft) map[string]model.NotePropertyValue {
@@ -516,7 +864,7 @@ func (a *App) renderCollectionTemplatesPopover(
 		return
 	}
 
-	templates := collectionTemplatesForDB(snap, db.ID)
+	templates := a.workspaceIdx(snap).ensureDBIndex(snap, db.ID).templates
 	const popW float32 = 264
 	estH := float32(114 + len(templates)*int(design.MenuRowH))
 	if len(templates) == 0 {
@@ -1233,6 +1581,7 @@ func (a *App) closeCollectionTemplateEditor() {
 	cs.tplEditSourceViewID = ""
 	cs.tplPatCaretRune = -1
 	cs.tplEditDirty = false
+	a.resetTemplateBodySaveState("", "", nil)
 	cs.tplEditTagAdding = false
 	cs.tplEditTagDraft = ""
 	cs.tplEditTagFocus = false
@@ -1317,21 +1666,53 @@ func (a *App) ensureTemplateEditorLoaded(dbID, tplID string) {
 	cs.tplEditOrigJSON = append(json.RawMessage(nil), raw...)
 	cs.tplEditUpdatedAt = tpl.UpdatedAt
 	cs.tplEditDirty = false
-	if a.peekEditor != nil {
-		a.peekEditor.SetDocument("tpl:"+tpl.ID, raw)
-		cs.tplEditOrigJSON = append(json.RawMessage(nil), a.peekEditor.GetDocumentJSON()...)
+	if peekEd := a.ensurePeekEditor(); peekEd != nil {
+		var origRaw json.RawMessage
+		a.peekEditorGate.withUI(func() {
+			peekEd.SetDocument("tpl:"+tpl.ID, raw)
+			origRaw = peekEd.GetDocumentJSON()
+		})
+		cs.tplEditOrigJSON = append(json.RawMessage(nil), origRaw...)
 	}
+	a.resetTemplateBodySaveState(dbID, tpl.ID, cs.tplEditOrigJSON)
 }
 
 func (a *App) flushTemplateEditor() bool {
 	a.stopTemplateSaveTimer()
+	a.stopTemplateBodySaveTimer()
 	cs := a.colState()
 	if cs.tplEditLoadedID == "" {
 		return true
 	}
+	var pulledJSON json.RawMessage
+	hasPulled := false
 	if a.peekEditor != nil && cs.peekLoadedID == "" {
-		a.peekEditor.Flush()
-		cs.tplEditContentJSON = a.peekEditor.GetDocumentJSON()
+		a.peekEditorGate.withUI(func() {
+			a.peekEditor.Flush()
+			pulledJSON = a.peekEditor.GetDocumentJSON()
+			hasPulled = true
+		})
+	}
+	ts := a.tplBodySave()
+	ts.writeMu.Lock()
+	writeLocked := true
+	unlockWrite := func() {
+		if writeLocked {
+			writeLocked = false
+			ts.writeMu.Unlock()
+		}
+	}
+	defer unlockWrite()
+
+	a.applyTemplateBodyAsyncResult(cs)
+	ts.mu.Lock()
+	ts.pendingBody = false
+	ts.saveDue = false
+	ts.seq++
+	seq := ts.seq
+	ts.mu.Unlock()
+	if hasPulled {
+		cs.tplEditContentJSON = pulledJSON
 	}
 	desiredName := strings.TrimSpace(cs.tplEditName)
 	if desiredName == "" {
@@ -1344,11 +1725,15 @@ func (a *App) flushTemplateEditor() bool {
 	bodyChanged := !bytes.Equal(bytes.TrimSpace(cs.tplEditContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON))
 	if !nameChanged && !patChanged && !tagsChanged && !bodyChanged {
 		cs.tplEditDirty = false
+		ts.mu.Lock()
+		ts.savedSeq = seq
+		ts.mu.Unlock()
 		return true
 	}
 	ops := a.st.NoteOps()
 	if ops == nil {
 		cs.tplEditDirty = true
+		unlockWrite()
 		a.ToastError("Failed to save template", "Workspace storage is unavailable.")
 		return false
 	}
@@ -1371,6 +1756,7 @@ func (a *App) flushTemplateEditor() bool {
 		updated, err := ops.UpdateCollectionTemplate(context.Background(), cs.tplEditDBID, cs.tplEditLoadedID, in)
 		if err != nil {
 			cs.tplEditDirty = true
+			unlockWrite()
 			a.ToastError("Failed to save template", err.Error())
 			return false
 		}
@@ -1386,6 +1772,10 @@ func (a *App) flushTemplateEditor() bool {
 			cs.tplEditUpdatedAt = updated.UpdatedAt
 			cs.tplEditDirty = false
 		}
+		ts.mu.Lock()
+		ts.savedSeq = seq
+		ts.origJSON = append(json.RawMessage(nil), cs.tplEditOrigJSON...)
+		ts.mu.Unlock()
 		return true
 	}
 
@@ -1408,6 +1798,7 @@ func (a *App) flushTemplateEditor() bool {
 	updated, err := ops.UpdateTemplate(context.Background(), cs.tplEditLoadedID, in)
 	if err != nil {
 		cs.tplEditDirty = true
+		unlockWrite()
 		a.ToastError("Failed to save template", err.Error())
 		return false
 	}
@@ -1419,6 +1810,10 @@ func (a *App) flushTemplateEditor() bool {
 		cs.tplEditUpdatedAt = updated.UpdatedAt
 		cs.tplEditDirty = false
 	}
+	ts.mu.Lock()
+	ts.savedSeq = seq
+	ts.origJSON = append(json.RawMessage(nil), cs.tplEditOrigJSON...)
+	ts.mu.Unlock()
 	return true
 }
 
@@ -1603,9 +1998,9 @@ func (a *App) renderTemplateSidePeek(
 				cs.tplEditUpdatedAt = t.UpdatedAt
 				if len(bytes.TrimSpace(t.ContentJSON)) > 0 && !bytes.Equal(bytes.TrimSpace(t.ContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON)) {
 					cs.tplEditContentJSON = append(json.RawMessage(nil), t.ContentJSON...)
-					if a.peekEditor != nil {
-						a.peekEditor.SetDocument("tpl:"+tplID, t.ContentJSON)
-						cs.tplEditOrigJSON = append(json.RawMessage(nil), a.peekEditor.GetDocumentJSON()...)
+					if peekEd := a.ensurePeekEditor(); peekEd != nil {
+						peekEd.SetDocument("tpl:"+tplID, t.ContentJSON)
+						cs.tplEditOrigJSON = append(json.RawMessage(nil), peekEd.GetDocumentJSON()...)
 					} else {
 						cs.tplEditOrigJSON = append(json.RawMessage(nil), t.ContentJSON...)
 					}
@@ -1641,6 +2036,7 @@ func (a *App) renderTemplateSidePeek(
 		cs.tplEditDirty = dn != cs.tplEditOrigName ||
 			strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern ||
 			!slices.Equal(cs.tplEditTags, cs.tplEditOrigTags) ||
+			a.isTemplateBodyPending() ||
 			!bytes.Equal(bytes.TrimSpace(cs.tplEditContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON))
 	}
 
@@ -1842,7 +2238,7 @@ func (a *App) renderTemplateSidePeek(
 								return // keep drawer open if flush failed
 							}
 							if isCollection {
-								views := collectionViewsForDB(snap, db.ID)
+								views := a.workspaceIdx(snap).ensureDBIndex(snap, db.ID).views
 								var activeV model.View
 								wantViewID := srcViewID
 								if wantViewID == "" {
@@ -2360,7 +2756,6 @@ func (a *App) renderTemplateSidePeek(
 						ReadOnly:        false,
 						DisableComments: true,
 						ShowTOC:         false,
-						EmitJSONOnly:    true,
 						Typography:      prefs.Typography,
 						PageWidth:       "full",
 						Placeholder:     "Write template content, or '/' for blocks…",
@@ -2375,53 +2770,9 @@ func (a *App) renderTemplateSidePeek(
 						OnEscape: func() {
 							a.closeCollectionTemplateEditor()
 						},
-						OnChange: func(ch contracts.EditorChange) {
-							if bytes.Equal(bytes.TrimSpace(ch.ContentJSON), bytes.TrimSpace(cs.tplEditOrigJSON)) {
-								return
-							}
-							cs.tplEditContentJSON = append(json.RawMessage(nil), ch.ContentJSON...)
-							cs.tplEditDirty = true
-							if ops := a.st.NoteOps(); ops != nil {
-								raw := ch.ContentJSON
-								var (
-									updatedAt int64
-									err       error
-								)
-								if isCollection {
-									var updated *model.Template
-									updated, err = ops.UpdateCollectionTemplate(context.Background(), db.ID, tplID, noteops.UpdateCollectionTemplateInput{
-										ContentJSON: &raw,
-									})
-									if updated != nil {
-										updatedAt = updated.UpdatedAt
-									}
-								} else {
-									var updated *model.Template
-									updated, err = ops.UpdateTemplate(context.Background(), tplID, noteops.UpdateTemplateInput{
-										ContentJSON: &raw,
-									})
-									if updated != nil {
-										updatedAt = updated.UpdatedAt
-									}
-								}
-								if err != nil {
-									cs.tplEditDirty = true
-									a.ToastError("Failed to save template", err.Error())
-								} else {
-									cs.tplEditOrigJSON = append(json.RawMessage(nil), ch.ContentJSON...)
-									if updatedAt > 0 {
-										cs.tplEditUpdatedAt = updatedAt
-									}
-									desiredName := strings.TrimSpace(cs.tplEditName)
-									if desiredName == "" {
-										desiredName = "Untitled"
-									}
-									nameDirty := desiredName != cs.tplEditOrigName
-									patDirty := strings.TrimSpace(cs.tplEditTitlePattern) != cs.tplEditOrigPattern
-									tagsDirty := !slices.Equal(cs.tplEditTags, cs.tplEditOrigTags)
-									cs.tplEditDirty = nameDirty || patDirty || tagsDirty
-								}
-							}
+						OnChange: nil,
+						OnDirty: func() {
+							a.markTemplateBodyDirty(dbID, tplID, isCollection)
 						},
 					})
 				})
@@ -2937,7 +3288,7 @@ func (a *App) renderTemplatePropertiesList(
 ) {
 	cs := a.colState()
 	rowKey := templateEditRowKey(tplID)
-	rowVals := templateDraftsToPropValues(rowKey, cs.tplEditProps)
+	dbIdx := a.activeDBIndex(db.ID)
 	prefix := "tpl"
 
 	ui.Column(c).Key("tpl-props-list-" + tplID).FillWidth().Gap(3).Children(func() {
@@ -2946,8 +3297,13 @@ func (a *App) renderTemplatePropertiesList(
 			if model.IsComputedTimestampPropType(prop.Type) {
 				continue
 			}
-			pv := rowVals[prop.ID]
-			textVal, boolVal := decodeCellRawValue(prop.Type, pv.ValueJSON)
+			draft := cs.tplEditProps[prop.ID]
+			var meta parsedPropMeta
+			if dbIdx != nil {
+				meta = dbIdx.propMeta[prop.ID]
+			}
+			dv := decodeCellValForProp(prop.Type, draft.ValueJSON, meta)
+			textVal, boolVal := dv.Text, dv.Bool
 
 			itemRow := ui.Row(c).Key("tpl-prop-row-" + prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
 			itemRow.Children(func() {
@@ -2973,8 +3329,10 @@ func (a *App) renderTemplatePropertiesList(
 							design.WithCheckboxOnClick(func() { a.saveCollectionCellValue(rowKey, prop, "", next) }),
 						)
 					case "select", "status":
-						opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
-						optLabel, optColor := resolveSelectOptionDisplay(opts, textVal)
+						optLabel, optColor := dv.DisplayText, dv.DisplayColor
+						if !meta.HasOptions && textVal != "" {
+							optLabel, optColor = resolveSelectOptionDisplay(parsePropertyOptionsOrdered(prop.ConfigJSON), textVal)
+						}
 						selBtn := ui.ButtonBase(c.Key(prefix+"-sel-"+tplID+"-"+prop.ID)).
 							Label("Template property: "+prop.Name).
 							Height(26).Padding(0, 6).Radius(6).
@@ -2994,8 +3352,11 @@ func (a *App) renderTemplatePropertiesList(
 							}
 						})
 					case "multi_select":
-						ids := decodeMultiSelectIDs(pv.ValueJSON)
-						opts := parsePropertyOptionsOrdered(prop.ConfigJSON)
+						ids := dv.MultiIDs
+						var fallbackOpts []collectionPropDraftOption
+						if !meta.HasOptions && len(ids) > 0 {
+							fallbackOpts = parsePropertyOptionsOrdered(prop.ConfigJSON)
+						}
 						msBtn := ui.ButtonBase(c.Key(prefix+"-ms-"+tplID+"-"+prop.ID)).
 							Label("Template property: "+prop.Name).
 							Grow(1).MinHeight(26).Padding(3, 6).Radius(6).
@@ -3012,9 +3373,15 @@ func (a *App) renderTemplatePropertiesList(
 								ui.Text(c, "Empty").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorPlaceholder())
 								return
 							}
-							for _, id := range ids {
-								if lbl, col := resolveSelectOptionDisplay(opts, id); lbl != "" {
-									renderSemanticPill(c, lbl, col)
+							if meta.HasOptions {
+								for _, b := range dv.MultiBadges {
+									renderSemanticPill(c, b.Label, b.Color)
+								}
+							} else {
+								for _, id := range ids {
+									if lbl, col := resolveSelectOptionDisplay(fallbackOpts, id); lbl != "" {
+										renderSemanticPill(c, lbl, col)
+									}
 								}
 							}
 						})

@@ -385,7 +385,8 @@ const (
 
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).
 type ChangeEvent struct {
-	Entity string `json:"entity"` // note | folder | database | property | property_value | view | blob | template | whiteboard | desktop_settings | workspace
+	Entity string `json:"entity"`        // note | folder | database | property | property_value | view | blob | template | whiteboard | desktop_settings | workspace
 	ID     string `json:"id"`
-	Action string `json:"action"` // upsert | delete
+	Action string `json:"action"`        // upsert | delete | resync
+	Seq    uint64 `json:"seq,omitempty"` // monotonic broker publish sequence when emitted locally
 }

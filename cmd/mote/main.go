@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
@@ -317,11 +318,20 @@ type localStack struct {
 	close           func()
 }
 
+type localStackOptions struct {
+	deferSyncStartupProbe bool
+	syncInitialPollDelay  time.Duration
+}
+
 func buildLocalStack(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*localStack, error) {
-	return buildLocalStackWithSettings(ctx, cfg, nil, logger)
+	return buildLocalStackWithOptions(ctx, cfg, nil, logger, localStackOptions{})
 }
 
 func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, desktopSettings *config.DesktopSettingsStore, logger *slog.Logger) (*localStack, error) {
+	return buildLocalStackWithOptions(ctx, cfg, desktopSettings, logger, localStackOptions{})
+}
+
+func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktopSettings *config.DesktopSettingsStore, logger *slog.Logger, stackOpts localStackOptions) (*localStack, error) {
 	store, err := sqlite.Open(ctx, cfg.DBPath())
 	if err != nil {
 		return nil, err
@@ -340,28 +350,32 @@ func buildLocalStackWithSettings(ctx context.Context, cfg *config.Config, deskto
 		desktopSettings = config.NewDesktopSettingsStore(cfg)
 	}
 
-	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, func(rep syncfolder.SyncReport) {
-		if logger != nil {
-			logger.Info("applied remote sync folder changes",
-				"sync_dir", rep.SyncDir,
-				"pulled_ops", rep.PulledOps,
-				"pulled_blobs", rep.BlobsPulled,
-				"conflicts_saved", rep.ConflictsSaved,
-			)
-		}
-		evID := "sync"
-		if rep.ConflictsSaved > 0 {
-			if len(rep.ConflictNoteIDs) > 0 {
-				evID = fmt.Sprintf("sync:conflict:%d:%s", rep.ConflictsSaved, strings.Join(rep.ConflictNoteIDs, ","))
-			} else {
-				evID = fmt.Sprintf("sync:conflict:%d", rep.ConflictsSaved)
+	syncMgr, err := syncfolder.OpenForDataDirWithOptions(store, cfg.DataDir, syncfolder.Options{
+		InitialPollDelay:  stackOpts.syncInitialPollDelay,
+		DeferStartupProbe: stackOpts.deferSyncStartupProbe,
+		OnRemoteApplied: func(rep syncfolder.SyncReport) {
+			if logger != nil {
+				logger.Info("applied remote sync folder changes",
+					"sync_dir", rep.SyncDir,
+					"pulled_ops", rep.PulledOps,
+					"pulled_blobs", rep.BlobsPulled,
+					"conflicts_saved", rep.ConflictsSaved,
+				)
 			}
-		}
-		broker.Publish(model.ChangeEvent{
-			Entity: "workspace",
-			ID:     evID,
-			Action: "sync",
-		})
+			evID := "sync"
+			if rep.ConflictsSaved > 0 {
+				if len(rep.ConflictNoteIDs) > 0 {
+					evID = fmt.Sprintf("sync:conflict:%d:%s", rep.ConflictsSaved, strings.Join(rep.ConflictNoteIDs, ","))
+				} else {
+					evID = fmt.Sprintf("sync:conflict:%d", rep.ConflictsSaved)
+				}
+			}
+			broker.Publish(model.ChangeEvent{
+				Entity: "workspace",
+				ID:     evID,
+				Action: "sync",
+			})
+		},
 	})
 	if err != nil {
 		_ = store.Close()

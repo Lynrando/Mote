@@ -42,15 +42,18 @@ var (
 	// AnimCardLift lifts hovered Liquid Glass cards with tactile spring buoyancy.
 	AnimCardLift = ui.Animation{Spring: ui.SpringOptions{Duration: 270 * time.Millisecond, Bounce: 0.18}}
 
-	// AnimPopover springs floating glass menus, submenus, and toolbars open like expanding lenses.
-	AnimPopover = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.18}}
+	// AnimPopover drives floating glass menus, submenus, and toolbars with a critically damped
+	// spring (Bounce: 0) so overlays settle crisply without overshooting glyph raster-scale buckets.
+	AnimPopover = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0}}
 
-	// AnimDialog expands elevated modal Liquid Glass sheets with plush optical settle.
-	AnimDialog = ui.Animation{Spring: ui.SpringOptions{Duration: 290 * time.Millisecond, Bounce: 0.12}}
+	// AnimDialog settles elevated modal Liquid Glass sheets with a critically damped spring
+	// (Bounce: 0) so modal transitions never overshoot glyph raster-scale buckets.
+	AnimDialog = ui.Animation{Spring: ui.SpringOptions{Duration: 290 * time.Millisecond, Bounce: 0}}
 
-	// AnimPanel drives floating hover sidebar cards, glass drawers, and Side-Peek motion
-	// with a fluid velocity-preserving spring and gentle tactile overshoot.
-	AnimPanel = ui.Animation{Spring: ui.SpringOptions{Duration: MotionPanelIn, Bounce: 0.11}}
+	// AnimPanel drives floating hover sidebar cards, glass drawers, and Side-Peek motion with a
+	// critically damped velocity-preserving spring (Bounce: 0) so scaled callers never overshoot
+	// 1.00434x and re-rasterize glyphs mid-spring.
+	AnimPanel = ui.Animation{Spring: ui.SpringOptions{Duration: MotionPanelIn, Bounce: 0}}
 
 	// AnimLayout drives pre-layout split-pane widths, heights, and padding (docked sidebar,
 	// topbar inset/slots, Side-Peek width, drawer margin padding, batch-mode insets) using a
@@ -216,22 +219,23 @@ func TransitionCardHover() ui.ElementTransition {
 	}
 }
 
-// TransitionPopover animates anchored menus and popovers with subtle directional micro-offset,
-// 0.94 -> 1.0 scale, and a crisp non-blocking out-of-flow exit ghost.
+// TransitionPopover animates anchored menus and popovers with a pure vertical micro-translate,
+// opacity fade, and crisp non-blocking out-of-flow exit ghost. Scale is omitted so clipped
+// overlay containers (e.g. ui.Scroll) stay off mygo's CPU ClipMask + glyph re-raster paths.
 // Position and Size are intentionally omitted so live typing / anchor tracking stays 0ms locked.
 func TransitionPopover() ui.ElementTransition {
 	return TransitionPopoverDirectional(false)
 }
 
 // TransitionPopoverDirectional animates anchored popovers placed either below (above == false,
-// sliding gently down from Y:-8) or above their anchor (above == true, sliding gently up from Y:+8),
-// scaling smoothly from 0.94 -> 1.0 on enter and exiting to 0.95.
+// sliding gently down from Y:-6) or above their anchor (above == true, sliding gently up from Y:+6)
+// using pure translation and opacity without scale transforms.
 func TransitionPopoverDirectional(above bool) ui.ElementTransition {
-	enterY := float32(-8)
-	exitY := float32(-5)
+	enterY := float32(-6)
+	exitY := float32(-4)
 	if above {
-		enterY = 8
-		exitY = 5
+		enterY = 6
+		exitY = 4
 	}
 	return ui.ElementTransition{
 		Animation:    &AnimPopover,
@@ -239,12 +243,13 @@ func TransitionPopoverDirectional(above bool) ui.ElementTransition {
 		ExitEase:     ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: enterY, Scale: 0.94, Opacity: 0},
-		Exit:         &ui.Motion{Y: exitY, Scale: 0.95, Opacity: 0},
+		Enter:        &ui.Motion{Y: enterY, Opacity: 0},
+		Exit:         &ui.Motion{Y: exitY, Opacity: 0},
 	}
 }
 
-// TransitionFloatingToolbar animates floating selection / canvas Liquid Glass toolbars.
+// TransitionFloatingToolbar animates floating selection / canvas Liquid Glass toolbars using pure
+// vertical translation and opacity (no scale transform, avoiding CPU clip-mask stalls).
 func TransitionFloatingToolbar() ui.ElementTransition {
 	return ui.ElementTransition{
 		Animation:    &AnimPopover,
@@ -252,12 +257,12 @@ func TransitionFloatingToolbar() ui.ElementTransition {
 		ExitEase:     ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: 8, Scale: 0.90, Opacity: 0, Flip: true},
-		Exit:         &ui.Motion{Y: 5, Scale: 0.95, Opacity: 0, Flip: true},
+		Enter:        &ui.Motion{Y: 6, Opacity: 0, Flip: true},
+		Exit:         &ui.Motion{Y: 4, Opacity: 0, Flip: true},
 	}
 }
 
-// TransitionScrim fades modal blurred backdrops in and out smoothly without blocking clicks once dismissed.
+// TransitionScrim fades modal dim backdrops in and out smoothly without blocking clicks once dismissed.
 func TransitionScrim() ui.ElementTransition {
 	return ui.ElementTransition{
 		Duration:     180 * time.Millisecond,
@@ -269,7 +274,8 @@ func TransitionScrim() ui.ElementTransition {
 	}
 }
 
-// TransitionDialogCard expands modal Liquid Glass sheets smoothly with cushioned spring physics.
+// TransitionDialogCard elevates modal Liquid Glass sheets smoothly using pure vertical translation
+// and opacity with critically damped spring physics (no scale transform).
 func TransitionDialogCard() ui.ElementTransition {
 	return ui.ElementTransition{
 		Animation:    &AnimDialog,
@@ -277,8 +283,8 @@ func TransitionDialogCard() ui.ElementTransition {
 		ExitEase:     ui.EaseOut,
 		Colors:       true,
 		Shadows:      true,
-		Enter:        &ui.Motion{Y: 14, Scale: 0.92, Opacity: 0},
-		Exit:         &ui.Motion{Y: 8, Scale: 0.96, Opacity: 0},
+		Enter:        &ui.Motion{Y: 10, Opacity: 0},
+		Exit:         &ui.Motion{Y: 6, Opacity: 0},
 	}
 }
 
@@ -324,15 +330,12 @@ func TransitionBatchBar() ui.ElementTransition {
 	}
 }
 
-// TransitionRouteFade applies a crisp, zero-blank-frame subtle opacity settle on coarse route
-// and view-mode switches (no vertical drift so views feel immediately anchored).
+// TransitionRouteFade returns an instant no-op transition so coarse route and view-mode switches
+// do not fade the full viewport through a transient offscreen compositing canvas on frame 1.
 func TransitionRouteFade() ui.ElementTransition {
 	return ui.ElementTransition{
-		Duration:     MotionRouteFade,
+		Duration:     -1,
 		ExitDuration: -1,
-		Ease:         ui.EaseOut,
-		Colors:       true,
-		Enter:        &ui.Motion{Opacity: 0.88},
 	}
 }
 

@@ -144,26 +144,31 @@ func (r *Renderer) RenderMermaidEmbedded(c *ui.Context, source string, maxWidth 
 			})
 
 			if !suppressZoomPill {
-				// Unified floating corner pill zoom affordance (0pt layout impact, hover-revealed with AnimateOpacity).
-				zoomOpacity := float32(0)
-				if hovered {
-					zoomOpacity = 1
+				// Unified floating corner pill zoom affordance (0pt layout impact, hover-revealed with AnimateTo).
+				visible := hovered
+				targetOpacity := float32(0)
+				if visible {
+					targetOpacity = 1
 				}
-				pillR := design.SurfaceRadiusPopover()
-				btnR := design.InnerRadius(pillR, 3)
 				zoomPill := ui.Row(c).Key("mermaid-zoom-pill").
 					Absolute().
 					Top(8).
 					Right(8).
 					Padding(3).
 					AlignItems(ui.Center).
-					Justify(ui.Center)
-				design.ApplyLiquidGlass(c, zoomPill, design.GlassPopover, pillR)
-				if !hovered {
-					zoomPill.IgnoreInput(true)
+					Justify(ui.Center).
+					IgnoreInput(!visible).
+					AccessHidden(!visible)
+				zoomOpacity := targetOpacity
+				if !c.Preferences().ReduceMotion && !c.Instant() {
+					zoomOpacity = zoomPill.AnimateTo("pill-op", targetOpacity, design.AnimMicro)
 				}
-				design.AnimateOpacity(c, zoomPill, zoomOpacity).
-					Children(func() {
+				zoomPill.Opacity(zoomOpacity)
+				if zoomOpacity > 0.01 || visible {
+					pillR := design.SurfaceRadiusPopover()
+					btnR := design.InnerRadius(pillR, 3)
+					design.ApplyLiquidGlass(c, zoomPill, design.GlassPopover, pillR)
+					zoomPill.Children(func() {
 						design.InRaised(func() {
 							design.GhostButton("mermaid-zoom-btn").
 								Size(design.ButtonXs).
@@ -181,6 +186,7 @@ func (r *Renderer) RenderMermaidEmbedded(c *ui.Context, source string, maxWidth 
 								Label("Expand diagram")
 						})
 					})
+				}
 			}
 		})
 
@@ -837,11 +843,7 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 		// Dashed dividers for else / and branches
 		for idx, dy := range blk.DivYs {
 			divY := oy + dy
-			var div ui.Path
-			div.Dash(0, 4, 4)
-			div.MoveTo(bx, divY)
-			div.LineTo(bx+blk.W, divY)
-			p.StrokePath(&div, 1.0, mp.blockBorder)
+			drawDashedHLine(p, bx, bx+blk.W, divY, 1.0, 4, 4, mp.blockBorder)
 			if idx < len(blk.DivTexts) && blk.DivTexts[idx] != "" {
 				drawLeftText(p, "["+blk.DivTexts[idx]+"]", bx+10, divY+15, noteFont, mp.mutedText)
 			}
@@ -851,11 +853,7 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 	// 2. Vertical dashed lifelines
 	for _, pl := range layout.Participants {
 		cx := ox + pl.CenterX
-		var life ui.Path
-		life.Dash(0, 5, 4)
-		life.MoveTo(cx, oy+pl.LifelineY0)
-		life.LineTo(cx, oy+pl.LifelineY1)
-		p.StrokePath(&life, 1.15, mp.nodeStroke)
+		drawDashedVLine(p, cx, oy+pl.LifelineY0, oy+pl.LifelineY1, 1.15, 5, 4, mp.nodeStroke)
 	}
 
 	// 3. Top & bottom participant headers
@@ -887,15 +885,20 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 			const loopW float32 = 34
 			x0, y0 := fromX, msgY
 			y1 := y0 + it.SelfLoopH
-			var lp ui.Path
-			if it.Item.Line == EdgeLineDotted {
-				lp.Dash(0, 5, 4)
+			if it.Item.Line != EdgeLineDotted && mp.edgeColor.A == 255 {
+				pts := [4][2]float32{{x0, y0}, {x0 + loopW, y0}, {x0 + loopW, y1}, {x0, y1}}
+				p.StrokePolyline(pts[:], 1.45, mp.edgeColor)
+			} else {
+				var lp ui.Path
+				if it.Item.Line == EdgeLineDotted {
+					lp.Dash(0, 5, 4)
+				}
+				lp.MoveTo(x0, y0)
+				lp.LineTo(x0+loopW, y0)
+				lp.LineTo(x0+loopW, y1)
+				lp.LineTo(x0, y1)
+				p.StrokePath(&lp, 1.45, mp.edgeColor)
 			}
-			lp.MoveTo(x0, y0)
-			lp.LineTo(x0+loopW, y0)
-			lp.LineTo(x0+loopW, y1)
-			lp.LineTo(x0, y1)
-			p.StrokePath(&lp, 1.45, mp.edgeColor)
 			paintEdgeMarker(p, [2]float32{x0, y1}, [2]float32{-1, 0}, it.Item.EndMarker, mp.edgeColor, mp.canvasBg)
 			if it.Item.Label != "" {
 				drawLeftText(p, it.Item.Label, x0+loopW+8, (y0+y1)/2+4, msgFont, mp.nodeText)
@@ -903,13 +906,15 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 			continue
 		}
 
-		var linePath ui.Path
 		if it.Item.Line == EdgeLineDotted {
-			linePath.Dash(0, 5, 4)
+			drawDashedHLine(p, fromX, toX, msgY, 1.45, 5, 4, mp.edgeColor)
+		} else {
+			x0, x1 := fromX, toX
+			if x1 < x0 {
+				x0, x1 = x1, x0
+			}
+			p.Fill(ui.Rect{X: x0, Y: msgY - 1.45*0.5, W: x1 - x0, H: 1.45}, mp.edgeColor, 0)
 		}
-		linePath.MoveTo(fromX, msgY)
-		linePath.LineTo(toX, msgY)
-		p.StrokePath(&linePath, 1.45, mp.edgeColor)
 
 		dir := [2]float32{1, 0}
 		if toX < fromX {
@@ -924,6 +929,34 @@ func paintSequenceDiagram(p *ui.Painter, layout *MermaidLayout, ox, oy float32, 
 			p.Fill(labelRect, design.Alpha(mp.canvasBg, 0.88), 3)
 			drawCenteredText(p, it.Item.Label, labelRect, msgFont, 2, mp.nodeText)
 		}
+	}
+}
+
+func drawDashedHLine(p *ui.Painter, x0, x1, y, strokeW, dash, gap float32, col ui.Color) {
+	if x1 < x0 {
+		x0, x1 = x1, x0
+	}
+	step := dash + gap
+	if step <= 0 || x1 <= x0 || strokeW <= 0 {
+		return
+	}
+	top := y - strokeW*0.5
+	for x := x0; x < x1; x += step {
+		p.Fill(ui.Rect{X: x, Y: top, W: min(dash, x1-x), H: strokeW}, col, 0)
+	}
+}
+
+func drawDashedVLine(p *ui.Painter, x, y0, y1, strokeW, dash, gap float32, col ui.Color) {
+	if y1 < y0 {
+		y0, y1 = y1, y0
+	}
+	step := dash + gap
+	if step <= 0 || y1 <= y0 || strokeW <= 0 {
+		return
+	}
+	left := x - strokeW*0.5
+	for y := y0; y < y1; y += step {
+		p.Fill(ui.Rect{X: left, Y: y, W: strokeW, H: min(dash, y1-y)}, col, 0)
 	}
 }
 

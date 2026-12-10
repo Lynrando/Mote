@@ -26,7 +26,29 @@ const (
 	noteCardRadius           = 12.0
 	noteEditorSaveDebounceMs = 600
 	maxFolderDropCards       = 12
+	noteCardZoomSettleWindow = 160 * time.Millisecond
+	noteCardZoomWidthStep    = 64.0
 )
+
+func quantizeExpandedCardWidth(w float32) float32 {
+	return max(140, float32(math.Round(float64(w)/noteCardZoomWidthStep)*noteCardZoomWidthStep))
+}
+
+func (cv *Canvas) expandedNoteCardBodyWidth(elID string, outerW float32, zoomActive bool) (float32, bool) {
+	if cv.expandedBodyHeld == nil {
+		cv.expandedBodyHeld = make(map[string]float32, 4)
+	}
+	if !zoomActive {
+		cv.expandedBodyHeld[elID] = outerW
+		return outerW, false
+	}
+	held, ok := cv.expandedBodyHeld[elID]
+	if !ok || held <= 0 {
+		held = quantizeExpandedCardWidth(outerW)
+		cv.expandedBodyHeld[elID] = held
+	}
+	return held, true
+}
 
 // expandedNoteCache caches lazily fetched ProseMirror JSON content for expanded note cards.
 type expandedNoteCache struct {
@@ -255,8 +277,9 @@ func (cv *Canvas) toggleNoteCardDisplayMode(elID string) {
 		}
 		cv.ensureNoteJSONLoaded(el.NoteID)
 	}
+	el.bumpGeomVersion()
 	cv.scene.Elements[idx] = el
-	SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
+	SyncBoundConnectorsWithIndex(cv.scene.Elements, cv.cachedElementsPtrByID(), cv.cachedBoundConnectors(), map[string]bool{el.ID: true})
 	cv.markDirty()
 }
 
@@ -467,6 +490,17 @@ func (cv *Canvas) flushExpandedNotes() error {
 //   - When activeTool != ToolSelect || spaceHeld (pen/arrow/shapes/hand/eraser): the card sets IgnoreInput(true)
 //     so pointer gestures pass seamlessly through to the canvas surface underneath!
 func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]noteops.NoteSummary, readOnly bool) {
+	now := cv.now()
+	zoomActive := cv.noteZoomGestureActive(now)
+	if !cv.sceneHasNoteCards {
+		if cv.editingCardTitleElID != "" {
+			cv.pruneCardTitleEdit(readOnly)
+		}
+		if !zoomActive && len(cv.expandedBodyHeld) > 0 {
+			clear(cv.expandedBodyHeld)
+		}
+		return
+	}
 	vp := cv.displayVP
 	if vp.Zoom <= 0 {
 		vp = cv.scene.Viewport
@@ -476,6 +510,8 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 		passThroughToCanvas = false
 	}
 	cv.pruneCardTitleEdit(readOnly)
+	needsSettleRedraw := false
+	visibleExpanded := 0
 
 	for i := range cv.scene.Elements {
 		el := cv.scene.Elements[i]
@@ -493,6 +529,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 				continue
 			}
 		}
+		visibleExpanded++
 
 		cv.ensureNoteJSONLoaded(el.NoteID)
 
@@ -515,18 +552,22 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 		}
 
 		isSelected := cv.selected[elID]
+		outerW := max(140, screenW)
+		bodyW, holdBodyWidth := cv.expandedNoteCardBodyWidth(elID, outerW, zoomActive)
+		if holdBodyWidth && math.Abs(float64(bodyW-outerW)) > 0.5 {
+			needsSettleRedraw = true
+		}
 
 		card := ui.Column(c).Key("expanded-notecard-" + elID).
 			Absolute().
 			Left(float32(topLeft.X)).
 			Top(float32(topLeft.Y)).
-			Width(max(140, screenW)).
+			Width(outerW).
 			Height(max(110, screenH)).
 			Background(design.ColorCard()).
 			Radius(float32(noteCardRadius)).
 			Clip().
-			ZIndex(10).
-			Transition(design.WithMotion(c, design.TransitionDialogCard()))
+			ZIndex(10)
 
 		design.ApplyShadows(card, design.ShadowFrame())
 		if isSelected {
@@ -715,10 +756,14 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 
 				// --- Live Embedded Note Editor Body ---
 				body := ui.Scroll(c).Key("nc-body-"+elID).
-					FillWidth().
 					Grow(1).
 					Shrink(1).
 					Padding(10, 12)
+				if holdBodyWidth {
+					body.Width(bodyW)
+				} else {
+					body.FillWidth()
+				}
 				design.ApplyScrollbar(body, 0)
 
 				if passThroughToCanvas {
@@ -730,8 +775,9 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 					var entry *expandedNoteCache
 					if cv.expandedNotes != nil {
 						if e, ok := cv.expandedNotes[noteID]; ok {
+							// e.contentJSON is replaced wholesale under cv.mu (never mutated in place),
+							// and the embedded BlockEditor reads InitialJSON/ExternalJSON immutably.
 							cp := *e
-							cp.contentJSON = append(json.RawMessage(nil), e.contentJSON...)
 							entry = &cp
 						}
 					}
@@ -798,14 +844,45 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			})
 		})
 	}
+	if needsSettleRedraw {
+		rem := noteCardZoomSettleWindow - now.Sub(cv.lastZoomAt) + 2*time.Millisecond
+		cv.scheduleZoomSettleRedraw(rem)
+	} else if !zoomActive && visibleExpanded == 0 && len(cv.expandedBodyHeld) > 0 {
+		clear(cv.expandedBodyHeld)
+	}
 }
 
 type expandedCardDrag struct {
 	elementID   string
 	startScreen Point
 	origPos     Point
+	moveIDs     map[string]bool
 	snapshot    Scene
+	hasSnapshot bool
 	moved       bool
+}
+
+func (cv *Canvas) ensureCardDragUndoSnapshot(d *expandedCardDrag) {
+	if d == nil || d.hasSnapshot {
+		return
+	}
+	if d.snapshot.Elements != nil {
+		d.hasSnapshot = true
+		return
+	}
+	d.snapshot = snapshotScene(cv.scene)
+	d.hasSnapshot = true
+}
+
+func (cv *Canvas) cancelCardDrag() {
+	if cv.cardDrag == nil {
+		return
+	}
+	if cv.cardDrag.hasSnapshot || cv.cardDrag.snapshot.Elements != nil {
+		cv.scene = cv.cardDrag.snapshot
+		cv.bumpSceneVersion()
+	}
+	cv.cardDrag = nil
 }
 
 func (cv *Canvas) clearNoteCardTitleEdit() {
@@ -914,7 +991,7 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, z
 			elementID:   elID,
 			startScreen: Point{X: scrOrigin.X + float64(ev.X), Y: scrOrigin.Y + float64(ev.Y)},
 			origPos:     Point{X: el.X, Y: el.Y},
-			snapshot:    CloneScene(cv.scene),
+			moveIDs:     map[string]bool{elID: true},
 		}
 		return true
 
@@ -937,10 +1014,17 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, z
 		}
 		nextX := SnapToGrid(cv.cardDrag.origPos.X+dx, cv.gridSnap)
 		nextY := SnapToGrid(cv.cardDrag.origPos.Y+dy, cv.gridSnap)
-		el.X = nextX
-		el.Y = nextY
-		SyncBoundConnectors(cv.scene.Elements, map[string]bool{elID: true})
-		cv.bumpSceneVersion()
+		if nextX != el.X || nextY != el.Y {
+			cv.ensureCardDragUndoSnapshot(cv.cardDrag)
+			el.X = nextX
+			el.Y = nextY
+			el.bumpGeomVersion()
+			if cv.cardDrag.moveIDs == nil {
+				cv.cardDrag.moveIDs = map[string]bool{elID: true}
+			}
+			SyncBoundConnectorsWithIndex(cv.scene.Elements, cv.cachedElementsPtrByID(), cv.cachedBoundConnectors(), cv.cardDrag.moveIDs)
+			cv.bumpSceneGeometryVersion()
+		}
 		return true
 
 	case ui.InputPointerUp:
@@ -950,11 +1034,13 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, z
 		drag := cv.cardDrag
 		cv.cardDrag = nil
 		if ev.Canceled {
-			cv.scene = drag.snapshot
-			cv.bumpSceneVersion()
+			if drag.hasSnapshot || drag.snapshot.Elements != nil {
+				cv.scene = drag.snapshot
+				cv.bumpSceneVersion()
+			}
 			return true
 		}
-		if drag.moved {
+		if drag.moved && (drag.hasSnapshot || drag.snapshot.Elements != nil) {
 			cv.history.PushOwned(drag.snapshot)
 			cv.markDirty()
 		}
@@ -1001,7 +1087,8 @@ func (cv *Canvas) handleDropNote(payload state.DragNotePayload, localPt Point) {
 			cv.scene.Elements[i].Title = title
 			cv.scene.Elements[i].FolderPath = folderPath
 			cv.scene.Elements[i].Excerpt = excerpt
-			SyncBoundConnectors(cv.scene.Elements, map[string]bool{cv.scene.Elements[i].ID: true})
+			cv.scene.Elements[i].bumpGeomVersion()
+			SyncBoundConnectorsWithIndex(cv.scene.Elements, cv.cachedElementsPtrByID(), cv.cachedBoundConnectors(), map[string]bool{cv.scene.Elements[i].ID: true})
 			cv.selected = map[string]bool{cv.scene.Elements[i].ID: true}
 			cv.markDirty()
 			return
@@ -1025,6 +1112,7 @@ func (cv *Canvas) handleDropNote(payload state.DragNotePayload, localPt Point) {
 		FolderPath:  folderPath,
 		Excerpt:     excerpt,
 		DisplayMode: NoteCardCompact,
+		geomVersion: nextElementGeomVersion(),
 	}
 	cv.scene.Elements = append(cv.scene.Elements, card)
 	cv.selected = map[string]bool{card.ID: true}
@@ -1113,6 +1201,7 @@ func (cv *Canvas) handleDropFolder(payload state.DragFolderPayload, localPt Poin
 		StrokeStyle: StrokeDashed,
 		Opacity:     1,
 		Title:       title,
+		geomVersion: nextElementGeomVersion(),
 	}
 	cv.scene.Elements = append(cv.scene.Elements, frame)
 	newSelection := map[string]bool{frame.ID: true}
@@ -1143,6 +1232,7 @@ func (cv *Canvas) handleDropFolder(payload state.DragFolderPayload, localPt Poin
 			FolderPath:  n.FolderPath,
 			Excerpt:     n.Excerpt,
 			DisplayMode: NoteCardCompact,
+			geomVersion: nextElementGeomVersion(),
 		}
 		cv.scene.Elements = append(cv.scene.Elements, card)
 		newSelection[card.ID] = true
@@ -1195,6 +1285,7 @@ func (cv *Canvas) attachNotesBatch(notes []noteops.NoteSummary, preferred *Point
 			FolderPath:  n.FolderPath,
 			Excerpt:     n.Excerpt,
 			DisplayMode: NoteCardCompact,
+			geomVersion: nextElementGeomVersion(),
 		}
 		cv.scene.Elements = append(cv.scene.Elements, card)
 		newSel[card.ID] = true

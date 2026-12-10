@@ -312,7 +312,11 @@ func TestMultiTypeDragAndDropTargets(t *testing.T) {
 		for _, label := range []string{"DragSrcNote", "DragSrcCanvas", "DragSrcFolder", "DragSrcCollection"} {
 			srcR := findInXRange(t, tt, label, 0, 1280)
 			dstR := findInXRange(t, tt, "DropTargetFolder", 0, 1280)
-			performDrag(tt, srcR, dstR)
+			// Grab the row's left name column so stacked top-center Undo toasts from earlier
+			// drops do not intercept the pointer at the horizontal center of the 1120pt row.
+			srcHit := ui.Rect{X: srcR.X + 40, Y: srcR.Y, W: 80, H: srcR.H}
+			dstHit := ui.Rect{X: dstR.X + 40, Y: dstR.Y, W: 80, H: dstR.H}
+			performDrag(tt, srcHit, dstHit)
 			if err := env.st.Refresh(ctx); err != nil {
 				t.Fatalf("refresh after %s: %v", label, err)
 			}
@@ -437,6 +441,7 @@ func TestExternalEditImmediatelyAfterSelfSaveNotSwallowed(t *testing.T) {
 
 	// Self-save event (content matches lastSaved) must NOT queue extReloadNote.
 	env.app.onWorkspaceChangeEvent(model.ChangeEvent{Entity: "note", Action: "upsert", ID: note.ID})
+	env.app.waitForChangeWorker()
 	env.app.mu.Lock()
 	if env.app.extReloadNote != nil {
 		env.app.mu.Unlock()
@@ -454,6 +459,7 @@ func TestExternalEditImmediatelyAfterSelfSaveNotSwallowed(t *testing.T) {
 		t.Fatalf("external UpdateNote: %v", err)
 	}
 	env.app.onWorkspaceChangeEvent(model.ChangeEvent{Entity: "note", Action: "upsert", ID: note.ID})
+	env.app.waitForChangeWorker()
 
 	env.app.mu.Lock()
 	got := env.app.extReloadNote

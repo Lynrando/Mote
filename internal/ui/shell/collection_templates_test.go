@@ -108,10 +108,24 @@ func TestCollectionTemplatesSplitButtonEditorAndApplication(t *testing.T) {
 	tt.Type("Live edited template body")
 	tt.Frame()
 
-	// Verify BlockEditor live autosave persisted directly to SQLite!
-	liveSaved, err := fx.ops.GetCollectionTemplate(ctx, col.ID, tpl1ID)
-	if err != nil || !strings.Contains(liveSaved.Markdown, "Live edited template body") {
-		t.Fatalf("expected live BlockEditor autosave on template body, got err=%v md=%q", err, liveSaved.Markdown)
+	// Verify BlockEditor debounced OnDirty autosave persists asynchronously to SQLite.
+	deadline := time.Now().Add(2 * time.Second)
+	var liveSaved *noteops.TemplateDetail
+	var liveErr error
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		liveSaved, liveErr = fx.ops.GetCollectionTemplate(ctx, col.ID, tpl1ID)
+		if liveErr == nil && liveSaved != nil && strings.Contains(liveSaved.Markdown, "Live edited template body") {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if liveErr != nil || liveSaved == nil || !strings.Contains(liveSaved.Markdown, "Live edited template body") {
+		md := ""
+		if liveSaved != nil {
+			md = liveSaved.Markdown
+		}
+		t.Fatalf("expected live BlockEditor debounced autosave on template body, got err=%v md=%q", liveErr, md)
 	}
 
 	if err := tt.Click("Template title pattern"); err != nil {

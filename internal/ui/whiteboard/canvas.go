@@ -1,6 +1,7 @@
 package whiteboard
 
 import (
+	"container/list"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +92,7 @@ type activeDrag struct {
 	curWorld             Point
 	startVP              Viewport
 	snapshot             Scene
+	hasSnapshot          bool
 	moved                bool
 	elementID            string
 	handle               ResizeHandle
@@ -102,6 +104,8 @@ type activeDrag struct {
 	penStrokeWidth       float64
 	penDraftChunks       []*ui.Path
 	penDraftTail         *ui.Path
+	penDraftTailPts      [][2]float32
+	penDraftTailBuilt    bool
 	penDraftTailStart    int
 	penDraftCount        int
 	penHasRealPressure   bool
@@ -128,6 +132,16 @@ type pendingUpload struct {
 	el   Element
 }
 
+type saveSnapshot struct {
+	wbID          string
+	gen           uint64
+	scene         Scene
+	notes         map[string]noteops.NoteSummary
+	saveFn        func(wbID string, payload contracts.WhiteboardSavePayload) (*model.Whiteboard, error)
+	explicitFlush bool
+	reportOnError bool
+}
+
 // Canvas is the pure-Go native GPU infinite whiteboard engine (Mote Canvas)
 // implementing contracts.WhiteboardHandle with 100% SceneJSON v1 compatibility
 // and Mote design chrome. It stores zero ui.Element handles across frames.
@@ -143,10 +157,16 @@ type Canvas struct {
 	loadErr        string
 	saveErr        string
 	saveErrBoardID string
-	dirty          bool
-	saveTimer      *time.Timer
-	saveGen        uint64
-	autosaveDelay  time.Duration
+	dirty            bool
+	saveTimer        *time.Timer
+	saveGen          uint64
+	autosaveDelay    time.Duration
+	pendingSnap      *saveSnapshot
+	asyncSaveQueue   []*saveSnapshot
+	asyncSaveRunning bool
+	asyncSaveIdleCh  chan struct{}
+	asyncFlushNotes  bool
+	zoomSettleTimer  *time.Timer
 	onError        func(title, detail string)
 	onToastInfo    func(msg string)
 	onToastUndo    func(msg, undoLabel string, undo func())
@@ -206,8 +226,11 @@ type Canvas struct {
 	readOnly bool
 	// Set on direct pan/wheel/pinch/undo/redo/scene-load so the next frame snaps via
 	// root.Jump while discrete zoom actions (ZoomFit, ZoomIn, ZoomOut, ResetZoom) animate smoothly.
-	vpSnapPending bool
-	displayVP     Viewport
+	vpSnapPending    bool
+	displayVP        Viewport
+	lastZoomAt       time.Time
+	expandedBodyHeld map[string]float32
+	nowFn            func() time.Time
 
 	// Monotonic version bumped whenever cv.scene.Elements is mutated, replaced, or dragged.
 	sceneVersion       uint64
@@ -215,6 +238,11 @@ type Canvas struct {
 	elemByIDVersion    uint64
 	elemByIDPtr        uintptr
 	elemByIDLen        int
+	elemPtrByID        map[string]*Element
+	boundConnectors    map[string][]string
+	elemPtrVersion     uint64
+	elemPtrData        uintptr
+	elemPtrLen         int
 	sceneMetaVersion   uint64
 	sceneMetaPtr       uintptr
 	sceneMetaLen       int
@@ -222,14 +250,22 @@ type Canvas struct {
 	sceneHasConnectors bool
 	sceneHasFrames     bool
 
+	// Per-canvas lazy uniform-cell spatial hash (UI thread only).
+	spatial spatialGrid
+
 	// Per-canvas fast pen path cache (UI thread only; avoids per-frame FNV hashing).
 	penCache canvasPenPathCache
 
-	// Cached immutable notes index rebuilt only when ListNotes length or full content digest changes.
-	notesCacheMu   sync.Mutex
-	notesByID      map[string]noteops.NoteSummary
-	notesByIDLen   int
-	notesByIDStamp uint64
+	// Last non-zero NotesVersion observed via Render so background save snapshots reuse the O(1) bypass.
+	lastNotesVersion atomic.Uint64
+
+	// Cached immutable notes index rebuilt only when NotesVersion (when non-zero) or
+	// ListNotes length/full content digest changes.
+	notesCacheMu     sync.Mutex
+	notesByID        map[string]noteops.NoteSummary
+	notesByIDLen     int
+	notesByIDStamp   uint64
+	notesByIDVersion uint64
 
 	// Async image pick result handoff (protected by mu).
 	pendingUploads []pendingUpload
@@ -270,6 +306,7 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 	cv.clearSaveErrLocked()
 	cv.dirty = false
 	cv.saveGen++
+	cv.pendingSnap = nil
 	if cv.saveTimer != nil {
 		cv.saveTimer.Stop()
 		cv.saveTimer = nil
@@ -280,6 +317,7 @@ func (cv *Canvas) LoadScene(wbID string, scene Scene) {
 	cv.pasteStep = 0
 
 	cv.scene = CloneScene(scene)
+	stampSceneGeomVersions(cv.scene.Elements)
 	if cv.scene.Version <= 0 {
 		cv.scene.Version = SceneVersion
 	}
@@ -310,6 +348,11 @@ func (cv *Canvas) resetTransientUI() {
 	cv.picker.scrollToSelected = false
 	cv.picker.preferred = nil
 	cv.helpOpen = false
+	cv.lastZoomAt = time.Time{}
+	if len(cv.expandedBodyHeld) > 0 {
+		clear(cv.expandedBodyHeld)
+	}
+	cv.stopZoomSettleTimer()
 }
 
 func filterPendingUploadsForBoard(items []pendingUpload, wbID string) []pendingUpload {
@@ -550,7 +593,12 @@ func (cv *Canvas) ZoomFit() {
 	if h <= 0 {
 		h = 600
 	}
-	bounds, ok := SceneBounds(cv.scene.Elements)
+	cv.ensureSceneMeta()
+	var byID map[string]*Element
+	if cv.sceneHasConnectors {
+		byID = cv.cachedElementsPtrByID()
+	}
+	bounds, ok := SceneBoundsWithIndex(cv.scene.Elements, byID)
 	if !ok {
 		cv.scene.Viewport = Viewport{X: 0, Y: 0, Zoom: 1}
 		return
@@ -564,7 +612,7 @@ func (cv *Canvas) ZoomPercent() int {
 
 func (cv *Canvas) Undo() {
 	cv.commitInlineEdit()
-	prev, ok := cv.history.Undo(cv.scene)
+	prev, ok := cv.history.UndoOwned(cv.scene)
 	if !ok {
 		return
 	}
@@ -577,7 +625,7 @@ func (cv *Canvas) Undo() {
 
 func (cv *Canvas) Redo() {
 	cv.commitInlineEdit()
-	next, ok := cv.history.Redo(cv.scene)
+	next, ok := cv.history.RedoOwned(cv.scene)
 	if !ok {
 		return
 	}
@@ -610,8 +658,248 @@ func (cv *Canvas) ExportPNG() ([]byte, error) {
 	return RenderSceneToPNG(cv.scene, dark, cv.deps)
 }
 
+func (cv *Canvas) enqueueSaveSnapshotLocked(snap *saveSnapshot) {
+	if snap == nil || snap.wbID == "" || snap.saveFn == nil {
+		return
+	}
+	for i, existing := range cv.asyncSaveQueue {
+		if existing.wbID == snap.wbID {
+			if snap.gen >= existing.gen {
+				merged := *snap
+				if existing.explicitFlush {
+					merged.explicitFlush = true
+				}
+				cv.asyncSaveQueue[i] = &merged
+			}
+			cv.ensureAsyncSaveWorkerLocked()
+			return
+		}
+	}
+	cv.asyncSaveQueue = append(cv.asyncSaveQueue, snap)
+	cv.ensureAsyncSaveWorkerLocked()
+}
+
+func (cv *Canvas) enqueueSaveSnapshot(snap *saveSnapshot) {
+	if snap == nil {
+		return
+	}
+	cv.mu.Lock()
+	if !snap.explicitFlush && (cv.loadErr != "" || !cv.dirty || cv.saveGen != snap.gen || cv.wbID != snap.wbID) {
+		cv.mu.Unlock()
+		return
+	}
+	if cv.wbID == snap.wbID && cv.saveGen == snap.gen {
+		cv.saveTimer = nil
+	}
+	cv.enqueueSaveSnapshotLocked(snap)
+	cv.mu.Unlock()
+}
+
+func (cv *Canvas) ensureAsyncSaveWorkerLocked() {
+	if cv.asyncSaveRunning {
+		return
+	}
+	cv.asyncSaveRunning = true
+	if cv.asyncSaveIdleCh == nil {
+		cv.asyncSaveIdleCh = make(chan struct{})
+	}
+	go cv.runAsyncSaveWorker()
+}
+
+func (cv *Canvas) runAsyncSaveWorker() {
+	for {
+		cv.mu.Lock()
+		flushNotes := cv.asyncFlushNotes
+		cv.asyncFlushNotes = false
+		var snap *saveSnapshot
+		if len(cv.asyncSaveQueue) > 0 {
+			snap = cv.asyncSaveQueue[0]
+			cv.asyncSaveQueue[0] = nil
+			cv.asyncSaveQueue = cv.asyncSaveQueue[1:]
+			if len(cv.asyncSaveQueue) == 0 {
+				cv.asyncSaveQueue = cv.asyncSaveQueue[:0]
+			}
+		}
+		if !flushNotes && snap == nil {
+			cv.asyncSaveRunning = false
+			if cv.asyncSaveIdleCh != nil {
+				close(cv.asyncSaveIdleCh)
+				cv.asyncSaveIdleCh = nil
+			}
+			cv.mu.Unlock()
+			return
+		}
+		cv.mu.Unlock()
+
+		if flushNotes {
+			if err := cv.flushExpandedNotes(); err != nil {
+				cv.reportError("Failed to save note", err)
+			}
+		}
+		if snap != nil {
+			cv.saveMu.Lock()
+			_ = cv.persistSnapshotLocked(snap, nil)
+			cv.saveMu.Unlock()
+		}
+	}
+}
+
+func (cv *Canvas) waitForAsyncSaves() {
+	for {
+		cv.mu.Lock()
+		if !cv.asyncSaveRunning && len(cv.asyncSaveQueue) == 0 && !cv.asyncFlushNotes {
+			cv.mu.Unlock()
+			return
+		}
+		ch := cv.asyncSaveIdleCh
+		cv.mu.Unlock()
+		if ch != nil {
+			<-ch
+		}
+	}
+}
+
+// persistSnapshotLocked serializes and stores snap while cv.saveMu is held (cv.mu must NOT be held).
+func (cv *Canvas) persistSnapshotLocked(snap *saveSnapshot, noteErr error) error {
+	cv.mu.Lock()
+	sameBoard := cv.wbID == snap.wbID
+	if sameBoard {
+		if cv.loadErr != "" || !cv.dirty || cv.saveGen != snap.gen {
+			cv.mu.Unlock()
+			return noteErr
+		}
+		cv.saveTimer = nil
+	} else if !snap.explicitFlush {
+		cv.mu.Unlock()
+		return noteErr
+	}
+	cv.mu.Unlock()
+
+	raw, err := MarshalScene(snap.scene)
+	if err != nil {
+		report := false
+		cv.mu.Lock()
+		if cv.wbID == snap.wbID && cv.saveGen == snap.gen {
+			cv.dirty = true
+			cv.setSaveErrLocked(snap.wbID, err.Error())
+			report = snap.reportOnError
+		} else if snap.reportOnError && snap.explicitFlush {
+			report = true
+		}
+		cv.mu.Unlock()
+		if report {
+			cv.reportError("Failed to save canvas", err)
+		}
+		return errors.Join(err, noteErr)
+	}
+	thumb := SceneToThumbnailSVG(snap.scene, snap.notes)
+	_, err = snap.saveFn(snap.wbID, contracts.WhiteboardSavePayload{
+		SceneJSON:    raw,
+		ThumbnailSVG: thumb,
+	})
+	if err != nil {
+		report := false
+		cv.mu.Lock()
+		if cv.wbID == snap.wbID && cv.saveGen == snap.gen {
+			cv.dirty = true
+			cv.setSaveErrLocked(snap.wbID, err.Error())
+			report = snap.reportOnError
+		} else if snap.reportOnError && snap.explicitFlush {
+			report = true
+		}
+		cv.mu.Unlock()
+		if report {
+			cv.reportError("Failed to save canvas", err)
+		}
+		return errors.Join(err, noteErr)
+	}
+	clearedErr := false
+	cv.mu.Lock()
+	if cv.wbID == snap.wbID && cv.saveGen == snap.gen {
+		cv.dirty = false
+		if cv.pendingSnap != nil && cv.pendingSnap.wbID == snap.wbID && cv.pendingSnap.gen == snap.gen {
+			cv.pendingSnap = nil
+		}
+		if noteErr != nil {
+			cv.setSaveErrLocked(snap.wbID, noteErr.Error())
+		} else if cv.saveErr != "" && cv.saveErrBoardID == snap.wbID {
+			cv.clearSaveErrLocked()
+			clearedErr = true
+		}
+	}
+	cv.mu.Unlock()
+	if clearedErr && snap.reportOnError {
+		cv.invalidate()
+	}
+	return noteErr
+}
+
+// FlushSaveAsync commits any active inline edit and queues the current dirty scene snapshot
+// (and any pending expanded note edits) onto the serialized background save worker without
+// blocking the caller. Pending snapshots for the same whiteboard ID coalesce in order, and a
+// subsequent synchronous FlushSave waits for all queued async saves to finish before returning.
+func (cv *Canvas) FlushSaveAsync() {
+	cv.commitInlineEdit()
+	hasDirtyNotes := cv.hasDirtyExpandedNotes()
+
+	cv.mu.Lock()
+	if cv.saveTimer != nil {
+		cv.saveTimer.Stop()
+		cv.saveTimer = nil
+	}
+	if hasDirtyNotes && cv.deps.SaveNoteJSON != nil {
+		cv.asyncFlushNotes = true
+	}
+	wbID := cv.wbID
+	dirty := cv.dirty
+	gen := cv.saveGen
+	loadErr := cv.loadErr
+	saveFn := cv.deps.SaveWhiteboard
+	if loadErr != "" || !dirty || wbID == "" || saveFn == nil {
+		if cv.asyncFlushNotes {
+			cv.ensureAsyncSaveWorkerLocked()
+		}
+		cv.mu.Unlock()
+		return
+	}
+	if pending := cv.pendingSnap; pending != nil && pending.wbID == wbID && pending.gen == gen {
+		snapCopy := *pending
+		snapCopy.explicitFlush = true
+		snapCopy.reportOnError = true
+		cv.enqueueSaveSnapshotLocked(&snapCopy)
+		cv.mu.Unlock()
+		return
+	}
+	cv.mu.Unlock()
+
+	sceneSnap := snapshotScene(cv.scene)
+	var notesSnap map[string]noteops.NoteSummary
+	if elementsHaveNoteCards(sceneSnap.Elements) {
+		notesSnap = cv.cachedNotesIndexVersioned(cv.lastNotesVersion.Load())
+	}
+	snap := &saveSnapshot{
+		wbID:          wbID,
+		gen:           gen,
+		scene:         sceneSnap,
+		notes:         notesSnap,
+		saveFn:        saveFn,
+		explicitFlush: true,
+		reportOnError: true,
+	}
+
+	cv.mu.Lock()
+	if cv.loadErr == "" && cv.dirty && cv.wbID == wbID && cv.saveGen == gen {
+		cv.pendingSnap = snap
+		cv.enqueueSaveSnapshotLocked(snap)
+	} else if cv.asyncFlushNotes {
+		cv.ensureAsyncSaveWorkerLocked()
+	}
+	cv.mu.Unlock()
+}
+
 func (cv *Canvas) FlushSave() error {
 	cv.commitInlineEdit()
+	cv.waitForAsyncSaves()
 	noteErr := cv.flushExpandedNotes()
 
 	cv.saveMu.Lock()
@@ -638,45 +926,31 @@ func (cv *Canvas) FlushSave() error {
 		cv.mu.Unlock()
 		return noteErr
 	}
-	sceneSnap := CloneScene(cv.scene)
-	notesSnap := cv.cachedNotesIndex()
-	cv.mu.Unlock()
-
-	raw, err := MarshalScene(sceneSnap)
-	if err != nil {
-		cv.mu.Lock()
-		if cv.wbID == wbID && cv.saveGen == gen {
-			cv.dirty = true
-			cv.setSaveErrLocked(wbID, err.Error())
-		}
+	var snap *saveSnapshot
+	if pending := cv.pendingSnap; pending != nil && pending.wbID == wbID && pending.gen == gen {
+		cp := *pending
+		cp.explicitFlush = true
+		cp.reportOnError = false
+		snap = &cp
 		cv.mu.Unlock()
-		return errors.Join(err, noteErr)
-	}
-	thumb := SceneToThumbnailSVG(sceneSnap, notesSnap)
-	_, err = saveFn(wbID, contracts.WhiteboardSavePayload{
-		SceneJSON:    raw,
-		ThumbnailSVG: thumb,
-	})
-	if err != nil {
-		cv.mu.Lock()
-		if cv.wbID == wbID && cv.saveGen == gen {
-			cv.dirty = true
-			cv.setSaveErrLocked(wbID, err.Error())
-		}
+	} else {
+		sceneSnap := CloneScene(cv.scene)
 		cv.mu.Unlock()
-		return errors.Join(err, noteErr)
-	}
-	cv.mu.Lock()
-	if cv.wbID == wbID && cv.saveGen == gen {
-		cv.dirty = false
-		if noteErr != nil {
-			cv.setSaveErrLocked(wbID, noteErr.Error())
-		} else {
-			cv.clearSaveErrLocked()
+		var notesSnap map[string]noteops.NoteSummary
+		if elementsHaveNoteCards(sceneSnap.Elements) {
+			notesSnap = cv.cachedNotesIndexVersioned(cv.lastNotesVersion.Load())
+		}
+		snap = &saveSnapshot{
+			wbID:          wbID,
+			gen:           gen,
+			scene:         sceneSnap,
+			notes:         notesSnap,
+			saveFn:        saveFn,
+			explicitFlush: true,
+			reportOnError: false,
 		}
 	}
-	cv.mu.Unlock()
-	return noteErr
+	return cv.persistSnapshotLocked(snap, noteErr)
 }
 
 func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
@@ -731,7 +1005,8 @@ func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
 			if el.DisplayMode == NoteCardExpanded {
 				cv.ensureNoteJSONLoaded(id)
 			}
-			SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
+			el.bumpGeomVersion()
+			SyncBoundConnectorsWithIndex(cv.scene.Elements, cv.cachedElementsPtrByID(), cv.cachedBoundConnectors(), map[string]bool{el.ID: true})
 			cv.selected = map[string]bool{el.ID: true}
 			cv.markDirty()
 			return nil
@@ -762,6 +1037,7 @@ func (cv *Canvas) AttachNote(noteID string, x, y float64, mode string) error {
 		FolderPath:  folderPath,
 		Excerpt:     excerpt,
 		DisplayMode: displayMode,
+		geomVersion: nextElementGeomVersion(),
 	}
 	cv.scene.Elements = append(cv.scene.Elements, card)
 	if displayMode == NoteCardExpanded {
@@ -787,10 +1063,11 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 	// Drain any async uploaded image elements from file picker.
 	cv.drainPendingUploads()
 
+	cv.lastNotesVersion.Store(props.NotesVersion)
 	cv.ensureSceneMeta()
 	var notesByID map[string]noteops.NoteSummary
 	if cv.sceneHasNoteCards {
-		notesByID = cv.cachedNotesIndex()
+		notesByID = cv.cachedNotesIndexVersioned(props.NotesVersion)
 	}
 	loadErr := cv.LoadError()
 
@@ -921,14 +1198,14 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 						drawDotGrid(p, r, drawVP, pal)
 						cv.ensureSceneMeta()
 						interactive := !props.ReadOnly
-						var byID map[string]Element
+						var byID map[string]*Element
 						if (interactive && len(cv.selected) > 0) || cv.sceneHasConnectors {
-							byID = cv.cachedElementsByID()
+							byID = cv.cachedElementsPtrByID()
 						}
 						cv.penCache.sceneVersion = cv.sceneVersion
 						drawSceneContentsCached(
 							p, r, cv.scene, drawVP, pal, cv.deps, notesByID,
-							byID, cv.sceneHasFrames, &cv.penCache,
+							byID, cv.cachedSpatialGrid(byID), cv.sceneHasFrames, &cv.penCache,
 							cv.selected, cv.drag, cv.guides, interactive,
 						)
 						if cv.hoverAnchor != nil && (cv.tool == ToolArrow || cv.tool == ToolLine ||
@@ -1032,20 +1309,20 @@ func (cv *Canvas) renderEmbeddedPreview(
 			return
 		}
 
-		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Cache().Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Clip(r, design.SurfaceRadiusCard(), func() {
 				if len(cv.scene.Elements) > 0 {
+					cv.ensureSceneMeta()
+					var byID map[string]*Element
+					if cv.sceneHasConnectors {
+						byID = cv.cachedElementsPtrByID()
+					}
 					vp := Viewport{X: 0, Y: 0, Zoom: 1}
-					if bounds, ok := SceneBounds(cv.scene.Elements); ok {
+					if bounds, ok := SceneBoundsWithIndex(cv.scene.Elements, byID); ok {
 						vp = ComputeFitViewport(bounds, float64(r.W), float64(r.H), 20)
 					}
-					cv.ensureSceneMeta()
-					var byID map[string]Element
-					if cv.sceneHasConnectors {
-						byID = cv.cachedElementsByID()
-					}
 					cv.penCache.sceneVersion = cv.sceneVersion
-					drawSceneContentsCached(p, r, cv.scene, vp, pal, cv.deps, notesByID, byID, cv.sceneHasFrames, &cv.penCache, nil, nil, nil, false)
+					drawSceneContentsCached(p, r, cv.scene, vp, pal, cv.deps, notesByID, byID, cv.cachedSpatialGrid(byID), cv.sceneHasFrames, &cv.penCache, nil, nil, nil, false)
 				} else {
 					p.Fill(r, design.ColorSurfaceSubtle(), design.SurfaceRadiusCard())
 					microPal := pal
@@ -1220,7 +1497,7 @@ func (cv *Canvas) startInlineEdit(elID string) {
 		origValue: initial,
 		value:     initial,
 		isNewText: false,
-		snapshot:  CloneScene(cv.scene),
+		snapshot:  snapshotScene(cv.scene),
 	}
 }
 
@@ -1246,7 +1523,7 @@ func (cv *Canvas) removeElementByID(id string) bool {
 }
 
 func cloneSceneWithoutElement(scene Scene, excludeID string) Scene {
-	cp := CloneScene(scene)
+	cp := snapshotScene(scene)
 	kept := cp.Elements[:0]
 	for _, el := range cp.Elements {
 		if el.ID != excludeID {
@@ -1258,7 +1535,7 @@ func cloneSceneWithoutElement(scene Scene, excludeID string) Scene {
 }
 
 func (cv *Canvas) createTextAndStartEdit(world Point) {
-	preSnap := CloneScene(cv.scene)
+	preSnap := snapshotScene(cv.scene)
 	w := defaultElementWidth(ElementText)
 	h := defaultElementHeight(ElementText)
 	el := cv.buildNewShapeElement(ElementText, world.X, world.Y-h/2, w, h)
@@ -1372,8 +1649,8 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		scr := WorldToScreen(Point{X: el.X, Y: el.Y - 28}, vp)
 		box = RectBounds{X: scr.X, Y: scr.Y, Width: math.Max(160, 220*vp.Zoom), Height: 34}
 	case ElementArrow, ElementLine:
-		byID := cv.cachedElementsByID()
-		start, end := ResolveConnectorEndpoints(el, byID)
+		byID := cv.cachedElementsPtrByID()
+		start, end := resolveConnectorEndpointsPtr(&el, byID)
 		lw := math.Max(36, MeasureApproxTextWidth(strings.TrimSpace(el.Label), 11.5)+16)
 		lc := ConnectorLabelPosition(start, end, el.Routing, lw, 24, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
 		mid := WorldToScreen(lc, vp)
@@ -1502,9 +1779,7 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 			if cv.drag != nil {
 				cv.cancelActiveDrag()
 			} else if cv.cardDrag != nil {
-				cv.scene = cv.cardDrag.snapshot
-				cv.bumpSceneVersion()
-				cv.cardDrag = nil
+				cv.cancelCardDrag()
 			}
 		}
 		return
@@ -1627,9 +1902,7 @@ func (cv *Canvas) handleWindowShortcuts(c *ui.Context, readOnly bool) {
 					return
 				}
 				if cv.cardDrag != nil {
-					cv.scene = cv.cardDrag.snapshot
-					cv.bumpSceneVersion()
-					cv.cardDrag = nil
+					cv.cancelCardDrag()
 					return
 				}
 				if len(cv.selected) > 0 {
@@ -1708,8 +1981,12 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 					factor = 1.0 / 1.12
 				}
 			}
+			prevZoom := cv.scene.Viewport.Zoom
 			cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, cv.scene.Viewport.Zoom*factor, local)
 			cv.displayVP = cv.scene.Viewport
+			if cv.scene.Viewport.Zoom != prevZoom {
+				cv.recordZoomGesture()
+			}
 			return true
 		}
 		cv.scene.Viewport.X -= float64(ev.DX)
@@ -1721,8 +1998,12 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 		cv.vpSnapPending = true
 		scale := float64(ev.Scale)
 		if scale > 0 && !math.IsNaN(scale) && !math.IsInf(scale, 0) {
+			prevZoom := cv.scene.Viewport.Zoom
 			cv.scene.Viewport = ZoomAroundPoint(cv.scene.Viewport, cv.scene.Viewport.Zoom*scale, local)
 			cv.displayVP = cv.scene.Viewport
+			if cv.scene.Viewport.Zoom != prevZoom {
+				cv.recordZoomGesture()
+			}
 		}
 		return true
 
@@ -1735,7 +2016,7 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 			return true
 		}
 		if cv.tool == ToolArrow || cv.tool == ToolLine {
-			cv.hoverAnchor = FindNearestAnchor(world, cv.scene.Elements, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
+			cv.hoverAnchor = cv.findNearestAnchor(world, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
 		} else {
 			cv.hoverAnchor = nil
 		}
@@ -1763,7 +2044,7 @@ func (cv *Canvas) handleCanvasInput(ev ui.InputEvent) bool {
 
 		if ev.Button == 1 {
 			tol := 8.0 / ClampZoom(cv.scene.Viewport.Zoom)
-			if hit := HitTestTopmost(world, cv.scene.Elements, tol); hit != nil {
+			if hit := cv.hitTestTopmost(world, tol); hit != nil {
 				if !cv.selected[hit.ID] {
 					cv.selected = map[string]bool{hit.ID: true}
 				}
@@ -1820,7 +2101,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 	// --- Tool: Eraser ---
 	if cv.tool == ToolEraser {
-		snap := CloneScene(cv.scene)
 		erased := make(map[string]bool)
 		cv.drag = &activeDrag{
 			mode:       dragErase,
@@ -1828,7 +2108,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			startWorld: world,
 			curLocal:   local,
 			curWorld:   world,
-			snapshot:   snap,
 			erasedIDs:  erased,
 		}
 		cv.eraseAtWorldPoint(world, tol*1.5)
@@ -1839,13 +2118,11 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 	if cv.tool == ToolSelect {
 		// 1. Check connector endpoint handle drag when a single unlocked arrow/line is selected.
 		if len(cv.selected) == 1 {
+			byID := cv.cachedElementsPtrByID()
 			for id := range cv.selected {
-				idx := cv.findElementIndex(id)
-				if idx >= 0 {
-					el := cv.scene.Elements[idx]
+				if el := byID[id]; el != nil {
 					if !el.Locked && (el.Type == ElementArrow || el.Type == ElementLine) {
-						byID := cv.cachedElementsByID()
-						start, end := ResolveConnectorEndpoints(el, byID)
+						start, end := resolveConnectorEndpointsPtr(el, byID)
 						endTol := 11.0 / ClampZoom(cv.scene.Viewport.Zoom)
 						if Distance(world, end) <= endTol {
 							cv.drag = &activeDrag{
@@ -1856,7 +2133,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 								startWorld:  world,
 								curLocal:    local,
 								curWorld:    world,
-								snapshot:    CloneScene(cv.scene),
 							}
 							return true
 						}
@@ -1869,7 +2145,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 								startWorld:  world,
 								curLocal:    local,
 								curWorld:    world,
-								snapshot:    CloneScene(cv.scene),
 							}
 							return true
 						}
@@ -1880,11 +2155,10 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 		// 2. Check quick-connect ports & 8-way resize handles on single selected unlocked element.
 		if len(cv.selected) == 1 {
+			byID := cv.cachedElementsPtrByID()
 			for id := range cv.selected {
-				idx := cv.findElementIndex(id)
-				if idx >= 0 {
-					el := cv.scene.Elements[idx]
-					if port, ok := HitTestQuickConnectPort(world, el, cv.scene.Viewport.Zoom); ok {
+				if el := byID[id]; el != nil {
+					if port, ok := HitTestQuickConnectPort(world, *el, cv.scene.Viewport.Zoom); ok {
 						cv.drag = &activeDrag{
 							mode:        dragCreateConnector,
 							createTool:  ToolArrow,
@@ -1893,7 +2167,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 							curLocal:    local,
 							curWorld:    world,
 							startAnchor: &AnchorHit{ElementID: el.ID, Anchor: port.Anchor, Point: port.AnchorPt},
-							snapshot:    CloneScene(cv.scene),
 						}
 						return true
 					}
@@ -1905,11 +2178,11 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 								elementID:  el.ID,
 								handle:     h,
 								origBounds: bounds,
+								moveIDs:    map[string]bool{el.ID: true},
 								startLocal: local,
 								startWorld: world,
 								curLocal:   local,
 								curWorld:   world,
-								snapshot:   CloneScene(cv.scene),
 							}
 							return true
 						}
@@ -1919,7 +2192,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 		}
 
 		// 3. Check element hit test.
-		if hit := HitTestTopmost(world, cv.scene.Elements, tol); hit != nil {
+		if hit := cv.hitTestTopmost(world, tol); hit != nil {
 			// Check compact NoteCard subtle open-note header icon first.
 			if hit.Type == ElementNoteCard && hit.DisplayMode != NoteCardExpanded {
 				openR := compactNoteCardOpenRect(*hit)
@@ -1958,18 +2231,21 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			}
 
 			// Begin drag-move for unlocked elements (including enclosed unlocked children whenever a frame is moved).
+			// Undo snapshot and origElems are populated lazily on the first pointer-move mutation so bare clicks
+			// perform zero scene or element cloning.
+			byID := cv.cachedElementsPtrByID()
 			moveIDs := make(map[string]bool, len(cv.selected))
 			movingFrame := false
 			for id := range cv.selected {
-				idx := cv.findElementIndex(id)
-				if idx < 0 || cv.scene.Elements[idx].Locked {
+				el := byID[id]
+				if el == nil || el.Locked {
 					continue
 				}
 				moveIDs[id] = true
-				if cv.scene.Elements[idx].Type == ElementFrame {
+				if el.Type == ElementFrame {
 					movingFrame = true
-					for _, childID := range ElementsInsideFrame(cv.scene.Elements[idx], cv.scene.Elements) {
-						if cIdx := cv.findElementIndex(childID); cIdx >= 0 && !cv.scene.Elements[cIdx].Locked {
+					for _, childID := range ElementsInsideFrame(*el, cv.scene.Elements) {
+						if child := byID[childID]; child != nil && !child.Locked {
 							moveIDs[childID] = true
 						}
 					}
@@ -1978,12 +2254,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			if len(moveIDs) == 0 {
 				return true
 			}
-			origElems := make(map[string]Element, len(moveIDs))
-			for _, el := range cv.scene.Elements {
-				if moveIDs[el.ID] {
-					origElems[el.ID] = CloneElement(el)
-				}
-			}
 
 			cv.drag = &activeDrag{
 				mode:        dragMove,
@@ -1991,8 +2261,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 				startWorld:  world,
 				curLocal:    local,
 				curWorld:    world,
-				snapshot:    CloneScene(cv.scene),
-				origElems:   origElems,
 				moveIDs:     moveIDs,
 				movingFrame: movingFrame,
 			}
@@ -2035,7 +2303,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			startWorld:     world,
 			curLocal:       local,
 			curWorld:       world,
-			snapshot:       CloneScene(cv.scene),
 			penStrokeWidth: cv.defaultStrokeWidth,
 			penPoints: []PenPoint{{
 				X:           world.X,
@@ -2049,7 +2316,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 	// --- Tool: Smart Arrow / Line ---
 	if cv.tool == ToolArrow || cv.tool == ToolLine {
-		snap := FindNearestAnchor(world, cv.scene.Elements, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		snap := cv.findNearestAnchor(world, nil, 24/ClampZoom(cv.scene.Viewport.Zoom))
 		startPt := world
 		if snap != nil {
 			startPt = snap.Point
@@ -2063,7 +2330,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			startWorld:  startPt,
 			curLocal:    local,
 			curWorld:    startPt,
-			snapshot:    CloneScene(cv.scene),
 			startAnchor: snap,
 		}
 		return true
@@ -2071,7 +2337,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 
 	// --- Tool: Text (single click creates and immediately starts inline editing!) ---
 	if cv.tool == ToolText {
-		preSnap := CloneScene(cv.scene)
+		preSnap := snapshotScene(cv.scene)
 		el := Element{
 			ID:          NewElementID("text"),
 			Type:        ElementText,
@@ -2085,6 +2351,7 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			StrokeStyle: StrokeSolid,
 			Opacity:     cv.defaultOpacity,
 			Text:        "",
+			geomVersion: nextElementGeomVersion(),
 		}
 		cv.scene.Elements = append(cv.scene.Elements, el)
 		cv.bumpSceneVersion()
@@ -2106,7 +2373,6 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 			startWorld: Point{X: sx, Y: sy},
 			curLocal:   local,
 			curWorld:   Point{X: sx, Y: sy},
-			snapshot:   CloneScene(cv.scene),
 		}
 		return true
 	}
@@ -2114,14 +2380,64 @@ func (cv *Canvas) handlePrimaryPointerDown(ev ui.InputEvent, local, world Point)
 	return false
 }
 
+func (cv *Canvas) ensureDragUndoSnapshot(d *activeDrag) {
+	if d == nil || d.hasSnapshot {
+		return
+	}
+	if d.snapshot.Elements != nil {
+		d.hasSnapshot = true
+		return
+	}
+	d.snapshot = snapshotScene(cv.scene)
+	d.hasSnapshot = true
+}
+
+func (cv *Canvas) cachedSpatialGrid(byID map[string]*Element) *spatialGrid {
+	cv.ensureSceneMeta()
+	if cv.sceneHasConnectors && byID == nil {
+		byID = cv.cachedElementsPtrByID()
+	}
+	return cv.spatial.ensureBuilt(cv.sceneVersion, cv.scene.Elements, byID)
+}
+
+func (cv *Canvas) visibleWorldBounds() RectBounds {
+	if cv.canvasW <= 0 || cv.canvasH <= 0 {
+		return RectBounds{}
+	}
+	vp := cv.scene.Viewport
+	z := ClampZoom(vp.Zoom)
+	margin := math.Max(64.0/z, 32.0)
+	return RectBounds{
+		X:      -vp.X/z - margin,
+		Y:      -vp.Y/z - margin,
+		Width:  float64(cv.canvasW)/z + margin*2,
+		Height: float64(cv.canvasH)/z + margin*2,
+	}
+}
+
+func (cv *Canvas) findNearestAnchor(world Point, exclude map[string]bool, threshold float64) *AnchorHit {
+	return findNearestAnchorWithSpatial(world, cv.scene.Elements, cv.cachedSpatialGrid(nil), exclude, threshold)
+}
+
+func (cv *Canvas) hitTestTopmost(world Point, tol float64) *Element {
+	cv.ensureSceneMeta()
+	var byID map[string]*Element
+	if cv.sceneHasConnectors {
+		byID = cv.cachedElementsPtrByID()
+	}
+	cv.penCache.sceneVersion = cv.sceneVersion
+	return hitTestTopmostWithSpatial(world, cv.scene.Elements, byID, &cv.penCache, cv.cachedSpatialGrid(byID), tol)
+}
+
 func (cv *Canvas) eraseAtWorldPoint(world Point, tol float64) {
 	if cv.drag == nil || cv.drag.mode != dragErase {
 		return
 	}
-	hit := HitTestTopmost(world, cv.scene.Elements, tol)
+	hit := cv.hitTestTopmost(world, tol)
 	if hit == nil || hit.Locked {
 		return
 	}
+	cv.ensureDragUndoSnapshot(cv.drag)
 	targetID := hit.ID
 	kept := make([]Element, 0, len(cv.scene.Elements)-1)
 	for _, el := range cv.scene.Elements {
@@ -2163,6 +2479,15 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		cv.eraseAtWorldPoint(world, tol)
 
 	case dragMove:
+		byID := cv.cachedElementsPtrByID()
+		if d.origElems == nil {
+			d.origElems = make(map[string]Element, len(d.moveIDs))
+			for id := range d.moveIDs {
+				if el := byID[id]; el != nil {
+					d.origElems[id] = *el
+				}
+			}
+		}
 		dx := world.X - d.startWorld.X
 		dy := world.Y - d.startWorld.Y
 		if math.Abs(dx) > 0.5 || math.Abs(dy) > 0.5 {
@@ -2191,7 +2516,11 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 
 		cv.guides = nil
 		if hasMoving && ev.Mods&ui.Alt == 0 {
-			adx, ady, guides := ComputeAlignmentGuides(movingBounds, cv.scene.Elements, d.moveIDs, 6.0/ClampZoom(cv.scene.Viewport.Zoom))
+			adx, ady, guides := computeAlignmentGuidesWithSpatial(
+				movingBounds, cv.scene.Elements, byID,
+				cv.cachedSpatialGrid(byID), cv.visibleWorldBounds(),
+				d.moveIDs, 6.0/ClampZoom(cv.scene.Viewport.Zoom),
+			)
 			cv.guides = guides
 			hasXGuide, hasYGuide := false, false
 			for _, g := range guides {
@@ -2213,10 +2542,26 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 			}
 		}
 
-		for i := range cv.scene.Elements {
-			el := &cv.scene.Elements[i]
-			orig, ok := d.origElems[el.ID]
-			if !ok {
+		changed := false
+		for id, orig := range d.origElems {
+			el := byID[id]
+			if el == nil {
+				continue
+			}
+			nextX := orig.X + dx
+			nextY := orig.Y + dy
+			if el.X != nextX || el.Y != nextY {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return
+		}
+		cv.ensureDragUndoSnapshot(d)
+		for id, orig := range d.origElems {
+			el := byID[id]
+			if el == nil {
 				continue
 			}
 			el.X = orig.X + dx
@@ -2229,13 +2574,17 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 					el.EndPoint = Point{X: orig.EndPoint.X + dx, Y: orig.EndPoint.Y + dy}
 				}
 			}
+			if el.Type != ElementPen {
+				el.bumpGeomVersion()
+			}
 		}
-		SyncBoundConnectors(cv.scene.Elements, d.moveIDs)
-		cv.bumpSceneVersion()
+		SyncBoundConnectorsWithIndex(cv.scene.Elements, byID, cv.cachedBoundConnectors(), d.moveIDs)
+		cv.bumpSceneGeometryVersion()
 
 	case dragResize:
-		idx := cv.findElementIndex(d.elementID)
-		if idx < 0 {
+		byID := cv.cachedElementsPtrByID()
+		el := byID[d.elementID]
+		if el == nil {
 			return
 		}
 		dx := world.X - d.startWorld.X
@@ -2243,7 +2592,6 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		if math.Abs(dx) > 0.5 || math.Abs(dy) > 0.5 {
 			d.moved = true
 		}
-		el := &cv.scene.Elements[idx]
 		minW, minH := 24.0, 24.0
 		if el.Type == ElementNoteCard {
 			if el.DisplayMode == NoteCardExpanded {
@@ -2290,9 +2638,17 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 				next.Height = snappedBottom - d.origBounds.Y
 			}
 		}
+		if el.X == next.X && el.Y == next.Y && el.Width == next.Width && el.Height == next.Height {
+			return
+		}
+		cv.ensureDragUndoSnapshot(d)
 		el.X, el.Y, el.Width, el.Height = next.X, next.Y, next.Width, next.Height
-		SyncBoundConnectors(cv.scene.Elements, map[string]bool{el.ID: true})
-		cv.bumpSceneVersion()
+		el.bumpGeomVersion()
+		if d.moveIDs == nil {
+			d.moveIDs = map[string]bool{el.ID: true}
+		}
+		SyncBoundConnectorsWithIndex(cv.scene.Elements, byID, cv.cachedBoundConnectors(), d.moveIDs)
+		cv.bumpSceneGeometryVersion()
 
 	case dragMarquee:
 		if Distance(d.startLocal, local) > 3 {
@@ -2304,7 +2660,12 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 			Width:  world.X - d.startWorld.X,
 			Height: world.Y - d.startWorld.Y,
 		}
-		ids := ElementsInMarquee(marquee, cv.scene.Elements)
+		cv.ensureSceneMeta()
+		var byID map[string]*Element
+		if cv.sceneHasConnectors {
+			byID = cv.cachedElementsPtrByID()
+		}
+		ids := elementsInMarqueeWithSpatial(marquee, cv.scene.Elements, byID, cv.cachedSpatialGrid(byID))
 		nextSel := make(map[string]bool, len(ids))
 		for _, id := range ids {
 			nextSel[id] = true
@@ -2341,7 +2702,7 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		if d.startAnchor != nil && d.startAnchor.ElementID != "" {
 			exclude = map[string]bool{d.startAnchor.ElementID: true}
 		}
-		snap := FindNearestAnchor(world, cv.scene.Elements, exclude, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		snap := cv.findNearestAnchor(world, exclude, 24/ClampZoom(cv.scene.Viewport.Zoom))
 		d.endAnchor = snap
 		cv.hoverAnchor = snap
 		if snap != nil {
@@ -2359,7 +2720,7 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 			return
 		}
 		el := &cv.scene.Elements[idx]
-		snap := FindNearestAnchor(world, cv.scene.Elements, map[string]bool{el.ID: true}, 24/ClampZoom(cv.scene.Viewport.Zoom))
+		snap := cv.findNearestAnchor(world, map[string]bool{el.ID: true}, 24/ClampZoom(cv.scene.Viewport.Zoom))
 		cv.hoverAnchor = snap
 		targetPt := world
 		var binding *ArrowBinding
@@ -2369,6 +2730,7 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		} else if cv.gridSnap {
 			targetPt = Point{X: SnapToGrid(world.X, true), Y: SnapToGrid(world.Y, true)}
 		}
+		cv.ensureDragUndoSnapshot(d)
 		if d.draggingEnd {
 			el.EndPoint = targetPt
 			el.EndBinding = binding
@@ -2378,6 +2740,7 @@ func (cv *Canvas) updateDrag(ev ui.InputEvent, local, world Point) {
 		}
 		b := ComputeConnectorBounds(el.StartPoint, el.EndPoint)
 		el.X, el.Y, el.Width, el.Height = b.X, b.Y, b.Width, b.Height
+		el.bumpGeomVersion()
 		cv.bumpSceneVersion()
 		d.moved = true
 	}
@@ -2403,7 +2766,7 @@ func (cv *Canvas) finishDrag(local, world Point) {
 		return
 
 	case dragMove, dragResize, dragConnectorEndpoint, dragErase:
-		if d.moved {
+		if d.moved && (d.hasSnapshot || d.snapshot.Elements != nil) {
 			cv.history.PushOwned(d.snapshot)
 			cv.markDirty()
 			if d.mode == dragErase && len(d.erasedIDs) > 0 {
@@ -2436,8 +2799,13 @@ func (cv *Canvas) finishDrag(local, world Point) {
 			StrokeStyle: StrokeSolid,
 			Opacity:     cv.defaultOpacity,
 			Points:      rel,
+			geomVersion: nextElementGeomVersion(),
 		}
-		cv.history.PushOwned(d.snapshot)
+		if d.hasSnapshot || d.snapshot.Elements != nil {
+			cv.history.PushOwned(d.snapshot)
+		} else {
+			cv.pushHistory()
+		}
 		cv.scene.Elements = append(cv.scene.Elements, el)
 		cv.markDirty()
 
@@ -2457,7 +2825,11 @@ func (cv *Canvas) finishDrag(local, world Point) {
 			y = SnapToGrid(d.startWorld.Y-h/2, cv.gridSnap)
 		}
 		el := cv.buildNewShapeElement(elType, x, y, w, h)
-		cv.history.PushOwned(d.snapshot)
+		if d.hasSnapshot || d.snapshot.Elements != nil {
+			cv.history.PushOwned(d.snapshot)
+		} else {
+			cv.pushHistory()
+		}
 		cv.scene.Elements = append(cv.scene.Elements, el)
 		cv.selected = map[string]bool{el.ID: true}
 		cv.tool = ToolSelect
@@ -2502,8 +2874,13 @@ func (cv *Canvas) finishDrag(local, world Point) {
 			Routing:        cv.defaultRouting,
 			StartArrowhead: ArrowheadNone,
 			EndArrowhead:   endHead,
+			geomVersion:    nextElementGeomVersion(),
 		}
-		cv.history.PushOwned(d.snapshot)
+		if d.hasSnapshot || d.snapshot.Elements != nil {
+			cv.history.PushOwned(d.snapshot)
+		} else {
+			cv.pushHistory()
+		}
 		cv.scene.Elements = append(cv.scene.Elements, el)
 		cv.selected = map[string]bool{el.ID: true}
 		cv.tool = ToolSelect
@@ -2515,8 +2892,9 @@ func (cv *Canvas) cancelActiveDrag() {
 	if cv.drag == nil {
 		return
 	}
-	if cv.drag.mode == dragMove || cv.drag.mode == dragResize ||
-		cv.drag.mode == dragConnectorEndpoint || cv.drag.mode == dragErase {
+	if (cv.drag.mode == dragMove || cv.drag.mode == dragResize ||
+		cv.drag.mode == dragConnectorEndpoint || cv.drag.mode == dragErase) &&
+		(cv.drag.hasSnapshot || cv.drag.snapshot.Elements != nil) {
 		cv.scene = cv.drag.snapshot
 		cv.bumpSceneVersion()
 	}
@@ -2538,6 +2916,7 @@ func (cv *Canvas) buildNewShapeElement(t ElementType, x, y, w, h float64) Elemen
 		StrokeWidth: cv.defaultStrokeWidth,
 		StrokeStyle: cv.defaultStrokeStyle,
 		Opacity:     cv.defaultOpacity,
+		geomVersion: nextElementGeomVersion(),
 	}
 	switch t {
 	case ElementRect:
@@ -2600,7 +2979,7 @@ func (cv *Canvas) nudgeSelected(dx, dy float64) {
 			el.X, el.Y, el.Width, el.Height = b.X, b.Y, b.Width, b.Height
 		}
 	}
-	SyncBoundConnectors(cv.scene.Elements, moveIDs)
+	SyncBoundConnectorsWithIndex(cv.scene.Elements, cv.cachedElementsPtrByID(), cv.cachedBoundConnectors(), moveIDs)
 	cv.markDirty()
 }
 
@@ -2699,6 +3078,7 @@ func (cv *Canvas) applyStrokeWidth(w float64) {
 	for i := range cv.scene.Elements {
 		if cv.selected[cv.scene.Elements[i].ID] && !cv.scene.Elements[i].Locked {
 			cv.scene.Elements[i].StrokeWidth = cv.defaultStrokeWidth
+			cv.scene.Elements[i].bumpGeomVersion()
 		}
 	}
 	cv.markDirty()
@@ -2953,6 +3333,7 @@ func (cv *Canvas) duplicateSelected() {
 		cp := CloneElement(el)
 		cp.ID = NewElementID(string(el.Type))
 		cp.Locked = false
+		cp.bumpGeomVersion()
 		idMap[el.ID] = cp.ID
 		cp.X += 24
 		cp.Y += 24
@@ -3151,6 +3532,7 @@ func (cv *Canvas) pasteImageBytes(data []byte, mimeType string, worldTarget *Poi
 		Alt:           filename,
 		NaturalWidth:  up.Width,
 		NaturalHeight: up.Height,
+		geomVersion:   nextElementGeomVersion(),
 	}
 	cv.scene.Elements = append(cv.scene.Elements, el)
 	cv.selected = map[string]bool{el.ID: true}
@@ -3195,6 +3577,7 @@ func (cv *Canvas) pasteAt(worldTarget *Point) {
 		cp := CloneElement(el)
 		cp.ID = NewElementID(string(el.Type))
 		cp.Locked = false
+		cp.bumpGeomVersion()
 		idMap[el.ID] = cp.ID
 		cp.X += offsetX
 		cp.Y += offsetY
@@ -3278,6 +3661,7 @@ func (cv *Canvas) pastePlainText(text string, worldTarget *Point) {
 		StrokeStyle: StrokeSolid,
 		Opacity:     cv.defaultOpacity,
 		Text:        trimmed,
+		geomVersion: nextElementGeomVersion(),
 	}
 	cv.scene.Elements = append(cv.scene.Elements, el)
 	cv.selected = map[string]bool{el.ID: true}
@@ -3428,6 +3812,7 @@ func (cv *Canvas) triggerImageInsert() {
 				Alt:           name,
 				NaturalWidth:  up.Width,
 				NaturalHeight: up.Height,
+				geomVersion:   nextElementGeomVersion(),
 			}
 			created = append(created, pendingUpload{wbID: targetWBID, el: el})
 		}
@@ -3495,6 +3880,7 @@ func (cv *Canvas) handleDroppedFiles(paths []string, localPt Point) {
 			Alt:           name,
 			NaturalWidth:  up.Width,
 			NaturalHeight: up.Height,
+			geomVersion:   nextElementGeomVersion(),
 		}
 		added = append(added, el)
 	}
@@ -3553,62 +3939,58 @@ func imageElementDimensions(nw, nh *int) (float64, float64) {
 // --- GPU Painting Pipeline (shared by live canvas, embedded preview, and 2× PNG export!) ---
 
 type dotGridTileKey struct {
-	spacingHalf int
-	dotRadTenth int
-	col         ui.Color
-	scaleInt    int
+	col      ui.Color
+	scaleInt int
 }
 
 type dotGridTileEntry struct {
-	bmp     *ui.Bitmap
-	spacing float64
-	tileW   float32
-	tileH   float32
+	key dotGridTileKey
+	bmp *ui.Bitmap
 }
 
-var (
-	dotGridTileMu    sync.RWMutex
-	dotGridTileCache = make(map[dotGridTileKey]dotGridTileEntry, 16)
+const (
+	dotGridTileDots       = 4
+	dotGridNormSpacing    = 32.0
+	dotGridNormRadius     = 1.8
+	maxDotGridTileEntries = 16
 )
 
-const dotGridTileDots = 12
+var (
+	dotGridTileMu    sync.Mutex
+	dotGridTileLRU   = list.New()
+	dotGridTileCache = make(map[dotGridTileKey]*list.Element, maxDotGridTileEntries)
+)
 
-func getDotGridTile(spacing float64, dotRadius float32, col ui.Color, scale float32) dotGridTileEntry {
+// getDotGridTile returns a small canonical 4x4-cell dot texture rasterized at dotGridNormSpacing
+// and integer DPI scale (256x256px = 256 KiB at 2x Retina), keyed strictly by (col, scaleInt)
+// in a bounded 16-entry LRU cache so pinch/wheel zooming triggers zero CPU rasterization.
+func getDotGridTile(col ui.Color, scale float32) *ui.Bitmap {
 	if scale < 1 {
 		scale = 1
 	} else if scale > 2 {
 		scale = 2
 	}
-	scaleInt := int(math.Round(float64(scale)))
-	if scaleInt < 1 {
-		scaleInt = 1
-	}
-	spacingHalf := max(24, int(math.Round(spacing*2)))
-	qSpacing := float64(spacingHalf) / 2.0
-	dotRadTenth := max(8, int(math.Round(float64(dotRadius)*10)))
-	qRad := float64(dotRadTenth) / 10.0
+	scaleInt := max(1, int(math.Round(float64(scale))))
 
 	key := dotGridTileKey{
-		spacingHalf: spacingHalf,
-		dotRadTenth: dotRadTenth,
-		col:         col,
-		scaleInt:    scaleInt,
+		col:      col,
+		scaleInt: scaleInt,
 	}
-	dotGridTileMu.RLock()
-	if ent, ok := dotGridTileCache[key]; ok {
-		dotGridTileMu.RUnlock()
-		return ent
+	dotGridTileMu.Lock()
+	if elem, ok := dotGridTileCache[key]; ok {
+		dotGridTileLRU.MoveToFront(elem)
+		bmp := elem.Value.(*dotGridTileEntry).bmp
+		dotGridTileMu.Unlock()
+		return bmp
 	}
-	dotGridTileMu.RUnlock()
+	dotGridTileMu.Unlock()
 
-	tileW := qSpacing * dotGridTileDots
-	tileH := qSpacing * dotGridTileDots
-	pxW := max(1, int(math.Round(tileW*float64(scaleInt))))
-	pxH := max(1, int(math.Round(tileH*float64(scaleInt))))
+	stepPx := dotGridNormSpacing * float64(scaleInt)
+	pxW := max(1, int(math.Round(stepPx*dotGridTileDots)))
+	pxH := pxW
 	img := image.NewNRGBA(image.Rect(0, 0, pxW, pxH))
 
-	rPx := qRad * float64(scaleInt)
-	stepPx := qSpacing * float64(scaleInt)
+	rPx := dotGridNormRadius * float64(scaleInt)
 	aa := 0.75
 	for gy := 0; gy < dotGridTileDots; gy++ {
 		cy := (float64(gy) + 0.5) * stepPx
@@ -3637,19 +4019,24 @@ func getDotGridTile(spacing float64, dotRadius float32, col ui.Color, scale floa
 		}
 	}
 
-	ent := dotGridTileEntry{
-		bmp:     ui.NewBitmap(img),
-		spacing: qSpacing,
-		tileW:   float32(tileW),
-		tileH:   float32(tileH),
-	}
+	bmp := ui.NewBitmap(img)
 	dotGridTileMu.Lock()
-	if len(dotGridTileCache) >= 32 {
-		clear(dotGridTileCache)
+	defer dotGridTileMu.Unlock()
+	if existing, ok := dotGridTileCache[key]; ok {
+		dotGridTileLRU.MoveToFront(existing)
+		return existing.Value.(*dotGridTileEntry).bmp
 	}
-	dotGridTileCache[key] = ent
-	dotGridTileMu.Unlock()
-	return ent
+	elem := dotGridTileLRU.PushFront(&dotGridTileEntry{key: key, bmp: bmp})
+	dotGridTileCache[key] = elem
+	for dotGridTileLRU.Len() > maxDotGridTileEntries {
+		oldest := dotGridTileLRU.Back()
+		if oldest == nil {
+			break
+		}
+		dotGridTileLRU.Remove(oldest)
+		delete(dotGridTileCache, oldest.Value.(*dotGridTileEntry).key)
+	}
+	return bmp
 }
 
 func drawDotGrid(p *ui.Painter, r ui.Rect, vp Viewport, pal BoardPalette) {
@@ -3658,44 +4045,47 @@ func drawDotGrid(p *ui.Painter, r ui.Rect, vp Viewport, pal BoardPalette) {
 	}
 	z := ClampZoom(vp.Zoom)
 	spacing := GridSize * z
-	for spacing < 12 {
+	for spacing < 16 {
 		spacing *= 2
 	}
-	for spacing > 48 {
+	for spacing >= 32 {
 		spacing /= 2
 	}
 
-	dotRadius := float32(math.Max(0.9, math.Min(1.6, 1.15*math.Sqrt(z))))
-	tile := getDotGridTile(spacing, dotRadius, pal.CanvasDot, p.Scale())
-	effSpacing := tile.spacing
+	bmp := getDotGridTile(pal.CanvasDot, p.Scale())
+	tileSize := float32(spacing * dotGridTileDots)
+	if bmp == nil || tileSize <= 0 {
+		return
+	}
 
-	ox := math.Mod(vp.X, effSpacing)
+	ox := math.Mod(vp.X, spacing)
 	if ox < 0 {
-		ox += effSpacing
+		ox += spacing
 	}
-	oy := math.Mod(vp.Y, effSpacing)
+	oy := math.Mod(vp.Y, spacing)
 	if oy < 0 {
-		oy += effSpacing
+		oy += spacing
 	}
 
-	startX := r.X + float32(ox-effSpacing*0.5)
-	startY := r.Y + float32(oy-effSpacing*0.5)
+	startX := r.X + float32(ox-spacing*0.5)
+	startY := r.Y + float32(oy-spacing*0.5)
 	endX := r.X + r.W
 	endY := r.Y + r.H
 
 	p.Clip(r, 0, func() {
-		for y := startY; y < endY; y += tile.tileH {
-			for x := startX; x < endX; x += tile.tileW {
-				p.Image(tile.bmp, ui.Rect{X: x, Y: y, W: tile.tileW, H: tile.tileH}, ui.Contain)
+		for y := startY; y < endY; y += tileSize {
+			for x := startX; x < endX; x += tileSize {
+				p.Image(bmp, ui.Rect{X: x, Y: y, W: tileSize, H: tileSize}, ui.Contain)
 			}
 		}
 	})
 }
 
 const (
-	maxPenPathCacheEntries = 512
-	maxTextCacheEntries    = 1024
-	maxCachedTextBytes     = 4096
+	maxPenPathCacheEntries  = 1024
+	maxPenPathCacheVertices = 250_000
+	maxTextCacheEntries     = 1024
+	maxCachedTextBytes      = 4096
 )
 
 // evictOldestHalf trims m down to maxEntries/2 by tick timestamp without
@@ -3749,30 +4139,100 @@ func evictOldestHalf[K comparable, V any](m map[K]V, maxEntries int, getTick fun
 }
 
 type penFastEntry struct {
+	id           string
 	sceneVersion uint64
+	geomVersion  uint64
 	count        int
 	strokeW100   int
+	first        PenPoint
+	last         PenPoint
 	hash         uint64
+	vertices     int
 	path         *ui.Path
-	lastUsed     uint64
+	prev         *penFastEntry
+	next         *penFastEntry
 }
 
 type canvasPenPathCache struct {
-	entries      map[string]*penFastEntry
-	tick         uint64
-	sceneVersion uint64
+	entries       map[string]*penFastEntry
+	head          *penFastEntry
+	tail          *penFastEntry
+	totalVertices int
+	tick          uint64
+	sceneVersion  uint64
 }
 
 func (c *canvasPenPathCache) reset() {
-	if c == nil || len(c.entries) == 0 {
+	if c == nil {
 		return
 	}
-	clear(c.entries)
+	if len(c.entries) > 0 {
+		clear(c.entries)
+	}
+	c.head = nil
+	c.tail = nil
+	c.totalVertices = 0
 }
 
 func (c *canvasPenPathCache) nextFrame() {
 	if c != nil {
 		c.tick++
+	}
+}
+
+func (c *canvasPenPathCache) moveToFront(e *penFastEntry) {
+	if c.head == e {
+		return
+	}
+	if e.prev != nil {
+		e.prev.next = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	}
+	if c.tail == e {
+		c.tail = e.prev
+	}
+	e.prev = nil
+	e.next = c.head
+	if c.head != nil {
+		c.head.prev = e
+	} else {
+		c.tail = e
+	}
+	c.head = e
+}
+
+func (c *canvasPenPathCache) pushFront(e *penFastEntry) {
+	e.prev = nil
+	e.next = c.head
+	if c.head != nil {
+		c.head.prev = e
+	} else {
+		c.tail = e
+	}
+	c.head = e
+}
+
+func (c *canvasPenPathCache) evictIfNeeded() {
+	for len(c.entries) > maxPenPathCacheEntries || (c.totalVertices > maxPenPathCacheVertices && len(c.entries) > 1) {
+		oldest := c.tail
+		if oldest == nil {
+			break
+		}
+		c.tail = oldest.prev
+		if c.tail != nil {
+			c.tail.next = nil
+		} else {
+			c.head = nil
+		}
+		oldest.prev = nil
+		oldest.next = nil
+		delete(c.entries, oldest.id)
+		c.totalVertices -= oldest.vertices
+	}
+	if c.totalVertices < 0 {
+		c.totalVertices = 0
 	}
 }
 
@@ -3784,15 +4244,76 @@ type penPathCacheKey struct {
 }
 
 type penPathCacheEntry struct {
+	key      penPathCacheKey
 	path     *ui.Path
-	lastUsed atomic.Uint64
+	vertices int
+	prev     *penPathCacheEntry
+	next     *penPathCacheEntry
 }
 
 var (
-	penPathCacheMu   sync.RWMutex
-	penPathCache     = make(map[penPathCacheKey]*penPathCacheEntry, 128)
-	penPathCacheTick atomic.Uint64
+	penPathCacheMu       sync.Mutex
+	penPathCache         = make(map[penPathCacheKey]*penPathCacheEntry, 128)
+	penPathCacheHead     *penPathCacheEntry
+	penPathCacheTail     *penPathCacheEntry
+	penPathCacheVertices int
 )
+
+func moveGlobalPenToFrontLocked(e *penPathCacheEntry) {
+	if penPathCacheHead == e {
+		return
+	}
+	if e.prev != nil {
+		e.prev.next = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	}
+	if penPathCacheTail == e {
+		penPathCacheTail = e.prev
+	}
+	e.prev = nil
+	e.next = penPathCacheHead
+	if penPathCacheHead != nil {
+		penPathCacheHead.prev = e
+	} else {
+		penPathCacheTail = e
+	}
+	penPathCacheHead = e
+}
+
+func pushGlobalPenFrontLocked(e *penPathCacheEntry) {
+	e.prev = nil
+	e.next = penPathCacheHead
+	if penPathCacheHead != nil {
+		penPathCacheHead.prev = e
+	} else {
+		penPathCacheTail = e
+	}
+	penPathCacheHead = e
+}
+
+func evictGlobalPenIfNeededLocked() {
+	for len(penPathCache) > maxPenPathCacheEntries || (penPathCacheVertices > maxPenPathCacheVertices && len(penPathCache) > 1) {
+		oldest := penPathCacheTail
+		if oldest == nil {
+			break
+		}
+		penPathCacheTail = oldest.prev
+		if penPathCacheTail != nil {
+			penPathCacheTail.next = nil
+		} else {
+			penPathCacheHead = nil
+		}
+		oldest.prev = nil
+		oldest.next = nil
+		delete(penPathCache, oldest.key)
+		penPathCacheVertices -= oldest.vertices
+	}
+	if penPathCacheVertices < 0 {
+		penPathCacheVertices = 0
+	}
+}
 
 func hashPenPoints(pts []PenPoint) uint64 {
 	var h uint64 = 14695981039346656037
@@ -3819,44 +4340,49 @@ func cachedElementPenPath(el Element) *ui.Path {
 		return nil
 	}
 	sw100 := int(math.Round(el.StrokeWidth * 100))
-	return cachedElementPenPathWithHash(el, sw100, hashPenPoints(el.Points))
+	path, _ := cachedElementPenPathWithHash(el, sw100, hashPenPoints(el.Points))
+	return path
 }
 
-func cachedElementPenPathWithHash(el Element, sw100 int, hash uint64) *ui.Path {
+func cachedElementPenPathWithHash(el Element, sw100 int, hash uint64) (*ui.Path, int) {
 	key := penPathCacheKey{
 		id:         el.ID,
 		count:      len(el.Points),
 		strokeW100: sw100,
 		hash:       hash,
 	}
-	penPathCacheMu.RLock()
+	penPathCacheMu.Lock()
 	if ent, ok := penPathCache[key]; ok {
-		ent.lastUsed.Store(penPathCacheTick.Add(1))
-		penPathCacheMu.RUnlock()
-		return ent.path
+		moveGlobalPenToFrontLocked(ent)
+		path, verts := ent.path, ent.vertices
+		penPathCacheMu.Unlock()
+		return path, verts
 	}
-	penPathCacheMu.RUnlock()
+	penPathCacheMu.Unlock()
 
 	outline := GetElementPenOutline(el)
 	var path *ui.Path
 	if len(outline) >= 3 {
 		path = BuildPenPath(outline, 0, 0)
 	}
-	tick := penPathCacheTick.Add(1)
-	ent := &penPathCacheEntry{path: path}
-	ent.lastUsed.Store(tick)
+	verts := len(outline)
+	if verts == 0 {
+		verts = len(el.Points)
+	}
+	ent := &penPathCacheEntry{key: key, path: path, vertices: verts}
 	penPathCacheMu.Lock()
 	if existing, ok := penPathCache[key]; ok {
-		existing.lastUsed.Store(tick)
+		moveGlobalPenToFrontLocked(existing)
+		p, v := existing.path, existing.vertices
 		penPathCacheMu.Unlock()
-		return existing.path
+		return p, v
 	}
-	evictOldestHalf(penPathCache, maxPenPathCacheEntries, func(e *penPathCacheEntry) uint64 {
-		return e.lastUsed.Load()
-	})
 	penPathCache[key] = ent
+	pushGlobalPenFrontLocked(ent)
+	penPathCacheVertices += verts
+	evictGlobalPenIfNeededLocked()
 	penPathCacheMu.Unlock()
-	return path
+	return path, verts
 }
 
 func cachedElementPenPathForCanvas(cache *canvasPenPathCache, el *Element) *ui.Path {
@@ -3870,46 +4396,67 @@ func cachedElementPenPathForCanvas(cache *canvasPenPathCache, el *Element) *ui.P
 	}
 	sw100 := int(math.Round(el.StrokeWidth * 100))
 	sceneVer := cache.sceneVersion
+	geomVer := el.geomVersion
+	first, last := pts[0], pts[n-1]
 
 	if ent := cache.entries[el.ID]; ent != nil {
-		// Steady pan/zoom fast path: unchanged sceneVersion avoids all hashing with zero unsafe pointers.
-		if sceneVer != 0 && ent.sceneVersion == sceneVer && ent.count == n && ent.strokeW100 == sw100 {
-			ent.lastUsed = cache.tick
+		// Per-element geomVersion fast path: skips hashing unrelated pen strokes even when
+		// dragging/editing other elements bumps cv.sceneVersion.
+		if geomVer != 0 && ent.geomVersion == geomVer && ent.count == n && ent.strokeW100 == sw100 && ent.first == first && ent.last == last {
+			cache.moveToFront(ent)
+			return ent.path
+		}
+		// Unstamped external Element fallback: steady sceneVersion still hits in O(1) with 0 allocs.
+		if geomVer == 0 && sceneVer != 0 && ent.sceneVersion == sceneVer && ent.count == n && ent.strokeW100 == sw100 {
+			cache.moveToFront(ent)
 			return ent.path
 		}
 		h := hashPenPoints(pts)
 		if ent.count == n && ent.strokeW100 == sw100 && ent.hash == h {
 			ent.sceneVersion = sceneVer
-			ent.lastUsed = cache.tick
+			ent.geomVersion = geomVer
+			ent.first = first
+			ent.last = last
+			cache.moveToFront(ent)
 			return ent.path
 		}
-		path := cachedElementPenPathWithHash(*el, sw100, h)
+		path, verts := cachedElementPenPathWithHash(*el, sw100, h)
+		cache.totalVertices += verts - ent.vertices
 		ent.sceneVersion = sceneVer
+		ent.geomVersion = geomVer
 		ent.count = n
 		ent.strokeW100 = sw100
+		ent.first = first
+		ent.last = last
 		ent.hash = h
+		ent.vertices = verts
 		ent.path = path
-		ent.lastUsed = cache.tick
+		cache.moveToFront(ent)
+		cache.evictIfNeeded()
 		return path
 	}
 
 	h := hashPenPoints(pts)
-	path := cachedElementPenPathWithHash(*el, sw100, h)
+	path, verts := cachedElementPenPathWithHash(*el, sw100, h)
 	if cache.entries == nil {
 		cache.entries = make(map[string]*penFastEntry, 64)
-	} else {
-		evictOldestHalf(cache.entries, maxPenPathCacheEntries, func(e *penFastEntry) uint64 {
-			return e.lastUsed
-		})
 	}
-	cache.entries[el.ID] = &penFastEntry{
+	ent := &penFastEntry{
+		id:           el.ID,
 		sceneVersion: sceneVer,
+		geomVersion:  geomVer,
 		count:        n,
 		strokeW100:   sw100,
+		first:        first,
+		last:         last,
 		hash:         h,
+		vertices:     verts,
 		path:         path,
-		lastUsed:     cache.tick,
 	}
+	cache.entries[el.ID] = ent
+	cache.pushFront(ent)
+	cache.totalVertices += verts
+	cache.evictIfNeeded()
 	return path
 }
 
@@ -3927,14 +4474,23 @@ func quantizeImageMaxSide(raw float64) int {
 	}
 }
 
-func elementIntersectsVisibleWorld(el *Element, byID map[string]Element, visMinX, visMinY, visMaxX, visMaxY float64) bool {
+func elementIntersectsVisibleWorld(el *Element, byID map[string]*Element, visMinX, visMinY, visMaxX, visMaxY float64) bool {
 	if el.Type == ElementArrow || el.Type == ElementLine {
-		start, end := ResolveConnectorEndpoints(*el, byID)
-		minX := math.Min(start.X, end.X) - 48
-		minY := math.Min(start.Y, end.Y) - 48
-		maxX := math.Max(start.X, end.X) + 48
-		maxY := math.Max(start.Y, end.Y) + 48
-		return maxX >= visMinX && minX <= visMaxX && maxY >= visMinY && minY <= visMaxY
+		start, end := resolveConnectorEndpointsPtr(el, byID)
+		minX := math.Min(start.X, end.X)
+		minY := math.Min(start.Y, end.Y)
+		maxX := math.Max(start.X, end.X)
+		maxY := math.Max(start.Y, end.Y)
+		pad := 48.0
+		if el.Routing == RoutingCurved {
+			ctrl := ConnectorControlPoint(start, end, el.Routing)
+			minX = math.Min(minX, ctrl.X)
+			minY = math.Min(minY, ctrl.Y)
+			maxX = math.Max(maxX, ctrl.X)
+			maxY = math.Max(maxY, ctrl.Y)
+			pad = math.Max(48.0, math.Hypot(end.X-start.X, end.Y-start.Y)*0.35)
+		}
+		return maxX+pad >= visMinX && minX-pad <= visMaxX && maxY+pad >= visMinY && minY-pad <= visMaxY
 	}
 	padTop := 0.0
 	if el.Type == ElementFrame {
@@ -3977,11 +4533,11 @@ func drawSceneContents(
 			break
 		}
 	}
-	var byID map[string]Element
+	var byID map[string]*Element
 	if needByID {
-		byID = indexElements(scene.Elements)
+		byID = indexElementsPtr(scene.Elements)
 	}
-	drawSceneContentsCached(p, r, scene, vp, pal, deps, notesByID, byID, hasFrames, nil, selected, drag, guides, interactive)
+	drawSceneContentsCached(p, r, scene, vp, pal, deps, notesByID, byID, nil, hasFrames, nil, selected, drag, guides, interactive)
 }
 
 func drawSceneContentsCached(
@@ -3992,7 +4548,8 @@ func drawSceneContentsCached(
 	pal BoardPalette,
 	deps contracts.WhiteboardDeps,
 	notesByID map[string]noteops.NoteSummary,
-	byID map[string]Element,
+	byID map[string]*Element,
+	grid *spatialGrid,
 	hasFrames bool,
 	penCache *canvasPenPathCache,
 	selected map[string]bool,
@@ -4011,27 +4568,59 @@ func drawSceneContentsCached(
 	visMaxX := (float64(r.W)-vp.X)/z + margin
 	visMaxY := (float64(r.H)-vp.Y)/z + margin
 
+	var candidates []int
+	useSpatial := cull && grid != nil
+	if useSpatial {
+		worldRect := RectBounds{
+			X:      visMinX,
+			Y:      visMinY,
+			Width:  visMaxX - visMinX,
+			Height: visMaxY - visMinY,
+		}
+		candidates = grid.querySorted(worldRect, grid.scratch)
+		grid.scratch = candidates
+	}
+
 	p.Transform(cam, 0, 0, func() {
-		// 1. Frames behind everything
-		if hasFrames {
+		if useSpatial {
+			// 1. Frames behind everything in ascending painter's order
+			if hasFrames {
+				for _, idx := range candidates {
+					el := &scene.Elements[idx]
+					if el.Type == ElementFrame && elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
+						drawElementGPU(p, el, pal, deps, notesByID, byID, penCache, selected[el.ID], interactive)
+					}
+				}
+			}
+			// 2. All non-frame elements in ascending painter's order
+			for _, idx := range candidates {
+				el := &scene.Elements[idx]
+				if el.Type != ElementFrame && elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
+					drawElementGPU(p, el, pal, deps, notesByID, byID, penCache, selected[el.ID], interactive)
+				}
+			}
+		} else {
+			// 1. Frames behind everything
+			if hasFrames {
+				for i := range scene.Elements {
+					el := &scene.Elements[i]
+					if el.Type == ElementFrame {
+						if cull && !elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
+							continue
+						}
+						drawElementGPU(p, el, pal, deps, notesByID, byID, penCache, selected[el.ID], interactive)
+					}
+				}
+			}
+			// 2. All non-frame elements in painter's order
 			for i := range scene.Elements {
 				el := &scene.Elements[i]
-				if el.Type == ElementFrame {
+				if el.Type != ElementFrame {
 					if cull && !elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
 						continue
 					}
 					drawElementGPU(p, el, pal, deps, notesByID, byID, penCache, selected[el.ID], interactive)
 				}
-			}
-		}
-		// 2. All non-frame elements in painter's order
-		for i := range scene.Elements {
-			el := &scene.Elements[i]
-			if el.Type != ElementFrame {
-				if cull && !elementIntersectsVisibleWorld(el, byID, visMinX, visMinY, visMaxX, visMaxY) {
-					continue
-				}
-				drawElementGPU(p, el, pal, deps, notesByID, byID, penCache, selected[el.ID], interactive)
 			}
 		}
 		// 3. Active in-progress creation / eraser drafts
@@ -4074,7 +4663,7 @@ func drawElementGPU(
 	pal BoardPalette,
 	deps contracts.WhiteboardDeps,
 	notesByID map[string]noteops.NoteSummary,
-	byID map[string]Element,
+	byID map[string]*Element,
 	penCache *canvasPenPathCache,
 	selected bool,
 	interactive bool,
@@ -4200,7 +4789,7 @@ func drawElementGPU(
 		}
 
 	case ElementArrow, ElementLine:
-		start, end := ResolveConnectorEndpoints(*el, byID)
+		start, end := resolveConnectorEndpointsPtr(el, byID)
 		drawConnectorGPU(p, start, end, el.Routing, el.StrokeStyle, el.StartArrowhead, el.EndArrowhead, sw, strokeCol, el.Label, pal, op)
 
 	case ElementImage:
@@ -4277,18 +4866,26 @@ func drawConnectorGPU(
 	pal BoardPalette,
 	op float64,
 ) {
-	var path ui.Path
-	path.MoveTo(float32(start.X), float32(start.Y))
-	if routing == RoutingCurved {
-		ctrl := ConnectorControlPoint(start, end, routing)
-		path.QuadTo(float32(ctrl.X), float32(ctrl.Y), float32(end.X), float32(end.Y))
+	if routing != RoutingCurved && style != StrokeDashed && color.A == 255 {
+		pts := [2][2]float32{
+			{float32(start.X), float32(start.Y)},
+			{float32(end.X), float32(end.Y)},
+		}
+		p.StrokePolyline(pts[:], sw, color)
 	} else {
-		path.LineTo(float32(end.X), float32(end.Y))
+		var path ui.Path
+		path.MoveTo(float32(start.X), float32(start.Y))
+		if routing == RoutingCurved {
+			ctrl := ConnectorControlPoint(start, end, routing)
+			path.QuadTo(float32(ctrl.X), float32(ctrl.Y), float32(end.X), float32(end.Y))
+		} else {
+			path.LineTo(float32(end.X), float32(end.Y))
+		}
+		if style == StrokeDashed {
+			path.Dash(0, 8, 6)
+		}
+		p.StrokePath(&path, sw, color)
 	}
-	if style == StrokeDashed {
-		path.Dash(0, 8, 6)
-	}
-	p.StrokePath(&path, sw, color)
 
 	if startHead == ArrowheadArrow {
 		tan := ConnectorTangent(start, end, routing, true)
@@ -4332,6 +4929,15 @@ func drawArrowheadGPU(p *ui.Painter, tip, unitTangent Point, sw float64, color u
 	y1 := tip.Y - headLen*math.Sin(angle-spread)
 	x2 := tip.X - headLen*math.Cos(angle+spread)
 	y2 := tip.Y - headLen*math.Sin(angle+spread)
+	if color.A == 255 {
+		pts := [3][2]float32{
+			{float32(x1), float32(y1)},
+			{float32(tip.X), float32(tip.Y)},
+			{float32(x2), float32(y2)},
+		}
+		p.StrokePolyline(pts[:], float32(sw), color)
+		return
+	}
 	var head ui.Path
 	head.MoveTo(float32(x1), float32(y1))
 	head.LineTo(float32(tip.X), float32(tip.Y))
@@ -4340,22 +4946,28 @@ func drawArrowheadGPU(p *ui.Painter, tip, unitTangent Point, sw float64, color u
 }
 
 func syncPenDraftPaths(d *activeDrag) {
+	syncPenDraftPathsMode(d, true)
+}
+
+func syncPenDraftPathsMode(d *activeDrag, buildTailPath bool) {
 	n := len(d.penPoints)
 	if n == 0 {
 		clear(d.penDraftChunks)
 		d.penDraftChunks = d.penDraftChunks[:0]
 		d.penDraftTail = nil
+		d.penDraftTailBuilt = false
 		d.penDraftTailStart = 0
 		d.penDraftCount = 0
 		return
 	}
-	if n == d.penDraftCount && (d.penDraftTail != nil || len(d.penDraftChunks) > 0) {
+	if n == d.penDraftCount && (d.penDraftTailBuilt || !buildTailPath) {
 		return
 	}
 	if n < d.penDraftCount {
 		clear(d.penDraftChunks)
 		d.penDraftChunks = d.penDraftChunks[:0]
 		d.penDraftTail = nil
+		d.penDraftTailBuilt = false
 		d.penDraftTailStart = 0
 		d.penDraftCount = 0
 	}
@@ -4416,16 +5028,22 @@ func syncPenDraftPaths(d *activeDrag) {
 		d.penDraftTailStart = end - penDraftChunkOverlap
 	}
 
-	tailOpts := baseOpts
-	if d.penDraftTailStart > 0 {
-		tailOpts.TaperStart = 0
-		tailOpts.CapStart = true
-	}
-	tailOutline := GetStrokeOutline(d.penPoints[d.penDraftTailStart:n], tailOpts)
-	if len(tailOutline) >= 3 {
-		d.penDraftTail = BuildPenPath(tailOutline, 0, 0)
+	if buildTailPath {
+		tailOpts := baseOpts
+		if d.penDraftTailStart > 0 {
+			tailOpts.TaperStart = 0
+			tailOpts.CapStart = true
+		}
+		tailOutline := GetStrokeOutline(d.penPoints[d.penDraftTailStart:n], tailOpts)
+		if len(tailOutline) >= 3 {
+			d.penDraftTail = BuildPenPath(tailOutline, 0, 0)
+		} else {
+			d.penDraftTail = nil
+		}
+		d.penDraftTailBuilt = true
 	} else {
 		d.penDraftTail = nil
+		d.penDraftTailBuilt = false
 	}
 	d.penDraftCount = n
 }
@@ -4436,12 +5054,33 @@ func drawActiveDraftGPU(p *ui.Painter, d *activeDrag, pal BoardPalette, zoom flo
 		if len(d.penPoints) == 0 {
 			return
 		}
-		syncPenDraftPaths(d)
+		solidInk := pal.Text.A == 255
+		syncPenDraftPathsMode(d, !solidInk)
 		for _, ch := range d.penDraftChunks {
 			p.FillPath(ch, pal.Text)
 		}
-		if d.penDraftTail != nil {
-			p.FillPath(d.penDraftTail, pal.Text)
+		tail := d.penPoints[d.penDraftTailStart:]
+		if solidInk && len(tail) >= 2 {
+			sw := float32(d.penStrokeWidth)
+			if sw <= 0 {
+				sw = 2
+			}
+			if cap(d.penDraftTailPts) < len(tail) {
+				d.penDraftTailPts = make([][2]float32, len(tail))
+			} else {
+				d.penDraftTailPts = d.penDraftTailPts[:len(tail)]
+			}
+			for i, pt := range tail {
+				d.penDraftTailPts[i] = [2]float32{float32(pt.X), float32(pt.Y)}
+			}
+			p.StrokePolyline(d.penDraftTailPts, sw, pal.Text)
+		} else {
+			if !d.penDraftTailBuilt {
+				syncPenDraftPathsMode(d, true)
+			}
+			if d.penDraftTail != nil {
+				p.FillPath(d.penDraftTail, pal.Text)
+			}
 		}
 	case dragCreateShape:
 		b := normalizeRectBounds(RectBounds{
@@ -4613,17 +5252,17 @@ func (cv *Canvas) renderTopSelectionHandles(c *ui.Context, pal BoardPalette, rea
 	}
 }
 
-func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[string]bool, byID map[string]Element, pal BoardPalette, zoom float64) {
+func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[string]bool, byID map[string]*Element, pal BoardPalette, zoom float64) {
 	inv := float32(1.0 / zoom)
-	selBounds, ok := SelectionBounds(elements, selected)
+	selBounds, ok := SelectionBoundsWithIndex(elements, selected, byID)
 	if !ok {
 		return
 	}
 
 	if len(selected) == 1 {
 		for id := range selected {
-			if el, exists := byID[id]; exists && (el.Type == ElementArrow || el.Type == ElementLine) {
-				start, end := ResolveConnectorEndpoints(el, byID)
+			if el := byID[id]; el != nil && (el.Type == ElementArrow || el.Type == ElementLine) {
+				start, end := resolveConnectorEndpointsPtr(el, byID)
 				r := float32(5.5) * inv
 				for _, pt := range [2]Point{start, end} {
 					box := ui.Rect{X: float32(pt.X) - r, Y: float32(pt.Y) - r, W: r * 2, H: r * 2}
@@ -4647,7 +5286,7 @@ func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[str
 	// Draw 8 resize handles for single unlocked resizable element, or subtle lock badge when locked.
 	if len(selected) == 1 {
 		for id := range selected {
-			if el, exists := byID[id]; exists {
+			if el := byID[id]; el != nil {
 				if el.Locked {
 					bs := float32(18.0) * inv
 					badge := ui.Rect{X: box.X + box.W - bs, Y: box.Y - bs - 2*inv, W: bs, H: bs}
@@ -4666,7 +5305,7 @@ func drawSelectionOverlayGPU(p *ui.Painter, elements []Element, selected map[str
 						p.Fill(hr, pal.CardBg, 2*inv)
 						p.Stroke(hr, pal.Primary, 2*inv, 1.25*inv)
 					}
-					if ports := QuickConnectPorts(el, zoom); len(ports) > 0 {
+					if ports := QuickConnectPorts(*el, zoom); len(ports) > 0 {
 						pr := float32(4.2) * inv
 						for _, pt := range ports {
 							prRect := ui.Rect{X: float32(pt.PortPt.X) - pr, Y: float32(pt.PortPt.Y) - pr, W: pr * 2, H: pr * 2}
@@ -4934,6 +5573,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 		cv.saveTimer = nil
 	}
 	cv.saveGen++
+	cv.pendingSnap = nil
 	cv.wbID = id
 	cv.loading = true
 	cv.pendingUploads = filterPendingUploadsForBoard(cv.pendingUploads, id)
@@ -4954,6 +5594,7 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 			cv.clearSaveErrLocked()
 		}
 		cv.title = wb.Title
+		stampSceneGeomVersions(parsed.Elements)
 		cv.scene = parsed
 		cv.vpSnapPending = true
 		cv.displayVP = cv.scene.Viewport
@@ -4987,6 +5628,94 @@ func (cv *Canvas) ensureWhiteboardLoaded(wbID string) {
 
 func (cv *Canvas) bumpSceneVersion() {
 	cv.sceneVersion++
+}
+
+// bumpSceneGeometryVersion advances sceneVersion for in-place position/size mutations that keep
+// cv.scene.Elements backing storage, element IDs, element types, and connector bindings intact,
+// keeping elemPtrByID, boundConnectors, and sceneMeta live without rebuilding during drag frames.
+func (cv *Canvas) bumpSceneGeometryVersion() {
+	prev := cv.sceneVersion
+	cv.sceneVersion++
+	elems := cv.scene.Elements
+	var ptr uintptr
+	if len(elems) > 0 {
+		ptr = uintptr(unsafe.Pointer(unsafe.SliceData(elems)))
+	}
+	if cv.elemPtrByID != nil && cv.elemPtrVersion == prev && cv.elemPtrData == ptr && cv.elemPtrLen == len(elems) {
+		cv.elemPtrVersion = cv.sceneVersion
+	}
+	if cv.sceneMetaVersion == prev && cv.sceneMetaPtr == ptr && cv.sceneMetaLen == len(elems) {
+		cv.sceneMetaVersion = cv.sceneVersion
+	}
+}
+
+func (cv *Canvas) ensureElementIndex() {
+	elems := cv.scene.Elements
+	var ptr uintptr
+	if len(elems) > 0 {
+		ptr = uintptr(unsafe.Pointer(unsafe.SliceData(elems)))
+	}
+	if cv.elemPtrByID != nil &&
+		cv.elemPtrVersion == cv.sceneVersion &&
+		cv.elemPtrData == ptr &&
+		cv.elemPtrLen == len(elems) {
+		return
+	}
+	if len(elems) == 0 {
+		if len(cv.elemPtrByID) > 64 || cv.elemPtrByID == nil {
+			cv.elemPtrByID = make(map[string]*Element)
+		} else {
+			clear(cv.elemPtrByID)
+		}
+		if len(cv.boundConnectors) > 64 {
+			cv.boundConnectors = nil
+		} else if cv.boundConnectors != nil {
+			clear(cv.boundConnectors)
+		}
+	} else {
+		if cv.elemPtrByID == nil {
+			cv.elemPtrByID = make(map[string]*Element, len(elems))
+		} else {
+			clear(cv.elemPtrByID)
+		}
+		if cv.boundConnectors != nil {
+			clear(cv.boundConnectors)
+		}
+		for i := range elems {
+			el := &elems[i]
+			cv.elemPtrByID[el.ID] = el
+			if el.Type == ElementArrow || el.Type == ElementLine {
+				var startTarget string
+				if el.StartBinding != nil && el.StartBinding.ElementID != "" {
+					startTarget = el.StartBinding.ElementID
+					if cv.boundConnectors == nil {
+						cv.boundConnectors = make(map[string][]string, 8)
+					}
+					cv.boundConnectors[startTarget] = append(cv.boundConnectors[startTarget], el.ID)
+				}
+				if el.EndBinding != nil && el.EndBinding.ElementID != "" && el.EndBinding.ElementID != startTarget {
+					endTarget := el.EndBinding.ElementID
+					if cv.boundConnectors == nil {
+						cv.boundConnectors = make(map[string][]string, 8)
+					}
+					cv.boundConnectors[endTarget] = append(cv.boundConnectors[endTarget], el.ID)
+				}
+			}
+		}
+	}
+	cv.elemPtrVersion = cv.sceneVersion
+	cv.elemPtrData = ptr
+	cv.elemPtrLen = len(elems)
+}
+
+func (cv *Canvas) cachedElementsPtrByID() map[string]*Element {
+	cv.ensureElementIndex()
+	return cv.elemPtrByID
+}
+
+func (cv *Canvas) cachedBoundConnectors() map[string][]string {
+	cv.ensureElementIndex()
+	return cv.boundConnectors
 }
 
 func (cv *Canvas) ensureSceneMeta() {
@@ -5059,6 +5788,9 @@ func (cv *Canvas) cachedElementsByID() map[string]Element {
 
 func (cv *Canvas) markDirty() {
 	cv.bumpSceneVersion()
+	cv.ensureSceneMeta()
+	hasNoteCards := cv.sceneHasNoteCards
+
 	cv.mu.Lock()
 	// Lock persistence while a load/parse error is active so corrupt SceneJSON is never overwritten.
 	if cv.loadErr != "" {
@@ -5067,6 +5799,7 @@ func (cv *Canvas) markDirty() {
 	}
 	cv.dirty = true
 	cv.saveGen++
+	cv.pendingSnap = nil
 	gen := cv.saveGen
 	wbID := cv.wbID
 	saveFn := cv.deps.SaveWhiteboard
@@ -5076,78 +5809,92 @@ func (cv *Canvas) markDirty() {
 	}
 	if cv.saveTimer != nil {
 		cv.saveTimer.Stop()
+		cv.saveTimer = nil
 	}
+	cv.mu.Unlock()
+
 	if wbID == "" || saveFn == nil {
+		return
+	}
+
+	// Capture scene snapshot and note summary index completely outside cv.mu.Lock().
+	sceneSnap := snapshotScene(cv.scene)
+	var notesSnap map[string]noteops.NoteSummary
+	if hasNoteCards {
+		notesSnap = cv.cachedNotesIndexVersioned(cv.lastNotesVersion.Load())
+	}
+	snap := &saveSnapshot{
+		wbID:          wbID,
+		gen:           gen,
+		scene:         sceneSnap,
+		notes:         notesSnap,
+		saveFn:        saveFn,
+		reportOnError: true,
+	}
+
+	cv.mu.Lock()
+	if cv.loadErr != "" || !cv.dirty || cv.saveGen != gen || cv.wbID != wbID {
 		cv.mu.Unlock()
 		return
 	}
-	sceneSnap := CloneScene(cv.scene)
-	notesSnap := cv.cachedNotesIndex()
+	cv.pendingSnap = snap
 	cv.saveTimer = time.AfterFunc(delay, func() {
-		cv.saveMu.Lock()
-		defer cv.saveMu.Unlock()
-
-		cv.mu.Lock()
-		if cv.loadErr != "" || !cv.dirty || cv.saveGen != gen || cv.wbID != wbID {
-			cv.mu.Unlock()
-			return
-		}
-		cv.saveTimer = nil
-		cv.mu.Unlock()
-
-		raw, err := MarshalScene(sceneSnap)
-		if err != nil {
-			report := false
-			cv.mu.Lock()
-			if cv.wbID == wbID && cv.saveGen == gen {
-				cv.dirty = true
-				cv.setSaveErrLocked(wbID, err.Error())
-				report = true
-			}
-			cv.mu.Unlock()
-			if report {
-				cv.reportError("Failed to save canvas", err)
-			}
-			return
-		}
-		thumb := SceneToThumbnailSVG(sceneSnap, notesSnap)
-		_, err = saveFn(wbID, contracts.WhiteboardSavePayload{
-			SceneJSON:    raw,
-			ThumbnailSVG: thumb,
-		})
-		if err != nil {
-			report := false
-			cv.mu.Lock()
-			if cv.wbID == wbID && cv.saveGen == gen {
-				cv.dirty = true
-				cv.setSaveErrLocked(wbID, err.Error())
-				report = true
-			}
-			cv.mu.Unlock()
-			if report {
-				cv.reportError("Failed to save canvas", err)
-			}
-			return
-		}
-		clearedErr := false
-		cv.mu.Lock()
-		if cv.wbID == wbID && cv.saveGen == gen {
-			cv.dirty = false
-			if cv.saveErr != "" && cv.saveErrBoardID == wbID {
-				cv.clearSaveErrLocked()
-				clearedErr = true
-			}
-		}
-		cv.mu.Unlock()
-		if clearedErr {
-			cv.invalidate()
-		}
+		cv.enqueueSaveSnapshot(snap)
 	})
 	cv.mu.Unlock()
 }
 
 func (cv *Canvas) pushHistory() {
-	cv.history.Push(cv.scene)
+	cv.history.PushOwned(snapshotScene(cv.scene))
+}
+
+func (cv *Canvas) now() time.Time {
+	if cv.nowFn != nil {
+		return cv.nowFn()
+	}
+	return time.Now()
+}
+
+func (cv *Canvas) recordZoomGesture() {
+	cv.lastZoomAt = cv.now()
+}
+
+func (cv *Canvas) noteZoomGestureActive(now time.Time) bool {
+	return !cv.lastZoomAt.IsZero() && now.Sub(cv.lastZoomAt) < noteCardZoomSettleWindow
+}
+
+func (cv *Canvas) scheduleZoomSettleRedraw(delay time.Duration) {
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	cv.mu.Lock()
+	if cv.deps.Invalidate == nil {
+		cv.mu.Unlock()
+		return
+	}
+	if cv.zoomSettleTimer != nil {
+		cv.zoomSettleTimer.Reset(delay)
+		cv.mu.Unlock()
+		return
+	}
+	cv.zoomSettleTimer = time.AfterFunc(delay, func() {
+		cv.mu.Lock()
+		fn := cv.deps.Invalidate
+		cv.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	})
+	cv.mu.Unlock()
+}
+
+func (cv *Canvas) stopZoomSettleTimer() {
+	cv.mu.Lock()
+	if cv.zoomSettleTimer != nil {
+		cv.zoomSettleTimer.Stop()
+		cv.zoomSettleTimer = nil
+	}
+	cv.mu.Unlock()
 }
 
 func (cv *Canvas) findElementIndex(id string) int {
@@ -5312,6 +6059,10 @@ func noteSummaryListStamp(list []noteops.NoteSummary) uint64 {
 // deps.ListNotes() returns a different length or full-slice FNV-64a content digest.
 // Because returned maps are never mutated after creation, they are safe to pass to autosave timers.
 func (cv *Canvas) cachedNotesIndex() map[string]noteops.NoteSummary {
+	return cv.cachedNotesIndexVersioned(0)
+}
+
+func (cv *Canvas) cachedNotesIndexVersioned(notesVersion uint64) map[string]noteops.NoteSummary {
 	if cv.deps.ListNotes == nil {
 		return nil
 	}
@@ -5321,13 +6072,26 @@ func (cv *Canvas) cachedNotesIndex() map[string]noteops.NoteSummary {
 		cv.notesByID = nil
 		cv.notesByIDLen = 0
 		cv.notesByIDStamp = 0
+		cv.notesByIDVersion = notesVersion
 		cv.notesCacheMu.Unlock()
 		return nil
+	}
+	if notesVersion != 0 {
+		cv.notesCacheMu.Lock()
+		if cv.notesByID != nil && cv.notesByIDVersion == notesVersion && cv.notesByIDLen == len(list) {
+			cached := cv.notesByID
+			cv.notesCacheMu.Unlock()
+			return cached
+		}
+		cv.notesCacheMu.Unlock()
 	}
 	stamp := noteSummaryListStamp(list)
 
 	cv.notesCacheMu.Lock()
 	if cv.notesByID != nil && cv.notesByIDLen == len(list) && cv.notesByIDStamp == stamp {
+		if notesVersion != 0 {
+			cv.notesByIDVersion = notesVersion
+		}
 		cached := cv.notesByID
 		cv.notesCacheMu.Unlock()
 		return cached
@@ -5335,13 +6099,14 @@ func (cv *Canvas) cachedNotesIndex() map[string]noteops.NoteSummary {
 	cv.notesCacheMu.Unlock()
 
 	m := make(map[string]noteops.NoteSummary, len(list))
-	for _, n := range list {
-		m[n.ID] = n
+	for i := range list {
+		m[list[i].ID] = list[i]
 	}
 	cv.notesCacheMu.Lock()
 	cv.notesByID = m
 	cv.notesByIDLen = len(list)
 	cv.notesByIDStamp = stamp
+	cv.notesByIDVersion = notesVersion
 	cv.notesCacheMu.Unlock()
 	return m
 }

@@ -58,6 +58,41 @@ type manifestStat struct {
 	size            int64
 }
 
+type blobDirStat struct {
+	exists          bool
+	modTimeUnixNano int64
+	size            int64
+	entryCount      int
+}
+
+type blobDirStatter interface {
+	statBlobDir() (blobDirStat, error)
+}
+
+func (t *LocalDirTransport) statBlobDir() (blobDirStat, error) {
+	dir := filepath.Join(t.root, "blobs")
+	info, err := os.Stat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return blobDirStat{exists: false}, nil
+		}
+		return blobDirStat{}, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return blobDirStat{exists: false}, nil
+		}
+		return blobDirStat{}, err
+	}
+	return blobDirStat{
+		exists:          true,
+		modTimeUnixNano: info.ModTime().UnixNano(),
+		size:            info.Size(),
+		entryCount:      len(entries),
+	}, nil
+}
+
 func (t *LocalDirTransport) statManifest() (manifestStat, error) {
 	info, err := os.Stat(filepath.Join(t.root, "manifest.json"))
 	if err != nil {

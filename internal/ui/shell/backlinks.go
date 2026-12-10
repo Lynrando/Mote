@@ -1,12 +1,12 @@
 package shell
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	linksTabBacklinks          = 0 // Backlinks (N): incoming note backlinks + attached standalone whiteboards
-	linksTabOutgoing           = 1 // References (M): outgoing noteLink references extracted from ContentJSON
-	outgoingLinksParseInterval = 180 * time.Millisecond
+	linksTabBacklinks = 0 // Backlinks (N): incoming note backlinks + attached standalone whiteboards
+	linksTabOutgoing  = 1 // References (M): outgoing noteLink references extracted from ContentJSON
 )
+
+var noteLinkMarkerBytes = []byte("noteLink")
 
 type refItemKind uint8
 
@@ -48,15 +49,26 @@ type linksPanelState struct {
 	userToggled bool
 
 	cachedValid          bool
-	cachedContentVer     uint64
+	cachedLastSavedVer   uint64
 	cachedExtVer         uint64
 	cachedJSONLen        int
 	cachedJSONHash       uint64
-	cachedSnapVer        uint64
+	cachedNotesVer       uint64
+	cachedWBVer          uint64
 	cachedIncludesHidden bool
 	cachedOutgoing       []refLinkItem
-	lastParsedAt         time.Time
-	refreshTimer         *time.Timer
+
+	deletedValid    bool
+	deletedNotesVer uint64
+	deletedWBVer    uint64
+	deletedIDs      map[string]struct{}
+}
+
+func linksSnapVersions(snap state.WorkspaceSnapshot) (notesVer, wbVer uint64) {
+	if snap.NotesVer > 0 || snap.WhiteboardsVer > 0 {
+		return snap.NotesVer, snap.WhiteboardsVer
+	}
+	return snap.Version, snap.Version
 }
 
 var (
@@ -80,19 +92,55 @@ func getLinksPanelState(a *App, noteID string) *linksPanelState {
 		st.collapsed = false
 		st.userToggled = false
 		st.cachedValid = false
-		st.cachedContentVer = 0
+		st.cachedLastSavedVer = 0
 		st.cachedExtVer = 0
 		st.cachedJSONLen = 0
 		st.cachedJSONHash = 0
-		st.cachedSnapVer = 0
+		st.cachedNotesVer = 0
+		st.cachedWBVer = 0
 		st.cachedOutgoing = nil
-		st.lastParsedAt = time.Time{}
-		if st.refreshTimer != nil {
-			st.refreshTimer.Stop()
-			st.refreshTimer = nil
-		}
 	}
 	return st
+}
+
+func getDeletedIDSet(st *linksPanelState, snap state.WorkspaceSnapshot) map[string]struct{} {
+	total := len(snap.DeletedNotes) + len(snap.DeletedHiddenNotes) + len(snap.DeletedWhiteboards) + len(snap.DeletedHiddenWhiteboards)
+	if total == 0 {
+		return nil
+	}
+	notesVer, wbVer := linksSnapVersions(snap)
+	hasVer := notesVer > 0 || wbVer > 0
+	if st != nil && hasVer {
+		linksPanelMu.Lock()
+		if st.deletedValid && st.deletedNotesVer == notesVer && st.deletedWBVer == wbVer {
+			cached := st.deletedIDs
+			linksPanelMu.Unlock()
+			return cached
+		}
+		linksPanelMu.Unlock()
+	}
+	set := make(map[string]struct{}, total)
+	for _, dn := range snap.DeletedNotes {
+		set[dn.ID] = struct{}{}
+	}
+	for _, dn := range snap.DeletedHiddenNotes {
+		set[dn.ID] = struct{}{}
+	}
+	for _, dwb := range snap.DeletedWhiteboards {
+		set[dwb.ID] = struct{}{}
+	}
+	for _, dwb := range snap.DeletedHiddenWhiteboards {
+		set[dwb.ID] = struct{}{}
+	}
+	if st != nil && hasVer {
+		linksPanelMu.Lock()
+		st.deletedIDs = set
+		st.deletedNotesVer = notesVer
+		st.deletedWBVer = wbVer
+		st.deletedValid = true
+		linksPanelMu.Unlock()
+	}
+	return set
 }
 
 func buildIncomingRefItems(
@@ -190,6 +238,10 @@ func extractOutgoingRefItems(contentJSON []byte, snap state.WorkspaceSnapshot) [
 }
 
 func extractOutgoingRefItemsWithState(contentJSON []byte, snap state.WorkspaceSnapshot, appState *state.AppState) []refLinkItem {
+	return extractOutgoingRefItemsCached(contentJSON, snap, appState, nil)
+}
+
+func extractOutgoingRefItemsCached(contentJSON []byte, snap state.WorkspaceSnapshot, appState *state.AppState, st *linksPanelState) []refLinkItem {
 	extracted := tiptap.ExtractNoteLinks(contentJSON)
 	if len(extracted) == 0 {
 		return nil
@@ -201,6 +253,8 @@ func extractOutgoingRefItemsWithState(contentJSON []byte, snap state.WorkspaceSn
 		activeNotes       map[string]noteops.NoteSummary
 		activeNoteByTitle map[string]noteops.NoteSummary
 		activeBoards      map[string]model.WhiteboardSummary
+		deletedIDs        map[string]struct{}
+		deletedLoaded     bool
 	)
 
 	findActiveNote := func(id string) (noteops.NoteSummary, bool) {
@@ -321,27 +375,12 @@ func extractOutgoingRefItemsWithState(contentJSON []byte, snap state.WorkspaceSn
 				}
 			}
 		}
-		for _, dn := range snap.DeletedNotes {
-			if dn.ID == id {
-				return true
-			}
+		if !deletedLoaded {
+			deletedIDs = getDeletedIDSet(st, snap)
+			deletedLoaded = true
 		}
-		for _, dn := range snap.DeletedHiddenNotes {
-			if dn.ID == id {
-				return true
-			}
-		}
-		for _, dwb := range snap.DeletedWhiteboards {
-			if dwb.ID == id {
-				return true
-			}
-		}
-		for _, dwb := range snap.DeletedHiddenWhiteboards {
-			if dwb.ID == id {
-				return true
-			}
-		}
-		return false
+		_, isDeleted := deletedIDs[id]
+		return isDeleted
 	}
 
 	out := make([]refLinkItem, 0, len(extracted))
@@ -432,93 +471,98 @@ func (a *App) renderBacklinksCard(
 		backlinks = a.noteBacklinks
 	}
 	var (
-		liveJSON   json.RawMessage
-		contentVer uint64
-		extVer     uint64
-		useVerKey  bool
+		savedJSON    json.RawMessage
+		lastSavedVer uint64
+		extVer       uint64
+		useVerKey    bool
 	)
 	if a.activeNoteID == noteID {
-		contentVer = a.noteContentVer
+		lastSavedVer = a.noteLastSavedVer
 		extVer = a.noteExtVer
-		useVerKey = contentVer > 0
-		if len(a.notePendingJSON) > 0 {
-			liveJSON = a.notePendingJSON
-		}
+		useVerKey = lastSavedVer > 0
+		savedJSON = a.noteLastSavedJSON
 	}
 	a.mu.Unlock()
 
-	if len(liveJSON) == 0 {
-		liveJSON = note.ContentJSON
+	if len(savedJSON) == 0 {
+		savedJSON = note.ContentJSON
 	}
 
 	st := getLinksPanelState(a, noteID)
 	incoming := buildIncomingRefItems(backlinks, attachedBoards, snap, a.st)
 
-	var jsonHash uint64
-	if !useVerKey {
-		h := fnv.New64a()
-		_, _ = h.Write(liveJSON)
-		jsonHash = h.Sum64()
-	}
-
-	now := time.Now()
+	// Parse outgoing links strictly from the last saved JSON snapshot (skipping live unsaved edits
+	// and bypassing FNV hashing + JSON decoding altogether when no "noteLink" token is present).
 	needParse := true
+	hasMarker := false
+	var jsonHash uint64
 	var outgoing []refLinkItem
-	linksPanelMu.Lock()
-	exactHit := st.cachedValid &&
-		st.cachedExtVer == extVer &&
-		st.cachedSnapVer == snap.Version &&
-		st.cachedIncludesHidden == snap.IncludesHidden &&
-		st.cachedJSONLen == len(liveJSON) &&
-		((useVerKey && st.cachedContentVer == contentVer) || (!useVerKey && st.cachedContentVer == 0 && st.cachedJSONHash == jsonHash))
-	if exactHit {
-		outgoing = st.cachedOutgoing
-		needParse = false
-	} else if st.cachedValid &&
-		useVerKey &&
-		st.cachedExtVer == extVer &&
-		st.cachedSnapVer == snap.Version &&
-		st.cachedIncludesHidden == snap.IncludesHidden &&
-		!st.lastParsedAt.IsZero() {
-		if elapsed := now.Sub(st.lastParsedAt); elapsed < outgoingLinksParseInterval {
+	notesVer, wbVer := linksSnapVersions(snap)
+	if useVerKey {
+		linksPanelMu.Lock()
+		exactHit := st.cachedValid &&
+			st.cachedExtVer == extVer &&
+			st.cachedNotesVer == notesVer &&
+			st.cachedWBVer == wbVer &&
+			st.cachedIncludesHidden == snap.IncludesHidden &&
+			st.cachedJSONLen == len(savedJSON) &&
+			st.cachedLastSavedVer == lastSavedVer
+		if exactHit {
 			outgoing = st.cachedOutgoing
 			needParse = false
-			if st.refreshTimer == nil && a.st != nil {
-				appState := a.st
-				wait := outgoingLinksParseInterval - elapsed
-				st.refreshTimer = time.AfterFunc(wait, func() {
-					linksPanelMu.Lock()
-					st.refreshTimer = nil
-					linksPanelMu.Unlock()
-					a.mu.Lock()
-					closed := a.closed
-					a.mu.Unlock()
-					if !closed {
-						appState.Invalidate()
-					}
-				})
-			}
 		}
+		linksPanelMu.Unlock()
 	}
-	linksPanelMu.Unlock()
+	if needParse {
+		hasMarker = bytes.Contains(savedJSON, noteLinkMarkerBytes)
+		if hasMarker && !useVerKey {
+			h := fnv.New64a()
+			_, _ = h.Write(savedJSON)
+			jsonHash = h.Sum64()
+		}
+		linksPanelMu.Lock()
+		exactHit := !useVerKey &&
+			st.cachedValid &&
+			st.cachedExtVer == extVer &&
+			st.cachedNotesVer == notesVer &&
+			st.cachedWBVer == wbVer &&
+			st.cachedIncludesHidden == snap.IncludesHidden &&
+			st.cachedJSONLen == len(savedJSON) &&
+			st.cachedLastSavedVer == 0 &&
+			st.cachedJSONHash == jsonHash
+		if exactHit {
+			outgoing = st.cachedOutgoing
+			needParse = false
+		} else if !hasMarker {
+			if st.noteID == noteID {
+				st.cachedLastSavedVer = lastSavedVer
+				st.cachedExtVer = extVer
+				st.cachedJSONLen = len(savedJSON)
+				st.cachedJSONHash = 0
+				st.cachedNotesVer = notesVer
+				st.cachedWBVer = wbVer
+				st.cachedIncludesHidden = snap.IncludesHidden
+				st.cachedOutgoing = nil
+				st.cachedValid = true
+			}
+			needParse = false
+		}
+		linksPanelMu.Unlock()
+	}
 
 	if needParse {
-		parsed := extractOutgoingRefItemsWithState(liveJSON, snap, a.st)
+		parsed := extractOutgoingRefItemsCached(savedJSON, snap, a.st, st)
 		linksPanelMu.Lock()
 		if st.noteID == noteID {
-			if st.refreshTimer != nil {
-				st.refreshTimer.Stop()
-				st.refreshTimer = nil
-			}
-			st.cachedContentVer = contentVer
+			st.cachedLastSavedVer = lastSavedVer
 			st.cachedExtVer = extVer
-			st.cachedJSONLen = len(liveJSON)
+			st.cachedJSONLen = len(savedJSON)
 			st.cachedJSONHash = jsonHash
-			st.cachedSnapVer = snap.Version
+			st.cachedNotesVer = notesVer
+			st.cachedWBVer = wbVer
 			st.cachedIncludesHidden = snap.IncludesHidden
 			st.cachedOutgoing = parsed
 			st.cachedValid = true
-			st.lastParsedAt = time.Now()
 		}
 		outgoing = parsed
 	} else {

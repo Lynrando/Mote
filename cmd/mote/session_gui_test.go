@@ -49,6 +49,7 @@ func discardTestLogger() *slog.Logger {
 }
 
 func newSessionTester(sess *desktopSession) *ui.Tester {
+	sess.waitInitialRefresh()
 	tt := ui.NewTesterWith(sess.app.MainView, 1440, 900, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})

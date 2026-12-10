@@ -47,10 +47,24 @@ func SceneToThumbnailSVG(scene Scene, notesByID map[string]noteops.NoteSummary) 
 		NotesByID:         notesByID,
 		Thumbnail:         true,
 	}
-	svg := SceneToSVGWithOptions(scene, opts)
-	const maxThumbBytes = 200 * 1024
-	if len(svg) <= maxThumbBytes {
-		return svg
+	const (
+		maxThumbBytes  = 200 * 1024
+		maxThumbPenPts = 4000
+	)
+	totalPenPts := 0
+	for i := range scene.Elements {
+		if scene.Elements[i].Type == ElementPen {
+			totalPenPts += len(scene.Elements[i].Points)
+			if totalPenPts > maxThumbPenPts {
+				break
+			}
+		}
+	}
+	if totalPenPts <= maxThumbPenPts {
+		svg := SceneToSVGWithOptions(scene, opts)
+		if len(svg) <= maxThumbBytes {
+			return svg
+		}
 	}
 	// Fallback: omit heavy freehand pen outlines if huge sketch exceeds thumbnail cap.
 	light := make([]Element, 0, len(scene.Elements))

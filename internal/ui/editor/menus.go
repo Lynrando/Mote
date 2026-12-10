@@ -1089,7 +1089,7 @@ func (e *BlockEditor) tryConvertClosedWikilink(
 		displayLabel = wl.alias
 	}
 	e.history.PushOwned(before, blk.ID, anchor, caret, "type:"+blk.ID, e.now())
-	beforeAuto := e.doc.Clone()
+	beforeAuto := e.snapshotBeforeArbitraryMutation()
 	e.history.PushOwned(beforeAuto, blk.ID, caret, caret, "", e.now())
 
 	attrs := map[string]any{
@@ -2272,11 +2272,19 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 	fmtState := st.doc.Formatting()
 
 	syncAfterFormat := func() {
-		before := e.doc.Clone()
+		hadComment := blockHasAnyCommentMark(blk)
+		before, w, delta := e.cowForkBlock(blk.ID)
+		if w != nil {
+			blk = w
+		}
+		if before == nil {
+			before = e.snapshotBeforeArbitraryMutation()
+		}
 		blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
 		st.syncedVer = st.doc.Version()
-		e.history.PushOwned(before, blk.ID, a, z, "", e.now())
-		e.emitChange(props)
+		delta += estimateBlockShallowBytes(blk)
+		e.history.PushOwnedBytes(before, blk.ID, a, z, "", e.now(), delta)
+		e.emitInlineTypingChange(blk, hadComment, props)
 	}
 
 	barEstW := max(float32(548), 486+float32(utf8.RuneCountInString(turnLabel))*6.5)
@@ -2526,7 +2534,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			}
 			applyTurnItem := func(kind string) {
 				e.toolbarDropdown = tbDropNone
-				before := e.doc.Clone()
+				before := e.snapshotBeforeArbitraryMutation()
 				prevLang := ""
 				if turnTarget != nil && turnTarget.Type == "codeBlock" {
 					if nl := tiptap.NormalizeCodeLanguage(turnTarget.AttrString("language")); nl != "mermaid" {
@@ -2823,7 +2831,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 				if url == "" || !looksLikeLinkURL(url) {
 					return
 				}
-				before := e.doc.Clone()
+				before := e.snapshotBeforeArbitraryMutation()
 				lo, hi := min(a, z), max(a, z)
 				if lo == hi {
 					st.doc.Edit(func(ed *richtext.Edit) {
@@ -2846,7 +2854,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			}
 
 			applyNoteLink := func(chosen contracts.LinkableNote) {
-				before := e.doc.Clone()
+				before := e.snapshotBeforeArbitraryMutation()
 				title := strings.TrimSpace(chosen.Title)
 				if title == "" {
 					title = "Untitled"
@@ -2898,7 +2906,7 @@ func (e *BlockEditor) renderSelectionToolbarOverlay(c *ui.Context, props contrac
 			}
 
 			removeLink := func() {
-				before := e.doc.Clone()
+				before := e.snapshotBeforeArbitraryMutation()
 				if strings.HasPrefix(fmtState.Link, noteLinkScheme) {
 					st.doc.Format(func(at *richtext.Attributes) {
 						at.Link = ""
@@ -3181,12 +3189,14 @@ func (e *BlockEditor) cancelInlineMathEdit(props contracts.BlockEditorProps) {
 	if blkID != "" {
 		if loc, ok := e.doc.FindBlock(blkID); ok && loc.Block != nil {
 			if e.inlineMathEditLatex != orig || hadLiveMut {
-				if e.applyInlineMathLatexDirect(loc.Block, orig) {
+				targetBlk := loc.Block
+				if w := e.ensureBlockWritable(blkID); w != nil {
+					targetBlk = w
+				}
+				if e.applyInlineMathLatexDirect(targetBlk, orig) {
 					coalesceKey := "imath:" + blkID + ":" + key
-					for hadLiveMut && len(e.history.undo) > 0 && e.history.undo[len(e.history.undo)-1].CoalesceKey == coalesceKey {
-						last := len(e.history.undo) - 1
-						e.history.undo[last] = historyEntry{}
-						e.history.undo = e.history.undo[:last]
+					if hadLiveMut {
+						e.history.DropUndoWithCoalesceKey(coalesceKey)
 					}
 					e.history.BreakCoalescing()
 					if e.find.open {
@@ -3241,8 +3251,9 @@ func (e *BlockEditor) renderInlineMathPopoverOverlay(c *ui.Context, props contra
 	}
 
 	commitInlineLatex := func(nextLatex string) {
-		if e.mutateCoalesced(props, "imath:"+blk.ID+":"+e.inlineMathEditKey, func() bool {
-			return e.applyInlineMathLatexDirect(blk, nextLatex)
+		blkID := blk.ID
+		if e.mutateBlockCoalesced(props, blkID, "imath:"+blkID+":"+e.inlineMathEditKey, true, true, func(w *BlockNode) bool {
+			return e.applyInlineMathLatexDirect(w, nextLatex)
 		}) {
 			e.inlineMathHadLiveMut = true
 		}

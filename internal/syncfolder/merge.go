@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +20,11 @@ import (
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
-const anchorDeletedResolvedByPrefix = "__mote_anchor_deleted__:"
+const (
+	anchorDeletedResolvedByPrefix = "__mote_anchor_deleted__:"
+	entityNoteBatchSize           = 64
+	maxRevisionsPerNoteQuery      = 1 << 30
+)
 
 type txNoteRevisionSyncOps interface {
 	UpsertNoteRevision(ctx context.Context, rev model.NoteRevision) error
@@ -90,6 +95,7 @@ func coalesceOutbox(deviceID string, entries []db.SyncOutboxEntry) []OpRecord {
 type applyStats struct {
 	appliedOps         int
 	appliedNoteUpserts int
+	blobChanged        bool
 	conflicts          int
 	conflictNoteIDs    []string
 	deletedBlobSHAs    []string
@@ -143,6 +149,7 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 				return stats, err
 			}
 			if op.EntityType == db.SyncEntityBlob {
+				stats.blobChanged = true
 				if sha := strings.ToLower(strings.TrimSpace(op.EntityID)); sha != "" {
 					stats.deletedBlobSHAs = append(stats.deletedBlobSHAs, sha)
 				}
@@ -263,6 +270,8 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 		markPulled(op.EntityType, op.EntityID)
 		if op.EntityType == db.SyncEntityFolder {
 			foldersTouched = true
+		} else if op.EntityType == db.SyncEntityBlob {
+			stats.blobChanged = true
 		}
 		stats.appliedOps++
 	}
@@ -1525,6 +1534,78 @@ func computeSnapshotDeviceWatermarks(ctx context.Context, store *db.SQLStore, de
 	return out, nil
 }
 
+// walkNotesBatched iterates all notes in ListNotesMetadata order (updated_at DESC, id DESC)
+// while fetching full content_json rows in bounded batches to cap peak memory usage.
+func walkNotesBatched(ctx context.Context, store *db.SQLStore, batchSize int, fn func(model.Note) error) ([]string, error) {
+	if batchSize <= 0 {
+		batchSize = entityNoteBatchSize
+	}
+	metas, err := store.ListNotesMetadata(ctx)
+	if err != nil {
+		return nil, err
+	}
+	noteIDs := make([]string, len(metas))
+	for i, m := range metas {
+		noteIDs[i] = m.ID
+	}
+	metas = nil
+
+	for start := 0; start < len(noteIDs); start += batchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := min(start+batchSize, len(noteIDs))
+		batchIDs := noteIDs[start:end]
+		batch, err := store.ListNotesByIDs(ctx, batchIDs)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[string]model.Note, len(batch))
+		for _, n := range batch {
+			byID[n.ID] = n
+		}
+		for _, id := range batchIDs {
+			n, ok := byID[id]
+			if !ok {
+				continue
+			}
+			if err := fn(n); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return noteIDs, nil
+}
+
+// walkNoteRevisionsByNote reads note_revisions one note at a time in deterministic
+// (note_id ASC, created_at ASC, id ASC) order instead of loading the entire table at once.
+func walkNoteRevisionsByNote(ctx context.Context, store *db.SQLStore, noteIDs []string, fn func(model.NoteRevision) error) error {
+	if len(noteIDs) == 0 {
+		return nil
+	}
+	sortedIDs := append([]string(nil), noteIDs...)
+	sort.Strings(sortedIDs)
+	for i, noteID := range sortedIDs {
+		if i > 0 && noteID == sortedIDs[i-1] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		revs, err := store.ListNoteRevisions(ctx, noteID, maxRevisionsPerNoteQuery)
+		if err != nil {
+			return err
+		}
+		slices.Reverse(revs)
+		for _, rev := range revs {
+			if err := fn(rev); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // buildSnapshotDoc reads the full canonical state of local SQLite into a SnapshotDoc for compaction.
 func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID string) (*SnapshotDoc, error) {
 	folders, err := store.ListFolders(ctx)
@@ -1543,23 +1624,26 @@ func buildSnapshotDoc(ctx context.Context, store *db.SQLStore, vaultID, deviceID
 	if err != nil {
 		return nil, err
 	}
-	notes, err := store.ListNotes(ctx)
+	var notes []model.Note
+	noteIDs, err := walkNotesBatched(ctx, store, entityNoteBatchSize, func(n model.Note) error {
+		if len(bytes.TrimSpace(n.ContentJSON)) > 0 {
+			n.PlainText = ""
+		}
+		notes = append(notes, n)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	for i := range notes {
-		if len(bytes.TrimSpace(notes[i].ContentJSON)) > 0 {
-			notes[i].PlainText = ""
+	var revs []model.NoteRevision
+	if err := walkNoteRevisionsByNote(ctx, store, noteIDs, func(rev model.NoteRevision) error {
+		if len(bytes.TrimSpace(rev.ContentJSON)) > 0 {
+			rev.PlainText = ""
 		}
-	}
-	revs, err := store.ListAllNoteRevisions(ctx)
-	if err != nil {
+		revs = append(revs, rev)
+		return nil
+	}); err != nil {
 		return nil, err
-	}
-	for i := range revs {
-		if len(bytes.TrimSpace(revs[i].ContentJSON)) > 0 {
-			revs[i].PlainText = ""
-		}
 	}
 	npvs, err := store.ListNotePropertyValues(ctx)
 	if err != nil {

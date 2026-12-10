@@ -1,12 +1,14 @@
 package shell
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -22,13 +24,17 @@ import (
 )
 
 const (
-	homePreviewCacheCap    = 1024
-	homePreviewConcurrency = 4
-	homePreviewMaxBlocks   = 10
-	homeGridGap            = float32(20)
-	homeListRowH           = float32(40)
-	homeGridVirtThreshold  = 16
-	homeListVirtThreshold  = 24
+	homePreviewCacheCap      = 1024
+	homePreviewCacheMaxBytes = 16 << 20 // 16 MiB soft memory cap for parsed note previews
+	homePreviewFailBackoff   = 10 * time.Second
+	homePreviewFailPruneCap  = 256
+	homePreviewConcurrency   = 4
+	homeWBThumbConcurrency   = 4
+	homePreviewMaxBlocks     = 10
+	homeGridGap              = float32(20)
+	homeListRowH             = float32(40)
+	homeGridVirtThreshold    = 16
+	homeListVirtThreshold    = 24
 )
 
 type homeTabMode uint8
@@ -133,6 +139,16 @@ type notePreviewEntry struct {
 	Blocks        []miniBlock
 }
 
+type homePreviewLRUItem struct {
+	key   string
+	bytes int64
+}
+
+type homePreviewFailEntry struct {
+	updatedAt int64
+	retryAt   time.Time
+}
+
 type wbThumbEntry struct {
 	UpdatedAt int64
 	RawSVG    string
@@ -154,6 +170,13 @@ type homeViewState struct {
 
 	batchMode            bool
 	selectedKeys         map[string]bool
+	selVer               uint64
+	lastPrunedSelSnapVer uint64
+	lastPrunedSelHidden  bool
+	lastPrunedSelCtxKey  string
+	lastPrunedSelTab     homeTabMode
+	lastPrunedSelVer     uint64
+	lastPrunedSelLen     int
 	batchMoveOpen        bool
 	batchMoveQuery       string
 	batchMoveSelectedIdx int
@@ -180,6 +203,7 @@ type homeViewState struct {
 	sortMenuIdx     int
 	kbNavActive     bool
 	kbFocusKey      string
+	kbFocusIdxHint  int
 	kbScrollToFocus bool
 
 	folderSprings        map[string]*folderSpringFx
@@ -187,16 +211,27 @@ type homeViewState struct {
 
 	previewMu      sync.Mutex
 	previewCache   map[string]*notePreviewEntry
-	previewLRU     []string
+	previewLRU     *list.List               // front = LRU, back = MRU; values are homePreviewLRUItem
+	previewLRUIdx  map[string]*list.Element // noteID -> element in previewLRU
+	previewBytes   int64
+	previewFailed  map[string]homePreviewFailEntry
 	previewLoading map[string]int64
 	previewSem     chan struct{}
+	previewGen     uint64
+	previewNow     func() time.Time // optional clock override for tests; defaults to time.Now
 
-	scroll ui.ScrollState
+	scroll           ui.ScrollState
+	actionRowH       float32
+	controlsInTopBar bool
+	lastItemCount    int
+	lastItemCtxKey   string
 
 	wbSceneMu      sync.Mutex
 	wbThumbRaw     map[string]wbThumbEntry
 	wbThumbLRU     []string
 	wbThumbLoading map[string]int64
+	wbThumbSem     chan struct{}
+	wbThumbGen     uint64
 
 	// Version-keyed cache for built Home/Folder/Tag mixed gallery items (including manual sort).
 	cachedItemsVer     uint64
@@ -238,16 +273,88 @@ func (a *App) homeState() *homeViewState {
 	hs := &homeViewState{
 		tab:            homeTabAll,
 		sortDir:        sortDirDesc,
+		kbFocusIdxHint: -1,
 		selectedKeys:   make(map[string]bool),
 		folderSprings:  make(map[string]*folderSpringFx),
 		previewCache:   make(map[string]*notePreviewEntry, homePreviewCacheCap),
+		previewLRU:     list.New(),
+		previewLRUIdx:  make(map[string]*list.Element, homePreviewCacheCap),
+		previewFailed:  make(map[string]homePreviewFailEntry),
 		previewLoading: make(map[string]int64),
 		previewSem:     make(chan struct{}, homePreviewConcurrency),
 		wbThumbRaw:     make(map[string]wbThumbEntry),
 		wbThumbLoading: make(map[string]int64),
+		wbThumbSem:     make(chan struct{}, homeWBThumbConcurrency),
 	}
 	actual, _ := homeViewStates.LoadOrStore(a, hs)
 	return actual.(*homeViewState)
+}
+
+func (hs *homeViewState) now() time.Time {
+	if hs != nil && hs.previewNow != nil {
+		return hs.previewNow()
+	}
+	return time.Now()
+}
+
+func (hs *homeViewState) clearPreviewCache() {
+	if hs == nil {
+		return
+	}
+	hs.previewMu.Lock()
+	hs.previewGen++
+	clear(hs.previewCache)
+	if hs.previewLRU != nil {
+		hs.previewLRU.Init()
+	}
+	clear(hs.previewLRUIdx)
+	hs.previewBytes = 0
+	clear(hs.previewFailed)
+	clear(hs.previewLoading)
+	hs.previewMu.Unlock()
+}
+
+func (hs *homeViewState) clearWBThumbCache() {
+	if hs == nil {
+		return
+	}
+	hs.wbSceneMu.Lock()
+	hs.wbThumbGen++
+	clear(hs.wbThumbRaw)
+	clear(hs.wbThumbLRU)
+	hs.wbThumbLRU = nil
+	clear(hs.wbThumbLoading)
+	hs.wbSceneMu.Unlock()
+}
+
+// clearHomeSidebarCaches drops cached Home previews (LRU index, tracked byte total, and
+// negative retry backoff entries), raw Home whiteboard thumbnails, Sidebar favorite/tree row
+// caches, and Hidden Space browse/trash caches. Safe to call on a nil or partially initialized App.
+func (a *App) clearHomeSidebarCaches() {
+	if a == nil {
+		return
+	}
+	if v, ok := homeViewStates.Load(a); ok {
+		hs := v.(*homeViewState)
+		hs.clearPreviewCache()
+		hs.clearWBThumbCache()
+		clear(hs.cachedItems)
+		hs.cachedItems = nil
+		hs.cachedItemsVer = 0
+		clear(hs.folderSprings)
+	}
+	if v, ok := sidebarViewStates.Load(a); ok {
+		sbs := v.(*sidebarViewState)
+		sbs.lastFavDocs = nil
+		clear(sbs.flatRows)
+		sbs.flatRows = nil
+		sbs.flatTotalH = 0
+		sbs.flatVer = 0
+		sbs.flatOpenValid = false
+		sbs.folderOpenVer++
+		sbs.filtered = sbFilteredCache{}
+	}
+	a.clearHiddenViewCaches()
 }
 
 func (hs *homeViewState) folderFx(id string) *folderSpringFx {
@@ -271,12 +378,16 @@ func (hs *homeViewState) toggleSelected(key string) {
 	} else {
 		hs.selectedKeys[key] = true
 	}
+	hs.selVer++
 }
 
 func (hs *homeViewState) exitBatchMode() {
 	hs.batchMode = false
 	hs.batchMoveOpen = false
-	clear(hs.selectedKeys)
+	if len(hs.selectedKeys) > 0 {
+		clear(hs.selectedKeys)
+		hs.selVer++
+	}
 }
 
 func (hs *homeViewState) closeMenus() {
@@ -305,8 +416,17 @@ func (hs *homeViewState) selectedItems(items []homeGalleryItem) []homeGalleryIte
 // renderHomeView renders Mote's 1:1 Mote Home / Folder gallery, spring pocket folders,
 // 5:6 miniature document & whiteboard cards, Finder-style list view, and floating batch toolbar.
 func (a *App) renderHomeView(c *ui.Context) {
-	snap := a.st.Snapshot()
-	prefs := a.st.Prefs()
+	var (
+		snap  state.WorkspaceSnapshot
+		prefs state.UIPrefs
+	)
+	if a.hasFrameSnap {
+		snap = a.frameSnap
+		prefs = a.framePrefs
+	} else {
+		snap = a.st.Snapshot()
+		prefs = a.st.Prefs()
+	}
 	target := a.CurrentTarget()
 	hs := a.homeState()
 
@@ -329,6 +449,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 		hs.hoveredRowKey = ""
 		hs.kbNavActive = false
 		hs.kbFocusKey = ""
+		hs.kbFocusIdxHint = -1
 		hs.kbScrollToFocus = false
 		hs.renamingTag = ""
 		hs.renameTagDraft = ""
@@ -450,22 +571,41 @@ func (a *App) renderHomeView(c *ui.Context) {
 		}
 	}
 
-	// Prune batch selections that disappeared due to deletes or folder switches.
+	// Prune batch selections that disappeared due to deletes, tab switches, or folder switches.
+	hs.lastItemCount = len(items)
+	hs.lastItemCtxKey = contextKey
 	if len(hs.selectedKeys) > 0 {
-		present := make(map[string]struct{}, len(items))
-		for _, it := range items {
-			present[it.Key] = struct{}{}
-		}
-		for k := range hs.selectedKeys {
-			if _, ok := present[k]; !ok {
-				delete(hs.selectedKeys, k)
+		pruneCacheHit := snap.Version > 0 &&
+			hs.lastPrunedSelSnapVer == snap.Version &&
+			hs.lastPrunedSelHidden == snap.IncludesHidden &&
+			hs.lastPrunedSelCtxKey == contextKey &&
+			hs.lastPrunedSelTab == hs.tab &&
+			hs.lastPrunedSelVer == hs.selVer &&
+			hs.lastPrunedSelLen == len(hs.selectedKeys)
+		if !pruneCacheHit {
+			present := make(map[string]struct{}, len(items))
+			for _, it := range items {
+				present[it.Key] = struct{}{}
 			}
+			for k := range hs.selectedKeys {
+				if _, ok := present[k]; !ok {
+					delete(hs.selectedKeys, k)
+					hs.selVer++
+				}
+			}
+			hs.lastPrunedSelSnapVer = snap.Version
+			hs.lastPrunedSelHidden = snap.IncludesHidden
+			hs.lastPrunedSelCtxKey = contextKey
+			hs.lastPrunedSelTab = hs.tab
+			hs.lastPrunedSelVer = hs.selVer
+			hs.lastPrunedSelLen = len(hs.selectedKeys)
 		}
 	}
 
 	cols, cardW, cardH := a.computeHomeGridMetrics(c, prefs)
 	a.handleHomeKeyboardNav(c, items, viewMode, cols, folderMiss)
 	selectedList := hs.selectedItems(items)
+	selectedListVer := hs.selVer
 	// Always keep the floating Select toolbar visible while batch mode is active
 	// (even at 0 selected) so "Deselect all" never traps the user without Cancel.
 	showBatchBar := hs.batchMode
@@ -490,20 +630,35 @@ func (a *App) renderHomeView(c *ui.Context) {
 						MaxWidth(1120).
 						Gap(20).
 						Children(func() {
-							// 1. Clean Mote Top Action Row (no hero banner, no dashed card).
-							// Dissolve smoothly 1:1 with scroll right before its glass pills meet
-							// the floating topbar so two tiers of glass pills never collide/stack.
-							actionWrap := ui.Box(c).Key("home-action-row-wrap").FillWidth().Shrink(0)
-							if hs.scroll.Y > 2 {
-								fade := max(float32(0), min(float32(1), 1-(hs.scroll.Y-2)/22))
-								actionWrap.Opacity(fade)
-								if fade < 0.15 {
-									actionWrap.IgnoreInput(true)
+							// 1. Narrow-window / inline-tag-rename fallback action row. On standard desktop
+							// widths, browse controls merge directly into the single floating topbar row.
+							if !hs.controlsInTopBar {
+								actionWrap := ui.Box(c).Key("home-action-row-wrap").FillWidth().Shrink(0)
+								fade := float32(1)
+								if hs.scroll.Y > 2 {
+									fade = max(float32(0), min(float32(1), 1-(hs.scroll.Y-2)/22))
+								}
+								if fade <= 0 && !hs.sortMenuOpen && hs.renamingTag == "" {
+									spacerH := hs.actionRowH
+									if spacerH <= 0 {
+										spacerH = 34
+									}
+									actionWrap.Height(spacerH).IgnoreInput(true)
+								} else {
+									if h := actionWrap.Bounds().H; h > 0 {
+										hs.actionRowH = h
+									}
+									if fade < 1 {
+										actionWrap.Opacity(fade)
+										if fade < 0.15 {
+											actionWrap.IgnoreInput(true)
+										}
+									}
+									actionWrap.Children(func() {
+										a.renderHomeActionRow(c, isFolderView, isTagView, activeTag, folderTitle, folderCountLabel, sortMode, viewMode, len(items))
+									})
 								}
 							}
-							actionWrap.Children(func() {
-								a.renderHomeActionRow(c, isFolderView, isTagView, activeTag, folderTitle, folderCountLabel, sortMode, viewMode, len(items))
-							})
 
 							// 2. Folder missing / Empty state / Unified Grid or Finder-style List
 							if folderMiss {
@@ -517,14 +672,12 @@ func (a *App) renderHomeView(c *ui.Context) {
 							if viewMode == state.HomeViewList {
 								ui.Box(c).Key("home-stage:list").
 									FillWidth().
-									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
-										a.renderHomeListView(c, snap, items, sortMode)
+										a.renderHomeListView(c, snap, items, len(selectedList), sortMode)
 									})
 							} else {
 								ui.Box(c).Key("home-stage:grid").
 									FillWidth().
-									Transition(design.WithMotion(c, design.TransitionRouteFade())).
 									Children(func() {
 										a.renderHomeMixedGrid(c, snap, items, cols, cardW, cardH)
 									})
@@ -552,7 +705,10 @@ func (a *App) renderHomeView(c *ui.Context) {
 	// 4. Floating design.Popover menus & Batch Move design.Dialog
 	a.renderHomeSortMenuOverlay(c, sortMode)
 	a.renderHomeCardMenuOverlay(c, snap)
-	a.renderHomeBatchMoveDialog(c, snap, items)
+	if hs.batchMoveOpen && hs.selVer != selectedListVer {
+		selectedList = hs.selectedItems(items)
+	}
+	a.renderHomeBatchMoveDialog(c, snap, selectedList)
 }
 
 func (a *App) homeAvailableWidth(c *ui.Context, prefs state.UIPrefs) float32 {
@@ -572,6 +728,7 @@ func (a *App) handleHomeKeyboardNav(c *ui.Context, items []homeGalleryItem, view
 	if folderMiss || len(items) == 0 {
 		hs.kbNavActive = false
 		hs.kbFocusKey = ""
+		hs.kbFocusIdxHint = -1
 		hs.kbScrollToFocus = false
 		return
 	}
@@ -580,30 +737,42 @@ func (a *App) handleHomeKeyboardNav(c *ui.Context, items []homeGalleryItem, view
 		return
 	}
 	if hs.batchMode && c.Shortcut(ui.Cmd, ui.KeyA) {
-		if len(hs.selectedItems(items)) == len(items) {
+		if len(hs.selectedKeys) == len(items) {
 			clear(hs.selectedKeys)
 		} else {
 			for _, it := range items {
 				hs.selectedKeys[it.Key] = true
 			}
 		}
+		hs.selVer++
 		a.st.Invalidate()
 		return
 	}
-	curIdx := -1
-	if hs.kbNavActive && hs.kbFocusKey != "" {
+	findCurIdx := func() int {
+		if !hs.kbNavActive || hs.kbFocusKey == "" {
+			return -1
+		}
+		if h := hs.kbFocusIdxHint; h >= 0 && h < len(items) && items[h].Key == hs.kbFocusKey {
+			return h
+		}
 		for i, it := range items {
 			if it.Key == hs.kbFocusKey {
-				curIdx = i
-				break
+				hs.kbFocusIdxHint = i
+				return i
 			}
 		}
+		hs.kbFocusIdxHint = -1
+		hs.kbFocusKey = ""
+		hs.kbNavActive = false
+		return -1
 	}
 	step := max(1, cols)
 	isList := viewMode == state.HomeViewList
 	nextIdx := -2
+	var enterIdx int
 	switch {
 	case c.Shortcut(0, ui.KeyDown):
+		curIdx := findCurIdx()
 		if curIdx < 0 {
 			nextIdx = 0
 		} else if isList {
@@ -612,6 +781,7 @@ func (a *App) handleHomeKeyboardNav(c *ui.Context, items []homeGalleryItem, view
 			nextIdx = min(len(items)-1, curIdx+step)
 		}
 	case c.Shortcut(0, ui.KeyUp):
+		curIdx := findCurIdx()
 		if curIdx < 0 {
 			nextIdx = len(items) - 1
 		} else if isList {
@@ -620,19 +790,21 @@ func (a *App) handleHomeKeyboardNav(c *ui.Context, items []homeGalleryItem, view
 			nextIdx = max(0, curIdx-step)
 		}
 	case !isList && c.Shortcut(0, ui.KeyRight):
+		curIdx := findCurIdx()
 		if curIdx < 0 {
 			nextIdx = 0
 		} else {
 			nextIdx = min(len(items)-1, curIdx+1)
 		}
 	case !isList && c.Shortcut(0, ui.KeyLeft):
+		curIdx := findCurIdx()
 		if curIdx < 0 {
 			nextIdx = len(items) - 1
 		} else {
 			nextIdx = max(0, curIdx-1)
 		}
-	case hs.kbNavActive && curIdx >= 0 && c.Shortcut(0, ui.KeyEnter):
-		it := items[curIdx]
+	case hs.kbNavActive && func() bool { enterIdx = findCurIdx(); return enterIdx >= 0 }() && c.Shortcut(0, ui.KeyEnter):
+		it := items[enterIdx]
 		if hs.batchMode {
 			hs.toggleSelected(it.Key)
 			a.st.Invalidate()
@@ -657,6 +829,7 @@ func (a *App) handleHomeKeyboardNav(c *ui.Context, items []homeGalleryItem, view
 	if nextIdx >= 0 && nextIdx < len(items) {
 		hs.kbNavActive = true
 		hs.kbFocusKey = items[nextIdx].Key
+		hs.kbFocusIdxHint = nextIdx
 		hs.kbScrollToFocus = true
 		a.st.Invalidate()
 	}
@@ -962,210 +1135,250 @@ func (a *App) renderHomeActionRow(
 						FixedLineHeight(design.TextXSLine).
 						TextColor(design.ColorMutedForeground())
 				} else {
-					// Apple Liquid Glass: real refracting segmented capsule with gleaming convex glass bubble.
-					tabBar := ui.Row(c).Key("home-tab-seg").
-						Height(34).
-						Padding(3).
-						Gap(2).
-						AlignItems(ui.Center)
-					design.ApplyLiquidGlass(c, tabBar, design.GlassPill, design.RadiusPill)
-					renderGlassTab := func(id, label string, targetTab homeTabMode) {
-						active := hs.tab == targetTab
-						btn := ui.ButtonBase(c.Key(id)).
-							Label(label).
-							Height(28).
-							Padding(0, 15).
-							Radius(design.RadiusPill).
-							Row().Center().
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							Transition(design.WithMotion(c, design.TransitionColors())).
-							OnClick(func() {
-								if hs.tab != targetTab {
-									hs.tab = targetTab
-									hs.exitBatchMode()
-									hs.closeMenus()
-								}
-							})
-						fg := design.ColorMutedForeground()
-						if theme.Dark() {
-							fg = theme.RGBF(226, 232, 240, 0.78)
-						}
-						weight := 500
-						if active {
-							fg = design.ColorForeground()
-							weight = 600
-						} else {
-							btn.ZIndex(1)
-							if btn.Hovered() {
-								fg = design.ColorForeground()
-							}
-						}
-						btn.Children(func() {
-							if active {
-								pill := ui.Box(c).Key("home-glass-tab-pill").
-									Absolute().Top(0).Right(0).Bottom(0).Left(0).
-									ZIndex(-1).
-									PassThrough().
-									Radius(design.RadiusPill).
-									Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-glass-tabs")))
-								design.ApplyGlassBubblePillFor(c, pill)
-							}
-							ui.Text(c, label).
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								FontWeight(weight).
-								TextColor(fg)
-						})
-					}
-					tabBar.Children(func() {
-						renderGlassTab("home-tab-all", "All", homeTabAll)
-						renderGlassTab("home-tab-fav", "Favorites", homeTabFavorites)
-					})
+					a.renderHomeTabSwitcher(c)
 				}
 			})
 
-			// Right cluster: Sort pill + Select droplet + Grid/List segmented capsule fused optically
-			// inside a macOS 26 Tahoe glass.Group container so adjacent rims bridge softly together.
-			useGroup := design.UseLiquidGlass(c)
-			var rightHost ui.Element
-			var groupReg func(ui.Element, bool)
-			if useGroup {
-				grp := design.NewGlassGroup(c, design.RadiusPill, 18)
-				rightHost = grp.Key("home-action-right").AlignItems(ui.Center).Gap(7)
-				groupReg = func(el ui.Element, strong bool) {
-					grp.Pane(design.StyleGlassGroupPane(el, design.RadiusPill, strong))
+			a.renderHomeRightControls(c, sortMode, viewMode, itemCount)
+		})
+}
+
+func (a *App) browseItemCountHint(snap state.WorkspaceSnapshot, target state.NavTarget, hs *homeViewState) int {
+	ctxKey := string(target.Kind) + ":" + target.ID
+	if hs.lastItemCtxKey == ctxKey && hs.cachedItemsTab == hs.tab && hs.cachedItemsVer == snap.Version {
+		return hs.lastItemCount
+	}
+	idx := a.workspaceIdx(snap)
+	switch {
+	case target.Kind == state.NavFolder && strings.TrimSpace(target.ID) != "":
+		return idx.folderTotalItems[target.ID]
+	case hs.tab == homeTabFavorites:
+		return len(idx.favDocs)
+	case target.Kind == state.NavTag:
+		return len(snap.Notes)
+	default:
+		return len(idx.tree.RootFolders) + len(idx.docsByFolder[""]) + len(idx.colsByFolder[""])
+	}
+}
+
+func (a *App) renderHomeTabSwitcher(c *ui.Context) {
+	a.renderHomeTabSwitcherStyled(c, nil)
+}
+
+func (a *App) renderHomeTabSwitcherStyled(c *ui.Context, stylePill func(ui.Element)) {
+	hs := a.homeState()
+	tabBar := ui.Row(c).Key("home-tab-seg").
+		Height(34).
+		Padding(2.1).
+		Gap(2).
+		AlignItems(ui.Center).
+		Shrink(0)
+	if stylePill != nil {
+		stylePill(tabBar)
+	} else {
+		design.ApplyLiquidGlass(c, tabBar, design.GlassPill, design.RadiusPill)
+	}
+	renderGlassTab := func(id, label string, targetTab homeTabMode) {
+		active := hs.tab == targetTab
+		btn := ui.ButtonBase(c.Key(id)).
+			Label(label).
+			FillHeight().
+			Padding(0, 15).
+			Radius(design.RadiusPill).
+			Row().Center().
+			FocusRing(false).
+			Cursor(ui.CursorPointer).
+			Transition(design.WithMotion(c, design.TransitionColors())).
+			OnClick(func() {
+				if hs.tab != targetTab {
+					hs.tab = targetTab
+					hs.exitBatchMode()
+					hs.closeMenus()
 				}
+			})
+		fg := design.ColorMutedForeground()
+		if theme.Dark() {
+			fg = theme.RGBF(226, 232, 240, 0.78)
+		}
+		weight := 500
+		if active {
+			fg = design.ColorForeground()
+			weight = 600
+		} else {
+			btn.ZIndex(1)
+			if btn.Hovered() {
+				fg = design.ColorForeground()
+			}
+		}
+		btn.Children(func() {
+			if active {
+				pill := ui.Box(c).Key("home-glass-tab-pill").
+					Absolute().Top(0).Right(0).Bottom(0).Left(0).
+					ZIndex(-1).
+					PassThrough().
+					Radius(design.RadiusPill).
+					Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-glass-tabs")))
+				design.ApplyGlassBubblePillFor(c, pill)
+			}
+			ui.Text(c, label).
+				SingleLine().
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				FontWeight(weight).
+				TextColor(fg)
+		})
+	}
+	tabBar.Children(func() {
+		renderGlassTab("home-tab-all", "All", homeTabAll)
+		renderGlassTab("home-tab-fav", "Favorites", homeTabFavorites)
+	})
+}
+
+func (a *App) renderHomeRightControls(c *ui.Context, sortMode, viewMode string, itemCount int) {
+	hs := a.homeState()
+	// Batch Sort + Select + Grid/List inside one glass.Group with Merge: 0 so they render as
+	// crisp, completely separated capsules (no metaball bridges) using a single Metal backdrop pass.
+	var rightHost ui.Element
+	var styleRightPill func(ui.Element, bool)
+	if design.UseLiquidGlass(c) {
+		grp := design.NewGlassGroup(c, design.RadiusPill, 0)
+		rightHost = grp.Key("home-action-right").AlignItems(ui.Center).Gap(8).Shrink(0)
+		styleRightPill = func(el ui.Element, _ bool) {
+			grp.Pane(design.StyleGlassGroupPane(el, design.RadiusPill, true))
+		}
+	} else {
+		rightHost = ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Shrink(0)
+		styleRightPill = func(el ui.Element, interactive bool) {
+			tier := design.GlassPill
+			if interactive {
+				tier = design.GlassPillInteractive
+			}
+			design.ApplyLiquidGlass(c, el, tier, design.RadiusPill)
+		}
+	}
+	rightHost.Children(func() {
+		batchR := design.RadiusPill
+
+		// In List view, sortable table column headers already control sorting with arrow cues;
+		// show the Sort pill only in Grid view to avoid duplicate sort controls.
+		if viewMode != state.HomeViewList {
+			sortIcon := "sort-down"
+			if hs.sortDir == sortDirAsc {
+				sortIcon = "sort-up"
+			}
+			sortLabel := homeSortButtonLabel(sortMode)
+			var sortPill ui.Element
+			sortPill = ui.ButtonBase(c.Key("home-sort-btn")).
+				Label("Sort").
+				Tooltip("Sort by "+sortLabel).
+				Height(34).
+				Padding(0, 13, 0, 11).
+				Row().
+				Gap(6).
+				AlignItems(ui.Center).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				Transition(design.WithMotion(c, design.TransitionColors())).
+				OnClick(func() {
+					wasOpen := hs.sortMenuOpen
+					a.closeAllMenus()
+					hs.closeMenus()
+					if !wasOpen {
+						hs.sortMenuRect = sortPill.Bounds()
+						hs.sortMenuIdx = -1
+						hs.sortMenuOpen = true
+					}
+				})
+			hotSort := hs.sortMenuOpen || sortPill.Hovered()
+			styleRightPill(sortPill, true)
+			sortFg := design.ColorForeground()
+			if hotSort {
+				sortPill.Background(design.ColorWashHover())
+			}
+			sortPill.Children(func() {
+				design.Icon(c, sortIcon, 13, sortFg)
+				ui.Text(c, sortLabel).
+					SingleLine().
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					FontWeight(500).
+					TextColor(sortFg)
+			})
+		}
+
+		batchWrap := ui.Row(c).Key("home-batch-wrap").
+			Size(34, 34).
+			Center()
+		styleRightPill(batchWrap, true)
+		batchWrap.Children(func() {
+			design.GhostButton("home-batch-btn").
+				Size(design.ButtonXs).
+				Width(28).Height(28).Radius(batchR).
+				Icon("square-check").
+				Selected(hs.batchMode).
+				Disabled(itemCount == 0 && !hs.batchMode).
+				Tooltip("Select").
+				OnClick(func() {
+					hs.closeMenus()
+					if hs.batchMode {
+						hs.exitBatchMode()
+					} else {
+						hs.batchMode = true
+					}
+				}).
+				Render(c).
+				Label("Select")
+		})
+
+		vBar := ui.Row(c).Key("home-view-seg").
+			Height(34).
+			Padding(2.1).
+			Gap(2).
+			AlignItems(ui.Center)
+		styleRightPill(vBar, false)
+		renderViewBtn := func(id, label, iconName, targetMode string) {
+			active := viewMode == targetMode
+			b := ui.ButtonBase(c.Key(id)).
+				Label(label).
+				Tooltip(label).
+				Width(28).
+				FillHeight().
+				Radius(design.RadiusPill).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				Transition(design.WithMotion(c, design.TransitionColors())).
+				OnClick(func() { a.setHomeViewMode(targetMode) })
+			icCol := design.ColorMutedForeground()
+			if theme.Dark() {
+				icCol = theme.RGBF(226, 232, 240, 0.78)
+			}
+			if active {
+				icCol = design.ColorForeground()
 			} else {
-				rightHost = ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8)
-				groupReg = func(el ui.Element, _ bool) {
-					design.ApplyLiquidGlass(c, el, design.GlassPill, design.RadiusPill)
+				b.ZIndex(1)
+				if b.Hovered() {
+					icCol = design.ColorForeground()
 				}
 			}
-			rightHost.Children(func() {
-				batchR := design.RadiusPill
-
-				// In List view, sortable table column headers already control sorting with arrow cues;
-				// show the Sort pill only in Grid view to avoid duplicate sort controls.
-				if viewMode != state.HomeViewList {
-					sortIcon := "sort-down"
-					if hs.sortDir == sortDirAsc {
-						sortIcon = "sort-up"
-					}
-					sortLabel := homeSortButtonLabel(sortMode)
-					var sortPill ui.Element
-					sortPill = ui.ButtonBase(c.Key("home-sort-btn")).
-						Label("Sort").
-						Tooltip("Sort by "+sortLabel).
-						Height(34).
-						Padding(0, 13, 0, 11).
-						Row().
-						Gap(6).
-						AlignItems(ui.Center).
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						Transition(design.WithMotion(c, design.TransitionColors())).
-						OnClick(func() {
-							wasOpen := hs.sortMenuOpen
-							a.closeAllMenus()
-							hs.closeMenus()
-							if !wasOpen {
-								hs.sortMenuRect = sortPill.Bounds()
-								hs.sortMenuIdx = -1
-								hs.sortMenuOpen = true
-							}
-						})
-					hotSort := hs.sortMenuOpen || sortPill.Hovered()
-					groupReg(sortPill, true)
-					sortFg := design.ColorForeground()
-					if hotSort {
-						sortPill.Background(design.ColorWashHover())
-					}
-					sortPill.Children(func() {
-						design.Icon(c, sortIcon, 13, sortFg)
-						ui.Text(c, sortLabel).
-							SingleLine().
-							Font(theme.UIFamily()).
-							FontSize(design.TextXS).
-							FontWeight(500).
-							TextColor(sortFg)
-					})
-				}
-
-				batchWrap := ui.Row(c).Key("home-batch-wrap").
-					Size(34, 34).
-					Center()
-				groupReg(batchWrap, true)
-				batchWrap.Children(func() {
-					design.GhostButton("home-batch-btn").
-						Size(design.ButtonXs).
-						Width(28).Height(28).Radius(batchR).
-						Icon("square-check").
-						Selected(hs.batchMode).
-						Disabled(itemCount == 0 && !hs.batchMode).
-						Tooltip("Select").
-						OnClick(func() {
-							hs.closeMenus()
-							if hs.batchMode {
-								hs.exitBatchMode()
-							} else {
-								hs.batchMode = true
-							}
-						}).
-						Render(c).
-						Label("Select")
-				})
-
-				vBar := ui.Row(c).Key("home-view-seg").
-					Height(34).
-					Padding(3).
-					Gap(2).
-					AlignItems(ui.Center)
-				groupReg(vBar, true)
-				renderViewBtn := func(id, label, iconName, targetMode string) {
-					active := viewMode == targetMode
-					b := ui.ButtonBase(c.Key(id)).
-						Label(label).
-						Tooltip(label).
-						Size(29, 28).
+			b.Children(func() {
+				if active {
+					pill := ui.Box(c).Key("home-glass-view-pill").
+						Absolute().Top(0).Right(0).Bottom(0).Left(0).
+						ZIndex(-1).
+						PassThrough().
 						Radius(design.RadiusPill).
-						Center().
-						FocusRing(false).
-						Cursor(ui.CursorPointer).
-						Transition(design.WithMotion(c, design.TransitionColors())).
-						OnClick(func() { a.setHomeViewMode(targetMode) })
-					icCol := design.ColorMutedForeground()
-					if theme.Dark() {
-						icCol = theme.RGBF(226, 232, 240, 0.78)
-					}
-					if active {
-						icCol = design.ColorForeground()
-					} else {
-						b.ZIndex(1)
-						if b.Hovered() {
-							icCol = design.ColorForeground()
-						}
-					}
-					b.Children(func() {
-						if active {
-							pill := ui.Box(c).Key("home-glass-view-pill").
-								Absolute().Top(0).Right(0).Bottom(0).Left(0).
-								ZIndex(-1).
-								PassThrough().
-								Radius(design.RadiusPill).
-								Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-glass-view")))
-							design.ApplyGlassBubblePillFor(c, pill)
-						}
-						design.Icon(c, iconName, 14, icCol)
-					})
+						Transition(design.WithMotion(c, design.TransitionMatchedIndicator("home-glass-view")))
+					design.ApplyGlassBubblePillFor(c, pill)
 				}
-				vBar.Children(func() {
-					renderViewBtn("home-view-grid", "Grid view", "view-grid", state.HomeViewGrid)
-					renderViewBtn("home-view-list", "List view", "view-list", state.HomeViewList)
-				})
+				design.Icon(c, iconName, 14, icCol)
 			})
+		}
+		vBar.Children(func() {
+			renderViewBtn("home-view-grid", "Grid view", "view-grid", state.HomeViewGrid)
+			renderViewBtn("home-view-list", "List view", "view-list", state.HomeViewList)
 		})
+	})
 }
 
 func homeSortButtonLabel(mode string) string {
@@ -1290,7 +1503,7 @@ func (a *App) renderHomeMixedGrid(
 	if firstRow < 0 {
 		firstRow = 0
 	}
-	lastRow := int((scrollY+winH)/rowStride) + 2
+	lastRow := int((scrollY+winH)/rowStride) + 1
 	if lastRow > totalRows {
 		lastRow = totalRows
 	}
@@ -1429,15 +1642,6 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						MinHeight(0).
 						Gap(4).
 						Clip()
-					opaque := ui.RGB(0, 0, 0)
-					bodyBox.MaskLinearGradient(ui.LinearGradient{
-						Angle: 180,
-						Stops: []ui.GradientStop{
-							{Color: opaque, At: 0.0},
-							{Color: opaque, At: 0.82},
-							{Color: ui.Transparent, At: 1.0},
-						},
-					})
 					bodyBox.Children(func() {
 						coverHash := strings.TrimSpace(doc.CoverBlobHash)
 						if preview != nil && strings.TrimSpace(preview.CoverBlobHash) != "" {
@@ -2067,13 +2271,24 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 }
 
 func (a *App) renderCardCornerMoreButton(c *ui.Context, id string, open bool, onOpen func(ui.Rect)) {
-	pill := ui.Box(c).Key(id + "-pill").
+	bg := theme.RGBF(255, 255, 255, 0.88)
+	borderCol := theme.RGBF(15, 23, 42, 0.10)
+	shadowCol := theme.RGBF(15, 23, 42, 0.08)
+	if theme.Dark() {
+		bg = theme.RGBF(30, 42, 66, 0.86)
+		borderCol = theme.RGBF(226, 232, 240, 0.14)
+		shadowCol = theme.RGBF(0, 0, 0, 0.28)
+	}
+	pill := ui.Box(c).Key(id+"-pill").
 		Absolute().
 		Top(8).
 		Right(8).
 		ZIndex(6).
+		Radius(design.RadiusPill).
+		Background(bg).
+		Border(0.75, borderCol).
+		Shadow(0, 1, 3, 0, shadowCol).
 		Transition(design.WithMotion(c, design.TransitionOpacity()))
-	design.ApplyLiquidGlass(c, pill, design.GlassPillInteractive, design.RadiusPill)
 
 	pill.Children(func() {
 		design.InRaised(func() {
@@ -2099,11 +2314,11 @@ func (a *App) renderHomeListView(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
 	items []homeGalleryItem,
+	selCount int,
 	sortMode string,
 ) {
 	hs := a.homeState()
 	batchMode := hs.batchMode
-	selCount := len(hs.selectedItems(items))
 	allSelected := len(items) > 0 && selCount == len(items)
 	partialSelected := selCount > 0 && !allSelected
 
@@ -2196,6 +2411,7 @@ func (a *App) renderHomeListView(
 										hs.selectedKeys[it.Key] = true
 									}
 								}
+								hs.selVer++
 							}),
 						).Label(selAllTip).Tooltip(selAllTip)
 					}
@@ -2723,6 +2939,7 @@ func (a *App) renderHomeBatchToolbar(
 								hs.selectedKeys[it.Key] = true
 							}
 						}
+						hs.selVer++
 					})
 				if selAllMinW > 0 {
 					saBtn.MinWidth(selAllMinW)
@@ -2920,6 +3137,7 @@ func (a *App) batchDeleteHomeItemsToTrash(items []homeGalleryItem) {
 		for _, k := range deletedKeys {
 			delete(hs.selectedKeys, k)
 		}
+		hs.selVer++
 	}
 	_ = a.st.Refresh(context.Background())
 	if failed > 0 {
@@ -3104,7 +3322,7 @@ func (a *App) batchMoveHomeItemsToFolder(items []homeGalleryItem, targetFolderID
 		return
 	}
 	if targetFolderID != nil && *targetFolderID != "" {
-		a.folderOpen[*targetFolderID] = true
+		a.setFolderOpen(*targetFolderID, true)
 	}
 	hs := a.homeState()
 	if failed == 0 {
@@ -3113,6 +3331,7 @@ func (a *App) batchMoveHomeItemsToFolder(items []homeGalleryItem, targetFolderID
 		for _, m := range movedItems {
 			delete(hs.selectedKeys, m.key)
 		}
+		hs.selVer++
 	}
 	_ = a.st.Refresh(context.Background())
 	if failed > 0 {
@@ -3544,33 +3763,25 @@ func (a *App) renderHomeCardMenuOverlay(c *ui.Context, snap state.WorkspaceSnaps
 func (a *App) renderHomeBatchMoveDialog(
 	c *ui.Context,
 	snap state.WorkspaceSnapshot,
-	items []homeGalleryItem,
+	selectedItems []homeGalleryItem,
 ) {
 	hs := a.homeState()
 	if !hs.batchMoveOpen {
 		return
 	}
-	selectedItems := hs.selectedItems(items)
 	if len(selectedItems) == 0 {
 		hs.batchMoveOpen = false
 		return
 	}
 
+	idx := a.workspaceIdx(snap)
 	// Exclude selected folders and their descendants from valid move destinations.
 	blocked := make(map[string]bool)
 	for _, it := range selectedItems {
 		if it.Kind == homeItemFolder && it.Folder != nil {
-			var mark func(n *folderTreeNode)
-			mark = func(n *folderTreeNode) {
-				if n == nil || blocked[n.Info.ID] {
-					return
-				}
-				blocked[n.Info.ID] = true
-				for _, ch := range n.Children {
-					mark(ch)
-				}
+			for id := range idx.getFolderDescendants(it.Folder.Info.ID) {
+				blocked[id] = true
 			}
-			mark(it.Folder)
 		}
 	}
 
@@ -3597,7 +3808,7 @@ func (a *App) renderHomeBatchMoveDialog(
 		}
 	}
 
-	folderTree := buildWorkspaceTree(snap.Folders, nil, nil)
+	folderTree := idx.tree
 	closeDlg := func() {
 		hs.batchMoveOpen = false
 		hs.batchMoveQuery = ""
@@ -3829,20 +4040,41 @@ func (a *App) getOrLoadHomeNotePreview(noteID string, updatedAt int64) *notePrev
 		hs.previewMu.Unlock()
 		return stale
 	}
+	if hs.isPreviewInBackoffLocked(id, updatedAt, hs.now()) {
+		stale := hs.previewCache[id]
+		hs.previewMu.Unlock()
+		return stale
+	}
 	stale := hs.previewCache[id]
-	ops := a.st.NoteOps()
+	var ops *noteops.Service
+	if a.st != nil {
+		ops = a.st.NoteOps()
+	}
 	if ops == nil {
 		hs.previewMu.Unlock()
 		return stale
 	}
+	if hs.previewLoading == nil {
+		hs.previewLoading = make(map[string]int64)
+	}
+	if hs.previewSem == nil {
+		hs.previewSem = make(chan struct{}, homePreviewConcurrency)
+	}
 	hs.previewLoading[id] = updatedAt
 	sem := hs.previewSem
+	gen := hs.previewGen
 	hs.previewMu.Unlock()
 
 	go func() {
 		if sem != nil {
 			sem <- struct{}{}
 			defer func() { <-sem }()
+		}
+		hs.previewMu.Lock()
+		staleGen := hs.previewGen != gen
+		hs.previewMu.Unlock()
+		if staleGen {
+			return
 		}
 		detail, err := ops.GetNote(context.Background(), id)
 		var parsed *notePreviewEntry
@@ -3859,16 +4091,22 @@ func (a *App) getOrLoadHomeNotePreview(noteID string, updatedAt int64) *notePrev
 		}
 
 		hs.previewMu.Lock()
+		if hs.previewGen != gen {
+			hs.previewMu.Unlock()
+			return
+		}
 		if hs.previewLoading[id] == updatedAt {
 			delete(hs.previewLoading, id)
 		}
 		if parsed != nil {
 			hs.putPreviewLRULocked(id, parsed)
+		} else {
+			hs.recordPreviewFailureLocked(id, updatedAt, hs.now())
 		}
 		hs.previewMu.Unlock()
 
 		if parsed != nil && a.st != nil {
-			a.st.Invalidate()
+			a.st.InvalidateCoalesced(state.InvalidateMain, "")
 		}
 	}()
 
@@ -3902,37 +4140,131 @@ func (a *App) preloadHomePreviewSync(noteID string) *notePreviewEntry {
 	return entry
 }
 
-func (hs *homeViewState) touchPreviewLRULocked(noteID string) {
-	n := len(hs.previewLRU)
-	if n > 0 && hs.previewLRU[n-1] == noteID {
-		return
+func estimateNotePreviewBytes(noteID string, entry *notePreviewEntry) int64 {
+	total := int64(len(noteID)) + 128
+	if entry == nil {
+		return total
 	}
-	// Scan backward so hot visible cards return immediately; skip O(K) slice shift
-	// when the entry is already inside the most-recently-used window.
-	for i := n - 2; i >= 0; i-- {
-		if hs.previewLRU[i] == noteID {
-			if n-1-i < 16 {
-				return
+	total += int64(len(entry.CoverBlobHash))
+	for i := range entry.Blocks {
+		b := &entry.Blocks[i]
+		total += 120 + int64(len(b.Text)) + int64(len(b.Variant)) + int64(len(b.BlobHash))
+		for j := range b.Inlines {
+			seg := &b.Inlines[j]
+			total += 64 + int64(len(seg.Text)) + int64(len(seg.TextColor)) + int64(len(seg.HighlightBg))
+		}
+		for r := range b.TableCells {
+			row := b.TableCells[r]
+			total += 24 + int64(len(row))*16
+			for _, cell := range row {
+				total += int64(len(cell))
 			}
-			copy(hs.previewLRU[i:], hs.previewLRU[i+1:])
-			hs.previewLRU[n-1] = noteID
-			return
 		}
 	}
-	hs.previewLRU = append(hs.previewLRU, noteID)
+	return total
 }
 
-func (hs *homeViewState) putPreviewLRULocked(noteID string, entry *notePreviewEntry) {
+func (hs *homeViewState) isPreviewInBackoffLocked(noteID string, updatedAt int64, now time.Time) bool {
+	if len(hs.previewFailed) == 0 {
+		return false
+	}
+	fe, ok := hs.previewFailed[noteID]
+	if !ok {
+		return false
+	}
+	if fe.updatedAt != updatedAt || !now.Before(fe.retryAt) {
+		delete(hs.previewFailed, noteID)
+		return false
+	}
+	return true
+}
+
+func (hs *homeViewState) recordPreviewFailureLocked(noteID string, updatedAt int64, now time.Time) {
+	if hs.previewFailed == nil {
+		hs.previewFailed = make(map[string]homePreviewFailEntry)
+	}
+	if len(hs.previewFailed) >= homePreviewFailPruneCap {
+		for k, fe := range hs.previewFailed {
+			if !now.Before(fe.retryAt) {
+				delete(hs.previewFailed, k)
+			}
+		}
+		if len(hs.previewFailed) >= homePreviewFailPruneCap*2 {
+			clear(hs.previewFailed)
+		}
+	}
+	hs.previewFailed[noteID] = homePreviewFailEntry{
+		updatedAt: updatedAt,
+		retryAt:   now.Add(homePreviewFailBackoff),
+	}
+}
+
+func (hs *homeViewState) ensurePreviewLRULocked() {
 	if hs.previewCache == nil {
 		hs.previewCache = make(map[string]*notePreviewEntry, homePreviewCacheCap)
 	}
-	hs.previewCache[noteID] = entry
-	hs.touchPreviewLRULocked(noteID)
-	for len(hs.previewLRU) > homePreviewCacheCap {
-		evict := hs.previewLRU[0]
-		hs.previewLRU = hs.previewLRU[1:]
-		delete(hs.previewCache, evict)
+	if hs.previewLRU == nil {
+		hs.previewLRU = list.New()
 	}
+	if hs.previewLRUIdx == nil {
+		hs.previewLRUIdx = make(map[string]*list.Element, homePreviewCacheCap)
+	}
+}
+
+func (hs *homeViewState) evictPreviewLRULocked() {
+	if hs.previewLRU == nil {
+		return
+	}
+	for hs.previewLRU.Len() > homePreviewCacheCap || (hs.previewBytes > homePreviewCacheMaxBytes && hs.previewLRU.Len() > 1) {
+		front := hs.previewLRU.Front()
+		if front == nil {
+			break
+		}
+		item := hs.previewLRU.Remove(front).(homePreviewLRUItem)
+		delete(hs.previewLRUIdx, item.key)
+		delete(hs.previewCache, item.key)
+		hs.previewBytes -= item.bytes
+	}
+	if hs.previewBytes < 0 {
+		hs.previewBytes = 0
+	}
+}
+
+func (hs *homeViewState) touchPreviewLRULocked(noteID string) {
+	if hs.previewLRU != nil {
+		if el, ok := hs.previewLRUIdx[noteID]; ok {
+			hs.previewLRU.MoveToBack(el)
+			return
+		}
+	}
+	// Entries injected directly into hs.previewCache (e.g. unit tests) join the LRU cleanly on hit.
+	if entry, ok := hs.previewCache[noteID]; ok {
+		hs.ensurePreviewLRULocked()
+		sz := estimateNotePreviewBytes(noteID, entry)
+		el := hs.previewLRU.PushBack(homePreviewLRUItem{key: noteID, bytes: sz})
+		hs.previewLRUIdx[noteID] = el
+		hs.previewBytes += sz
+		hs.evictPreviewLRULocked()
+	}
+}
+
+func (hs *homeViewState) putPreviewLRULocked(noteID string, entry *notePreviewEntry) {
+	hs.ensurePreviewLRULocked()
+	sz := estimateNotePreviewBytes(noteID, entry)
+	hs.previewCache[noteID] = entry
+	delete(hs.previewFailed, noteID)
+	if el, ok := hs.previewLRUIdx[noteID]; ok {
+		prev := el.Value.(homePreviewLRUItem)
+		hs.previewBytes -= prev.bytes
+		el.Value = homePreviewLRUItem{key: noteID, bytes: sz}
+		hs.previewBytes += sz
+		hs.previewLRU.MoveToBack(el)
+	} else {
+		el := hs.previewLRU.PushBack(homePreviewLRUItem{key: noteID, bytes: sz})
+		hs.previewLRUIdx[noteID] = el
+		hs.previewBytes += sz
+	}
+	hs.evictPreviewLRULocked()
 }
 
 type rawPreviewMark struct {
@@ -5302,29 +5634,32 @@ func (hs *homeViewState) isWhiteboardThumbLoading(wbID string) bool {
 	return loading
 }
 
+func (hs *homeViewState) touchWBThumbLRULocked(id string) {
+	n := len(hs.wbThumbLRU)
+	if n > 0 && hs.wbThumbLRU[n-1] == id {
+		return
+	}
+	for i := n - 2; i >= 0; i-- {
+		if hs.wbThumbLRU[i] == id {
+			copy(hs.wbThumbLRU[i:], hs.wbThumbLRU[i+1:])
+			hs.wbThumbLRU[n-1] = id
+			return
+		}
+	}
+	hs.wbThumbLRU = append(hs.wbThumbLRU, id)
+}
+
 func (hs *homeViewState) putWBThumbLRULocked(id string, entry wbThumbEntry) {
 	if hs.wbThumbRaw == nil {
 		hs.wbThumbRaw = make(map[string]wbThumbEntry, wbThumbCacheCap)
 	}
 	hs.wbThumbRaw[id] = entry
-	n := len(hs.wbThumbLRU)
-	if n == 0 || hs.wbThumbLRU[n-1] != id {
-		found := false
-		for i := n - 2; i >= 0; i-- {
-			if hs.wbThumbLRU[i] == id {
-				copy(hs.wbThumbLRU[i:], hs.wbThumbLRU[i+1:])
-				hs.wbThumbLRU[n-1] = id
-				found = true
-				break
-			}
-		}
-		if !found {
-			hs.wbThumbLRU = append(hs.wbThumbLRU, id)
-		}
-	}
+	hs.touchWBThumbLRULocked(id)
 	for len(hs.wbThumbLRU) > wbThumbCacheCap {
 		evict := hs.wbThumbLRU[0]
-		hs.wbThumbLRU = hs.wbThumbLRU[1:]
+		copy(hs.wbThumbLRU, hs.wbThumbLRU[1:])
+		hs.wbThumbLRU[len(hs.wbThumbLRU)-1] = ""
+		hs.wbThumbLRU = hs.wbThumbLRU[:len(hs.wbThumbLRU)-1]
 		delete(hs.wbThumbRaw, evict)
 	}
 }
@@ -5337,6 +5672,7 @@ func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) strin
 	hs := a.homeState()
 	hs.wbSceneMu.Lock()
 	if cached, ok := hs.wbThumbRaw[id]; ok && cached.UpdatedAt == updatedAt {
+		hs.touchWBThumbLRULocked(id)
 		hs.wbSceneMu.Unlock()
 		return cached.RawSVG
 	}
@@ -5346,24 +5682,49 @@ func (a *App) getOrGenerateHomeWhiteboardSVG(wbID string, updatedAt int64) strin
 		return stale
 	}
 	stale := hs.wbThumbRaw[id].RawSVG
-	ops := a.st.NoteOps()
+	var ops *noteops.Service
+	if a.st != nil {
+		ops = a.st.NoteOps()
+	}
 	if ops == nil {
 		hs.wbSceneMu.Unlock()
 		return stale
 	}
+	if hs.wbThumbLoading == nil {
+		hs.wbThumbLoading = make(map[string]int64)
+	}
+	if hs.wbThumbSem == nil {
+		hs.wbThumbSem = make(chan struct{}, homeWBThumbConcurrency)
+	}
 	hs.wbThumbLoading[id] = updatedAt
+	sem := hs.wbThumbSem
+	gen := hs.wbThumbGen
 	hs.wbSceneMu.Unlock()
 
 	go func() {
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		hs.wbSceneMu.Lock()
+		staleGen := hs.wbThumbGen != gen
+		hs.wbSceneMu.Unlock()
+		if staleGen {
+			return
+		}
 		svg := a.buildWhiteboardThumbnailSVGFromDB(id)
 		hs.wbSceneMu.Lock()
+		if hs.wbThumbGen != gen {
+			hs.wbSceneMu.Unlock()
+			return
+		}
 		if hs.wbThumbLoading[id] == updatedAt {
 			delete(hs.wbThumbLoading, id)
 		}
 		hs.putWBThumbLRULocked(id, wbThumbEntry{UpdatedAt: updatedAt, RawSVG: svg})
 		hs.wbSceneMu.Unlock()
 		if a.st != nil {
-			a.st.Invalidate()
+			a.st.InvalidateCoalesced(state.InvalidateMain, "")
 		}
 	}()
 
@@ -5405,12 +5766,55 @@ func (a *App) buildWhiteboardThumbnailSVGFromDB(wbID string) string {
 	if len(scene.Elements) == 0 {
 		return ""
 	}
-	snap := a.st.Snapshot()
-	notesByID := make(map[string]noteops.NoteSummary, len(snap.Notes))
-	for _, n := range snap.Notes {
-		notesByID[n.ID] = n
+	return whiteboard.SceneToThumbnailSVG(scene, a.sceneNoteSummaries(scene))
+}
+
+// sceneNoteSummaries resolves only the live note summaries referenced by ElementNoteCard items
+// in scene using O(1) AppState.FindNote lookups (lazily falling back to snap.HiddenNotes only
+// when a referenced note is absent from the foreground index while hidden items are unlocked).
+func (a *App) sceneNoteSummaries(scene whiteboard.Scene) map[string]noteops.NoteSummary {
+	if a == nil || a.st == nil || len(scene.Elements) == 0 {
+		return nil
 	}
-	return whiteboard.SceneToThumbnailSVG(scene, notesByID)
+	var notesByID map[string]noteops.NoteSummary
+	var hiddenChecked bool
+	var hiddenByID map[string]noteops.NoteSummary
+	for i := range scene.Elements {
+		el := &scene.Elements[i]
+		if el.Type != whiteboard.ElementNoteCard || el.NoteID == "" {
+			continue
+		}
+		noteID := el.NoteID
+		if notesByID != nil {
+			if _, seen := notesByID[noteID]; seen {
+				continue
+			}
+		}
+		if n, ok := a.st.FindNote(noteID); ok {
+			if notesByID == nil {
+				notesByID = make(map[string]noteops.NoteSummary, 4)
+			}
+			notesByID[noteID] = n
+			continue
+		}
+		if !hiddenChecked {
+			hiddenChecked = true
+			snap := a.st.Snapshot()
+			if snap.IncludesHidden && len(snap.HiddenNotes) > 0 {
+				hiddenByID = make(map[string]noteops.NoteSummary, len(snap.HiddenNotes))
+				for _, hn := range snap.HiddenNotes {
+					hiddenByID[hn.ID] = hn
+				}
+			}
+		}
+		if n, ok := hiddenByID[noteID]; ok {
+			if notesByID == nil {
+				notesByID = make(map[string]noteops.NoteSummary, 4)
+			}
+			notesByID[noteID] = n
+		}
+	}
+	return notesByID
 }
 
 // adaptHomeWhiteboardSVGForDark remaps Mote Light whiteboard strokes, pastel fills,
@@ -5900,6 +6304,12 @@ func formatEmptyCodePreviewLabel(normLang, rawLang string) string {
 func (a *App) validHomeNote(snap state.WorkspaceSnapshot, prefs state.UIPrefs) (noteops.NoteSummary, bool) {
 	id := strings.TrimSpace(prefs.HomeNoteID)
 	if id == "" {
+		return noteops.NoteSummary{}, false
+	}
+	if !snap.IncludesHidden && snap.Version > 0 && a.st != nil && a.st.SnapshotVersion() == snap.Version {
+		if n, ok := a.st.FindNote(id); ok && n.DeletedAt == nil {
+			return n, true
+		}
 		return noteops.NoteSummary{}, false
 	}
 	for _, n := range snap.Notes {

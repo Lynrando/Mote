@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	sbRightRailW    float32 = 24
-	sbCrispIcon     float32 = 14.5
-	sbVirtThreshold         = 60
-	sbVirtOverscan          = 8
-	sbFolderRowH    float32 = SBRowH + 2 // 1pt top + 1pt bottom drop-target border
+	sbRightRailW       float32 = 24
+	sbCrispIcon        float32 = 14.5
+	sbVirtThreshold            = 60
+	sbVirtOverscan             = 8
+	sbFavVirtThreshold         = 24
+	sbFavVirtOverscan          = 4
+	sbFolderRowH       float32 = SBRowH + 2 // 1pt top + 1pt bottom drop-target border
 )
 
 type sbFlatRowKind uint8
@@ -65,6 +67,8 @@ type sidebarViewState struct {
 	treeScroll          ui.ScrollState
 	topSectionsH        float32
 	viewportH           float32
+	lastFavDocs         []state.DocItem
+	folderOpenVer       uint64
 	filtered            sbFilteredCache
 	flatVer             uint64
 	flatHidden          bool
@@ -75,11 +79,80 @@ type sidebarViewState struct {
 	flatEphColID        string
 	flatNewFolderActive bool
 	flatNewFolderParent string
+	flatOpenValid       bool
+	flatOpenVer         uint64
+	flatOpenMapLen      int
 	flatOpenCount       int
 	flatOpenXOR         uint64
 	flatOpenSUM         uint64
 	flatRows            []sbFlatRow
 	flatTotalH          float32
+}
+
+// setFolderOpen updates a folder's expansion state without inserting false tombstones
+// into a.folderOpen, and advances sidebarViewState.folderOpenVer when mutated.
+func (a *App) setFolderOpen(id string, open bool) {
+	if a == nil || id == "" {
+		return
+	}
+	sbs := a.sidebarState()
+	if open {
+		if a.folderOpen == nil {
+			a.folderOpen = make(map[string]bool)
+		}
+		if a.folderOpen[id] {
+			return
+		}
+		a.folderOpen[id] = true
+		sbs.folderOpenVer++
+		return
+	}
+	if _, exists := a.folderOpen[id]; !exists {
+		return
+	}
+	delete(a.folderOpen, id)
+	sbs.folderOpenVer++
+}
+
+// calcUniformVirtRange computes the visible [first, last) item range (including overscan)
+// and exact top/bottom spacer heights for a uniform-height vertical list with spacing gap.
+func calcUniformVirtRange(count int, scrollY, viewportH, rowH, gap float32, overscan int) (first, last int, topH, bottomH float32) {
+	if count <= 0 || rowH <= 0 {
+		return 0, 0, 0, 0
+	}
+	step := rowH + gap
+	if step <= 0 {
+		return 0, count, 0, 0
+	}
+	totalH := float32(count-1)*step + rowH
+	if viewportH <= 0 {
+		viewportH = 600
+	}
+	visTop := scrollY
+	visBottom := scrollY + viewportH
+	if visBottom < 0 {
+		return 0, 0, 0, totalH
+	}
+	if visTop < 0 {
+		visTop = 0
+	}
+	if overscan < 0 {
+		overscan = 0
+	}
+	first = int(visTop/step) - overscan
+	if first < 0 {
+		first = 0
+	}
+	last = int(visBottom/step) + 1 + overscan
+	if last > count {
+		last = count
+	}
+	if first >= count || last <= first {
+		return count, count, totalH, 0
+	}
+	topH = float32(first) * step
+	bottomH = float32(count-last) * step
+	return first, last, topH, bottomH
 }
 
 var sidebarViewStates sync.Map // *App -> *sidebarViewState
@@ -291,13 +364,12 @@ func (a *App) renderSidebar(
 	if floating {
 		if math.Abs(float64(openProgress-1)) > 0.0005 {
 			op := max(float32(0), min(float32(1), openProgress*1.55))
-			sc := max(float32(0.88), 0.94+0.06*openProgress)
-			sb.Translate(-20*(1-openProgress), 0).Scale(sc, sc).TransformOrigin(0, 0.15).Opacity(op)
+			sb.Translate(-20*(1-openProgress), 0).Opacity(op)
 		}
 	} else {
 		clamped := max(float32(0), min(float32(1), openProgress))
 		if clamped < 1 {
-			sb.Translate(-20*(1-clamped), 0).Scale(0.94+0.06*clamped, 0.94+0.06*clamped).TransformOrigin(0, 0.15).Opacity(min(1, clamped*1.55))
+			sb.Translate(-20*(1-clamped), 0).Opacity(min(1, clamped*1.55))
 		}
 	}
 
@@ -608,15 +680,17 @@ func (a *App) renderSidebarFavoritesSection(
 	target state.NavTarget,
 	favActive bool,
 ) {
+	sbs := a.sidebarState()
 	favSlot := ui.Box(c).Key("sb-favorites-slot").FillWidth().Shrink(0)
-	lastFavDocs := ui.Local(favSlot, "docs", func() []state.DocItem { return nil })
 	if len(pinnedDocs) > 0 {
 		// pinnedDocs (idx.favDocs) is already pre-filtered and sorted by SortModeUpdated once per snapshot.
-		*lastFavDocs = pinnedDocs
+		sbs.lastFavDocs = pinnedDocs
 	}
+	rendered := false
 	favSlot.Children(func() {
 		design.Disclosure(c, "sb-favorites-section", len(pinnedDocs) > 0, func() {
-			favDocs := *lastFavDocs
+			rendered = true
+			favDocs := sbs.lastFavDocs
 			ui.Column(c).FillWidth().Padding(10, 0, 0, 0).Gap(SBRowGap).Children(func() {
 				hdr := ui.ButtonBase(c.Key("sb-favorites-header")).
 					Label("Favorites").
@@ -647,8 +721,7 @@ func (a *App) renderSidebarFavoritesSection(
 						TextColor(hdrFg)
 				})
 
-				for _, doc := range favDocs {
-					d := doc
+				renderFavRow := func(d state.DocItem) {
 					isCurrentDoc := (d.Kind == state.DocKindNote && a.route == RouteNote && target.ID == d.ID) ||
 						(d.Kind == state.DocKindWhiteboard && a.route == RouteWhiteboard && target.ID == d.ID)
 					title := d.DisplayTitle()
@@ -664,6 +737,7 @@ func (a *App) renderSidebarFavoritesSection(
 						Label(title).
 						FillWidth().
 						Height(SBRowH).
+						Shrink(0).
 						Padding(0, 4, 0, 8).
 						Gap(6).
 						Radius(SBRowR).
@@ -750,9 +824,49 @@ func (a *App) renderSidebarFavoritesSection(
 						}
 					}
 				}
+
+				if len(favDocs) > sbFavVirtThreshold {
+					// Offset of the first favorite row relative to sb-tree-scroll content origin:
+					// tree-list top pad (2) + favorites column top pad (10) + header height (26) + gap.
+					favListTopY := float32(2+10+26) + SBRowGap
+					firstIdx, lastIdx, topH, bottomH := calcUniformVirtRange(
+						len(favDocs),
+						sbs.treeScroll.Y-favListTopY,
+						sbs.viewportH,
+						SBRowH,
+						SBRowGap,
+						sbFavVirtOverscan,
+					)
+					ui.Column(c).Key("sb-fav-virt-col").FillWidth().Gap(0).Children(func() {
+						if firstIdx >= lastIdx {
+							if totalH := topH + bottomH; totalH > 0 {
+								ui.Box(c).Key("sb-fav-virt-top").FillWidth().Height(totalH).Shrink(0)
+							}
+							return
+						}
+						if topH > 0 {
+							ui.Box(c).Key("sb-fav-virt-top").FillWidth().Height(topH).Shrink(0)
+						}
+						ui.Column(c).Key("sb-fav-virt-items").FillWidth().Gap(SBRowGap).Children(func() {
+							for i := firstIdx; i < lastIdx; i++ {
+								renderFavRow(favDocs[i])
+							}
+						})
+						if bottomH > 0 {
+							ui.Box(c).Key("sb-fav-virt-bot").FillWidth().Height(bottomH).Shrink(0)
+						}
+					})
+				} else {
+					for _, doc := range favDocs {
+						renderFavRow(doc)
+					}
+				}
 			})
 		})
 	})
+	if len(pinnedDocs) == 0 && !rendered {
+		sbs.lastFavDocs = nil
+	}
 }
 
 func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot) {
@@ -1418,11 +1532,10 @@ func (sbs *sidebarViewState) getFilteredMaps(
 		if ephColID == "" {
 			colsMap = idx.colsByFolder
 		} else {
-			idx.ensureCollectionIndex(snap)
 			colsMap = make(map[string][]model.Database, len(idx.colsByFolder))
 			for fid, list := range idx.colsByFolder {
 				for _, db := range list {
-					if isEphemeralColHidden(db, len(idx.rowsByDB[db.ID]), ephColID) {
+					if isEphemeralColHidden(db, idx.colRowCounts[db.ID], ephColID) {
 						continue
 					}
 					colsMap[fid] = append(colsMap[fid], db)
@@ -1490,12 +1603,7 @@ func (a *App) getFlattenedSidebarRows(
 	filterActive := filter != ""
 	newFolderActive := a.inlineCreateFolderActive
 	newFolderParent := a.inlineCreateFolderParentKey()
-	var openCnt int
-	var openXOR, openSUM uint64
-	if !filterActive {
-		openCnt, openXOR, openSUM = hashExpandedFolders(a.folderOpen)
-	}
-	if snap.Version > 0 &&
+	baseMatches := snap.Version > 0 &&
 		sbs.flatVer == snap.Version &&
 		sbs.flatHidden == snap.IncludesHidden &&
 		sbs.flatFilter == filter &&
@@ -1504,14 +1612,39 @@ func (a *App) getFlattenedSidebarRows(
 		sbs.flatEphWBID == ephWBID &&
 		sbs.flatEphColID == ephColID &&
 		sbs.flatNewFolderActive == newFolderActive &&
-		sbs.flatNewFolderParent == newFolderParent &&
-		sbs.flatOpenCount == openCnt &&
-		sbs.flatOpenXOR == openXOR &&
-		sbs.flatOpenSUM == openSUM {
-		return sbs.flatRows, sbs.flatTotalH
+		sbs.flatNewFolderParent == newFolderParent
+
+	openMapLen := len(a.folderOpen)
+	var openCnt int
+	var openXOR, openSUM uint64
+	if filterActive {
+		if baseMatches {
+			return sbs.flatRows, sbs.flatTotalH
+		}
+	} else {
+		// Skip scanning/hashing a.folderOpen when neither sidebar helpers (folderOpenVer)
+		// nor external insert/clear writers (openMapLen) mutated the tombstone-free map.
+		if baseMatches &&
+			sbs.flatOpenValid &&
+			sbs.flatOpenVer == sbs.folderOpenVer &&
+			sbs.flatOpenMapLen == openMapLen &&
+			sbs.flatOpenCount == openMapLen {
+			return sbs.flatRows, sbs.flatTotalH
+		}
+		openCnt, openXOR, openSUM = hashExpandedFolders(a.folderOpen)
+		if baseMatches &&
+			sbs.flatOpenValid &&
+			sbs.flatOpenCount == openCnt &&
+			sbs.flatOpenXOR == openXOR &&
+			sbs.flatOpenSUM == openSUM {
+			sbs.flatOpenVer = sbs.folderOpenVer
+			sbs.flatOpenMapLen = openMapLen
+			return sbs.flatRows, sbs.flatTotalH
+		}
 	}
 
-	rows := sbs.flatRows[:0]
+	prevRows := sbs.flatRows
+	rows := prevRows[:0]
 	var y float32
 	pushRow := func(r sbFlatRow) {
 		if len(rows) > 0 {
@@ -1602,6 +1735,9 @@ func (a *App) getFlattenedSidebarRows(
 		})
 	}
 
+	if len(rows) < len(prevRows) {
+		clear(prevRows[len(rows):])
+	}
 	sbs.flatRows = rows
 	sbs.flatTotalH = y
 	if snap.Version > 0 {
@@ -1614,11 +1750,19 @@ func (a *App) getFlattenedSidebarRows(
 		sbs.flatEphColID = ephColID
 		sbs.flatNewFolderActive = newFolderActive
 		sbs.flatNewFolderParent = newFolderParent
-		sbs.flatOpenCount = openCnt
-		sbs.flatOpenXOR = openXOR
-		sbs.flatOpenSUM = openSUM
+		if !filterActive {
+			sbs.flatOpenValid = true
+			sbs.flatOpenVer = sbs.folderOpenVer
+			sbs.flatOpenMapLen = openMapLen
+			sbs.flatOpenCount = openCnt
+			sbs.flatOpenXOR = openXOR
+			sbs.flatOpenSUM = openSUM
+		} else {
+			sbs.flatOpenValid = false
+		}
 	} else {
 		sbs.flatVer = 0
+		sbs.flatOpenValid = false
 	}
 	return rows, y
 }
@@ -1742,7 +1886,7 @@ func (a *App) renderSidebarFolderRow(
 						})
 						if chev.Clicked() {
 							childAction = true
-							a.folderOpen[f.ID] = !openVal
+							a.setFolderOpen(f.ID, !openVal)
 							a.persistExpandedFolders()
 						}
 
@@ -1765,27 +1909,16 @@ func (a *App) renderSidebarFolderRow(
 								fg = theme.SidebarTextOn()
 								weight = 500
 							}
-							titleTxt := ui.Text(c, f.Name).
+							ui.Text(c, f.Name).
 								SingleLine().
 								Grow(1).
+								Shrink(1).
 								MinWidth(0).
 								Font(theme.UIFamily()).
 								FontSize(theme.UIFont()).
 								FontWeight(weight).
 								FixedLineHeight(20).
 								TextColor(fg)
-							if hovered || menuOpen {
-								// True alpha feather straight into the live blurred Liquid Glass sidebar (zero opaque patch).
-								opaque := ui.RGB(0, 0, 0)
-								titleTxt.MaskLinearGradient(ui.LinearGradient{
-									Angle: 90,
-									Stops: []ui.GradientStop{
-										{Color: opaque, At: 0.0},
-										{Color: opaque, At: 0.62},
-										{Color: ui.Transparent, At: 0.90},
-									},
-								})
-							}
 
 							// Fixed 24pt right rail: count at rest (cleared on hover so title never shifts 0.0pt).
 							ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
@@ -1851,7 +1984,7 @@ func (a *App) renderSidebarFolderRow(
 						a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", row.Bounds())
 					} else if !childAction && !renaming && row.Clicked() {
 						if isActive {
-							a.folderOpen[f.ID] = !openVal
+							a.setFolderOpen(f.ID, !openVal)
 							a.persistExpandedFolders()
 						} else {
 							a.OpenFolder(f.ID)
@@ -2380,7 +2513,7 @@ func (a *App) startInlineRename(kind rowMenuTargetKind, id, current string) {
 			return
 		}
 		for _, anc := range folderBreadcrumbChainFromMap(idx.folderByID, strings.TrimSpace(*folderID)) {
-			a.folderOpen[anc.ID] = true
+			a.setFolderOpen(anc.ID, true)
 		}
 	}
 	switch kind {
@@ -2524,7 +2657,7 @@ func (a *App) commitInlineCreateFolder() {
 		return
 	}
 	if parent != nil && *parent != "" {
-		a.folderOpen[*parent] = true
+		a.setFolderOpen(*parent, true)
 		a.persistExpandedFolders()
 	}
 	_ = a.st.Refresh(context.Background())

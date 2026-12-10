@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,7 +28,6 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/editor"
 	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 const noteAutosaveDebounce = 600 * time.Millisecond
@@ -75,6 +76,7 @@ type App struct {
 
 	// Route & navigation state
 	route                  Route
+	routeAtomic            atomic.Int32
 	lastNavTarget          state.NavTarget
 	settingsSection        string
 	pendingSettingsSection string
@@ -92,37 +94,63 @@ type App struct {
 	onOpenCreateCollection func(folderID *string)
 
 	// --- Active Note Editor State & P0 Autosave/SSE Guard ---
-	noteEditor           contracts.BlockEditorHandle
-	peekEditor           contracts.BlockEditorHandle
-	activeNoteID         string
-	activeNote           *noteops.NoteDetail
-	noteTitle            string
-	noteLastSavedTitle   string
-	noteLastSavedJSON    json.RawMessage
-	notePendingTitle     string
-	notePendingJSON      json.RawMessage
-	noteSavingTitle      string
-	noteSavingJSON       json.RawMessage
-	noteDirty            bool
-	noteSaving           bool
-	noteSavingCount      int
-	noteSaveTimer        *time.Timer
-	noteExtVer           uint64
-	noteContentVer       uint64
-	blankNoteCacheID     string
-	blankNoteCacheVer    uint64
-	blankNoteCacheExtVer uint64
-	blankNoteCacheEmpty  bool
-	brokerActive         bool
-	noteScrollHeading    string
-	noteBacklinks        []noteops.BacklinkItem
-	noteBacklinksID      string
-	extReloadNote        *noteops.NoteDetail
-	noteFocusRequest     bool
-	noteFocusBodyRequest bool
-	ephemeralBlankNoteID string
-	ephemeralBlankWBID   string
-	ephemeralBlankColID  string
+	noteEditor            contracts.BlockEditorHandle
+	peekEditor            contracts.BlockEditorHandle
+	activeNoteID          string
+	activeNote            *noteops.NoteDetail
+	noteTitle             string
+	noteLastSavedTitle    string
+	noteLastSavedJSON     json.RawMessage
+	notePendingTitle      string
+	notePendingJSON       json.RawMessage
+	noteSavingTitle       string
+	noteSavingJSON        json.RawMessage
+	noteDirty             bool
+	noteSaving            bool
+	noteSavingCount       int
+	noteSaveTimer         *time.Timer
+	noteExtVer            uint64
+	noteContentVer        uint64
+	notePendingFromEditor bool
+	noteSaveDue           bool
+	noteSaveTimerGen      uint64
+	noteLastSavedVer      uint64
+	noteEditorGate        editorAccessGate
+	peekEditorGate        editorAccessGate
+	qnEditorGate          editorAccessGate
+	blankNoteCacheID      string
+	blankNoteCacheVer     uint64
+	blankNoteCacheExtVer  uint64
+	blankNoteCacheEmpty   bool
+	brokerActive          bool
+	noteScrollHeading     string
+	noteBacklinks         []noteops.BacklinkItem
+	noteBacklinksID       string
+	extReloadNote         *noteops.NoteDetail
+	noteFocusRequest      bool
+	noteFocusBodyRequest  bool
+	ephemeralBlankNoteID  string
+	ephemeralBlankWBID    string
+	ephemeralBlankColID   string
+	noteDetailCache       noteDetailLRU
+
+	// Tracked background tasks (e.g. optimistic ephemeral blank note deletion), joined in Close().
+	bgTasksMu     sync.Mutex
+	bgTasksClosed bool
+	bgTasksWG     sync.WaitGroup
+
+	// Coalescing async worker for heavy broker/SSE change side effects.
+	changeWorkerStarted   bool
+	changeWorkerCancel    context.CancelFunc
+	changeWorkerWake      chan struct{}
+	changeWorkerWG        sync.WaitGroup
+	changePendingReloadID string
+	changePendingBacklink string
+	changePendingComments string
+	changePendingInval    bool
+	changePendingSeq      uint64
+	changeDoneSeq         uint64
+	changeDoneCond        *sync.Cond
 
 	// Serialized background queue for non-blocking note-switch saves (preserves write order
 	// and read-your-writes via switchSaveLatest without stalling UI clicks on SQLite writes).
@@ -143,7 +171,9 @@ type App struct {
 	wbPinned           bool
 	wbSavingCount      int
 	embeddedWBs        map[string]contracts.WhiteboardHandle
+	embeddedWBOrder    []string
 	wbNoteEditors      map[string]contracts.BlockEditorHandle
+	wbNoteEditorOrder  []string
 	wbThumbCache       map[string]*ui.SVG
 	wbThumbFailed      map[string]bool
 	wbSummaryCacheVer  uint64
@@ -152,6 +182,7 @@ type App struct {
 	wbModalID          string
 	wbModalTitle       string
 	wbModalHandle      contracts.WhiteboardHandle
+	lastClosingWBModal contracts.WhiteboardHandle
 
 	// --- Sidebar State ---
 	sidebarWidth                   float32
@@ -243,6 +274,7 @@ type App struct {
 	activeNoteCommentsID    string
 	peekNoteComments        []model.CommentThread
 	peekNoteCommentsID      string
+	noteCommentsVer         uint64
 	activeCommentThreadID   string
 	hoveredDrawerCommentID  string
 	pageCommentComposerOpen bool
@@ -275,14 +307,33 @@ type App struct {
 	searchCacheValid       bool
 	searchCacheQuery       string
 	searchCacheSnapVer     uint64
+	searchCacheNotesVer    uint64
+	searchCacheWBsVer      uint64
+	searchCacheIncHidden   bool
+	searchCachePrefsVer    uint64
 	searchCacheRoute       Route
 	searchCacheActiveID    string
 	searchCacheTheme       string
 	searchCacheSidebarCol  bool
+	searchCacheHomeNoteID  string
+	searchCacheRecentIDs   []string
 	searchCacheRecentKey   string
+	searchCacheAsyncGen    uint64
 	searchCacheItems       []searchItem
 	searchCacheTruncated   bool
 	searchCacheErr         string
+	searchHeadingLRU       searchHeadingLRU
+	searchAsyncTyped       bool
+	searchAsyncActive      atomic.Bool
+	searchAsyncMu          sync.Mutex
+	searchAsyncClosed      bool
+	searchAsyncGen         uint64
+	searchAsyncTimer       *time.Timer
+	searchAsyncCancel      context.CancelFunc
+	searchAsyncHasPending  bool
+	searchAsyncPendingKey  searchAsyncKey
+	searchAsyncRes         *searchAsyncPayload
+	searchAsyncWG          sync.WaitGroup
 
 	// --- Toast Esc Dismissal Tracking (UI-thread only) ---
 	toastDismissed int
@@ -371,27 +422,15 @@ func NewApp(st *state.AppState) *App {
 		pinnedSessions:     make(map[*PinnedNoteSession]struct{}),
 		externalMDSessions: make(map[*ExternalMDSession]struct{}),
 	}
+	a.routeAtomic.Store(int32(RouteHome))
 	for _, fid := range prefs.ExpandedFolderIDs {
 		if id := strings.TrimSpace(fid); id != "" {
 			a.folderOpen[id] = true
 		}
 	}
 	a.noteEditor = editor.New(a.buildEditorDeps())
-	a.peekEditor = editor.New(a.buildEditorDeps())
-	histDeps := a.buildEditorDeps()
-	if baseHTML := histDeps.RenderHTMLBlock; baseHTML != nil {
-		histDeps.RenderHTMLBlock = func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
-			return baseHTML(c, slotKey+":history", rawHTML, width, dark)
-		}
-	}
-	a.historyPreviewEditor = editor.New(histDeps)
-	qnDeps := a.buildEditorDeps()
-	qnDeps.RenderHTMLBlock = nil
-	a.qnEditor = editor.New(qnDeps)
-	a.qnEditor.SetDocument(a.quickNoteDraftID(), tiptap.EmptyDocBytes())
 	a.qnFocusBody = true
 	a.loadQuickNoteDraft()
-	a.wbHandle = whiteboard.New(a.buildWhiteboardDeps())
 	a.unsubChanges = st.SubscribeChanges(a.onWorkspaceChangeEvent)
 	st.SetOnPrefsSaveError(func(err error) {
 		if err != nil && !a.isClosed() {
@@ -406,6 +445,127 @@ func NewApp(st *state.AppState) *App {
 
 // State returns the underlying AppState.
 func (a *App) State() *state.AppState { return a.st }
+
+// ensurePeekEditor lazily constructs the side-peek / template BlockEditor on first use.
+func (a *App) ensurePeekEditor() contracts.BlockEditorHandle {
+	if a.peekEditor == nil {
+		a.peekEditor = editor.New(a.buildEditorDeps())
+	}
+	return a.peekEditor
+}
+
+// ensureHistoryPreviewEditor lazily constructs the read-only version-history preview editor on first use.
+func (a *App) ensureHistoryPreviewEditor() contracts.BlockEditorHandle {
+	if a.historyPreviewEditor == nil {
+		histDeps := a.buildEditorDeps()
+		if baseHTML := histDeps.RenderHTMLBlock; baseHTML != nil {
+			histDeps.RenderHTMLBlock = func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+				return baseHTML(c, slotKey+":history", rawHTML, width, dark)
+			}
+		}
+		a.historyPreviewEditor = editor.New(histDeps)
+	}
+	return a.historyPreviewEditor
+}
+
+func (a *App) spawnBackgroundTask(fn func()) bool {
+	a.bgTasksMu.Lock()
+	if a.bgTasksClosed {
+		a.bgTasksMu.Unlock()
+		return false
+	}
+	a.bgTasksWG.Add(1)
+	a.bgTasksMu.Unlock()
+	go func() {
+		defer a.bgTasksWG.Done()
+		fn()
+	}()
+	return true
+}
+
+func (a *App) waitBackgroundTasks() {
+	a.bgTasksWG.Wait()
+}
+
+func (a *App) closeBackgroundTasks() {
+	a.bgTasksMu.Lock()
+	a.bgTasksClosed = true
+	a.bgTasksMu.Unlock()
+	a.bgTasksWG.Wait()
+}
+
+// clearNavAndEmbedCaches drops cached navigation details, embedded whiteboard canvases,
+// expanded canvas note editors, thumbnail SVG caches, command-search caches, frame snapshot,
+// blob status caches, and transient per-App auxiliary map entries (used on workspace switch and Close).
+func (a *App) clearNavAndEmbedCaches() {
+	a.cancelAsyncSearch(true)
+
+	a.mu.Lock()
+	closing := a.closed
+	var embedded []contracts.WhiteboardHandle
+	if len(a.embeddedWBs) > 0 {
+		embedded = make([]contracts.WhiteboardHandle, 0, len(a.embeddedWBs))
+		for _, h := range a.embeddedWBs {
+			if h != nil {
+				embedded = append(embedded, h)
+			}
+		}
+		clear(a.embeddedWBs)
+	}
+	a.embeddedWBOrder = nil
+	var noteEditors []contracts.BlockEditorHandle
+	if len(a.wbNoteEditors) > 0 {
+		noteEditors = make([]contracts.BlockEditorHandle, 0, len(a.wbNoteEditors))
+		for _, ed := range a.wbNoteEditors {
+			if ed != nil {
+				noteEditors = append(noteEditors, ed)
+			}
+		}
+		clear(a.wbNoteEditors)
+	}
+	a.wbNoteEditorOrder = nil
+	a.lastClosingWBModal = nil
+	clear(a.wbThumbCache)
+	clear(a.wbThumbFailed)
+	clear(a.wbSummaryCache)
+	a.searchCacheValid = false
+	a.searchCacheQuery = ""
+	a.searchCacheItems = nil
+	a.searchCacheRecentIDs = nil
+	a.searchCacheRecentKey = ""
+	a.searchCacheHomeNoteID = ""
+	a.searchCacheTruncated = false
+	a.searchCacheErr = ""
+	a.searchCacheAsyncGen = 0
+	a.frameSnap = state.WorkspaceSnapshot{}
+	a.hasFrameSnap = false
+	a.mu.Unlock()
+
+	if !closing {
+		for _, h := range embedded {
+			h.FlushSaveAsync()
+		}
+		for _, ed := range noteEditors {
+			ed.Flush()
+		}
+	}
+
+	a.noteDetailCache.clear()
+	a.searchHeadingLRU.clear()
+	a.clearNoteBlobStatusCache()
+
+	commentsExtraMu.Lock()
+	delete(commentsExtraMap, a)
+	commentsExtraMu.Unlock()
+
+	failedSwitchSavesMu.Lock()
+	delete(failedSwitchSavesMap, a)
+	failedSwitchSavesMu.Unlock()
+
+	tplFlushPendingMu.Lock()
+	delete(tplFlushPendingMap, a)
+	tplFlushPendingMu.Unlock()
+}
 
 // Toaster returns the global Mote Sonner-style Toaster mounted at the window root.
 func (a *App) Toaster() *design.Toaster { return a.toaster }
@@ -587,7 +747,7 @@ func (a *App) FocusPinnedNoteInMain(noteID string) {
 			a.ensureNoteLoaded(id, true)
 			a.noteExtVer++
 		}
-		a.route = RouteNote
+		a.setRoute(RouteNote)
 		a.st.Invalidate()
 		return
 	}
@@ -768,10 +928,19 @@ func (a *App) Close() {
 	a.unsubChanges = nil
 	unsubRefresh := a.unsubRefresh
 	a.unsubRefresh = nil
+	changeCancel := a.changeWorkerCancel
+	a.changeWorkerCancel = nil
+	hasChangeWorker := a.changeWorkerStarted
+	if a.changeDoneCond != nil {
+		a.changeDoneCond.Broadcast()
+	}
 	if a.noteSaveTimer != nil {
 		a.noteSaveTimer.Stop()
 		a.noteSaveTimer = nil
 	}
+	a.noteSaveDue = false
+	a.notePendingFromEditor = false
+	a.noteSaveTimerGen++
 	if a.tplSaveTimer != nil {
 		a.tplSaveTimer.Stop()
 		a.tplSaveTimer = nil
@@ -793,6 +962,18 @@ func (a *App) Close() {
 	if unsubRefresh != nil {
 		unsubRefresh()
 	}
+	if changeCancel != nil {
+		changeCancel()
+	}
+	if hasChangeWorker {
+		a.changeWorkerWG.Wait()
+	}
+	a.closeAsyncSearch()
+	a.closeBackgroundTasks()
+	a.clearNavAndEmbedCaches()
+	syncCtrlMu.Lock()
+	delete(syncCtrlMap, a)
+	syncCtrlMu.Unlock()
 	updateStateMu.Lock()
 	delete(updateStateMap, a)
 	updateStateMu.Unlock()
@@ -802,6 +983,8 @@ func (a *App) Close() {
 	cleanupNoteTagsState(a)
 	cleanupHiddenState(a)
 	cleanupQuickNoteDraftSync(a)
+	a.stopPeekSaveTimer(a.colUI)
+	cleanupTemplateBodySaveState(a)
 	homeViewStates.Delete(a)
 	sidebarViewStates.Delete(a)
 	historyDrawerStates.Delete(a)
@@ -866,6 +1049,17 @@ func (a *App) flushAllWithErr(reloadComments bool) error {
 			recordErr(err)
 		}
 	}
+	a.mu.Lock()
+	closingModal := a.lastClosingWBModal
+	a.lastClosingWBModal = nil
+	a.mu.Unlock()
+	if closingModal != nil {
+		if err := closingModal.FlushSave(); err != nil {
+			a.ToastError("Save failed", err.Error())
+			recordErr(err)
+		}
+	}
+	a.waitBackgroundTasks()
 	return firstErr
 }
 
@@ -1093,7 +1287,7 @@ func (a *App) OpenSettings() {
 	if a.route == RouteHidden {
 		a.resetHiddenViewState()
 	}
-	a.route = RouteSettings
+	a.setRoute(RouteSettings)
 	a.SyncInBackground()
 	a.st.Invalidate()
 }
@@ -1128,11 +1322,45 @@ func (a *App) CloseSettings() {
 		return
 	}
 	a.resetSettingsTransientUI()
-	a.route = routeForTarget(a.st.History().Current())
+	a.setRoute(routeForTarget(a.st.History().Current()))
 	a.st.Invalidate()
 }
 
 // SettingsOpen reports whether RouteSettings is currently active.
+// activeRouteScrolled reports whether the currently displayed primary route viewport has scrolled
+// past the top resting position so the floating topbar progressive blur edge is mounted only when
+// content actually passes beneath it (saving 12 Metal backdrop blur passes at rest).
+func (a *App) activeRouteScrolled(prefs state.UIPrefs, target state.NavTarget) bool {
+	switch a.route {
+	case RouteNote:
+		return a.noteEditor != nil && a.noteEditor.ScrollY() > 1
+	case RouteCollection:
+		cs := a.colState()
+		if cs.viewScroll.Y > 1 {
+			return true
+		}
+		for _, sc := range cs.boardColScroll {
+			if sc != nil && sc.Y > 1 {
+				return true
+			}
+		}
+		return false
+	case RouteSettings:
+		return a.settingsUI().scroll.Y > 1
+	case RouteHidden:
+		return a.hiddenUI().scroll.Y > 1
+	case RouteWhiteboard:
+		return false
+	default:
+		hs := a.homeState()
+		pinnedHome := prefs.HomeNoteID != "" && !hs.showAllBrowse && target.Kind != state.NavFolder && target.Kind != state.NavTag
+		if pinnedHome {
+			return a.noteEditor != nil && a.noteEditor.ScrollY() > 1
+		}
+		return hs.scroll.Y > 1
+	}
+}
+
 func (a *App) SettingsOpen() bool { return a.route == RouteSettings }
 
 // OpenCommandSearch opens the ⌘K / ⌘J Command & Search Palette.
@@ -1359,7 +1587,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 	cur := a.st.History().Current()
 	if cur.Equal(target) {
 		if wasOverlay {
-			a.route = routeForTarget(target)
+			a.setRoute(routeForTarget(target))
 			a.st.Invalidate()
 		}
 		return
@@ -1368,7 +1596,7 @@ func (a *App) NavigateTo(target state.NavTarget) {
 	a.closeAllMenus()
 	a.closeHistory()
 	a.CloseCommentsDrawer()
-	a.route = routeForTarget(target)
+	a.setRoute(routeForTarget(target))
 	a.st.NavigateQuiet(target)
 	a.syncAfterNav(target)
 	a.st.Invalidate()
@@ -1393,7 +1621,7 @@ func (a *App) NavigateBack() bool {
 	a.CloseCommentsDrawer()
 	target, ok := a.st.NavigateBackQuiet()
 	if ok {
-		a.route = routeForTarget(target)
+		a.setRoute(routeForTarget(target))
 		a.syncAfterNav(target)
 		a.st.Invalidate()
 	}
@@ -1414,7 +1642,7 @@ func (a *App) NavigateForward() bool {
 	a.CloseCommentsDrawer()
 	target, ok := a.st.NavigateForwardQuiet()
 	if ok {
-		a.route = routeForTarget(target)
+		a.setRoute(routeForTarget(target))
 		a.syncAfterNav(target)
 		a.st.Invalidate()
 	}
@@ -1442,19 +1670,29 @@ func (a *App) flushActiveWorkOpts(asyncNote bool) {
 			flushNote()
 		}
 		if hidWBID, ok := a.isHiddenOpenWhiteboard(); ok && a.wbID == hidWBID && a.wbHandle != nil {
-			_ = a.wbHandle.FlushSave()
+			if asyncNote {
+				a.wbHandle.FlushSaveAsync()
+			} else {
+				_ = a.wbHandle.FlushSave()
+			}
 		}
 	} else {
 		cur := a.st.History().Current()
 		if cur.Kind == state.NavNote {
 			flushNote()
-			a.maybeCleanupEphemeralBlankNote(cur.ID)
+			a.maybeCleanupEphemeralBlankNoteOpts(cur.ID, asyncNote)
 		} else if cur.Kind == state.NavHome && a.activeNoteID != "" && a.activeNoteID == a.HomeNoteID() {
 			flushNote()
 		}
 		if cur.Kind == state.NavWhiteboard {
 			if a.wbHandle != nil {
-				_ = a.wbHandle.FlushSave()
+				// Keep flush synchronous when leaving an ephemeral blank canvas so a pending first
+				// draw commits and clears ephemeralBlankWBID before the cleanup check queries SQLite.
+				if asyncNote && !a.isEphemeralBlankWhiteboard(cur.ID) {
+					a.wbHandle.FlushSaveAsync()
+				} else {
+					_ = a.wbHandle.FlushSave()
+				}
 			}
 			a.maybeCleanupEphemeralBlankWhiteboard(cur.ID)
 		}
@@ -1466,11 +1704,49 @@ func (a *App) flushActiveWorkOpts(asyncNote bool) {
 	a.flushTemplateEditor()
 }
 
+func (a *App) isEphemeralBlankWhiteboard(wbID string) bool {
+	if wbID == "" {
+		return false
+	}
+	a.mu.Lock()
+	match := a.ephemeralBlankWBID == wbID
+	a.mu.Unlock()
+	return match
+}
+
+func isNoteDetailEphemeralBlank(detail *noteops.NoteDetail) bool {
+	if detail == nil {
+		return false
+	}
+	if detail.DatabaseID != nil && strings.TrimSpace(*detail.DatabaseID) != "" {
+		return false
+	}
+	if detail.Pinned || strings.TrimSpace(detail.Title) != "" || strings.TrimSpace(detail.PlainText) != "" || len(detail.Tags) > 0 {
+		return false
+	}
+	return !hasQuickNoteRichContent(detail.ContentJSON)
+}
+
+func (a *App) clearActiveNoteIfMatches(noteID string) {
+	a.mu.Lock()
+	if a.activeNoteID == noteID {
+		a.activeNoteID = ""
+		a.activeNote = nil
+		a.noteContentVer++
+	}
+	a.mu.Unlock()
+}
+
 func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
+	a.maybeCleanupEphemeralBlankNoteOpts(noteID, true)
+}
+
+func (a *App) maybeCleanupEphemeralBlankNoteOpts(noteID string, async bool) {
 	a.mu.Lock()
 	ephID := a.ephemeralBlankNoteID
 	dirty := a.noteDirty || a.noteSaving || a.noteSavingCount > 0
 	title := strings.TrimSpace(a.noteTitle)
+	activeSnap := a.activeNote
 	if ephID == "" || ephID != noteID {
 		a.mu.Unlock()
 		return
@@ -1481,37 +1757,62 @@ func (a *App) maybeCleanupEphemeralBlankNote(noteID string) {
 	if dirty || title != "" || a.hasPendingSwitchSave(noteID) {
 		return
 	}
+	if activeSnap != nil && activeSnap.ID == noteID && !isNoteDetailEphemeralBlank(activeSnap) {
+		return
+	}
 	ops := a.st.NoteOps()
 	if ops == nil {
 		return
 	}
-	ctx := context.Background()
-	detail, err := ops.GetNote(ctx, noteID)
-	if err != nil || detail == nil {
-		return
-	}
-	if detail.DatabaseID != nil && strings.TrimSpace(*detail.DatabaseID) != "" {
-		return
-	}
-	if detail.Pinned || strings.TrimSpace(detail.Title) != "" || strings.TrimSpace(detail.PlainText) != "" || len(detail.Tags) > 0 {
-		return
-	}
-	if hasQuickNoteRichContent(detail.ContentJSON) {
-		return
-	}
-	if threads, tErr := ops.ListComments(ctx, noteID, "all"); tErr == nil && len(threads) > 0 {
-		return
-	}
-	if _, err := ops.DeleteNote(ctx, noteID, true); err == nil {
-		a.mu.Lock()
-		if a.activeNoteID == noteID {
-			a.activeNoteID = ""
-			a.activeNote = nil
-			a.noteContentVer++
+	if sum, ok := a.st.FindNote(noteID); ok {
+		if (sum.DatabaseID != nil && strings.TrimSpace(*sum.DatabaseID) != "") ||
+			sum.Pinned || strings.TrimSpace(sum.Title) != "" || len(sum.Tags) > 0 {
+			return
 		}
-		a.mu.Unlock()
+	}
+	_, isHidden := a.st.FindHiddenNote(noteID)
+	deleteIfBlank := func() bool {
+		ctx := context.Background()
+		detail, err := ops.GetNoteSkipMarkdown(ctx, noteID)
+		if err != nil {
+			return errors.Is(err, noteops.ErrNotFound)
+		}
+		if detail == nil || !isNoteDetailEphemeralBlank(detail) {
+			return false
+		}
+		if threads, tErr := ops.ListComments(ctx, noteID, "all"); tErr == nil && len(threads) > 0 {
+			return false
+		}
+		_, err = ops.DeleteNote(ctx, noteID, true)
+		return err == nil
+	}
+
+	if async && !isHidden {
+		// Optimistically remove the untouched visible draft so route navigation does not block on SQLite.
+		a.clearActiveNoteIfMatches(noteID)
+		a.noteDetailCache.delete(noteID)
+		a.searchHeadingLRU.invalidateNote(noteID)
 		a.pruneNotePageWidth(noteID)
-		_ = a.st.Refresh(ctx)
+		a.st.RemoveNoteLocal(noteID, 0)
+		if a.spawnBackgroundTask(func() {
+			if !deleteIfBlank() && !a.isClosed() {
+				a.st.RefreshAsync()
+			}
+		}) {
+			return
+		}
+		if !deleteIfBlank() && !a.isClosed() {
+			_ = a.st.Refresh(context.Background())
+		}
+		return
+	}
+
+	if deleteIfBlank() {
+		a.clearActiveNoteIfMatches(noteID)
+		a.noteDetailCache.delete(noteID)
+		a.searchHeadingLRU.invalidateNote(noteID)
+		a.pruneNotePageWidth(noteID)
+		_ = a.st.Refresh(context.Background())
 	}
 }
 
@@ -1698,7 +1999,7 @@ func (a *App) expandFolderAncestors(folderID *string) {
 	fid := strings.TrimSpace(*folderID)
 	snap := a.st.Snapshot()
 	changed := false
-	for _, f := range folderBreadcrumbChain(snap.Folders, fid) {
+	for _, f := range folderBreadcrumbChainFromMap(a.workspaceIdx(snap).folderByID, fid) {
 		if !a.folderOpen[f.ID] {
 			a.folderOpen[f.ID] = true
 			changed = true
@@ -1759,11 +2060,31 @@ func (a *App) syncAfterNav(target state.NavTarget) {
 
 // --- P0 Autosave / SSE Self-Reload Race Protection ---
 
-func normalizedNoteJSON(raw json.RawMessage) []byte {
+func (a *App) setRoute(r Route) {
+	a.route = r
+	a.routeAtomic.Store(int32(r))
+}
+
+func (a *App) currentBrokerSeq() uint64 {
+	if a == nil || a.st == nil {
+		return 0
+	}
+	if b := a.st.Broker(); b != nil {
+		return b.Seq()
+	}
+	return 0
+}
+
+func trimmedNoteJSON(raw json.RawMessage) []byte {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		trimmed = tiptap.EmptyDocBytes()
+		return tiptap.EmptyDocBytes()
 	}
+	return trimmed
+}
+
+func normalizedNoteJSON(raw json.RawMessage) []byte {
+	trimmed := trimmedNoteJSON(raw)
 	if norm, err := tiptap.NormalizeDocJSON(trimmed); err == nil && len(norm) > 0 {
 		return bytes.TrimSpace(norm)
 	}
@@ -1774,52 +2095,206 @@ func sameNoteContent(detail *noteops.NoteDetail, title string, rawJSON json.RawM
 	if detail == nil {
 		return false
 	}
-	if strings.TrimSpace(detail.Title) != strings.TrimSpace(title) {
-		return false
-	}
-	detailTrim := bytes.TrimSpace(detail.ContentJSON)
-	if len(detailTrim) == 0 {
-		detailTrim = tiptap.EmptyDocBytes()
-	}
-	rawTrim := bytes.TrimSpace(rawJSON)
-	if len(rawTrim) == 0 {
-		rawTrim = tiptap.EmptyDocBytes()
-	}
-	if bytes.Equal(detailTrim, rawTrim) {
-		return true
-	}
-	return bytes.Equal(normalizedNoteJSON(detailTrim), normalizedNoteJSON(rawTrim))
+	var freshNorm []byte
+	return sameNoteContentWithNorm(detail.Title, trimmedNoteJSON(detail.ContentJSON), &freshNorm, title, rawJSON)
 }
 
-func (a *App) maybeQueueExternalActiveNoteReload(ops *noteops.Service, activeID string, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
-	fresh, err := ops.GetNoteSkipMarkdown(context.Background(), activeID)
+func sameNoteContentWithNorm(freshTitle string, freshTrim []byte, freshNorm *[]byte, title string, rawJSON json.RawMessage) bool {
+	if strings.TrimSpace(freshTitle) != strings.TrimSpace(title) {
+		return false
+	}
+	rawTrim := trimmedNoteJSON(rawJSON)
+	if bytes.Equal(freshTrim, rawTrim) {
+		return true
+	}
+	if *freshNorm == nil {
+		*freshNorm = normalizedNoteJSON(freshTrim)
+	}
+	return bytes.Equal(*freshNorm, normalizedNoteJSON(rawTrim))
+}
+
+func (a *App) enqueueChangeWorkLocked(reloadID, backlinkID, commentsID string, alwaysInvalidate bool) {
+	if a.closed {
+		return
+	}
+	if reloadID != "" {
+		a.changePendingReloadID = reloadID
+	}
+	if backlinkID != "" {
+		a.changePendingBacklink = backlinkID
+	}
+	if commentsID != "" {
+		a.changePendingComments = commentsID
+	}
+	if alwaysInvalidate {
+		a.changePendingInval = true
+	}
+	if a.changePendingReloadID == "" && a.changePendingBacklink == "" && a.changePendingComments == "" && !a.changePendingInval {
+		return
+	}
+	a.changePendingSeq++
+	if !a.changeWorkerStarted {
+		ctx, cancel := context.WithCancel(context.Background())
+		wake := make(chan struct{}, 1)
+		a.changeWorkerStarted = true
+		a.changeWorkerCancel = cancel
+		a.changeWorkerWake = wake
+		a.changeWorkerWG.Add(1)
+		go a.runChangeWorker(ctx, wake)
+	}
+	select {
+	case a.changeWorkerWake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) runChangeWorker(ctx context.Context, wake <-chan struct{}) {
+	defer a.changeWorkerWG.Done()
+	for {
+		a.mu.Lock()
+		if a.closed {
+			a.changePendingReloadID = ""
+			a.changePendingBacklink = ""
+			a.changePendingComments = ""
+			a.changePendingInval = false
+			a.changeDoneSeq = a.changePendingSeq
+			if a.changeDoneCond != nil {
+				a.changeDoneCond.Broadcast()
+			}
+			a.mu.Unlock()
+			return
+		}
+		reloadID := a.changePendingReloadID
+		backlinkID := a.changePendingBacklink
+		commentsID := a.changePendingComments
+		alwaysInval := a.changePendingInval
+		batchSeq := a.changePendingSeq
+		hasWork := reloadID != "" || backlinkID != "" || commentsID != "" || alwaysInval
+		var (
+			lastSavedJSON, pendingJSON, savingJSON    json.RawMessage
+			lastSavedTitle, pendingTitle, savingTitle string
+			runReload                                 bool
+		)
+		if reloadID != "" && a.activeNoteID == reloadID && !a.noteDirty && !a.noteSaving && a.noteSavingCount == 0 {
+			runReload = true
+			lastSavedJSON = append(json.RawMessage(nil), a.noteLastSavedJSON...)
+			lastSavedTitle = a.noteLastSavedTitle
+			pendingJSON = append(json.RawMessage(nil), a.notePendingJSON...)
+			pendingTitle = a.notePendingTitle
+			savingJSON = append(json.RawMessage(nil), a.noteSavingJSON...)
+			savingTitle = a.noteSavingTitle
+		}
+		if backlinkID != "" && (a.activeNoteID != backlinkID || Route(a.routeAtomic.Load()) != RouteNote) {
+			backlinkID = ""
+		}
+		if commentsID != "" && a.activeNoteID != commentsID {
+			commentsID = ""
+		}
+		a.changePendingReloadID = ""
+		a.changePendingBacklink = ""
+		a.changePendingComments = ""
+		a.changePendingInval = false
+		a.mu.Unlock()
+
+		if !hasWork {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				continue
+			}
+		}
+
+		if ops := a.st.NoteOps(); ops != nil {
+			if runReload && ctx.Err() == nil {
+				a.maybeQueueExternalActiveNoteReload(ctx, ops, reloadID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
+			}
+			if backlinkID != "" && ctx.Err() == nil {
+				if bl, err := ops.GetBacklinks(ctx, backlinkID); err == nil && bl != nil {
+					a.mu.Lock()
+					updated := !a.closed && a.activeNoteID == backlinkID
+					if updated {
+						a.noteBacklinks = bl.Backlinks
+						a.noteBacklinksID = backlinkID
+					}
+					a.mu.Unlock()
+					a.noteDetailCache.updateBacklinks(backlinkID, bl.Backlinks)
+					if updated && !alwaysInval {
+						a.st.Invalidate()
+					}
+				}
+			}
+		}
+		if commentsID != "" && ctx.Err() == nil {
+			a.reloadNoteComments(commentsID)
+		}
+		if alwaysInval && ctx.Err() == nil && !a.isClosed() {
+			a.st.Invalidate()
+		}
+
+		a.mu.Lock()
+		if batchSeq > a.changeDoneSeq {
+			a.changeDoneSeq = batchSeq
+		}
+		if a.changeDoneCond != nil {
+			a.changeDoneCond.Broadcast()
+		}
+		a.mu.Unlock()
+	}
+}
+
+func (a *App) waitForChangeWorker() {
+	a.mu.Lock()
+	target := a.changePendingSeq
+	if a.changeDoneCond == nil {
+		a.changeDoneCond = sync.NewCond(&a.mu)
+	}
+	for !a.closed && a.changeDoneSeq < target {
+		a.changeDoneCond.Wait()
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) maybeQueueExternalActiveNoteReload(ctx context.Context, ops *noteops.Service, activeID string, lastSavedTitle string, lastSavedJSON json.RawMessage, pendingTitle string, pendingJSON json.RawMessage, savingTitle string, savingJSON json.RawMessage) {
+	fresh, err := ops.GetNoteSkipMarkdown(ctx, activeID)
 	if err != nil || fresh == nil {
 		return
 	}
-	if fresh.Title == lastSavedTitle && bytes.Equal(fresh.ContentJSON, lastSavedJSON) {
-		return
-	}
-	matchesLocal := sameNoteContent(fresh, lastSavedTitle, lastSavedJSON) ||
-		sameNoteContent(fresh, pendingTitle, pendingJSON) ||
-		(len(savingJSON) > 0 && sameNoteContent(fresh, savingTitle, savingJSON))
-	if matchesLocal {
-		return
-	}
-	a.mu.Lock()
-	stillExternal := !a.closed &&
-		a.activeNoteID == activeID &&
-		!a.noteDirty &&
-		!a.noteSaving &&
-		a.noteSavingCount == 0 &&
-		!sameNoteContent(fresh, a.noteLastSavedTitle, a.noteLastSavedJSON) &&
-		!sameNoteContent(fresh, a.notePendingTitle, a.notePendingJSON) &&
-		!(len(a.noteSavingJSON) > 0 && sameNoteContent(fresh, a.noteSavingTitle, a.noteSavingJSON))
-	if stillExternal {
-		a.extReloadNote = fresh
-	}
-	a.mu.Unlock()
-	if stillExternal {
-		a.st.Invalidate()
+	freshTrim := trimmedNoteJSON(fresh.ContentJSON)
+	var freshNorm []byte
+	for {
+		if fresh.Title == lastSavedTitle && bytes.Equal(fresh.ContentJSON, lastSavedJSON) {
+			return
+		}
+		if sameNoteContentWithNorm(fresh.Title, freshTrim, &freshNorm, lastSavedTitle, lastSavedJSON) ||
+			sameNoteContentWithNorm(fresh.Title, freshTrim, &freshNorm, pendingTitle, pendingJSON) ||
+			(len(savingJSON) > 0 && sameNoteContentWithNorm(fresh.Title, freshTrim, &freshNorm, savingTitle, savingJSON)) {
+			return
+		}
+		a.mu.Lock()
+		if a.closed || a.activeNoteID != activeID || a.noteDirty || a.noteSaving || a.noteSavingCount > 0 {
+			a.mu.Unlock()
+			return
+		}
+		unchanged := a.noteLastSavedTitle == lastSavedTitle &&
+			a.notePendingTitle == pendingTitle &&
+			a.noteSavingTitle == savingTitle &&
+			bytes.Equal(a.noteLastSavedJSON, lastSavedJSON) &&
+			bytes.Equal(a.notePendingJSON, pendingJSON) &&
+			bytes.Equal(a.noteSavingJSON, savingJSON)
+		if unchanged {
+			a.extReloadNote = fresh
+			a.mu.Unlock()
+			a.st.Invalidate()
+			return
+		}
+		lastSavedTitle = a.noteLastSavedTitle
+		lastSavedJSON = append(json.RawMessage(nil), a.noteLastSavedJSON...)
+		pendingTitle = a.notePendingTitle
+		pendingJSON = append(json.RawMessage(nil), a.notePendingJSON...)
+		savingTitle = a.noteSavingTitle
+		savingJSON = append(json.RawMessage(nil), a.noteSavingJSON...)
+		a.mu.Unlock()
 	}
 }
 
@@ -1831,108 +2306,59 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 		dirty := a.noteDirty
 		saving := a.noteSaving || a.noteSavingCount > 0
 		closed := a.closed
-		var (
-			lastSavedJSON, pendingJSON, savingJSON    json.RawMessage
-			lastSavedTitle, pendingTitle, savingTitle string
-		)
-		if !closed && activeID != "" && !dirty && !saving {
-			lastSavedJSON = a.noteLastSavedJSON
-			lastSavedTitle = a.noteLastSavedTitle
-			pendingJSON = a.notePendingJSON
-			pendingTitle = a.notePendingTitle
-			savingJSON = a.noteSavingJSON
-			savingTitle = a.noteSavingTitle
-		}
 		clear(a.wbThumbCache)
 		clear(a.wbThumbFailed)
 		clear(a.wbSummaryCache)
+		if !closed && activeID != "" {
+			reloadID := ""
+			if !dirty && !saving {
+				reloadID = activeID
+			}
+			backlinkID := ""
+			if Route(a.routeAtomic.Load()) == RouteNote {
+				backlinkID = activeID
+			}
+			a.enqueueChangeWorkLocked(reloadID, backlinkID, activeID, true)
+		}
 		a.mu.Unlock()
+		a.noteDetailCache.clear()
+		a.searchHeadingLRU.clear()
+		a.clearNoteBlobStatusCache()
 
 		if !closed && strings.HasPrefix(ev.ID, "sync:conflict:") {
 			count, conflictIDs := parseSyncConflictEventID(ev.ID)
 			a.showSyncConflictToast(count, conflictIDs)
-		}
-
-		if !closed && activeID != "" {
-			if ops := a.st.NoteOps(); ops != nil {
-				if !dirty && !saving {
-					a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
-				}
-				if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
-					a.mu.Lock()
-					if a.activeNoteID == activeID {
-						a.noteBacklinks = bl.Backlinks
-						a.noteBacklinksID = activeID
-					}
-					a.mu.Unlock()
-				}
-			}
-			a.reloadNoteComments(activeID)
-			a.st.Invalidate()
 		}
 		return
 	}
 	if ev.Entity == "note" {
 		a.mu.Lock()
 		a.brokerActive = true
-		closed := a.closed
-		activeID := a.activeNoteID
-		dirty := a.noteDirty
-		saving := a.noteSaving || a.noteSavingCount > 0
-		needReloadCheck := !closed && activeID != "" && ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving
-		var (
-			lastSavedJSON, pendingJSON, savingJSON    json.RawMessage
-			lastSavedTitle, pendingTitle, savingTitle string
-		)
-		if needReloadCheck {
-			lastSavedJSON = a.noteLastSavedJSON
-			lastSavedTitle = a.noteLastSavedTitle
-			pendingJSON = a.notePendingJSON
-			pendingTitle = a.notePendingTitle
-			savingJSON = a.noteSavingJSON
-			savingTitle = a.noteSavingTitle
+		if !a.closed && a.activeNoteID != "" {
+			activeID := a.activeNoteID
+			dirty := a.noteDirty
+			saving := a.noteSaving || a.noteSavingCount > 0
+			if ev.ID == activeID && ev.Action == "upsert" && !dirty && !saving {
+				a.enqueueChangeWorkLocked(activeID, "", "", false)
+			} else if ev.ID != activeID && Route(a.routeAtomic.Load()) == RouteNote {
+				a.enqueueChangeWorkLocked("", activeID, "", false)
+			}
 		}
 		a.mu.Unlock()
-
-		if closed || activeID == "" {
-			return
-		}
-		ops := a.st.NoteOps()
-		if ops == nil {
-			return
-		}
-		// Never reload while a local save is pending or in flight, for our own just-completed
-		// save event, or when the fetched content matches our own saved / pending / saving snapshot.
-		if needReloadCheck {
-			a.maybeQueueExternalActiveNoteReload(ops, activeID, lastSavedTitle, lastSavedJSON, pendingTitle, pendingJSON, savingTitle, savingJSON)
-		} else if ev.ID != activeID {
-			if bl, err := ops.GetBacklinks(context.Background(), activeID); err == nil && bl != nil {
-				a.mu.Lock()
-				if a.activeNoteID == activeID {
-					a.noteBacklinks = bl.Backlinks
-					a.noteBacklinksID = activeID
-				}
-				a.mu.Unlock()
-				a.st.Invalidate()
-			}
+		if ev.ID != "" {
+			a.noteDetailCache.delete(ev.ID)
+			a.searchHeadingLRU.invalidateNote(ev.ID)
+		} else {
+			a.noteDetailCache.clear()
+			a.searchHeadingLRU.clear()
 		}
 		return
 	}
 	if ev.Entity == "whiteboard" {
 		a.mu.Lock()
 		a.brokerActive = true
+		a.invalidateWhiteboardThumbCacheLocked(ev.ID)
 		if ev.ID != "" {
-			prefix := ev.ID + ":"
-			for k := range a.wbThumbCache {
-				if strings.HasPrefix(k, prefix) {
-					delete(a.wbThumbCache, k)
-				}
-			}
-			for k := range a.wbThumbFailed {
-				if strings.HasPrefix(k, prefix) {
-					delete(a.wbThumbFailed, k)
-				}
-			}
 			delete(a.wbSummaryCache, ev.ID)
 		} else {
 			clear(a.wbSummaryCache)
@@ -1943,13 +2369,10 @@ func (a *App) onWorkspaceChangeEvent(ev model.ChangeEvent) {
 	if ev.Entity == "comment" {
 		a.mu.Lock()
 		a.brokerActive = true
-		activeID := a.activeNoteID
-		closed := a.closed
-		a.mu.Unlock()
-		if !closed && activeID != "" {
-			a.reloadNoteComments(activeID)
-			a.st.Invalidate()
+		if !a.closed && a.activeNoteID != "" {
+			a.enqueueChangeWorkLocked("", "", a.activeNoteID, true)
 		}
+		a.mu.Unlock()
 		return
 	}
 	a.mu.Lock()
@@ -1965,27 +2388,57 @@ func (a *App) applyPendingExternalNoteReload() {
 		a.mu.Unlock()
 		return
 	}
-	if sameNoteContent(incoming, a.noteLastSavedTitle, a.noteLastSavedJSON) ||
-		sameNoteContent(incoming, a.notePendingTitle, a.notePendingJSON) {
-		a.mu.Unlock()
-		return
-	}
-	rawJSON := incoming.ContentJSON
-	if len(bytes.TrimSpace(rawJSON)) == 0 {
-		rawJSON = tiptap.EmptyDocBytes()
-	}
-	rawCopy := append(json.RawMessage(nil), rawJSON...)
-	a.activeNote = incoming
-	a.noteTitle = incoming.Title
-	a.noteLastSavedTitle = incoming.Title
-	a.noteLastSavedJSON = rawCopy
-	a.notePendingTitle = incoming.Title
-	a.notePendingJSON = rawCopy
-	a.noteContentVer++
-	a.noteBacklinks = append([]noteops.BacklinkItem{}, incoming.Backlinks...)
-	a.noteBacklinksID = incoming.ID
+	lastSavedTitle := a.noteLastSavedTitle
+	lastSavedJSON := append(json.RawMessage(nil), a.noteLastSavedJSON...)
+	pendingTitle := a.notePendingTitle
+	pendingJSON := append(json.RawMessage(nil), a.notePendingJSON...)
 	a.mu.Unlock()
-	a.noteExtVer++
+
+	freshTrim := trimmedNoteJSON(incoming.ContentJSON)
+	rawCopy := append(json.RawMessage(nil), freshTrim...)
+	var freshNorm []byte
+	for {
+		if sameNoteContentWithNorm(incoming.Title, freshTrim, &freshNorm, lastSavedTitle, lastSavedJSON) ||
+			sameNoteContentWithNorm(incoming.Title, freshTrim, &freshNorm, pendingTitle, pendingJSON) {
+			return
+		}
+		a.mu.Lock()
+		if a.extReloadNote != nil {
+			incoming = a.extReloadNote
+			a.extReloadNote = nil
+			freshTrim = trimmedNoteJSON(incoming.ContentJSON)
+			rawCopy = append(json.RawMessage(nil), freshTrim...)
+			freshNorm = nil
+		}
+		if incoming == nil || incoming.ID != a.activeNoteID || a.noteDirty || a.noteSaving || a.noteSavingCount > 0 {
+			a.mu.Unlock()
+			return
+		}
+		if a.noteLastSavedTitle == lastSavedTitle &&
+			a.notePendingTitle == pendingTitle &&
+			bytes.Equal(a.noteLastSavedJSON, lastSavedJSON) &&
+			bytes.Equal(a.notePendingJSON, pendingJSON) {
+			a.activeNote = incoming
+			a.noteTitle = incoming.Title
+			a.noteLastSavedTitle = incoming.Title
+			a.noteLastSavedJSON = rawCopy
+			a.noteLastSavedVer++
+			a.notePendingTitle = incoming.Title
+			a.notePendingJSON = rawCopy
+			a.notePendingFromEditor = false
+			a.noteContentVer++
+			a.noteBacklinks = append([]noteops.BacklinkItem{}, incoming.Backlinks...)
+			a.noteBacklinksID = incoming.ID
+			a.mu.Unlock()
+			a.noteExtVer++
+			return
+		}
+		lastSavedTitle = a.noteLastSavedTitle
+		lastSavedJSON = append(json.RawMessage(nil), a.noteLastSavedJSON...)
+		pendingTitle = a.notePendingTitle
+		pendingJSON = append(json.RawMessage(nil), a.notePendingJSON...)
+		a.mu.Unlock()
+	}
 }
 
 // --- Menu & Dialog Lifecycle Helpers ---
@@ -2091,6 +2544,13 @@ func (a *App) hasOpenMenus() bool {
 	}
 	hs := a.homeState()
 	return hs.sortMenuOpen || hs.cardMenuOpen || hs.tagMenuOpen
+}
+
+// HasFloatingGlassOverlay reports whether a transient glass sidebar, dialog, drawer, or menu is
+// currently layered over the workspace canvas so native HTML WebView slots can display their cached
+// Retina snapshots behind the overlay instead of exposing transparent-black punch-out holes.
+func (a *App) HasFloatingGlassOverlay() bool {
+	return a.isSidebarHoverOpen() || a.hasDismissibleDialogForEsc() || a.hasOpenMenus()
 }
 
 func (a *App) hasDismissibleDialogForEsc() bool {
@@ -2205,7 +2665,7 @@ func (a *App) closeActiveDialog() bool {
 		return true
 	}
 	if a.searchOpen {
-		a.searchOpen = false
+		a.closeCommandSearch()
 		return true
 	}
 	if a.renameDlgOpen {
@@ -2255,6 +2715,11 @@ func (a *App) closeActiveDialog() bool {
 
 // MainView renders the complete 1:1 Mote two-pane pure-MyGo desktop shell.
 func (a *App) MainView(c *ui.Context) {
+	a.noteEditorGate.enterUI()
+	defer a.noteEditorGate.leaveUI()
+	a.peekEditorGate.enterUI()
+	defer a.peekEditorGate.leaveUI()
+
 	a.applyPendingWorkspaceSwitch()
 	a.applyPendingSyncAction()
 
@@ -2270,6 +2735,7 @@ func (a *App) MainView(c *ui.Context) {
 	theme.SetNativeHeaderSupported(c.Vibrancy())
 
 	a.applyPendingExternalNoteReload()
+	a.drainDueNoteAutosave()
 
 	winW, _ := c.Size()
 	if !a.sidebarResizing {
@@ -2316,7 +2782,7 @@ func (a *App) MainView(c *ui.Context) {
 			a.syncAfterNav(target)
 		}
 		if a.route != RouteSettings && a.route != RouteHidden {
-			a.route = routeForTarget(target)
+			a.setRoute(routeForTarget(target))
 		}
 		if a.route != RouteHidden && target.Kind == state.NavNote && target.ID != "" && a.activeNoteID != target.ID {
 			a.ensureNoteLoaded(target.ID, false)
@@ -2331,8 +2797,10 @@ func (a *App) MainView(c *ui.Context) {
 	}
 	refreshTarget(false)
 
+	showOnboarding := a.shouldShowOnboarding()
+
 	// Global keyboard shortcuts.
-	a.handleGlobalShortcuts(c, snap, prefs, target)
+	a.handleGlobalShortcuts(c, snap, prefs, target, showOnboarding)
 	refreshTarget(true)
 
 	// Per-frame hover-sidebar trigger reset (re-populated by renderExpandSidebarBtn when hovered/focused).
@@ -2346,7 +2814,7 @@ func (a *App) MainView(c *ui.Context) {
 	csFrame.embedBlockOrder = csFrame.embedBlockOrder[:0]
 
 	// Full-screen mode routing: Onboarding -> Unified Two-Pane Shell (Home / Doc / Whiteboard / Collection / Settings).
-	if a.shouldShowOnboarding() {
+	if showOnboarding {
 		c.Root().Background(design.ColorBackground())
 		a.renderOnboardingView(c)
 		a.toaster.Render(c)
@@ -2373,121 +2841,125 @@ func (a *App) MainView(c *ui.Context) {
 		design.PaintGlassMeshBackdrop(p, r, alphaMul)
 	})
 
-	shellRow.Children(func() {
-		// Left pane: freestanding floating 24pt Liquid Glass sidebar lens hovering inset 10pt
-		// above the continuous edge-to-edge aurora canvas, resizing in exact 1:1 lockstep on toggle.
-		sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0)
-		sbTarget := float32(0)
-		if showSidebar {
-			sbTarget = 1
-		}
-		sbP := sbTarget
-		if !a.sidebarResizing && !c.Preferences().ReduceMotion && !c.Instant() {
-			sbP = max(0, min(1, sbHost.AnimateTo("sb-open", sbTarget, design.AnimLayout)))
-		}
-		if !showSidebar && sbP <= 0.001 {
-			sbHost.Width(0)
-		} else {
-			sbHost.Width(sbP*(a.sidebarWidth+10)).Padding(10, 0, 10, sbP*10)
-			if sbP < 1 {
-				sbHost.ClipX()
-				if !showSidebar {
-					sbHost.IgnoreInput(true)
-				}
+	wbModalOccludes := a.wbModalOpen && a.wbModalHandle != nil
+	dockedSidebarRendered := false
+	if !wbModalOccludes {
+		shellRow.Children(func() {
+			// Left pane: freestanding floating 24pt Liquid Glass sidebar lens hovering inset 10pt
+			// above the continuous edge-to-edge aurora canvas, resizing in exact 1:1 lockstep on toggle.
+			sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0)
+			sbTarget := float32(0)
+			if showSidebar {
+				sbTarget = 1
 			}
-			sbHost.Children(func() {
-				a.renderSidebar(c, snap, prefs, target, sbP, false)
+			sbP := sbTarget
+			if !a.sidebarResizing && !c.Preferences().ReduceMotion && !c.Instant() {
+				sbP = max(0, min(1, sbHost.AnimateTo("sb-open", sbTarget, design.AnimLayout)))
+			}
+			if !showSidebar && sbP <= 0.001 {
+				sbHost.Width(0)
+			} else {
+				dockedSidebarRendered = true
+				sbHost.Width(sbP*(a.sidebarWidth+10)).Padding(10, 0, 10, sbP*10)
+				if sbP < 1 {
+					sbHost.ClipX()
+					if !showSidebar {
+						sbHost.IgnoreInput(true)
+					}
+				}
+				sbHost.Children(func() {
+					a.renderSidebar(c, snap, prefs, target, sbP, false)
+					refreshTarget(true)
+				})
+			}
+
+			// Right pane: seamless edge-to-edge stage on browse/settings views so floating Liquid Glass
+			// cards and folders sit directly over the living aurora; gentle translucent frosted veil
+			// on Note & Collection views to preserve effortless long-form legibility.
+			workspaceBg := design.ColorSurfaceIslandCanvas()
+			useGlass := design.UseLiquidGlass(c)
+			effectiveBg := workspaceBg
+			workspace := ui.Box(c).Key("calm-workspace").
+				Grow(1).
+				Shrink(1).
+				MinWidth(0).
+				FillHeight().
+				Transition(design.WithMotion(c, design.TransitionColors()))
+			if a.route == RouteNote || a.route == RouteCollection {
+				if useGlass {
+					effectiveBg = workspaceBg
+				} else {
+					effectiveBg = design.ColorSurfaceCanvas()
+				}
+				workspace.Background(effectiveBg)
+			} else if useGlass {
+				effectiveBg = workspaceBg
+				workspace.Background(ui.Transparent)
+			} else {
+				effectiveBg = design.ColorSurfaceWindowBackdrop()
+				workspace.Background(effectiveBg)
+			}
+
+			workspace.Children(func() {
+				// Keep mote-topbar first in semantic/a11y tree order while ZIndex(4) floats it above
+				// the full-bleed scroll viewport (ZIndex 0) and progressive optical blur veil (ZIndex 3).
+				a.renderTopBar(c, snap, prefs, target)
+				refreshTarget(true)
+
+				if a.route != RouteWhiteboard && a.activeRouteScrolled(prefs, target) {
+					edge := ui.Box(c).Key("mote-topbar-scroll-edge").
+						Absolute().Top(0).Left(0).Right(0).
+						Height(HeaderH + 28).
+						PassThrough().
+						ZIndex(3)
+					design.ApplyScrollEdge(c, edge, false, false, effectiveBg)
+				}
+
+				content := ui.Box(c).Key("calm-content").Fill()
+				// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) so Folder→Folder
+				// and Note→Note switches remain instant and never unmount scroll state, while coarse route
+				// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
+				content.Children(func() {
+					stage := ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).Fill()
+					stage.Children(func() {
+						switch a.route {
+						case RouteNote:
+							a.renderNoteView(c, snap, prefs, target.ID)
+							a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
+						case RouteWhiteboard:
+							a.renderWhiteboardView(c, snap, target.ID)
+						case RouteCollection:
+							a.renderCollectionView(c, snap, prefs, target.ID)
+						case RouteSettings:
+							a.renderSettingsView(c)
+						case RouteHidden:
+							a.renderHiddenView(c, snap, prefs)
+						default:
+							// RouteHome, RouteFolder
+							a.renderHomeView(c)
+						}
+						if a.route != RouteSettings && a.route != RouteHidden {
+							a.renderNoteTemplateSidePeek(c, snap, prefs)
+						}
+					})
+				})
 				refreshTarget(true)
 			})
-		}
 
-		// Right pane: seamless edge-to-edge stage on browse/settings views so floating Liquid Glass
-		// cards and folders sit directly over the living aurora; gentle translucent frosted veil
-		// on Note & Collection views to preserve effortless long-form legibility.
-		workspaceBg := design.ColorSurfaceIslandCanvas()
-		useGlass := design.UseLiquidGlass(c)
-		effectiveBg := workspaceBg
-		workspace := ui.Box(c).Key("calm-workspace").
-			Grow(1).
-			Shrink(1).
-			MinWidth(0).
-			FillHeight().
-			Transition(design.WithMotion(c, design.TransitionColors()))
-		if a.route == RouteNote || a.route == RouteCollection {
-			if useGlass {
-				effectiveBg = workspaceBg
-			} else {
-				effectiveBg = design.ColorSurfaceCanvas()
+			// Sidebar resize hit-strip straddling the boundary between sidebar and canvas
+			if showSidebar {
+				a.renderSidebarResizer(c)
 			}
-			workspace.Background(effectiveBg)
-		} else if useGlass {
-			effectiveBg = workspaceBg
-			workspace.Background(ui.Transparent)
-		} else {
-			effectiveBg = design.ColorSurfaceWindowBackdrop()
-			workspace.Background(effectiveBg)
-		}
-
-		workspace.Children(func() {
-			// Keep mote-topbar first in semantic/a11y tree order while ZIndex(4) floats it above
-			// the full-bleed scroll viewport (ZIndex 0) and progressive optical blur veil (ZIndex 3).
-			a.renderTopBar(c, snap, prefs, target)
-			refreshTarget(true)
-
-			if a.route != RouteWhiteboard {
-				edge := ui.Box(c).Key("mote-topbar-scroll-edge").
-					Absolute().Top(0).Left(0).Right(0).
-					Height(HeaderH + 28).
-					PassThrough().
-					ZIndex(3)
-				design.ApplyScrollEdge(c, edge, false, false, effectiveBg)
-			}
-
-			content := ui.Box(c).Key("calm-content").Fill()
-			// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) so Folder→Folder
-			// and Note→Note switches remain instant and never unmount scroll state, while coarse route
-			// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
-			content.Children(func() {
-				stage := ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).Fill()
-				// Render RouteNote directly at full opacity with zero offscreen group fade so opening
-				// documents from Home/Folder/Collection lands crisp on Frame 1 (and avoids WKWebView alpha fades).
-				if a.route != RouteNote {
-					stage.Transition(design.WithMotion(c, design.TransitionRouteFade()))
-				}
-				stage.Children(func() {
-					switch a.route {
-					case RouteNote:
-						a.renderNoteView(c, snap, prefs, target.ID)
-						a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
-					case RouteWhiteboard:
-						a.renderWhiteboardView(c, snap, target.ID)
-					case RouteCollection:
-						a.renderCollectionView(c, snap, prefs, target.ID)
-					case RouteSettings:
-						a.renderSettingsView(c)
-					case RouteHidden:
-						a.renderHiddenView(c, snap, prefs)
-					default:
-						// RouteHome, RouteFolder
-						a.renderHomeView(c)
-					}
-					if a.route != RouteSettings && a.route != RouteHidden {
-						a.renderNoteTemplateSidePeek(c, snap, prefs)
-					}
-				})
-			})
-			refreshTarget(true)
 		})
-
-		// Sidebar resize hit-strip straddling the boundary between sidebar and canvas
-		if showSidebar {
-			a.renderSidebarResizer(c)
-		}
-	})
+	}
 
 	// Floating hover-revealed Liquid Glass sidebar card below the topbar (renders above workspace
 	// with 0pt reflow, and below sidebar popovers, drawers, and modal dialogs).
-	a.renderFloatingSidebarOverlay(c, snap, prefs, target, func() { refreshTarget(true) })
+	if !wbModalOccludes && !dockedSidebarRendered {
+		a.renderFloatingSidebarOverlay(c, snap, prefs, target, func() { refreshTarget(true) })
+	} else if dockedSidebarRendered && a.isSidebarHoverOpen() {
+		a.closeFloatingSidebar(false)
+	}
 
 	// Floating menus, slide-over drawers, and modal dialogs (pure-value Rect anchored)
 	a.renderSidebarMenus(c, snap, prefs)
@@ -2513,7 +2985,7 @@ func (a *App) MainView(c *ui.Context) {
 	a.toaster.Render(c)
 }
 
-func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs, target state.NavTarget) {
+func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs, target state.NavTarget, showOnboarding bool) {
 	// Layered Esc dismiss: only consume Esc when a shell layer actually handles it,
 	// so nested surfaces (Standalone/Embedded Whiteboard, BlockEditor, inline editors)
 	// receive Esc cleanly when no shell toast/menu/dialog/batch-mode/settings is active.
@@ -2581,7 +3053,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	}
 
 	// ⌘⇧H opens or exits Hidden Space (stealth entry when sidebar row is disabled).
-	if !a.shouldShowOnboarding() && c.Shortcut(ui.Cmd|ui.Shift, ui.KeyH) {
+	if !showOnboarding && c.Shortcut(ui.Cmd|ui.Shift, ui.KeyH) {
 		if a.route == RouteHidden {
 			a.CloseHidden()
 		} else {
@@ -2601,14 +3073,14 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	}
 
 	// While Onboarding or Settings is full-screen, do not hijack workspace shortcuts.
-	if a.shouldShowOnboarding() || a.route == RouteSettings {
+	if showOnboarding || a.route == RouteSettings {
 		return
 	}
 
 	// ⌘K / ⌘J opens Quick Search & Command Palette (toggle-close lives inside its .Modal() scope).
 	if c.Shortcut(ui.Cmd, ui.KeyK) || c.Shortcut(ui.Cmd, ui.KeyJ) {
 		if a.searchOpen {
-			a.searchOpen = false
+			a.closeCommandSearch()
 		} else {
 			a.OpenCommandSearch()
 		}
@@ -2672,23 +3144,47 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	}
 
 	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View (and custom pinned Home page, or open hidden note).
-	isLiveNoteSurface := a.route == RouteNote
-	if !isLiveNoteSurface {
-		_, isLiveNoteSurface = a.isHiddenOpenNote()
+	// Keep Hidden Space browse excluded before calling c.Shortcut so hidden_view's own ⌘F stays intact,
+	// while gating validHomeNote behind the shortcut check so it never executes on non-shortcut frames.
+	isDirectNoteSurface := a.route == RouteNote
+	if !isDirectNoteSurface && a.route == RouteHidden {
+		_, isDirectNoteSurface = a.isHiddenOpenNote()
 	}
-	if !isLiveNoteSurface && a.route == RouteHome && !a.homeState().showAllBrowse {
-		if _, ok := a.validHomeNote(snap, prefs); ok {
-			isLiveNoteSurface = true
+	maybePinnedHome := !isDirectNoteSurface && a.route == RouteHome && !a.homeState().showAllBrowse && strings.TrimSpace(prefs.HomeNoteID) != ""
+	liveHomeChecked := false
+	liveHomeValid := false
+	hasLivePinnedHome := func() bool {
+		if !maybePinnedHome {
+			return false
 		}
+		if !liveHomeChecked {
+			liveHomeChecked = true
+			_, liveHomeValid = a.validHomeNote(snap, prefs)
+		}
+		return liveHomeValid
 	}
-	if isLiveNoteSurface && a.noteEditor != nil {
-		if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
-			a.noteEditor.OpenFindReplace(true)
-			return
-		}
-		if c.Shortcut(ui.Cmd, ui.KeyF) {
-			a.noteEditor.OpenFindReplace(false)
-			return
+	if a.noteEditor != nil {
+		if isDirectNoteSurface {
+			if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+				a.noteEditor.OpenFindReplace(true)
+				return
+			}
+			if c.Shortcut(ui.Cmd, ui.KeyF) {
+				a.noteEditor.OpenFindReplace(false)
+				return
+			}
+		} else if maybePinnedHome {
+			if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+				if hasLivePinnedHome() {
+					a.noteEditor.OpenFindReplace(true)
+					return
+				}
+			} else if c.Shortcut(ui.Cmd, ui.KeyF) {
+				if hasLivePinnedHome() {
+					a.noteEditor.OpenFindReplace(false)
+					return
+				}
+			}
 		}
 	}
 
@@ -2699,8 +3195,23 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		var undoTarget contracts.BlockEditorHandle
 		if cs := a.colState(); cs != nil && cs.peekNoteID != "" && a.peekEditor != nil {
 			undoTarget = a.peekEditor
-		} else if isLiveNoteSurface && a.noteEditor != nil && (a.activeNote == nil || a.activeNote.DeletedAt == nil) {
-			undoTarget = a.noteEditor
+		} else if (isDirectNoteSurface || maybePinnedHome) && a.noteEditor != nil && (a.activeNote == nil || a.activeNote.DeletedAt == nil) {
+			if isDirectNoteSurface {
+				undoTarget = a.noteEditor
+			} else {
+				if c.Shortcut(ui.Cmd, ui.KeyZ) || c.Shortcut(ui.Ctrl, ui.KeyZ) {
+					if hasLivePinnedHome() {
+						a.noteEditor.Undo()
+						return
+					}
+				} else if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyZ) ||
+					c.Shortcut(ui.Cmd, ui.KeyY) || c.Shortcut(ui.Ctrl, ui.KeyY) {
+					if hasLivePinnedHome() {
+						a.noteEditor.Redo()
+						return
+					}
+				}
+			}
 		}
 		if undoTarget != nil {
 			if c.Shortcut(ui.Cmd, ui.KeyZ) || c.Shortcut(ui.Ctrl, ui.KeyZ) {
@@ -2792,7 +3303,7 @@ func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
 	isStandalone := databaseID == nil || strings.TrimSpace(*databaseID) == ""
 	a.noteFocusRequest = !isStandalone
 	a.noteFocusBodyRequest = isStandalone
-	a.route = RouteNote
+	a.setRoute(RouteNote)
 	a.st.Navigate(state.NavTarget{Kind: state.NavNote, ID: created.ID})
 	a.lastNavTarget = state.NavTarget{Kind: state.NavNote, ID: created.ID}
 	if isStandalone {
@@ -2892,6 +3403,7 @@ func (a *App) RenameNote(noteID, nextTitle string) {
 		a.ToastError("Failed to rename note", err.Error())
 		return
 	}
+	a.noteDetailCache.delete(noteID)
 	_ = a.st.Refresh(context.Background())
 }
 
@@ -2990,6 +3502,7 @@ func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUnd
 		a.ToastError("Failed to move note", err.Error())
 		return false
 	}
+	a.noteDetailCache.delete(noteID)
 	if folderID != nil && *folderID != "" {
 		a.expandFolderAncestors(folderID)
 	}
@@ -3017,6 +3530,7 @@ func (a *App) moveNoteToFolderInternal(noteID string, folderID *string, offerUnd
 					a.ToastError("Failed to undo move", uErr.Error())
 					return
 				}
+				a.noteDetailCache.delete(noteID)
 				if a.activeNoteID == noteID {
 					a.mu.Lock()
 					if a.activeNote != nil {
@@ -3138,6 +3652,7 @@ func (a *App) ToggleNotePin(noteID string, currentlyPinned bool) {
 		a.ToastError("Failed to update favorites", err.Error())
 		return
 	}
+	a.noteDetailCache.delete(noteID)
 	_ = a.st.Refresh(context.Background())
 	a.mu.Lock()
 	if a.activeNote != nil && a.activeNote.ID == noteID {
@@ -3253,6 +3768,8 @@ func (a *App) DeleteNoteToTrash(noteID string) {
 		a.ToastError("Failed to move to Trash", err.Error())
 		return
 	}
+	a.noteDetailCache.delete(noteID)
+	a.searchHeadingLRU.invalidateNote(noteID)
 	_ = a.st.Refresh(context.Background())
 	if cur := a.st.History().Current(); cur.Kind == state.NavNote && cur.ID == noteID {
 		a.navigateToNearestVisibleFolder(parentCandidates)
@@ -3833,6 +4350,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 		},
 		ListCollections: func() []contracts.CollectionSummary {
 			snap := a.st.Snapshot()
+			idx := a.workspaceIdx(snap)
 			out := make([]contracts.CollectionSummary, 0, len(snap.Databases))
 			for _, db := range snap.Databases {
 				if !isVisibleCollection(db) {
@@ -3845,7 +4363,7 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				out = append(out, contracts.CollectionSummary{
 					ID:          db.ID,
 					Name:        name,
-					RecordCount: len(collectionRowsForDB(snap, db.ID)),
+					RecordCount: idx.colRowCounts[db.ID],
 				})
 			}
 			return out
@@ -3909,7 +4427,11 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 				a.startNoteTagEditing(a.activeNoteID)
 			}
 		},
-		Invalidate: a.st.Invalidate,
+		Invalidate: func() {
+			if a.st != nil {
+				a.st.InvalidateScoped(state.InvalidateMain, "")
+			}
+		},
 	}
 }
 

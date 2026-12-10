@@ -208,6 +208,7 @@ type htmlSnapshotDiskStore struct {
 	entries    map[string]*htmlDiskIndexEntry
 	flushTimer *time.Timer
 	flushMu    sync.Mutex // serializes index.json atomic writes
+	removeWG   sync.WaitGroup
 }
 
 func newHTMLSnapshotDiskStore(dir string, cfgs ...htmlDiskStoreConfig) *htmlSnapshotDiskStore {
@@ -471,8 +472,12 @@ func (s *htmlSnapshotDiskStore) Lookup(key htmlSnapshotDiskKey, now time.Time) (
 		s.dirty = true
 		s.armFlushTimerLocked()
 		rmPath := filepath.Join(s.dir, e.FileName)
+		s.removeWG.Add(1)
 		s.mu.Unlock()
-		go func() { _ = os.Remove(rmPath) }()
+		go func() {
+			defer s.removeWG.Done()
+			_ = os.Remove(rmPath)
+		}()
 		return htmlDiskIndexEntry{}, "", false
 	}
 	if nowUnix-e.LastUsed >= int64(htmlDiskTouchFlushInterval/time.Second) {
@@ -494,7 +499,15 @@ func (s *htmlSnapshotDiskStore) HasFresh(key htmlSnapshotDiskKey, curH float32, 
 	if s == nil || curH < htmlMinHeightDIP {
 		return false
 	}
-	id := key.id()
+	return s.HasFreshByID(key.id(), curH, curRadii, dynamic, now)
+}
+
+// HasFreshByID matches HasFresh using a precomputed htmlSnapshotDiskKey.id() digest to avoid
+// per-frame formatting and SHA-256 hashing on steady-state live WebView slots.
+func (s *htmlSnapshotDiskStore) HasFreshByID(id string, curH float32, curRadii [4]float32, dynamic bool, now time.Time) bool {
+	if s == nil || id == "" || curH < htmlMinHeightDIP {
+		return false
+	}
 	cutoff := now.Add(-s.ttl).Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -838,6 +851,7 @@ func (s *htmlSnapshotDiskStore) Close() {
 		s.flushTimer = nil
 	}
 	s.mu.Unlock()
+	s.removeWG.Wait()
 	_ = s.Flush()
 }
 

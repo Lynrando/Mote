@@ -261,27 +261,32 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 		docLen = len(e.doc.Blocks)
 	}
 
+	usingPropsThreads := len(props.CommentThreads) > 0 || e.deps.OnCreateComment != nil
+	useThreadsVer := usingPropsThreads && props.CommentThreadsVersion != 0
 	var threadsSig uint64
-	if threadsLen > 0 {
+	if !useThreadsVer && threadsLen > 0 {
 		threadsSig = digestCommentThreads(threads)
 	}
 	hasOpenMap, openCount, openSum, openXor := digestOpenCommentMap(props.OpenCommentThreads)
 
+	threadsMatch := e.commentIndexUsedThreadsVer == useThreadsVer &&
+		e.commentIndexThreadsLen == threadsLen &&
+		((useThreadsVer && e.commentIndexThreadsVer == props.CommentThreadsVersion) ||
+			(!useThreadsVer && e.commentIndexThreadsSig == threadsSig))
+
 	if e.frameCommentIndexReady &&
 		e.commentIndexDoc == e.doc &&
+		e.commentIndexDocVer == e.docVersion &&
 		e.commentIndexAnchorVer == e.commentAnchorVersion &&
 		e.commentIndexDocLen == docLen &&
 		e.commentIndexDark == dark &&
 		e.commentIndexActiveID == activeID &&
-		e.commentIndexThreadsLen == threadsLen &&
-		e.commentIndexThreadsSig == threadsSig &&
+		threadsMatch &&
 		e.commentIndexHasOpenMap == hasOpenMap &&
 		e.commentIndexOpenCount == openCount &&
 		e.commentIndexOpenSum == openSum &&
 		e.commentIndexOpenXor == openXor {
-		if hasOpenMap {
-			e.frameOpenCommentSet = props.OpenCommentThreads
-		}
+		e.frameOpenCommentSet = e.cachedFilteredOpenComments
 		return
 	}
 
@@ -300,9 +305,12 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 		} else {
 			clear(e.frameOpenCommentOwned)
 		}
-		suppressed := make(map[string]bool)
+		var suppressed map[string]bool
 		for _, th := range threads {
 			if th.DeletedAt != nil || th.Resolved {
+				if suppressed == nil {
+					suppressed = make(map[string]bool, 4)
+				}
 				suppressed[th.ID] = true
 			}
 		}
@@ -327,6 +335,7 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 		}
 		e.frameOpenCommentSet = e.frameOpenCommentOwned
 	}
+	e.cachedFilteredOpenComments = e.frameOpenCommentSet
 
 	if needASTRebuild {
 		if e.frameCommentMarkBlocks == nil {
@@ -372,12 +381,15 @@ func (e *BlockEditor) prepareFrameCommentIndex(props contracts.BlockEditorProps)
 	}
 
 	e.commentIndexDoc = e.doc
+	e.commentIndexDocVer = e.docVersion
 	e.commentIndexAnchorVer = e.commentAnchorVersion
 	e.commentIndexDocLen = docLen
 	e.commentIndexDark = dark
 	e.commentIndexActiveID = activeID
 	e.commentIndexThreadsLen = threadsLen
 	e.commentIndexThreadsSig = threadsSig
+	e.commentIndexThreadsVer = props.CommentThreadsVersion
+	e.commentIndexUsedThreadsVer = useThreadsVer
 	e.commentIndexHasOpenMap = hasOpenMap
 	e.commentIndexOpenCount = openCount
 	e.commentIndexOpenSum = openSum
@@ -725,17 +737,17 @@ func (e *BlockEditor) ScrollToCommentThread(threadID, blockID string, openPopove
 	target := findBlockByCommentThread(e.doc.Blocks, strings.TrimSpace(threadID), strings.TrimSpace(blockID))
 	if target != nil {
 		if loc, ok := e.doc.FindBlock(target.ID); ok {
-			changed := false
-			for _, anc := range loc.Ancestors {
-				if (anc.Type == "toggleHeading" || anc.Type == "toggleBlock") && !anc.IsToggleOpen() {
-					anc.SetToggleOpen(true)
-					changed = true
+			changed := e.expandAncestorsOf(loc.Block.ID)
+			if changed {
+				e.topBITValid = false
+				if e.hasLastProps && !e.lastProps.ReadOnly {
+					e.emitChange(e.lastProps)
 				}
 			}
-			if changed && e.hasLastProps && !e.lastProps.ReadOnly {
-				e.emitChange(e.lastProps)
-			}
 		}
+		e.programmaticScrollActive = true
+		e.programmaticScrollGrace = true
+		e.scrollingUpAnchorActive = false
 		e.scrollTargetBlockID = target.ID
 		e.pulseBlockID = target.ID
 		e.pulseStart = e.now()
@@ -1232,6 +1244,25 @@ func (e *BlockEditor) rewriteInlineCommentThreadID(blkID, oldID, newID string, p
 		return
 	}
 	blk := loc.Block
+	hasMatch := false
+	for i := range blk.Inlines {
+		for j := range blk.Inlines[i].Marks {
+			m := &blk.Inlines[i].Marks[j]
+			if m.Type == "comment" && strings.TrimSpace(attrStr(m.Attrs, "threadId")) == oldID {
+				hasMatch = true
+				break
+			}
+		}
+		if hasMatch {
+			break
+		}
+	}
+	if !hasMatch {
+		return
+	}
+	if w := e.ensureBlockWritable(blkID); w != nil {
+		blk = w
+	}
 	changed := false
 	for i := range blk.Inlines {
 		for j := range blk.Inlines[i].Marks {
@@ -2122,13 +2153,12 @@ func (e *BlockEditor) submitCommentComposer(props contracts.BlockEditorProps) {
 		created, err := e.deps.OnCreateComment(e.noteID, in)
 		if err != nil {
 			if didMutateAST {
-				if len(e.history.undo) > 0 {
-					last := len(e.history.undo) - 1
-					e.history.undo[last] = historyEntry{}
-					e.history.undo = e.history.undo[:last]
-				}
+				e.history.DropLastUndo()
 				if loc, ok := e.doc.FindBlock(blkID); ok && loc.Block != nil {
 					blk := loc.Block
+					if w := e.ensureBlockWritable(blkID); w != nil {
+						blk = w
+					}
 					blk.Inlines = prevInlines
 					if hadBlockIDAttr {
 						blk.SetAttr("id", prevBlockIDAttr)

@@ -5,9 +5,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Scrim renders a full-bleed modal backdrop and a centered modal dialog layer as two
-// sibling overlay children so mygo/ui runs BOTH the backdrop opacity fade (TransitionScrim)
-// and the dialog card scale/rise animation (TransitionDialogCard) on Enter and Exit.
+func scrimBackdropColor() ui.Color {
+	if theme.Dark() {
+		return theme.RGBF(2, 6, 18, 0.54)
+	}
+	return theme.RGBF(15, 23, 42, 0.24)
+}
+
+// Scrim renders a full-bleed modal dim backdrop (without a full-viewport live backdrop blur, so
+// partial dirty regions like caret blinks stay localized instead of expanding to the entire window)
+// and a centered modal dialog layer as two sibling overlay children so mygo/ui runs BOTH the
+// backdrop opacity fade (TransitionScrim) and the dialog card vertical rise/fade animation
+// (TransitionDialogCard) on Enter and Exit. Modal GlassSheet cards mounted inside remain blurred.
 // Clicking outside the dialog passes through modalLayer to backdrop and fires onClickOutside.
 func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui.Context)) ui.Element {
 	backdropKey := "scrim:backdrop"
@@ -21,9 +30,8 @@ func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui
 		Right(0).
 		Bottom(0).
 		Left(0).
-		Background(ColorOverlay()).
+		Background(scrimBackdropColor()).
 		Transition(WithMotion(c, TransitionScrim()))
-	ApplyScrimBlur(c, backdrop, 12)
 	if onClickOutside != nil {
 		backdrop.OnClick(onClickOutside)
 	}
