@@ -18,9 +18,10 @@ import (
 
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/ui/shell"
 	"github.com/Lynrando/Mote/internal/ui/state"
-	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 func isolateDesktopTestEnv(t *testing.T) (homeDir, bootPath string) {
@@ -222,8 +223,8 @@ func TestDesktopSessionCleanFirstRunDeferredSyncFolderAndNoRepeatOnboarding(t *t
 		t.Fatalf("recording hotkey while deferred must NOT create ~/.mote, stat err=%v", err)
 	}
 
-	// 4. Advance to Step 2 ("Next ↵") -> initializes SQLite in ~/.mote and wires sync-b for OpLog sync!
-	if err := tt1.Click("Next ↵"); err != nil {
+	// 4. Advance to Step 2 ("Next " + design.FormatShortcut("↵")) -> initializes SQLite in ~/.mote and wires sync-b for OpLog sync!
+	if err := tt1.Click("Next " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("click Next ↵: %v", err)
 	}
 	tt1.Frame()
@@ -282,7 +283,7 @@ func TestDesktopSessionCleanFirstRunDeferredSyncFolderAndNoRepeatOnboarding(t *t
 	tt1.Frame()
 	tt1.Frame()
 
-	if err := tt1.Click("Get started ↵"); err != nil {
+	if err := tt1.Click("Get started " + design.FormatShortcut("↵")); err != nil {
 		t.Fatalf("click Get started ↵: %v", err)
 	}
 	tt1.Frame()
@@ -447,7 +448,7 @@ func TestDesktopSessionMultiDeviceSyncHydrationAndExistingLocal(t *testing.T) {
 			t.Fatalf("expected unlocked encrypted sync folder indicator on Step 1; texts=%v", ttB.Texts())
 		}
 
-		if err := ttB.Click("Next ↵"); err != nil {
+		if err := ttB.Click("Next " + design.FormatShortcut("↵")); err != nil {
 			t.Fatalf("click Next ↵: %v", err)
 		}
 		ttB.Frame()
@@ -462,7 +463,7 @@ func TestDesktopSessionMultiDeviceSyncHydrationAndExistingLocal(t *testing.T) {
 			t.Fatalf("hydrated existing sync folder must NOT offer Sample workspace seeding; texts=%v", ttB.Texts())
 		}
 
-		if err := ttB.Click("Get started ↵"); err != nil {
+		if err := ttB.Click("Get started " + design.FormatShortcut("↵")); err != nil {
 			t.Fatalf("click Get started ↵: %v", err)
 		}
 		ttB.Frame()
@@ -694,7 +695,7 @@ func TestDesktopSessionOnboardingBackReswitchAndDeferredExternalMDSave(t *testin
 		}
 		tt.Frame()
 		completeInlineSyncSetup(t, tt, "step1-sync1-pass-2026")
-		if err := tt.Click("Next ↵"); err != nil {
+		if err := tt.Click("Next " + design.FormatShortcut("↵")); err != nil {
 			t.Fatalf("advance to Step 2: %v", err)
 		}
 		tt.Frame()

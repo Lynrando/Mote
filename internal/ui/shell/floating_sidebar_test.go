@@ -170,12 +170,13 @@ func TestFloatingHoverSidebarDefaultPeekGraceAndPin(t *testing.T) {
 	if !app.isSidebarHoverOpen() {
 		t.Fatal("expected floating sidebar to stay open while its Filter popover menu is active")
 	}
+	// Move back onto the floating sidebar before dismissing Filter so a slow CI frame
+	// cannot expire the real 220ms close timer between Step 5 and Step 6.
+	tt.Move(110, 220)
 	tt.Key(0, ui.KeyEscape) // dismiss Filter menu
 	tt.Frame()
 
 	// 6. Inline folder creation works directly inside the floating sidebar (no modal dialog) and keeps it open.
-	tt.Move(110, 220)
-	tt.Frame()
 	app.BeginCreateFolder(nil)
 	tt.Frame()
 	if app.createFolderOpen || !app.inlineCreateFolderActive {
@@ -609,7 +610,7 @@ func TestLiquidGlassOverlayClearanceAndMotion(t *testing.T) {
 	}
 
 	// Note Find & Replace popover (⌘F) must clear floating topbar and align with drawers (>= 74pt).
-	tt.Key(ui.Super, ui.KeyF)
+	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	tt.Frame()
 	if findInp, ok := tt.Access("Find in page…"); !ok {

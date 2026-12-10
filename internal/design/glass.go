@@ -1,6 +1,10 @@
 package design
 
 import (
+	"image"
+	"math"
+	"sync"
+
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
@@ -650,140 +654,226 @@ func ApplyScrimBlur(c *ui.Context, el ui.Element, radius float32) ui.Element {
 	return el
 }
 
-// PaintGlassMeshBackdrop renders Mote's luminous Oklab macOS 26 Tahoe prism-aurora atmosphere
-// shared continuously edge-to-edge across the workspace stage, onboarding, and companion windows.
-// Rich radial tonal curvature gives every curved Snell-law Liquid Glass bezel vivid light to bend
-// while staying calm and airy so dark/light interface typography retains high legibility.
-func PaintGlassMeshBackdrop(p *ui.Painter, r ui.Rect, alphaMul float32) {
-	span := max(r.W, r.H)
-	if theme.Dark() {
-		p.FillGradient(r, ui.LinearGradient{
-			Angle: 138,
-			Oklab: true,
-			Stops: []ui.GradientStop{
-				{Color: Alpha(theme.Hex(0x07132c), alphaMul), At: 0.0},
-				{Color: Alpha(theme.Hex(0x0d102a), alphaMul), At: 0.46},
-				{Color: Alpha(theme.Hex(0x051a27), alphaMul), At: 1.0},
-			},
-		}, 0)
-		// Top-left electric cobalt sapphire bloom
-		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.14, Y: 0.12},
-			Radius: span * 0.62,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
+type meshBackdropKey struct {
+	dark   bool
+	alphaQ int
+}
+
+type meshStop struct {
+	lab [3]float32
+	a   float32
+	at  float32
+}
+
+type meshRadial struct {
+	cx, cy, rFrac float32
+	lut           [256][4]float32 // straight sRGB [r,g,b,a]
+}
+
+var (
+	meshBackdropMu    sync.Mutex
+	meshBackdropCache = make(map[meshBackdropKey]*ui.Bitmap, 8)
+)
+
+func buildOklabStopLUT(stops []ui.GradientStop) (lut [256][4]float32) {
+	ms := make([]meshStop, len(stops))
+	for i, st := range stops {
+		ms[i] = meshStop{
+			lab: theme.Oklab(float32(st.Color.R)/255.0, float32(st.Color.G)/255.0, float32(st.Color.B)/255.0),
+			a:   float32(st.Color.A) / 255.0,
+			at:  st.At,
+		}
+	}
+	// Preserve neighbor chroma on fully transparent tail stops (matches CSS premultiplied Oklab).
+	for i := range ms {
+		if ms[i].a <= 0 {
+			if i > 0 && ms[i-1].a > 0 {
+				ms[i].lab = ms[i-1].lab
+			} else if i+1 < len(ms) && ms[i+1].a > 0 {
+				ms[i].lab = ms[i+1].lab
+			}
+		}
+	}
+	for i := range lut {
+		t := float32(i) / 255.0
+		seg := 0
+		for seg+1 < len(ms)-1 && t > ms[seg+1].at {
+			seg++
+		}
+		a, b := ms[seg], ms[min(seg+1, len(ms)-1)]
+		u := float32(0)
+		if span := b.at - a.at; span > 0 {
+			u = max(0, min(1, (t-a.at)/span))
+		}
+		c := theme.Srgb(
+			a.lab[0]+(b.lab[0]-a.lab[0])*u,
+			a.lab[1]+(b.lab[1]-a.lab[1])*u,
+			a.lab[2]+(b.lab[2]-a.lab[2])*u,
+			a.a+(b.a-a.a)*u,
+		)
+		lut[i] = [4]float32{
+			float32(c.R) / 255.0,
+			float32(c.G) / 255.0,
+			float32(c.B) / 255.0,
+			float32(c.A) / 255.0,
+		}
+	}
+	return lut
+}
+
+func bakeGlassMeshBackdrop(dark bool, alphaMul float32) *ui.Bitmap {
+	const (
+		bw = 320
+		bh = 200
+	)
+	var baseLUT [256][4]float32
+	var radials [5]meshRadial
+	if dark {
+		baseLUT = buildOklabStopLUT([]ui.GradientStop{
+			{Color: Alpha(theme.Hex(0x07132c), alphaMul), At: 0.0},
+			{Color: Alpha(theme.Hex(0x0d102a), alphaMul), At: 0.46},
+			{Color: Alpha(theme.Hex(0x051a27), alphaMul), At: 1.0},
+		})
+		radials = [5]meshRadial{
+			{0.14, 0.12, 0.62, buildOklabStopLUT([]ui.GradientStop{
 				{Color: theme.RGBF(36, 134, 255, 0.52*alphaMul), At: 0.0},
 				{Color: theme.RGBF(28, 96, 224, 0.22*alphaMul), At: 0.48},
 				{Color: ui.Transparent, At: 1.0},
-			},
-		}, 0)
-		// Top-right luminous amethyst-violet aurora orb
-		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.84, Y: 0.16},
-			Radius: span * 0.56,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
+			})},
+			{0.84, 0.16, 0.56, buildOklabStopLUT([]ui.GradientStop{
 				{Color: theme.RGBF(148, 86, 255, 0.44*alphaMul), At: 0.0},
 				{Color: theme.RGBF(104, 62, 208, 0.18*alphaMul), At: 0.50},
 				{Color: ui.Transparent, At: 1.0},
-			},
-		}, 0)
-		// Center-upper glacial cyan refraction ribbon passing right behind topbar & cards
-		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.50, Y: 0.26},
-			Radius: span * 0.46,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
+			})},
+			{0.50, 0.26, 0.46, buildOklabStopLUT([]ui.GradientStop{
 				{Color: theme.RGBF(42, 198, 240, 0.26*alphaMul), At: 0.0},
 				{Color: ui.Transparent, At: 1.0},
-			},
-		}, 0)
-		// Bottom-left deep seafoam-teal caustic pool
-		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.18, Y: 0.88},
-			Radius: span * 0.58,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
+			})},
+			{0.18, 0.88, 0.58, buildOklabStopLUT([]ui.GradientStop{
 				{Color: theme.RGBF(22, 196, 188, 0.38*alphaMul), At: 0.0},
 				{Color: theme.RGBF(16, 132, 146, 0.14*alphaMul), At: 0.52},
 				{Color: ui.Transparent, At: 1.0},
-			},
-		}, 0)
-		// Bottom-right soft orchid-indigo glow
-		p.FillRadialGradient(r, ui.RadialGradient{
-			Center: ui.Point{X: 0.86, Y: 0.84},
-			Radius: span * 0.52,
-			Oklab:  true,
-			Stops: []ui.GradientStop{
+			})},
+			{0.86, 0.84, 0.52, buildOklabStopLUT([]ui.GradientStop{
 				{Color: theme.RGBF(186, 84, 214, 0.28*alphaMul), At: 0.0},
 				{Color: ui.Transparent, At: 1.0},
-			},
-		}, 0)
-		return
-	}
-
-	// Light mode: luminous sunlit macOS Tahoe prism atmosphere (cerulean sky, glacial aqua,
-	// iris periwinkle, and warm pearlescent rose bounce — vivid enough to make every glass edge sing).
-	p.FillGradient(r, ui.LinearGradient{
-		Angle: 138,
-		Oklab: true,
-		Stops: []ui.GradientStop{
+			})},
+		}
+	} else {
+		baseLUT = buildOklabStopLUT([]ui.GradientStop{
 			{Color: Alpha(theme.Hex(0xb8d9fc), alphaMul), At: 0.0},
 			{Color: Alpha(theme.Hex(0xdfd8fb), alphaMul), At: 0.48},
 			{Color: Alpha(theme.Hex(0xbbece7), alphaMul), At: 1.0},
-		},
-	}, 0)
-	// Top-left sunlit cerulean sky crest
-	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.12, Y: 0.10},
-		Radius: span * 0.62,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(72, 162, 255, 0.62*alphaMul), At: 0.0},
-			{Color: theme.RGBF(126, 194, 255, 0.28*alphaMul), At: 0.48},
-			{Color: ui.Transparent, At: 1.0},
-		},
-	}, 0)
-	// Top-right soft iris-violet prism cloud
-	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.86, Y: 0.14},
-		Radius: span * 0.56,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(176, 142, 255, 0.58*alphaMul), At: 0.0},
-			{Color: theme.RGBF(204, 182, 255, 0.24*alphaMul), At: 0.50},
-			{Color: ui.Transparent, At: 1.0},
-		},
-	}, 0)
-	// Upper-center bright sunlit pearl halo (creates natural bright glass dome reflections behind search & cards)
-	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.49, Y: 0.24},
-		Radius: span * 0.44,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(255, 255, 255, 0.68*alphaMul), At: 0.0},
-			{Color: ui.Transparent, At: 1.0},
-		},
-	}, 0)
-	// Bottom-left luminous glacier aqua-mint pool
-	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.16, Y: 0.90},
-		Radius: span * 0.58,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(82, 222, 210, 0.54*alphaMul), At: 0.0},
-			{Color: theme.RGBF(138, 234, 224, 0.22*alphaMul), At: 0.52},
-			{Color: ui.Transparent, At: 1.0},
-		},
-	}, 0)
-	// Bottom-right whisper warm rose-peach sunlight reflection
-	p.FillRadialGradient(r, ui.RadialGradient{
-		Center: ui.Point{X: 0.88, Y: 0.86},
-		Radius: span * 0.52,
-		Oklab:  true,
-		Stops: []ui.GradientStop{
-			{Color: theme.RGBF(255, 190, 216, 0.46*alphaMul), At: 0.0},
-			{Color: ui.Transparent, At: 1.0},
-		},
-	}, 0)
+		})
+		radials = [5]meshRadial{
+			{0.12, 0.10, 0.62, buildOklabStopLUT([]ui.GradientStop{
+				{Color: theme.RGBF(72, 162, 255, 0.62*alphaMul), At: 0.0},
+				{Color: theme.RGBF(126, 194, 255, 0.28*alphaMul), At: 0.48},
+				{Color: ui.Transparent, At: 1.0},
+			})},
+			{0.86, 0.14, 0.56, buildOklabStopLUT([]ui.GradientStop{
+				{Color: theme.RGBF(176, 142, 255, 0.58*alphaMul), At: 0.0},
+				{Color: theme.RGBF(204, 182, 255, 0.24*alphaMul), At: 0.50},
+				{Color: ui.Transparent, At: 1.0},
+			})},
+			{0.49, 0.24, 0.44, buildOklabStopLUT([]ui.GradientStop{
+				{Color: theme.RGBF(255, 255, 255, 0.68*alphaMul), At: 0.0},
+				{Color: ui.Transparent, At: 1.0},
+			})},
+			{0.16, 0.90, 0.58, buildOklabStopLUT([]ui.GradientStop{
+				{Color: theme.RGBF(82, 222, 210, 0.54*alphaMul), At: 0.0},
+				{Color: theme.RGBF(138, 234, 224, 0.22*alphaMul), At: 0.52},
+				{Color: ui.Transparent, At: 1.0},
+			})},
+			{0.88, 0.86, 0.52, buildOklabStopLUT([]ui.GradientStop{
+				{Color: theme.RGBF(255, 190, 216, 0.46*alphaMul), At: 0.0},
+				{Color: ui.Transparent, At: 1.0},
+			})},
+		}
+	}
+
+	rad := 138.0 * math.Pi / 180.0
+	dx := float32(math.Sin(rad))
+	dy := float32(-math.Cos(rad))
+	projSpan := float32(math.Abs(float64(dx)) + math.Abs(float64(dy)))
+	bayer := [4][4]float32{
+		{-0.46875, 0.03125, -0.34375, 0.15625},
+		{0.28125, -0.21875, 0.40625, -0.09375},
+		{-0.28125, 0.21875, -0.40625, 0.09375},
+		{0.46875, -0.03125, 0.34375, -0.15625},
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, bw, bh))
+	const (
+		fw   = float32(bw)
+		fh   = float32(bh)
+		span = fw
+	)
+	for y := 0; y < bh; y++ {
+		ny := (float32(y) + 0.5) / fh
+		rowOff := y * img.Stride
+		for x := 0; x < bw; x++ {
+			nx := (float32(x) + 0.5) / fw
+			lt := ((nx-0.5)*dx+(ny-0.5)*dy)/projSpan + 0.5
+			if lt < 0 {
+				lt = 0
+			} else if lt > 1 {
+				lt = 1
+			}
+			base := baseLUT[int(lt*255+0.5)]
+			// Premultiplied source-over accumulation matching software/GPU gradient layers.
+			pr, pg, pb, pa := base[0]*base[3], base[1]*base[3], base[2]*base[3], base[3]
+			for i := range radials {
+				rg := &radials[i]
+				rx := (nx - rg.cx) * fw
+				ry := (ny - rg.cy) * fh
+				invR := 1.0 / (rg.rFrac * span)
+				d := float32(math.Sqrt(float64(rx*rx+ry*ry))) * invR
+				if d >= 1 {
+					continue
+				}
+				sc := rg.lut[int(d*255+0.5)]
+				sa := sc[3]
+				inv := 1.0 - sa
+				pr = sc[0]*sa + pr*inv
+				pg = sc[1]*sa + pg*inv
+				pb = sc[2]*sa + pb*inv
+				pa = sa + pa*inv
+			}
+			dith := bayer[y&3][x&3]
+			off := rowOff + x*4
+			img.Pix[off+0] = uint8(max(0, min(255, pr*255+0.5+dith)))
+			img.Pix[off+1] = uint8(max(0, min(255, pg*255+0.5+dith)))
+			img.Pix[off+2] = uint8(max(0, min(255, pb*255+0.5+dith)))
+			img.Pix[off+3] = uint8(max(0, min(255, pa*255+0.5)))
+		}
+	}
+	return ui.NewBitmap(img)
+}
+
+// PaintGlassMeshBackdrop renders Mote's luminous Oklab macOS 26 Tahoe prism-aurora atmosphere
+// shared continuously edge-to-edge across the workspace stage, onboarding, and companion windows.
+// The smooth low-frequency 6-layer Oklab aurora is baked once per (theme, quantized alpha) into
+// a compact dithered bitmap cache so software rendering and live resizes skip millions of
+// per-pixel OKLab/sRGB conversions every frame.
+func PaintGlassMeshBackdrop(p *ui.Painter, r ui.Rect, alphaMul float32) {
+	if r.W <= 0 || r.H <= 0 || alphaMul <= 0 {
+		return
+	}
+	clamped := max(float32(0), min(float32(1), alphaMul))
+	key := meshBackdropKey{
+		dark:   theme.Dark(),
+		alphaQ: int(clamped*100 + 0.5),
+	}
+	meshBackdropMu.Lock()
+	bmp := meshBackdropCache[key]
+	if bmp == nil {
+		if len(meshBackdropCache) >= 16 {
+			clear(meshBackdropCache)
+		}
+		bmp = bakeGlassMeshBackdrop(key.dark, float32(key.alphaQ)/100.0)
+		meshBackdropCache[key] = bmp
+	}
+	meshBackdropMu.Unlock()
+	p.Image(bmp, r, ui.FillBox)
 }

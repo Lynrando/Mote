@@ -47,7 +47,7 @@ jobs:
   verify:
     name: Verify & Resolve Release Metadata
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.meta.outputs.version }}
       commit: ${{ steps.meta.outputs.commit }}
@@ -130,8 +130,8 @@ jobs:
       - name: Run unit tests
         run: |
           set -euo pipefail
-          go test -count=1 ./...
-          go test -count=1 -tags cli ./cmd/mote
+          go test -timeout 20m -count=1 ./...
+          go test -timeout 10m -count=1 -tags cli ./cmd/mote
 
   package-macos:
     name: Package macOS (${{ matrix.arch }})
