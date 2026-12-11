@@ -680,7 +680,7 @@ func TestMarginCommentsStaySyncedAcrossDeepScroll(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	measureOffsets := func(scrollY float32, assertZeroSingleFrameJump bool) (inlineDelta, blockDelta float32) {
+	measureOffsets := func(scrollY float32, assertZeroSingleFrameJump bool) (inlineCard, blockCard ui.AccessInfo, inlineAnchor, blockAnchor ui.Rect) {
 		ed.scroll.Y = scrollY
 		tt.Frame()
 		inlineCard1, ok1 := tt.Access("Inline scroll sync card")
@@ -692,36 +692,63 @@ func TestMarginCommentsStaySyncedAcrossDeepScroll(t *testing.T) {
 		card2YBefore := blockCard1.Bounds.Y
 
 		tt.Frame()
-		inlineCard, _ := tt.Access("Inline scroll sync card")
-		blockCard, _ := tt.Access("Block scroll sync card")
+		inlineCard, _ = tt.Access("Inline scroll sync card")
+		blockCard, _ = tt.Access("Block scroll sync card")
 		if assertZeroSingleFrameJump {
 			if absFloat32(inlineCard.Bounds.Y-card1YBefore) > 0.5 || absFloat32(blockCard.Bounds.Y-card2YBefore) > 0.5 {
 				t.Fatalf("at scrollY=%.0f detected 1-frame scroll lag/jump: inline %.1f->%.1f, block %.1f->%.1f",
 					scrollY, card1YBefore, inlineCard.Bounds.Y, card2YBefore, blockCard.Bounds.Y)
 			}
 		}
-		inlineAnchor, okA1 := ed.commentSpanRects["th_scroll_inline"]
-		blockAnchor, okA2 := ed.commentBlockRects[blockTarget.ID]
+		var okA1, okA2 bool
+		inlineAnchor, okA1 = ed.commentSpanRects["th_scroll_inline"]
+		blockAnchor, okA2 = ed.commentBlockRects[blockTarget.ID]
 		if !okA1 || !okA2 {
 			t.Fatalf("at scrollY=%.0f expected live anchor rects (okA1=%v okA2=%v)", scrollY, okA1, okA2)
 		}
-		return inlineCard.Bounds.Y - inlineAnchor.Y, blockCard.Bounds.Y - blockAnchor.Y
+		return inlineCard, blockCard, inlineAnchor, blockAnchor
 	}
 
 	// First pass across the document so lazy offscreen blocks settle to exact richtext heights.
-	for _, sy := range []float32{0, 240, 520, 0} {
-		_, _ = measureOffsets(sy, false)
+	for _, sy := range []float32{0, 240, 360, 520, 0} {
+		_, _, _, _ = measureOffsets(sy, false)
 	}
-	baseInlineDelta, baseBlockDelta := measureOffsets(0, true)
+	baseInCard, baseBlkCard, baseInAnchor, baseBlkAnchor := measureOffsets(0, true)
+	baseInlineDelta := baseInCard.Bounds.Y - baseInAnchor.Y
+	baseBlockDelta := baseBlkCard.Bounds.Y - baseBlkAnchor.Y
+	baseInlineH := baseInCard.Bounds.H
+	baseBlockH := baseBlkCard.Bounds.H
 
-	// Scroll across spreadTopY == 0 (scrollY=48), negative (scrollY=240), deep (scrollY=520), and back up (scrollY=120, 0).
-	for _, sy := range []float32{48, 240, 520, 120, 0} {
-		inD, blkD := measureOffsets(sy, true)
-		if absFloat32(inD-baseInlineDelta) > 1.0 {
-			t.Fatalf("inline comment drifted out of sync at scrollY=%.0f: delta=%.1f (baseline=%.1f)", sy, inD, baseInlineDelta)
+	// In mygo v0.11+, Tester.Access().Bounds is clipped to ancestor scroll viewports.
+	assertSynced := func(kind string, sy float32, card ui.AccessInfo, anchor ui.Rect, baseDelta, baseH float32) {
+		t.Helper()
+		wantTop := anchor.Y + baseDelta
+		wantBot := wantTop + baseH
+		if card.Offscreen || card.Bounds.H <= 0 {
+			if wantBot > 1.0 && wantTop < 599.0 {
+				t.Fatalf("%s comment unexpectedly offscreen at scrollY=%.0f: wantTop=%.1f wantBot=%.1f bounds=%+v", kind, sy, wantTop, wantBot, card.Bounds)
+			}
+			return
 		}
-		if absFloat32(blkD-baseBlockDelta) > 1.0 {
-			t.Fatalf("block comment drifted out of sync at scrollY=%.0f: delta=%.1f (baseline=%.1f)", sy, blkD, baseBlockDelta)
+		if card.Bounds.Y <= 0.5 && card.Bounds.H < baseH-0.5 {
+			gotBot := card.Bounds.Y + card.Bounds.H
+			if absFloat32(gotBot-wantBot) > 1.0 {
+				t.Fatalf("%s comment drifted while top-clipped at scrollY=%.0f: bottom=%.1f want=%.1f", kind, sy, gotBot, wantBot)
+			}
+			return
 		}
+		if gotD := card.Bounds.Y - anchor.Y; absFloat32(gotD-baseDelta) > 1.0 {
+			t.Fatalf("%s comment drifted out of sync at scrollY=%.0f: delta=%.1f (baseline=%.1f)", kind, sy, gotD, baseDelta)
+		}
+	}
+
+	// Scroll across spreadTopY == 0 (scrollY=48), negative (scrollY=240, 360), deep (scrollY=520), and back up (scrollY=120, 0).
+	for _, sy := range []float32{48, 240, 360, 520, 120, 0} {
+		inCard, blkCard, inAnchor, blkAnchor := measureOffsets(sy, true)
+		if sy == 360 && (inCard.Offscreen || inCard.Bounds.H < baseInlineH-0.5) {
+			t.Fatalf("expected inline comment unclipped at scrollY=360, got bounds=%+v offscreen=%v", inCard.Bounds, inCard.Offscreen)
+		}
+		assertSynced("inline", sy, inCard, inAnchor, baseInlineDelta, baseInlineH)
+		assertSynced("block", sy, blkCard, blkAnchor, baseBlockDelta, baseBlockH)
 	}
 }

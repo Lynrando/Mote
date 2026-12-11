@@ -1294,7 +1294,7 @@ func (e *BlockEditor) renderSlashMenuOverlay(c *ui.Context, props contracts.Bloc
 					return
 				}
 
-				rowsCol := ui.Column(c).Key("slash-menu-rows")
+				rowsCol := ui.Column(c.Key("slash-menu-rows"))
 				if scrollTrailPad > 0 {
 					rowsCol.Padding(0, scrollTrailPad, 0, 0)
 				}
@@ -1584,7 +1584,7 @@ func (e *BlockEditor) renderNoteLinkMenuOverlay(c *ui.Context, props contracts.B
 				e.invalidate()
 			}).
 			Render(c, func(c *ui.Context) {
-				rowsCol := ui.Column(c).Key("wikilink-menu-rows")
+				rowsCol := ui.Column(c.Key("wikilink-menu-rows"))
 				if scrollTrailPad > 0 {
 					rowsCol.Padding(0, scrollTrailPad, 0, 0)
 				}

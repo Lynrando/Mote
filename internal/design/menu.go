@@ -282,15 +282,16 @@ func (p *Popover) OnClickOutside(fn func()) *Popover          { p.onClickOutside
 func (p *Popover) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
 
+	kc := c
+	if p.id != "" {
+		kc = c.Key(p.id)
+	}
 	var el ui.Element
 	if p.fitMaxH > 0 {
-		el = ui.Scroll(c).MaxHeight(p.fitMaxH)
+		el = ui.Scroll(kc).MaxHeight(p.fitMaxH)
 		ApplyScrollbar(el, SurfaceRadiusPopover())
 	} else {
-		el = ui.Column(c)
-	}
-	if p.id != "" {
-		el.Key(p.id)
+		el = ui.Column(kc)
 	}
 
 	trans := TransitionPopover()
