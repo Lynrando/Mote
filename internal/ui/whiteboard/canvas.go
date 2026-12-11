@@ -148,15 +148,15 @@ type saveSnapshot struct {
 type Canvas struct {
 	deps contracts.WhiteboardDeps
 
-	mu             sync.Mutex
-	saveMu         sync.Mutex
-	wbID           string
-	title          string
-	loadedID       string
-	loading        bool
-	loadErr        string
-	saveErr        string
-	saveErrBoardID string
+	mu               sync.Mutex
+	saveMu           sync.Mutex
+	wbID             string
+	title            string
+	loadedID         string
+	loading          bool
+	loadErr          string
+	saveErr          string
+	saveErrBoardID   string
 	dirty            bool
 	saveTimer        *time.Timer
 	saveGen          uint64
@@ -167,11 +167,11 @@ type Canvas struct {
 	asyncSaveIdleCh  chan struct{}
 	asyncFlushNotes  bool
 	zoomSettleTimer  *time.Timer
-	onError        func(title, detail string)
-	onToastInfo    func(msg string)
-	onToastUndo    func(msg, undoLabel string, undo func())
-	lastDark       bool
-	expandedNotes  map[string]*expandedNoteCache
+	onError          func(title, detail string)
+	onToastInfo      func(msg string)
+	onToastUndo      func(msg, undoLabel string, undo func())
+	lastDark         bool
+	expandedNotes    map[string]*expandedNoteCache
 
 	scene   Scene
 	history *History
@@ -1131,88 +1131,78 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 	drawVP := cv.displayVP
 
 	root.Children(func() {
-		// Two nested drop targets so MyGo's hitChain supports BOTH DragNotePayload AND DragFolderPayload
-		// without one overwriting the other's accepts predicate.
-		folderDrop := ui.Box(c).Key("wb-drop-folder").
+		dropTarget := ui.Box(c.Key("wb-drop-target")).
 			Absolute().Left(0).Top(0).Right(0).Bottom(0)
 
 		var dragOverLabel string
 		if !props.ReadOnly {
-			if folderPayload, ok := ui.DragOver[state.DragFolderPayload](folderDrop); ok {
+			if folderPayload, ok := ui.DragOver[state.DragFolderPayload](dropTarget); ok {
 				name := strings.TrimSpace(folderPayload.Name)
 				if name == "" {
 					name = "Folder"
 				}
 				dragOverLabel = fmt.Sprintf("Drop to attach folder \"%s\" as frame", truncateRunes(name, 18))
 			}
-			if folderPayload, ok := ui.Drop[state.DragFolderPayload](folderDrop); ok {
-				dropPt := cv.currentDropLocalPoint(folderDrop)
+			if folderPayload, ok := ui.Drop[state.DragFolderPayload](dropTarget); ok {
+				dropPt := cv.currentDropLocalPoint(dropTarget)
 				cv.handleDropFolder(folderPayload, dropPt)
+			}
+			if notePayload, ok := ui.DragOver[state.DragNotePayload](dropTarget); ok {
+				title := strings.TrimSpace(notePayload.Title)
+				if title == "" {
+					title = "Untitled"
+				}
+				dragOverLabel = fmt.Sprintf("Drop to attach note \"%s\"", truncateRunes(title, 20))
+			}
+			if notePayload, ok := ui.Drop[state.DragNotePayload](dropTarget); ok {
+				dropPt := cv.currentDropLocalPoint(dropTarget)
+				cv.handleDropNote(notePayload, dropPt)
 			}
 		}
 
-		folderDrop.Children(func() {
-			noteDrop := ui.Box(c).Key("wb-drop-note").
-				Absolute().Left(0).Top(0).Right(0).Bottom(0)
+		dropTarget.Children(func() {
+			// --- Layer 1: GPU Canvas Surface (owns pointer/wheel/pinch/file-drop) ---
+			surface := ui.Box(c).Key("wb-surface").
+				Absolute().Left(0).Top(0).Right(0).Bottom(0).
+				Focusable().
+				FocusRing(false).
+				Cursor(cv.currentCanvasCursor()).
+				HandleInput(func(ev ui.InputEvent) bool {
+					return cv.handleCanvasInput(ev)
+				})
 
+			// Handle Finder image file drops.
 			if !props.ReadOnly {
-				if notePayload, ok := ui.DragOver[state.DragNotePayload](noteDrop); ok {
-					title := strings.TrimSpace(notePayload.Title)
-					if title == "" {
-						title = "Untitled"
-					}
-					dragOverLabel = fmt.Sprintf("Drop to attach note \"%s\"", truncateRunes(title, 20))
+				if files := surface.DroppedFiles(); len(files) > 0 {
+					dropPt := cv.currentDropLocalPoint(surface)
+					cv.handleDroppedFiles(files, dropPt)
 				}
-				if notePayload, ok := ui.Drop[state.DragNotePayload](noteDrop); ok {
-					dropPt := cv.currentDropLocalPoint(noteDrop)
-					cv.handleDropNote(notePayload, dropPt)
+				if surface.FileDragOver() && dragOverLabel == "" {
+					dragOverLabel = "Drop to insert image"
 				}
 			}
 
-			noteDrop.Children(func() {
-				// --- Layer 1: GPU Canvas Surface (owns pointer/wheel/pinch/file-drop) ---
-				surface := ui.Box(c).Key("wb-surface").
-					Absolute().Left(0).Top(0).Right(0).Bottom(0).
-					Focusable().
-					FocusRing(false).
-					Cursor(cv.currentCanvasCursor()).
-					HandleInput(func(ev ui.InputEvent) bool {
-						return cv.handleCanvasInput(ev)
-					})
-
-				// Handle Finder image file drops.
-				if !props.ReadOnly {
-					if files := surface.DroppedFiles(); len(files) > 0 {
-						dropPt := cv.currentDropLocalPoint(surface)
-						cv.handleDroppedFiles(files, dropPt)
+			surface.Draw(func(p *ui.Painter, r ui.Rect) {
+				cv.canvasW = r.W
+				cv.canvasH = r.H
+				p.Clip(r, 0, func() {
+					drawDotGrid(p, r, drawVP, pal)
+					cv.ensureSceneMeta()
+					interactive := !props.ReadOnly
+					var byID map[string]*Element
+					if (interactive && len(cv.selected) > 0) || cv.sceneHasConnectors {
+						byID = cv.cachedElementsPtrByID()
 					}
-					if surface.FileDragOver() && dragOverLabel == "" {
-						dragOverLabel = "Drop to insert image"
+					cv.penCache.sceneVersion = cv.sceneVersion
+					drawSceneContentsCached(
+						p, r, cv.scene, drawVP, pal, cv.deps, notesByID,
+						byID, cv.cachedSpatialGrid(byID), cv.sceneHasFrames, &cv.penCache,
+						cv.selected, cv.drag, cv.guides, interactive,
+					)
+					if cv.hoverAnchor != nil && (cv.tool == ToolArrow || cv.tool == ToolLine ||
+						(cv.drag != nil && (cv.drag.mode == dragCreateConnector || cv.drag.mode == dragConnectorEndpoint))) {
+						drawAnchorHighlight(p, r, drawVP, *cv.hoverAnchor, pal)
 					}
-				}
-
-				surface.Draw(func(p *ui.Painter, r ui.Rect) {
-					cv.canvasW = r.W
-					cv.canvasH = r.H
-					p.Clip(r, 0, func() {
-						drawDotGrid(p, r, drawVP, pal)
-						cv.ensureSceneMeta()
-						interactive := !props.ReadOnly
-						var byID map[string]*Element
-						if (interactive && len(cv.selected) > 0) || cv.sceneHasConnectors {
-							byID = cv.cachedElementsPtrByID()
-						}
-						cv.penCache.sceneVersion = cv.sceneVersion
-						drawSceneContentsCached(
-							p, r, cv.scene, drawVP, pal, cv.deps, notesByID,
-							byID, cv.cachedSpatialGrid(byID), cv.sceneHasFrames, &cv.penCache,
-							cv.selected, cv.drag, cv.guides, interactive,
-						)
-						if cv.hoverAnchor != nil && (cv.tool == ToolArrow || cv.tool == ToolLine ||
-							(cv.drag != nil && (cv.drag.mode == dragCreateConnector || cv.drag.mode == dragConnectorEndpoint))) {
-							drawAnchorHighlight(p, r, drawVP, *cv.hoverAnchor, pal)
-						}
-					})
 				})
 			})
 		})

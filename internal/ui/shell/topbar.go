@@ -1120,56 +1120,23 @@ func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
 	})
 }
 
-// renderFolderDropCrumbBtn wraps renderCrumbBtn with separate per-payload drag-over/drop boxes
-// (matching mygo's single-accept-type-per-element contract) so items can be dragged upward into
-// ancestor folders or Workspace root even when the sidebar is collapsed.
+// renderFolderDropCrumbBtn wraps renderCrumbBtn as a multi-payload folder drop target
+// so items can be dragged upward into ancestor folders or Workspace root even when the sidebar is collapsed.
 func (a *App) renderFolderDropCrumbBtn(c *ui.Context, id, label string, targetFolderID *string, onClick func()) {
 	var dst *string
 	if targetFolderID != nil && strings.TrimSpace(*targetFolderID) != "" {
 		cp := strings.TrimSpace(*targetFolderID)
 		dst = &cp
 	}
-	fDrop := ui.Box(c).Key(id + "-drop-folder").Shrink(1).MinWidth(0)
-	over := false
-	if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && (dst == nil || p.FolderID != *dst) {
-		over = true
+	drop := ui.Box(c.Key(id + "-drop")).Shrink(1).MinWidth(0).Radius(design.RadiusPill)
+	if a.bindFolderDropTarget(drop, dst, func(srcID string) bool {
+		return dst == nil || srcID != *dst
+	}) {
+		drop.Background(design.ColorBrandAccentSoft()).
+			Shadow(0, 0, 0, 1.25, design.ColorBrandAccent())
 	}
-	if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && (dst == nil || p.FolderID != *dst) {
-		a.MoveFolderToParent(p.FolderID, dst)
-	}
-	fDrop.Children(func() {
-		nDrop := ui.Box(c).Key(id + "-drop-note").Shrink(1).MinWidth(0)
-		if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-			over = true
-		}
-		if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-			a.MoveNoteToFolder(p.NoteID, dst)
-		}
-		nDrop.Children(func() {
-			wDrop := ui.Box(c).Key(id + "-drop-wb").Shrink(1).MinWidth(0)
-			if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-				over = true
-			}
-			if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-				a.MoveWhiteboardToFolder(p.WhiteboardID, dst)
-			}
-			wDrop.Children(func() {
-				cDrop := ui.Box(c).Key(id + "-drop-col").Shrink(1).MinWidth(0).Radius(design.RadiusPill)
-				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-					over = true
-				}
-				if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-					a.MoveCollectionToFolder(p.DatabaseID, dst)
-				}
-				if over {
-					cDrop.Background(design.ColorBrandAccentSoft()).
-						Shadow(0, 0, 0, 1.25, design.ColorBrandAccent())
-				}
-				cDrop.Children(func() {
-					a.renderCrumbBtn(c, id, label, onClick)
-				})
-			})
-		})
+	drop.Children(func() {
+		a.renderCrumbBtn(c, id, label, onClick)
 	})
 }
 

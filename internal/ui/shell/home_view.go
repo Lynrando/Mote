@@ -2717,50 +2717,12 @@ func (a *App) renderHomeListView(
 
 			if !batchMode && item.Kind == homeItemFolder {
 				fid := item.Folder.Info.ID
-				// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
-				// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
-				// breaks dropping all payload types except the last registered one.
-				rowDropOver := false
-				nDrop := ui.Box(c).Key("home-lrow-drop-note-" + fid).FillWidth()
-				if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-					rowDropOver = true
-				}
-				if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-					target := fid
-					a.MoveNoteToFolder(p.NoteID, &target)
-				}
-				nDrop.Children(func() {
-					cDrop := ui.Box(c).Key("home-lrow-drop-col-" + fid).FillWidth()
-					if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-						rowDropOver = true
-					}
-					if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-						target := fid
-						a.MoveCollectionToFolder(p.DatabaseID, &target)
-					}
-					cDrop.Children(func() {
-						wDrop := ui.Box(c).Key("home-lrow-drop-wb-" + fid).FillWidth()
-						if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-							rowDropOver = true
-						}
-						if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-							target := fid
-							a.MoveWhiteboardToFolder(p.WhiteboardID, &target)
-						}
-						wDrop.Children(func() {
-							fDrop := ui.Box(c).Key("home-lrow-drop-folder-" + fid).FillWidth()
-							if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[fid] {
-								rowDropOver = true
-							}
-							if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[fid] {
-								target := fid
-								a.MoveFolderToParent(p.FolderID, &target)
-							}
-							fDrop.Children(func() {
-								renderRow(rowDropOver)
-							})
-						})
-					})
+				drop := ui.Box(c.Key("home-lrow-drop-" + fid)).FillWidth()
+				rowDropOver := a.bindFolderDropTarget(drop, &fid, func(srcID string) bool {
+					return !idx.getFolderDescendants(srcID)[fid]
+				})
+				drop.Children(func() {
+					renderRow(rowDropOver)
 				})
 			} else {
 				renderRow(false)

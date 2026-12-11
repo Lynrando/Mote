@@ -1141,51 +1141,52 @@ func (a *App) renderSidebarResizer(c *ui.Context) {
 	})
 }
 
-func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func()) {
-	// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
-	// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
-	// breaks dropping all payload types except the last registered one.
-	fDrop := ui.Box(c).Key(prefix + "-drop-folder").FillWidth()
+// bindFolderDropTarget registers drag-over and drop handlers for all workspace item payload types
+// on a single element and reports whether an accepted payload is currently hovering over it.
+func (a *App) bindFolderDropTarget(el ui.Element, targetFolderID *string, allowFolder func(string) bool) bool {
+	dst := func() *string {
+		if targetFolderID == nil {
+			return nil
+		}
+		cp := *targetFolderID
+		return &cp
+	}
 	over := false
-	if p, ok := ui.DragOver[state.DragFolderPayload](fDrop); ok && p.FolderID != "" {
+	if p, ok := ui.DragOver[state.DragFolderPayload](el); ok && p.FolderID != "" && (allowFolder == nil || allowFolder(p.FolderID)) {
 		over = true
 	}
-	if p, ok := ui.Drop[state.DragFolderPayload](fDrop); ok && p.FolderID != "" {
-		a.MoveFolderToParent(p.FolderID, nil)
+	if p, ok := ui.Drop[state.DragFolderPayload](el); ok && p.FolderID != "" && (allowFolder == nil || allowFolder(p.FolderID)) {
+		a.MoveFolderToParent(p.FolderID, dst())
 	}
-	fDrop.Children(func() {
-		nDrop := ui.Box(c).Key(prefix + "-drop-note").FillWidth()
-		if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-			over = true
-		}
-		if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-			a.MoveNoteToFolder(p.NoteID, nil)
-		}
-		nDrop.Children(func() {
-			wDrop := ui.Box(c).Key(prefix + "-drop-wb").FillWidth()
-			if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-				over = true
-			}
-			if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-				a.MoveWhiteboardToFolder(p.WhiteboardID, nil)
-			}
-			wDrop.Children(func() {
-				cDrop := ui.Box(c).Key(prefix + "-drop-col").FillWidth().Radius(SBRowR)
-				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-					over = true
-				}
-				if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-					a.MoveCollectionToFolder(p.DatabaseID, nil)
-				}
-				if over {
-					cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
-				} else {
-					cDrop.Border(1, ui.Color{})
-				}
-				cDrop.Children(child)
-			})
-		})
-	})
+	if p, ok := ui.DragOver[state.DragNotePayload](el); ok && p.NoteID != "" {
+		over = true
+	}
+	if p, ok := ui.Drop[state.DragNotePayload](el); ok && p.NoteID != "" {
+		a.MoveNoteToFolder(p.NoteID, dst())
+	}
+	if p, ok := ui.DragOver[state.DragWhiteboardPayload](el); ok && p.WhiteboardID != "" {
+		over = true
+	}
+	if p, ok := ui.Drop[state.DragWhiteboardPayload](el); ok && p.WhiteboardID != "" {
+		a.MoveWhiteboardToFolder(p.WhiteboardID, dst())
+	}
+	if p, ok := ui.DragOver[state.DragCollectionPayload](el); ok && p.DatabaseID != "" {
+		over = true
+	}
+	if p, ok := ui.Drop[state.DragCollectionPayload](el); ok && p.DatabaseID != "" {
+		a.MoveCollectionToFolder(p.DatabaseID, dst())
+	}
+	return over
+}
+
+func (a *App) wrapSidebarRootDropTarget(c *ui.Context, prefix string, child func()) {
+	drop := ui.Box(c.Key(prefix + "-drop")).FillWidth().Radius(SBRowR)
+	if a.bindFolderDropTarget(drop, nil, nil) {
+		drop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+	} else {
+		drop.Border(1, ui.Color{})
+	}
+	drop.Children(child)
 }
 
 func (a *App) renderSidebarHomeRow(c *ui.Context, active bool) {
@@ -1793,227 +1794,188 @@ func (a *App) renderSidebarFolderRow(
 	isActive bool,
 	renaming bool,
 ) ui.Element {
-	// Keep one ui.Box per payload type: mygo@v0.10.0/ui/dragdrop.go overwrites e.st.accepts
-	// on every ui.DragOver[T]/ui.Drop[T] call, so merging multiple types onto a single element
-	// breaks dropping all payload types except the last registered one.
-	drop := ui.Box(c).Key("sb-fdrop-folder-" + f.ID).FillWidth()
-	over := false
-	if p, ok := ui.DragOver[state.DragFolderPayload](drop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[f.ID] {
-		over = true
-	}
-	if p, ok := ui.Drop[state.DragFolderPayload](drop); ok && p.FolderID != "" && !idx.getFolderDescendants(p.FolderID)[f.ID] {
-		id := f.ID
-		a.MoveFolderToParent(p.FolderID, &id)
+	drop := ui.Box(c.Key("sb-fdrop-" + f.ID)).FillWidth().Radius(SBRowR)
+	if a.bindFolderDropTarget(drop, &f.ID, func(srcID string) bool {
+		return !idx.getFolderDescendants(srcID)[f.ID]
+	}) {
+		drop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
+	} else {
+		drop.Border(1, ui.Color{})
 	}
 
 	var row ui.Element
 	drop.Children(func() {
-		nDrop := ui.Box(c).Key("sb-fdrop-note-" + f.ID).FillWidth()
-		if p, ok := ui.DragOver[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-			over = true
+		indent := 6 + float32(depth)*SBIndent
+		row = ui.Row(c).Key("sb-folder-"+f.ID).
+			Role(ui.RoleListItem).
+			Label(f.Name).
+			Expanded(openVal).
+			FillWidth().
+			Height(SBRowH).
+			Padding(0, 4, 0, indent).
+			Gap(4).
+			Radius(SBRowR).
+			AlignItems(ui.Center).
+			Cursor(ui.CursorPointer)
+		if isActive {
+			row.Current(ui.CurrentPage)
 		}
-		if p, ok := ui.Drop[state.DragNotePayload](nDrop); ok && p.NoteID != "" {
-			id := f.ID
-			a.MoveNoteToFolder(p.NoteID, &id)
+
+		if !renaming {
+			row.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
+			if row.Dragging() {
+				a.sidebarDragging = true
+			}
 		}
-		nDrop.Children(func() {
-			wDrop := ui.Box(c).Key("sb-fdrop-wb-" + f.ID).FillWidth()
-			if p, ok := ui.DragOver[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-				over = true
+
+		hovered := row.Hovered()
+		menuOpen := a.rowMenuKind == rowMenuFolder && a.rowMenuID == f.ID
+		applySidebarRowStyle(c, row, isActive, hovered || menuOpen)
+
+		var childAction bool
+		row.Children(func() {
+			// Expand/collapse chevron with smooth 0° -> 90° rotation
+			chevTip := "Expand folder"
+			if openVal {
+				chevTip = "Collapse folder"
 			}
-			if p, ok := ui.Drop[state.DragWhiteboardPayload](wDrop); ok && p.WhiteboardID != "" {
-				id := f.ID
-				a.MoveWhiteboardToFolder(p.WhiteboardID, &id)
+			chev := ui.ButtonBase(c.Key("sb-ftog-"+f.ID)).
+				Label("Toggle folder").
+				Tooltip(chevTip).
+				Size(18, 18).
+				Radius(4).
+				Center().
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				Shrink(0)
+			targetDeg := float32(0)
+			if openVal {
+				targetDeg = 90
 			}
-			wDrop.Children(func() {
-				cDrop := ui.Box(c).Key("sb-fdrop-col-" + f.ID).FillWidth().Radius(SBRowR)
-				if p, ok := ui.DragOver[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-					over = true
+			rotDeg := targetDeg
+			if !c.Preferences().ReduceMotion && !c.Instant() {
+				chevAnim := design.AnimDisclosure
+				if !openVal {
+					chevAnim = design.AnimDisclosureOut
 				}
-				if p, ok := ui.Drop[state.DragCollectionPayload](cDrop); ok && p.DatabaseID != "" {
-					id := f.ID
-					a.MoveCollectionToFolder(p.DatabaseID, &id)
-				}
-				if over {
-					cDrop.Background(theme.SidebarDrop()).Border(1, theme.SidebarFieldEdge())
-				} else {
-					cDrop.Border(1, ui.Color{})
-				}
-				cDrop.Children(func() {
-					indent := 6 + float32(depth)*SBIndent
-					row = ui.Row(c).Key("sb-folder-"+f.ID).
-						Role(ui.RoleListItem).
-						Label(f.Name).
-						Expanded(openVal).
-						FillWidth().
-						Height(SBRowH).
-						Padding(0, 4, 0, indent).
-						Gap(4).
-						Radius(SBRowR).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer)
-					if isActive {
-						row.Current(ui.CurrentPage)
-					}
-
-					if !renaming {
-						row.Drag(state.DragFolderPayload{FolderID: f.ID, Name: f.Name})
-						if row.Dragging() {
-							a.sidebarDragging = true
-						}
-					}
-
-					hovered := row.Hovered()
-					menuOpen := a.rowMenuKind == rowMenuFolder && a.rowMenuID == f.ID
-					applySidebarRowStyle(c, row, isActive, hovered || menuOpen)
-
-					var childAction bool
-					row.Children(func() {
-						// Expand/collapse chevron with smooth 0° -> 90° rotation
-						chevTip := "Expand folder"
-						if openVal {
-							chevTip = "Collapse folder"
-						}
-						chev := ui.ButtonBase(c.Key("sb-ftog-"+f.ID)).
-							Label("Toggle folder").
-							Tooltip(chevTip).
-							Size(18, 18).
-							Radius(4).
-							Center().
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							Shrink(0)
-						targetDeg := float32(0)
-						if openVal {
-							targetDeg = 90
-						}
-						rotDeg := targetDeg
-						if !c.Preferences().ReduceMotion && !c.Instant() {
-							chevAnim := design.AnimDisclosure
-							if !openVal {
-								chevAnim = design.AnimDisclosureOut
-							}
-							rotDeg = chev.AnimateTo("chev-rot", targetDeg, chevAnim)
-						}
-						chev.Children(func() {
-							ui.Box(c).Size(12, 12).Center().TransformOrigin(0.5, 0.5).Rotate(rotDeg).Children(func() {
-								design.Icon(c, "chevron-right", 12, theme.SidebarChevron())
-							})
-						})
-						if chev.Clicked() {
-							childAction = true
-							a.setFolderOpen(f.ID, !openVal)
-							a.persistExpandedFolders()
-						}
-
-						// Folder icon (18pt)
-						folderIcon := "folder"
-						if openVal {
-							folderIcon = "folder-open"
-						}
-						ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
-							design.Icon(c, folderIcon, sbCrispIcon, theme.IconMuted())
-						})
-
-						if renaming {
-							childAction = true
-							a.renderSidebarInlineRenameInput(c, "sb-frename-"+f.ID)
-						} else {
-							fg := theme.SidebarText()
-							weight := 400
-							if isActive {
-								fg = theme.SidebarTextOn()
-								weight = 500
-							}
-							ui.Text(c, f.Name).
-								SingleLine().
-								Grow(1).
-								Shrink(1).
-								MinWidth(0).
-								Font(theme.UIFamily()).
-								FontSize(theme.UIFont()).
-								FontWeight(weight).
-								FixedLineHeight(20).
-								TextColor(fg)
-
-							// Fixed 24pt right rail: count at rest (cleared on hover so title never shifts 0.0pt).
-							ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
-								if !hovered && !menuOpen && filteredCnt > 0 {
-									// Offset right padding by 3pt (plus cDrop's 1pt border + 4pt row pad + 0.8pt rim = 8.8pt)
-									// so folder counts align flush with the Tags and Collection count column.
-									ui.Row(c).Key("sb-fcnt-slot-" + f.ID).
-										Absolute().Top(0).Bottom(0).Right(0).
-										Padding(0, 3, 0, 0).
-										AlignItems(ui.Center).
-										Justify(ui.End).
-										Transition(design.WithMotion(c, design.TransitionOpacity())).
-										Children(func() {
-											ui.Text(c, fmt.Sprintf("%d", filteredCnt)).
-												SingleLine().
-												Font(theme.UIFamily()).
-												FontSize(design.TextXS).
-												TextColor(design.ColorMutedForeground())
-										})
-								}
-							})
-
-							// Zero-reflow overlaid [ + | … ] quick-action buttons floating directly over Liquid Glass.
-							if hovered || menuOpen {
-								ui.Row(c).Key("sb-fhover-actions-" + f.ID).
-									Absolute().Right(4).Top(1).Bottom(1).ZIndex(2).
-									Gap(2).
-									AlignItems(ui.Center).
-									Transition(design.WithMotion(c, design.TransitionOpacity())).
-									Children(func() {
-										design.GhostButton("sb-fadd-" + f.ID).
-											Size(design.ButtonXs).
-											Width(22).
-											Height(22).
-											OnWash().
-											Icon("plus").
-											Tooltip("New note in " + f.Name).
-											OnClick(func() {
-												childAction = true
-												fid := f.ID
-												a.closeAllMenus()
-												a.CreateNoteAndOpen(&fid)
-											}).
-											Render(c).
-											Label("New note in " + f.Name)
-
-										var moreBtn ui.Element
-										moreBtn = design.GhostButton("sb-fmore-" + f.ID).
-											Size(design.ButtonXs).
-											Width(22).
-											Height(22).
-											OnWash().
-											Icon("ellipsis").
-											Tooltip("Folder options").
-											Selected(menuOpen).
-											OnClick(func() {
-												childAction = true
-												a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
-											}).
-											Render(c).
-											Label("Folder actions")
-									})
-							}
-						}
-					})
-
-					if row.RightClicked() {
-						a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", row.Bounds())
-					} else if !childAction && !renaming && row.Clicked() {
-						if isActive {
-							a.setFolderOpen(f.ID, !openVal)
-							a.persistExpandedFolders()
-						} else {
-							a.OpenFolder(f.ID)
-						}
-					}
+				rotDeg = chev.AnimateTo("chev-rot", targetDeg, chevAnim)
+			}
+			chev.Children(func() {
+				ui.Box(c).Size(12, 12).Center().TransformOrigin(0.5, 0.5).Rotate(rotDeg).Children(func() {
+					design.Icon(c, "chevron-right", 12, theme.SidebarChevron())
 				})
 			})
+			if chev.Clicked() {
+				childAction = true
+				a.setFolderOpen(f.ID, !openVal)
+				a.persistExpandedFolders()
+			}
+
+			// Folder icon (18pt)
+			folderIcon := "folder"
+			if openVal {
+				folderIcon = "folder-open"
+			}
+			ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+				design.Icon(c, folderIcon, sbCrispIcon, theme.IconMuted())
+			})
+
+			if renaming {
+				childAction = true
+				a.renderSidebarInlineRenameInput(c, "sb-frename-"+f.ID)
+			} else {
+				fg := theme.SidebarText()
+				weight := 400
+				if isActive {
+					fg = theme.SidebarTextOn()
+					weight = 500
+				}
+				ui.Text(c, f.Name).
+					SingleLine().
+					Grow(1).
+					Shrink(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(theme.UIFont()).
+					FontWeight(weight).
+					FixedLineHeight(20).
+					TextColor(fg)
+
+				// Fixed 24pt right rail: count at rest (cleared on hover so title never shifts 0.0pt).
+				ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
+					if !hovered && !menuOpen && filteredCnt > 0 {
+						// Offset right padding by 3pt (plus cDrop's 1pt border + 4pt row pad + 0.8pt rim = 8.8pt)
+						// so folder counts align flush with the Tags and Collection count column.
+						ui.Row(c).Key("sb-fcnt-slot-"+f.ID).
+							Absolute().Top(0).Bottom(0).Right(0).
+							Padding(0, 3, 0, 0).
+							AlignItems(ui.Center).
+							Justify(ui.End).
+							Transition(design.WithMotion(c, design.TransitionOpacity())).
+							Children(func() {
+								ui.Text(c, fmt.Sprintf("%d", filteredCnt)).
+									SingleLine().
+									Font(theme.UIFamily()).
+									FontSize(design.TextXS).
+									TextColor(design.ColorMutedForeground())
+							})
+					}
+				})
+
+				// Zero-reflow overlaid [ + | … ] quick-action buttons floating directly over Liquid Glass.
+				if hovered || menuOpen {
+					ui.Row(c).Key("sb-fhover-actions-" + f.ID).
+						Absolute().Right(4).Top(1).Bottom(1).ZIndex(2).
+						Gap(2).
+						AlignItems(ui.Center).
+						Transition(design.WithMotion(c, design.TransitionOpacity())).
+						Children(func() {
+							design.GhostButton("sb-fadd-" + f.ID).
+								Size(design.ButtonXs).
+								Width(22).
+								Height(22).
+								OnWash().
+								Icon("plus").
+								Tooltip("New note in " + f.Name).
+								OnClick(func() {
+									childAction = true
+									fid := f.ID
+									a.closeAllMenus()
+									a.CreateNoteAndOpen(&fid)
+								}).
+								Render(c).
+								Label("New note in " + f.Name)
+
+							var moreBtn ui.Element
+							moreBtn = design.GhostButton("sb-fmore-" + f.ID).
+								Size(design.ButtonXs).
+								Width(22).
+								Height(22).
+								OnWash().
+								Icon("ellipsis").
+								Tooltip("Folder options").
+								Selected(menuOpen).
+								OnClick(func() {
+									childAction = true
+									a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", moreBtn.Bounds())
+								}).
+								Render(c).
+								Label("Folder actions")
+						})
+				}
+			}
 		})
+
+		if row.RightClicked() {
+			a.openSidebarRowMenu(rowMenuFolder, f.ID, f.Name, false, f.ParentID != nil && *f.ParentID != "", row.Bounds())
+		} else if !childAction && !renaming && row.Clicked() {
+			if isActive {
+				a.setFolderOpen(f.ID, !openVal)
+				a.persistExpandedFolders()
+			} else {
+				a.OpenFolder(f.ID)
+			}
+		}
 	})
 	return drop
 }
@@ -2378,7 +2340,7 @@ func (a *App) renderSidebarCollectionRow(
 						})
 				} else {
 					cnt := idx.colRowCounts[db.ID]
-					ui.Row(c).Key("sb-ccnt-slot-" + db.ID).
+					ui.Row(c).Key("sb-ccnt-slot-"+db.ID).
 						Absolute().Top(0).Bottom(0).Right(0).
 						Padding(0, 4, 0, 0).
 						AlignItems(ui.Center).
