@@ -176,17 +176,6 @@ func (a *App) SetUIFontScale(scale string) {
 	a.st.Invalidate()
 }
 
-// SetTypography applies and persists Mote's document reading typography preset ("feishu" | "craft") immediately.
-func (a *App) SetTypography(preset contracts.TypographyPreset) {
-	norm := contracts.ParseTypographyPreset(string(preset))
-	if err := a.st.UpdatePrefs(func(p *state.UIPrefs) {
-		p.Typography = norm
-	}); err != nil {
-		a.ToastError("Failed to save reading style", err.Error())
-	}
-	a.st.Invalidate()
-}
-
 // updateQuickNoteHotkeyQuiet persists a Quick Note hotkey patch without firing a duplicate Toast,
 // for callers (Settings → Shortcuts and Onboarding Step 1) that already surface errors inline.
 func (a *App) updateQuickNoteHotkeyQuiet(acc string) error {
@@ -730,86 +719,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 
 		design.Separator(c)
 
-		// Section 4: Reading style (feishu -> "Clean Sans" | craft -> "Editorial")
-		curTypo := contracts.ParseTypographyPreset(string(prefs.Typography))
-		ui.Row(c).Key("settings-row-typography").
-			FillWidth().
-			Padding(14, 20).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(16).
-			Children(func() {
-				ui.Column(c).Gap(3).AlignItems(ui.Start).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, "Reading style").
-						SingleLine().
-						Font(theme.UIFamily()).
-						FontSize(13.5).
-						FontWeight(500).
-						TextColor(design.ColorForeground())
-					ui.Text(c, "Choose heading rhythm and paragraph spacing inside notes.").
-						Font(theme.UIFamily()).
-						FontSize(11.5).
-						TextColor(design.ColorMutedForeground())
-				})
-
-				type typoOpt struct {
-					val      contracts.TypographyPreset
-					label    string
-					sampleFW int
-					sampleLS float32
-				}
-				typoOpts := []typoOpt{
-					{val: state.TypographyFeishu, label: "Clean Sans", sampleFW: 500, sampleLS: 0},
-					{val: state.TypographyCraft, label: "Editorial", sampleFW: 700, sampleLS: -0.35},
-				}
-				ui.Row(c).Key("settings-typography-seg").Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					for _, opt := range typoOpts {
-						o := opt
-						active := curTypo == o.val
-						btn := ui.ButtonBase(c.Key("settings-typography-"+string(o.val))).
-							Label(o.label).
-							Height(32).
-							Padding(0, 11).
-							Radius(design.RadiusPill).
-							Row().
-							Gap(6).
-							AlignItems(ui.Center).
-							FocusRing(false).
-							Cursor(ui.CursorPointer).
-							Transition(design.WithMotion(c, design.TransitionColors())).
-							OnClick(func() { a.SetTypography(o.val) })
-						fg := design.ColorMutedForeground()
-						if active {
-							fg = design.ColorForeground()
-							btn.Background(design.ColorBrandAccentSoft()).Border(1, design.ColorBrandAccent())
-						} else if btn.Hovered() {
-							fg = design.ColorForeground()
-							btn.Background(design.ColorWashHover()).Border(1, design.ColorBorder())
-						} else {
-							btn.Background(design.ColorSurfaceSubtle()).Border(1, design.ColorBorder())
-						}
-						btn.Children(func() {
-							ui.Text(c, "Aa").
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(12.5).
-								FontWeight(o.sampleFW).
-								LetterSpacing(o.sampleLS).
-								TextColor(fg)
-							ui.Text(c, o.label).
-								SingleLine().
-								Font(theme.UIFamily()).
-								FontSize(design.TextXS).
-								FontWeight(500).
-								TextColor(fg)
-						})
-					}
-				})
-			})
-
-		design.Separator(c)
-
-		// Section 5: Accessibility — Reduce transparency (binds directly to prefs.OpaqueWindow)
+		// Section 4: Accessibility — Reduce transparency (binds directly to prefs.OpaqueWindow)
 		opaqueOn := prefs.OpaqueWindow
 		ui.Row(c).Key("settings-row-reduce-transparency").
 			FillWidth().

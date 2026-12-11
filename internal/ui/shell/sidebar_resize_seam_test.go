@@ -204,3 +204,109 @@ func TestDockedSidebarCornerStageHasNoVerticalSeam(t *testing.T) {
 		})
 	}
 }
+
+func TestDockedSidebarScrolledTopEdgeHasNoVerticalSeam(t *testing.T) {
+	app, cleanup := seedSidebarSeamTestApp(t)
+	defer cleanup()
+	app.SetSurfaceMaterial(theme.SurfaceGlass)
+	defer theme.SetDark(false)
+
+	const winW, winH = 1280, 620
+	seamX := int(10 + app.sidebarWidth)
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"NoteScrolledLight", false},
+		{"NoteScrolledDark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.dark {
+				app.SetThemeMode(contracts.ThemeDark)
+			} else {
+				app.SetThemeMode(contracts.ThemeLight)
+			}
+			app.OpenNote(noteops.DemoNoteWelcomeID)
+			tt := ui.NewTesterWith(app.MainView, winW, winH, ui.TesterOptions{
+				Dark:        tc.dark,
+				Preferences: ui.Preferences{ReduceMotion: true},
+			})
+			tt.Frame()
+			tt.Scroll(winW/2, winH/2, 0, 240)
+			tt.Frame()
+			tt.Frame()
+			if !app.activeRouteScrolled(app.st.Prefs(), app.st.History().Current()) {
+				t.Fatalf("expected note viewport to be scrolled (scrollY=%.1f)", app.noteEditor.ScrollY())
+			}
+			img := tt.Image()
+			// Check strictly above the sidebar (y=4,8), beside its 24pt rounded top-right corner (y=12),
+			// and below its bottom-right corner (winH-6) so mote-topbar-scroll-edge never cuts a vertical step.
+			for _, y := range []int{4, 8, 12} {
+				left := img.RGBAAt(seamX-4, y)
+				right := img.RGBAAt(seamX+4, y)
+				if d := maxChannelDiff(left, right); d > 4 {
+					t.Errorf("scrolled top-edge vertical seam at y=%d: left=%v right=%v (max channel diff=%d)", y, left, right, d)
+				}
+			}
+			for _, y := range []int{4, 8, 12, winH - 6} {
+				left := img.RGBAAt(seamX-1, y)
+				right := img.RGBAAt(seamX+1, y)
+				if d := maxChannelDiff(left, right); d > 3 {
+					t.Errorf("sharp vertical discontinuity at y=%d: left=%v right=%v (max channel diff=%d)", y, left, right, d)
+				}
+			}
+		})
+	}
+}
+
+func TestHasFloatingGlassOverlayTracksEditorTOC(t *testing.T) {
+	app, cleanup := seedSidebarSeamTestApp(t)
+	defer cleanup()
+	app.OpenNote(noteops.DemoNoteWelcomeID)
+
+	tt := ui.NewTesterWith(app.MainView, 1280, 860, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	if app.HasFloatingGlassOverlay() {
+		t.Fatal("expected HasFloatingGlassOverlay() == false at rest")
+	}
+
+	if err := tt.Click("Outline"); err != nil {
+		t.Fatalf("click Outline trigger: %v", err)
+	}
+	tt.Frame()
+	if !app.HasFloatingGlassOverlay() {
+		t.Fatal("expected HasFloatingGlassOverlay() == true while Outline popover is open")
+	}
+
+	if err := tt.Click("Outline"); err != nil {
+		t.Fatalf("close Outline trigger: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if app.HasFloatingGlassOverlay() {
+		t.Fatal("expected HasFloatingGlassOverlay() == false after closing Outline popover")
+	}
+
+	// Move pointer off the trigger first to clear post-click hover suppression, then hover back in.
+	tt.Move(float32(1280-20), float32(860-20))
+	tt.Frame()
+	trig, ok := tt.Find("Outline")
+	if !ok {
+		t.Fatal("expected Outline trigger in accessibility tree")
+	}
+	tt.Move(trig.X+trig.W/2, trig.Y+trig.H/2)
+	tt.Frame()
+	if !app.HasFloatingGlassOverlay() {
+		t.Fatal("expected HasFloatingGlassOverlay() == true while Outline popover is hover-expanded")
+	}
+	tt.Move(float32(1280-20), float32(860-20))
+	tt.Frame()
+	tt.Frame()
+	if app.HasFloatingGlassOverlay() {
+		t.Fatal("expected HasFloatingGlassOverlay() == false after leaving Outline hover popover")
+	}
+}

@@ -69,7 +69,6 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 	}
 	def := state.LoadUIPrefs(dataDir)
 	if def.ThemeMode != state.ThemeSystem ||
-		def.Typography != state.TypographyFeishu ||
 		def.PaperWidth != state.WidthStandard ||
 		def.PageWidth != state.PageWidthStandard ||
 		def.UIFontScale != state.UIFontScaleDefault ||
@@ -92,7 +91,6 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 
 	if err := app.UpdatePrefs(func(p *state.UIPrefs) {
 		p.ThemeMode = state.ThemeDark
-		p.Typography = state.TypographyCraft
 		p.PaperWidth = state.WidthWide
 		p.PageWidth = state.PageWidthFull
 		p.OpaqueWindow = true
@@ -130,7 +128,6 @@ func TestUIPrefsPersistenceAndRecentNotes(t *testing.T) {
 	}
 	reloaded := state.LoadUIPrefs(dataDir)
 	if reloaded.ThemeMode != state.ThemeDark ||
-		reloaded.Typography != state.TypographyCraft ||
 		reloaded.PaperWidth != state.WidthWide ||
 		reloaded.PageWidth != state.PageWidthFull ||
 		!reloaded.OpaqueWindow ||
@@ -535,7 +532,7 @@ func TestNativeUIPrefsBackwardCompatAndPersistence(t *testing.T) {
 		t.Fatalf("write legacy prefs: %v", err)
 	}
 	loaded := state.LoadUIPrefs(dataDir)
-	if loaded.ThemeMode != state.ThemeDark || loaded.Typography != state.TypographyCraft || loaded.PaperWidth != state.WidthWide {
+	if loaded.ThemeMode != state.ThemeDark || loaded.PaperWidth != state.WidthWide {
 		t.Fatalf("legacy fields not preserved: %+v", loaded)
 	}
 	if loaded.Language != "zh-CN" ||
@@ -1640,7 +1637,6 @@ func TestWorkspacePrefsDeviceLocalKeysNeverSynced(t *testing.T) {
 	if err := st.UpdatePrefs(func(p *state.UIPrefs) {
 		p.ThemeMode = state.ThemeDark
 		p.SurfaceMaterial = state.SurfaceMaterialGlass
-		p.Typography = state.TypographyCraft
 		p.SidebarWidth = 310
 		p.SidebarCollapsed = true
 		p.Language = "en-US"

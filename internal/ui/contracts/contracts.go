@@ -35,24 +35,6 @@ func ParseThemeMode(raw string) ThemeMode {
 	}
 }
 
-// TypographyPreset selects the Mote document typography scale.
-type TypographyPreset string
-
-const (
-	TypographyFeishu TypographyPreset = "feishu"
-	TypographyCraft  TypographyPreset = "craft"
-)
-
-// ParseTypographyPreset normalizes a typography preset name.
-func ParseTypographyPreset(raw string) TypographyPreset {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case string(TypographyCraft):
-		return TypographyCraft
-	default:
-		return TypographyFeishu
-	}
-}
-
 // Paper width presets in logical DIPs (Mote-calibrated 740pt standard reading measure & 960pt wide).
 const (
 	WidthStandard = 740
@@ -67,44 +49,27 @@ func NormalizePaperWidth(w int) int {
 	return WidthStandard
 }
 
-// TypographyMetrics describes font sizes, line height, weights, and spacing for a preset.
+// TypographyMetrics describes Mote's document font sizes, line height, and heading weight.
 type TypographyMetrics struct {
 	BodySize      float32
 	LineHeight    float32
-	ParagraphGap  float32
 	H1Size        float32
 	H2Size        float32
 	H3Size        float32
 	H4Size        float32
 	HeadingWeight float32
-	TitleWeight   float32
 }
 
-// MetricsFor returns the Mote-calibrated document typography metrics for preset.
-func MetricsFor(preset TypographyPreset) TypographyMetrics {
-	if ParseTypographyPreset(string(preset)) == TypographyCraft {
-		return TypographyMetrics{
-			BodySize:      15,
-			LineHeight:    1.62,
-			ParagraphGap:  12,
-			H1Size:        22,
-			H2Size:        19,
-			H3Size:        17.5,
-			H4Size:        16,
-			HeadingWeight: 700,
-			TitleWeight:   700,
-		}
-	}
+// DefaultTypographyMetrics returns Mote's calibrated document typography scale.
+func DefaultTypographyMetrics() TypographyMetrics {
 	return TypographyMetrics{
 		BodySize:      15,
 		LineHeight:    1.72,
-		ParagraphGap:  14,
 		H1Size:        26,
 		H2Size:        22,
 		H3Size:        18.5,
 		H4Size:        16.5,
 		HeadingWeight: 600,
-		TitleWeight:   700,
 	}
 }
 
@@ -293,7 +258,6 @@ type BlockEditorProps struct {
 	ShowTOC                bool
 	Placeholder            string
 	ScrollToHeading        string
-	Typography             TypographyPreset
 	PaperWidth             int
 	PageWidth              string  // "standard" | "wide" | "full" (optional; falls back to PaperWidth)
 	ViewportWidth          float32 // Known workspace content viewport width (prevents Frame-0 winW overestimate when sidebar is open)

@@ -865,6 +865,17 @@ func TestSelectionToolbarBlockHandleTOCTaskCheckboxAndBackspaceToTitle(t *testin
 		})
 	}
 
+	// 1b. Verify shadow-layout wrap width mirrors mygo/ui/richtext's 1-DIP trailing caret reserve.
+	if got := richtextWrapWidth(0); got != 0 {
+		t.Fatalf("richtextWrapWidth(0) = %v, want 0", got)
+	}
+	if got := richtextWrapWidth(0.5); got != 1 {
+		t.Fatalf("richtextWrapWidth(0.5) = %v, want 1", got)
+	}
+	if got := richtextWrapWidth(640); got != 639 {
+		t.Fatalf("richtextWrapWidth(640) = %v, want 639", got)
+	}
+
 	// 2. Verify Backspace at offset 0 of first paragraph triggers SetOnBackspaceToTitle.
 	backToTitleHits := 0
 	ed := New(contracts.BlockEditorDeps{})
@@ -1053,7 +1064,6 @@ func TestLightAndDarkPNGSanityWithOpenSlashMenu(t *testing.T) {
 			props := contracts.BlockEditorProps{
 				NoteID:     "note_demo",
 				ShowTOC:    true,
-				Typography: contracts.TypographyCraft,
 				PaperWidth: contracts.WidthStandard,
 			}
 

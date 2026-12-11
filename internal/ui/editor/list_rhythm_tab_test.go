@@ -33,13 +33,10 @@ func findLeafBlockByText(blocks []*BlockNode, substr string) *BlockNode {
 func TestListLineHeightAndVerticalPitchMatchesParagraph(t *testing.T) {
 	for _, cfg := range []struct {
 		name    string
-		typo    contracts.TypographyPreset
 		compact bool
 	}{
-		{"Feishu_Normal", contracts.TypographyFeishu, false},
-		{"Feishu_Compact", contracts.TypographyFeishu, true},
-		{"Craft_Normal", contracts.TypographyCraft, false},
-		{"Craft_Compact", contracts.TypographyCraft, true},
+		{"Normal", false},
+		{"Compact", true},
 	} {
 		t.Run(cfg.name, func(t *testing.T) {
 			p1 := NewParagraphBlock("Plain line one")
@@ -85,7 +82,6 @@ func TestListLineHeightAndVerticalPitchMatchesParagraph(t *testing.T) {
 			props := contracts.BlockEditorProps{
 				NoteID:     "note_rhythm_" + cfg.name,
 				PaperWidth: contracts.WidthStandard,
-				Typography: cfg.typo,
 				Compact:    cfg.compact,
 			}
 

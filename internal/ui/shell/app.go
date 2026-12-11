@@ -2550,7 +2550,49 @@ func (a *App) hasOpenMenus() bool {
 // currently layered over the workspace canvas so native HTML WebView slots can display their cached
 // Retina snapshots behind the overlay instead of exposing transparent-black punch-out holes.
 func (a *App) HasFloatingGlassOverlay() bool {
-	return a.isSidebarHoverOpen() || a.hasDismissibleDialogForEsc() || a.hasOpenMenus()
+	return a.isSidebarHoverOpen() ||
+		a.hasDismissibleDialogForEsc() ||
+		a.hasOpenMenus() ||
+		a.activeEditorHasGlassOverlay()
+}
+
+type editorGlassOverlayReporter interface {
+	HasGlassOverlay() bool
+}
+
+func editorHasGlassOverlay(ed contracts.BlockEditorHandle) bool {
+	if ed == nil {
+		return false
+	}
+	if rep, ok := ed.(editorGlassOverlayReporter); ok {
+		return rep.HasGlassOverlay()
+	}
+	if rep, ok := ed.(editorOverlayReporter); ok {
+		return rep.HasOpenOverlay()
+	}
+	return false
+}
+
+func (a *App) activeEditorHasGlassOverlay() bool {
+	if a == nil {
+		return false
+	}
+	showingNote := a.route == RouteNote
+	if !showingNote && a.st != nil && (a.route == RouteHome || a.route == RouteFolder) {
+		prefs := a.st.Prefs()
+		target := a.st.History().Current()
+		hs := a.homeState()
+		showingNote = prefs.HomeNoteID != "" && !hs.showAllBrowse && target.Kind != state.NavFolder && target.Kind != state.NavTag
+	}
+	if showingNote {
+		if a.historyOpen && editorHasGlassOverlay(a.historyPreviewEditor) {
+			return true
+		}
+		if editorHasGlassOverlay(a.noteEditor) {
+			return true
+		}
+	}
+	return editorHasGlassOverlay(a.peekEditor)
 }
 
 func (a *App) hasDismissibleDialogForEsc() bool {
@@ -2893,12 +2935,14 @@ func (a *App) MainView(c *ui.Context) {
 			if !c.Preferences().ReduceMotion {
 				sbP = max(0, min(1, sbHost.AnimateTo("sb-open", sbTarget, design.AnimLayout)))
 			}
+			dockedSidebarW := float32(0)
 			if !showSidebar && sbP <= 0.001 {
 				sbHost.Width(0)
 			} else {
 				dockedSidebarRendered = true
-				sbHost.Width(sbP*(a.sidebarWidth+10)).Padding(10, 0, 10, sbP*10)
-				if sbP < 1 {
+				dockedSidebarW = sbP * (a.sidebarWidth + 10)
+				sbHost.Width(dockedSidebarW).Padding(10, 0, 10, sbP*10)
+				if sbP < 0.999 {
 					sbHost.ClipX()
 					if !showSidebar {
 						sbHost.IgnoreInput(true)
@@ -2927,8 +2971,11 @@ func (a *App) MainView(c *ui.Context) {
 				refreshTarget(true)
 
 				if a.route != RouteWhiteboard && a.activeRouteScrolled(prefs, target) {
+					// Extend full-bleed across the docked sidebar slot (still underneath mote-sidebar-host
+					// at ZIndex 5 and mote-topbar at ZIndex 4) so scrolled views never show a vertical veil
+					// edge above the sidebar's rounded top-right corner.
 					edge := ui.Box(c).Key("mote-topbar-scroll-edge").
-						Absolute().Top(0).Left(0).Right(0).
+						Absolute().Top(0).Left(-dockedSidebarW).Right(0).
 						Height(HeaderH + 28).
 						PassThrough().
 						ZIndex(3)

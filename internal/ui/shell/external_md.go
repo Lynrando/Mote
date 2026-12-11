@@ -2927,7 +2927,6 @@ func (s *ExternalMDSession) renderEditorCanvas(
 				DisableWorkspaceEmbeds: true,
 				ShowTOC:                true,
 				Placeholder:            "Press '/' for commands, or start writing…",
-				Typography:             prefs.Typography,
 				PageWidth:              pageWidth,
 				PaperWidth:             int(colMaxW),
 				Templates:              tplSummaries,

@@ -21,18 +21,15 @@ import (
 // state and contracts interchangeably without conversions.
 type (
 	ThemeMode         = contracts.ThemeMode
-	TypographyPreset  = contracts.TypographyPreset
 	TypographyMetrics = contracts.TypographyMetrics
 )
 
 const (
-	ThemeSystem      = contracts.ThemeSystem
-	ThemeLight       = contracts.ThemeLight
-	ThemeDark        = contracts.ThemeDark
-	TypographyFeishu = contracts.TypographyFeishu
-	TypographyCraft  = contracts.TypographyCraft
-	WidthStandard    = contracts.WidthStandard
-	WidthWide        = contracts.WidthWide
+	ThemeSystem   = contracts.ThemeSystem
+	ThemeLight    = contracts.ThemeLight
+	ThemeDark     = contracts.ThemeDark
+	WidthStandard = contracts.WidthStandard
+	WidthWide     = contracts.WidthWide
 )
 
 const (
@@ -89,7 +86,6 @@ const (
 type UIPrefs struct {
 	ThemeMode             ThemeMode         `json:"theme_mode"`                         // system | light | dark
 	SurfaceMaterial       string            `json:"surface_material,omitempty"`         // always normalized to "glass"
-	Typography            TypographyPreset  `json:"typography"`                         // feishu | craft
 	PaperWidth            int               `json:"paper_width"`                        // 720 | 960 (backward-compatible numeric width)
 	SidebarWidth          float32           `json:"sidebar_width"`                      // default 220
 	SidebarCollapsed      bool              `json:"sidebar_collapsed"`                  // sidebar collapse state (true = hover floating card)
@@ -120,7 +116,6 @@ func DefaultUIPrefs() UIPrefs {
 	return UIPrefs{
 		ThemeMode:             ThemeSystem,
 		SurfaceMaterial:       SurfaceMaterialGlass,
-		Typography:            TypographyFeishu,
 		PaperWidth:            WidthStandard,
 		SidebarWidth:          DefaultSidebarWidth,
 		SidebarCollapsed:      true,
@@ -146,7 +141,6 @@ func (p UIPrefs) Normalize() UIPrefs {
 	out := p
 	out.ThemeMode = contracts.ParseThemeMode(string(p.ThemeMode))
 	out.SurfaceMaterial = NormalizeSurfaceMaterial(p.SurfaceMaterial)
-	out.Typography = contracts.ParseTypographyPreset(string(p.Typography))
 	out.PaperWidth = contracts.NormalizePaperWidth(p.PaperWidth)
 	if out.SidebarWidth <= 0 {
 		out.SidebarWidth = DefaultSidebarWidth
@@ -645,7 +639,6 @@ func hasSyncedUIPrefsDiff(prev, next UIPrefs) bool {
 func uiPrefsEqual(a, b UIPrefs) bool {
 	return a.ThemeMode == b.ThemeMode &&
 		a.SurfaceMaterial == b.SurfaceMaterial &&
-		a.Typography == b.Typography &&
 		a.PaperWidth == b.PaperWidth &&
 		a.SidebarWidth == b.SidebarWidth &&
 		a.SidebarCollapsed == b.SidebarCollapsed &&
@@ -671,11 +664,10 @@ func uiPrefsEqual(a, b UIPrefs) bool {
 		maps.Equal(a.NotePageWidths, b.NotePageWidths)
 }
 
-// uiPrefsAppearanceChanged reports whether visual theme, typography, font scale, or translucency changed.
+// uiPrefsAppearanceChanged reports whether visual theme, font scale, or translucency changed.
 func uiPrefsAppearanceChanged(a, b UIPrefs) bool {
 	return a.ThemeMode != b.ThemeMode ||
 		a.SurfaceMaterial != b.SurfaceMaterial ||
-		a.Typography != b.Typography ||
 		a.OpaqueWindow != b.OpaqueWindow ||
 		a.UIFontScale != b.UIFontScale
 }

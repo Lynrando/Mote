@@ -942,8 +942,9 @@ func (e *BlockEditor) buildInlineCommentLayout(
 		cStyleVer = e.commentStyleVersion(props)
 		activeTID = e.activeCommentThreadID(props)
 	}
+	wrapW := richtextWrapWidth(width)
 	textVer := st.doc.Version()
-	wBkt := layoutWidthBucket(width)
+	wBkt := layoutWidthBucket(wrapW)
 	dark := theme.Dark()
 	var mathVer uint32
 	if st.reg != nil {
@@ -1035,7 +1036,7 @@ func (e *BlockEditor) buildInlineCommentLayout(
 	}
 	var tl *ui.TextLayout
 	if len(hits) > 0 {
-		tl = ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width})
+		tl = ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: wrapW})
 	} else {
 		hits = nil
 	}

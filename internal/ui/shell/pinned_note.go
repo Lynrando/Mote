@@ -2050,7 +2050,6 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 				DisableComments: true,
 				ShowTOC:         false,
 				Placeholder:     "Press '/' for commands, or start writing…",
-				Typography:      prefs.Typography,
 				Templates:       tplSummaries,
 				Renderer:        s.app.renderer,
 				Header:          renderTitleHeader,

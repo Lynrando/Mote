@@ -807,11 +807,6 @@ func TestExternalMDWindowManagerSkipsHiddenAndFiltersSharedInvalidation(t *testi
 		prefs.PageWidth = state.PageWidthWide
 		prefsMu.Unlock()
 	})
-	assertTriggers("Typography craft", func() {
-		prefsMu.Lock()
-		prefs.Typography = state.TypographyCraft
-		prefsMu.Unlock()
-	})
 	assertTriggers("OpaqueWindow true", func() {
 		prefsMu.Lock()
 		prefs.OpaqueWindow = true

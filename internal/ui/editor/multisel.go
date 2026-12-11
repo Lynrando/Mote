@@ -1554,7 +1554,7 @@ func (e *BlockEditor) isCaretOnVisualLineEdge(blk *BlockNode, st *blockRichState
 	loc, _ := e.doc.FindBlock(blk.ID)
 	font := e.blockSelectionFont(blk, loc, props)
 	if e.focusedAnchorBounds.W > 16 {
-		tl := ui.ShapeText(plain, font, e.focusedAnchorBounds.W)
+		tl := ui.ShapeText(plain, font, richtextWrapWidth(e.focusedAnchorBounds.W))
 		if tl != nil {
 			lines := tl.Lines()
 			if len(lines) <= 1 {

@@ -494,7 +494,6 @@ func (a *App) buildWhiteboardDeps() contracts.WhiteboardDeps {
 
 func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts.EmbeddedNoteEditorParams) {
 	ed := a.getOrCreateWBNoteEditor(params.NoteID)
-	prefs := a.st.Prefs()
 	ed.Render(c, contracts.BlockEditorProps{
 		NoteID:          params.NoteID,
 		InitialJSON:     params.InitialJSON,
@@ -504,7 +503,6 @@ func (a *App) renderWhiteboardExpandedNoteEditor(c *ui.Context, params contracts
 		ReadOnly:        params.ReadOnly,
 		ShowTOC:         false,
 		Placeholder:     "Write inside canvas card…",
-		Typography:      prefs.Typography,
 		Renderer:        a.renderer,
 		OnChange:        params.OnChange,
 		OnToastUndo: func(msg, undoLabel string, undo func()) {

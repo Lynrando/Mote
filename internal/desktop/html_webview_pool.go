@@ -3007,17 +3007,25 @@ func (p *HTMLBlockPool) renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *my
 		} else {
 			overlayActive := p.cfg.IsGlassOverlayActive != nil && p.cfg.IsGlassOverlayActive()
 			topGuard := p.cfg.TopGlassGuardDIP
-			if overlayActive && fallbackBmp != nil {
+			if overlayActive {
 				pageBg := compositeColorOver(
 					design.ColorSurfaceIslandCanvas(),
 					design.ColorSurfaceWindowBackdrop(),
 				)
-				ui.Box(c).Key("html-wv-overlay-bg-" + slotKey).
+				bgBox := ui.Box(c.Key("html-wv-overlay-bg-"+slotKey)).
 					Absolute().Top(0).Left(0).Right(0).Bottom(0).
 					Background(pageBg).
 					PassThrough()
-				img := ui.Image(c, fallbackBmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
-				applyOptionalRadii(img, radii)
+				if fallbackBmp != nil {
+					img := ui.Image(c.Key("html-wv-overlay-img-"+slotKey), fallbackBmp).
+						Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						PassThrough()
+					applyOptionalRadii(img, radii)
+				} else if hasAnyCornerRadius(radii) {
+					applyOptionalRadii(bgBox, radii)
+				} else {
+					bgBox.Radius(design.SurfaceRadiusBlock())
+				}
 			} else if topGuard > 0 {
 				pageBg := compositeColorOver(
 					design.ColorSurfaceIslandCanvas(),

@@ -2756,7 +2756,6 @@ func (a *App) renderTemplateSidePeek(
 						ReadOnly:        false,
 						DisableComments: true,
 						ShowTOC:         false,
-						Typography:      prefs.Typography,
 						PageWidth:       "full",
 						Placeholder:     "Write template content, or '/' for blocks…",
 						Renderer:        a.renderer,

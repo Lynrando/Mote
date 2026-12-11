@@ -192,6 +192,15 @@ func layoutWidthBucket(w float32) int32 {
 	return int32(w*2 + 0.5)
 }
 
+// richtextWrapWidth mirrors mygo/ui/richtext's view.paraLayout wrap width (v0.11+),
+// which subtracts 1 DIP on the trailing edge to keep the rightmost column for the caret.
+func richtextWrapWidth(contentWidth float32) float32 {
+	if contentWidth <= 0 {
+		return 0
+	}
+	return max(contentWidth-1, 1)
+}
+
 func newBlockRichState(inlines []InlineNode) *blockRichState {
 	reg := newInlineRegistry()
 	txt := InlinesToRichText(inlines, reg)

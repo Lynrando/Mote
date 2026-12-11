@@ -12473,7 +12473,6 @@ func (a *App) renderCollectionSidePeek(
 								SidePeek:              true,
 								ReadOnly:              false,
 								ShowTOC:               false,
-								Typography:            prefs.Typography,
 								PageWidth:             "full",
 								Placeholder:           "Press '/' for commands, or start writing…",
 								CommentThreads:        peekComments,

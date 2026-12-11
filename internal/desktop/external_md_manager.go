@@ -388,7 +388,7 @@ func RenderDefaultExternalMDView(c *ui.Context, filePath string, hooks ExternalM
 	})
 }
 
-// ExternalMDAppearance captures the shared theme and layout/typography preference fields that
+// ExternalMDAppearance captures the shared theme and layout preference fields that
 // affect standalone external Markdown window rendering. It is a comparable value struct so
 // shared invalidation broadcasts can skip unchanged windows with zero allocations.
 type ExternalMDAppearance struct {
@@ -403,7 +403,6 @@ type ExternalMDAppearance struct {
 	UIFontScale       string
 	PageWidth         string
 	PaperWidth        int
-	Typography        string
 	Language          string
 	BitmapGen         uint64
 }
@@ -423,7 +422,6 @@ func ExternalMDAppearanceFromPrefs(prefs state.UIPrefs) ExternalMDAppearance {
 		UIFontScale:       prefs.UIFontScale,
 		PageWidth:         prefs.PageWidth,
 		PaperWidth:        prefs.PaperWidth,
-		Typography:        string(prefs.Typography),
 		Language:          prefs.Language,
 	}
 }
@@ -447,7 +445,7 @@ type ExternalMDWindowManagerConfig struct {
 	AddInvalidateSource func(fn func()) func()
 	// ReadAppearance, when non-nil, reads the current shared theme/prefs snapshot so global
 	// AddInvalidateSource broadcasts only repaint visible standalone Markdown windows when
-	// theme, font, typography, or page-width preferences actually changed. Standalone window
+	// theme, font, or page-width preferences actually changed. Standalone window
 	// actions always invalidate directly via ExternalMDHooks.Invalidate regardless of this hook.
 	// When nil, all visible AddInvalidateSource notifications pass through so callers that do
 	// not supply ReadAppearance never miss ThemeMode or PageWidth changes made via UpdatePrefs.

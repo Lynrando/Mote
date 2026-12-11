@@ -1603,7 +1603,6 @@ func (a *App) renderQuickNoteEditorCanvas(
 				DisableComments: true,
 				ShowTOC:         false,
 				Placeholder:     "Press '/' for commands, or start writing…",
-				Typography:      prefs.Typography,
 				Templates:       tplSummaries,
 				Renderer:        a.renderer,
 				Header:          renderTitleHeader,

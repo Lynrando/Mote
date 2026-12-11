@@ -2111,7 +2111,7 @@ func runeRangeToUTF16(s string, loRune, hiRune int) (startU16, endU16 int) {
 }
 
 func (e *BlockEditor) blockSelectionFont(blk *BlockNode, loc *BlockLocation, props contracts.BlockEditorProps) ui.Font {
-	metrics := contracts.MetricsFor(props.Typography)
+	metrics := contracts.DefaultTypographyMetrics()
 	fontSize := metrics.BodySize
 	fontWeight := 400
 	lineHeight := metrics.LineHeight
@@ -2211,7 +2211,7 @@ func (e *BlockEditor) selectionAnchorBounds(blk *BlockNode, loc *BlockLocation, 
 				fontFamily: font.Family,
 			}
 			plain := st.doc.Text().String()
-			if tl := ui.ShapeText(plain, font, b.W); tl != nil {
+			if tl := ui.ShapeText(plain, font, richtextWrapWidth(b.W)); tl != nil {
 				startU16, endU16 := runeRangeToUTF16(plain, lo, hi)
 				rects := tl.SelectionRects(ui.TextInputRange{Start: startU16, End: endU16})
 				if len(rects) > 0 {

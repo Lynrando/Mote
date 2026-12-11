@@ -274,12 +274,14 @@ type BlockEditor struct {
 	scrollNearestBlockID     string
 	pulseBlockID             string
 	pulseStart               time.Time
-	tocHoverSticky           bool
-	tocSuppressHover         bool
-	tocOpen                  bool
-	tocSelectedIdx           int
-	tocWasExpanded           bool
-	tocScrollToActive        bool
+	tocHoverSticky                 bool
+	tocSuppressHover               bool
+	tocOpen                        bool
+	tocSelectedIdx                 int
+	tocWasExpanded                 bool
+	tocScrollToActive              bool
+	glassOverlayActive             bool
+	glassOverlayRenderedThisFrame  bool
 	headingContentY          map[string]float32
 	headingContentYVer       uint64
 	lastActiveHeadingDocVer  uint64
@@ -579,7 +581,18 @@ func (e *BlockEditor) OverlayInteractedThisFrame() bool {
 	return e.overlayInteractedThisFrame
 }
 
+// HasGlassOverlay reports whether BlockEditor currently shows any floating translucent
+// overlay (expanded Outline/TOC, popover, menu, find bar, selection toolbar, or hover card)
+// that can overlap a live native htmlBlock WebView and trigger transparent-black OpHole blur.
+func (e *BlockEditor) HasGlassOverlay() bool {
+	if e == nil {
+		return false
+	}
+	return e.hasActiveOverlay() || e.glassOverlayActive
+}
+
 func (e *BlockEditor) trackOverlay(el ui.Element) {
+	e.glassOverlayRenderedThisFrame = true
 	if el.PressedInside() || el.Pressed() || el.Clicked() {
 		e.overlayInteractedThisFrame = true
 	}
@@ -787,6 +800,8 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.previewWhiteboardTitle = ""
 	e.overlayInteractedThisFrame = false
 	e.overlayInteractedPending = false
+	e.glassOverlayActive = false
+	e.glassOverlayRenderedThisFrame = false
 	e.pendingImageMu.Lock()
 	e.pendingImagePicks = nil
 	e.pendingAttachmentPicks = nil
@@ -1490,6 +1505,8 @@ func resolvePaperWidth(props contracts.BlockEditorProps) (paperW float32, fullBl
 
 // Render paints the complete Mote pure-MyGo GPU block editor for the current frame.
 func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
+	prevGlassOverlay := e.HasGlassOverlay()
+	e.glassOverlayRenderedThisFrame = false
 	e.lastProps = props
 	e.hasLastProps = true
 	e.frameSeq++
@@ -2284,10 +2301,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		}
 	}
 
-	// 7. If any freshly mounted richtext block was not yet painted/measured by mygo/richtext,
-	// schedule one immediate follow-up frame so exact flex-resolved heights settle without
-	// waiting for a pointer or workspace event.
-	if e.needsMeasureSettle {
+	// 7. Synchronize floating glass overlay presence for live htmlBlock OpHole masking (overlays
+	// render after block rows, so state transitions schedule one immediate follow-up frame).
+	e.glassOverlayActive = e.glassOverlayRenderedThisFrame
+	if e.needsMeasureSettle || e.HasGlassOverlay() != prevGlassOverlay {
 		c.Services().Invalidate()
 	}
 }

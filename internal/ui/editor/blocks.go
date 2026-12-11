@@ -2322,7 +2322,7 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			st.reg.activeMathKey = ""
 		}
 	}
-	metrics := contracts.MetricsFor(props.Typography)
+	metrics := contracts.DefaultTypographyMetrics()
 
 	fontSize := metrics.BodySize
 	fontWeight := 400
@@ -2929,6 +2929,7 @@ func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
 			codeScale = rtTheme.CodeSize
 		}
 	}
+	wrapW := richtextWrapWidth(availW)
 	var totalH float32
 	for _, para := range txt.Paragraphs() {
 		if len(para.Runs) == 0 {
@@ -2961,9 +2962,9 @@ func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
 			}
 			if at := r.Attributes.Attachment; at != nil && at.Width > 0 {
 				w, h := at.Width, at.Height
-				if availW > 0 && w > availW {
-					h = h * availW / w
-					w = availW
+				if wrapW > 0 && w > wrapW {
+					h = h * wrapW / w
+					w = wrapW
 				}
 				sp.ObjectWidth = w
 				sp.ObjectHeight = h
@@ -2974,7 +2975,7 @@ func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
 			totalH += baseFont.Size * baseFont.LineHeight
 			continue
 		}
-		layout := ui.ShapeRichTextWith(spans, baseFont, ui.TextShape{Width: availW})
+		layout := ui.ShapeRichTextWith(spans, baseFont, ui.TextShape{Width: wrapW})
 		_, lh := layout.Size()
 		if lh <= 0 {
 			lh = baseFont.Size * baseFont.LineHeight
@@ -4593,7 +4594,7 @@ func computeTodoStrikeLines(text string, font ui.Font, width float32) []ui.Rect 
 	if strings.TrimSpace(text) == "" || width <= 0 {
 		return nil
 	}
-	tl := ui.ShapeText(text, font, width)
+	tl := ui.ShapeText(text, font, richtextWrapWidth(width))
 	if tl == nil {
 		return nil
 	}
@@ -6970,7 +6971,7 @@ func hasInlineMathNode(inlines []InlineNode) bool {
 // --- Toggle Heading & Toggle Block ---
 
 func toggleSummaryFont(blk *BlockNode, isHeading bool, props contracts.BlockEditorProps) ui.Font {
-	metrics := contracts.MetricsFor(props.Typography)
+	metrics := contracts.DefaultTypographyMetrics()
 	fontSize := metrics.BodySize
 	fontWeight := 400
 	lineHeight := metrics.LineHeight
@@ -7133,7 +7134,7 @@ func (e *BlockEditor) renderToggleContainer(c *ui.Context, blk *BlockNode, props
 							ui.Text(c, "Empty toggle. Click or drop blocks inside.").
 								SingleLine().
 								Font(theme.UIFamily()).
-								FontSize(contracts.MetricsFor(props.Typography).BodySize).
+								FontSize(contracts.DefaultTypographyMetrics().BodySize).
 								TextColor(design.ColorPlaceholder())
 						})
 						if emptyRow.Clicked() {
@@ -7587,7 +7588,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 				row := ui.Row(c).AlignItems(ui.Start).Gap(6).Padding(0, 0, 0, 2)
 				e.decorateBlockForComments(row, item, blk, len(blk.Children), design.SurfaceRadiusControl(), itemHovered, props)
 				row.Children(func() {
-					metrics := contracts.MetricsFor(props.Typography)
+					metrics := contracts.DefaultTypographyMetrics()
 					bodyFont := ui.Font{
 						Family:     theme.UIFamily(),
 						Size:       metrics.BodySize,
@@ -11428,8 +11429,9 @@ func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font
 	if st == nil || st.doc == nil || width <= 0 {
 		return nil, nil
 	}
+	wrapW := richtextWrapWidth(width)
 	textVer := st.doc.Version()
-	wBkt := layoutWidthBucket(width)
+	wBkt := layoutWidthBucket(wrapW)
 	dark := theme.Dark()
 	var mathVer uint32
 	if st.reg != nil {
@@ -11508,7 +11510,7 @@ func (e *BlockEditor) buildInlineNoteLinkLayout(st *blockRichState, font ui.Font
 	}
 	var tl *ui.TextLayout
 	if len(hits) > 0 {
-		tl = ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: width})
+		tl = ui.ShapeRichTextWith(spans, font, ui.TextShape{Width: wrapW})
 	} else {
 		hits = nil
 	}
@@ -11630,6 +11632,7 @@ func (e *BlockEditor) renderNoteLinkHoverOverlay(c *ui.Context) {
 		return
 	}
 	ui.Overlay(c, func() {
+		e.glassOverlayRenderedThisFrame = true
 		left, top, _, _ := e.placePopover(c, e.hoverNoteRect, design.AlignStart, 300, 108, 180)
 		pop := design.NewPopover("notelink-hover-card").
 			Width(300).
