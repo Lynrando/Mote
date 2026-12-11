@@ -519,7 +519,7 @@ func generateHTMLBlockShowcase(ctx context.Context, ops *noteops.Service, st *st
 		if h < 120 {
 			h = 120
 		}
-		ui.Image(c, bmp).Key("shot-html-" + slotKey).FillWidth().Height(h)
+		ui.Image(c.Key("shot-html-"+slotKey), bmp).FillWidth().Height(h)
 		return true
 	})
 	defer app.SetMainHTMLRenderer(nil)
@@ -541,14 +541,14 @@ func generateHTMLBlockShowcase(ctx context.Context, ops *noteops.Service, st *st
 			Dark:        tc.dark,
 			Preferences: ui.Preferences{ReduceMotion: true},
 		})
-		tt.SetTitleBar(ui.TitleBar{Height: 42, Left: 76, Bottom: 30})
+		tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
 		tt.SetScale(2.0)
 		for i := 0; i < 4; i++ {
 			tt.Frame()
 		}
 		img := tt.Image()
-		drawTrafficLights(img, 2.0, 26, 31)
-		framed := frameWindow(img, 16, tc.dark, 1600)
+		drawTrafficLights(img, 2.0, 26, 37.75)
+		framed := frameWindow(img, 20, tc.dark, 1600)
 		writePNG(filepath.Join(outDir, tc.file), framed)
 	}
 }

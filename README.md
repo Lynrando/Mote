@@ -40,11 +40,11 @@ Mote brings together the speed and clarity of a native desktop notes app, the st
 
 ### Apple Liquid Glass Workspace & Floating Sidebar
 
-Designed around a single unified **Apple Liquid Glass** interface with a continuous OKLab prism-aurora backdrop, specular Fresnel rims, translucent frosted folder pockets with live nested previews, and calm tinted reading surfaces inside notes and Collections.
+Designed around a single unified **Apple Liquid Glass** interface with a continuous OKLab prism-aurora backdrop, a streamlined single-row glass topbar, specular Fresnel rims, translucent frosted folder pockets with live nested previews, and calm tinted reading surfaces inside notes and Collections.
 
 - **Default-Collapsed Floating Hover Sidebar (`⌘\` / `Ctrl+\`)**: Keeps the workspace focused on your content. Hover the top-left toggle to reveal a floating glass sidebar lens (kept open automatically while navigating its hover bridge, menus, inline rename, or drag-and-drop), or click / press `⌘\` (`Ctrl+\`) to pin it docked.
 - **Zero-Friction Creation & Dynamic Title Bars**: A streamlined vertical `+` menu (`New Note`, `Folder`, `Canvas`, `Collection`), inline zero-persistence folder drafts, body-first cursor focus on new blank notes, and automatic silent cleanup of untouched empty items. Title bar insets adapt automatically across macOS (windowed & fullscreen), Windows, and Linux.
-- **Appearance & Accessibility**: Configure **System / Light / Dark** themes, **Standard / Wide / Full** page widths, **Text size** (`Small` / `Default` / `Large`), **Reading style** (`Clean Sans` / `Editorial`), and **Reduce transparency** (opaque high-contrast fallback that also respects OS accessibility and reduced-motion preferences) directly in **Settings → Appearance**.
+- **Appearance & Accessibility**: Configure **System / Light / Dark** themes, **Standard / Wide / Full** page widths, **Text size** (`Small` / `Default` / `Large`), and **Reduce transparency** (opaque high-contrast fallback that also respects OS accessibility and reduced-motion preferences) directly in **Settings → Appearance**.
 - **Hidden Space (`⌘⇧H` / `Ctrl+Shift+H`)**: Keep private folders, notes, canvases, and Collections out of standard browse views and default `⌘K` search, with clear inherited indicators and one-click recovery.
 
 ---
@@ -80,7 +80,7 @@ Markdown is ideal for human narrative, while **HTML Blocks** unlock an open-ende
   </picture>
 </p>
 
-- **Instant Snapshot Handoff, Zero Flash**: Persisted on-disk **2× Retina PNG snapshots** (bounded LRU cache of 128 snapshots / 64 MiB, 30-day TTL) pair with WebView prewarming and double-`rAF` swap so reopening HTML-rich notes renders immediately with smooth outer-document scrolling.
+- **Instant Snapshot Handoff, Zero Flash**: Persisted on-disk **2× Retina PNG snapshots** (bounded LRU cache of 128 snapshots / 64 MiB, 30-day TTL) pair with WebView prewarming, double-`rAF` swap, and scroll-anchor stabilization so reopening long or HTML-rich notes renders immediately with smooth, jump-free outer-document scrolling.
 - **Pure Direct Preview, Zero Learning Curve**: HTML blocks render directly as native visual components with zero code-editor chrome or mode toggles (```` ```html ```` stays a regular syntax-highlighted code block). Automatic `--mote-*` CSS variables and `color-scheme: light dark` harmonize agent-generated visuals across Light & Dark themes with intrinsic auto-sizing.
 - **Human–Agent Iteration Loop**: Drag HTML blocks into multi-column layouts or leave a **Block Comment (`⌘⇧M`)** directly on any rendered component (highlighted with a warm amber accent). Your agent reads the thread over MCP/CLI and refines the visual block in place while your surrounding notes stay untouched.
 - **Lossless, Searchable & Sandboxed**: Persisted cleanly in Markdown as `<!-- mote:html --> ... <!-- /mote:html -->`, with visible text extracted (stripping `<style>` / `<script>`) for `⌘K` FTS5 search and `⌘F` in-page find. Plain notes create **0 WebViews and 0 MB of WebKit memory**; active HTML blocks run inside an ephemeral sandbox (`connect-src 'none'`, capped at **6 live WebViews per window** with idle reclamation).
@@ -207,7 +207,7 @@ The `mote` CLI works seamlessly **whether or not the desktop app is running**:
 
 ```bash
 # Quick capture from arguments, files, or stdin pipes (supports --tag and [[wikilinks]])
-mote add "Ship v0.0.20 release notes" --tag release --pin
+mote add "Ship v0.0.22 release notes" --tag release --pin
 mote add --title "Sprint Plan" --folder "Work/Backend" --tag go,mcp --file ./plan.md
 echo "Captured from terminal" | mote add --tag ideas
 
