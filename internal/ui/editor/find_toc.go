@@ -1511,7 +1511,6 @@ func (e *BlockEditor) scrollToHeadingRef(ref HeadingRef, props contracts.BlockEd
 	e.activeHeadingBlockID = ref.BlockID
 	e.programmaticScrollActive = true
 	e.programmaticScrollGrace = true
-	e.scrollingUpAnchorActive = false
 	e.scrollTargetBlockID = ref.BlockID
 	e.pulseBlockID = ref.BlockID
 	e.pulseStart = e.now()

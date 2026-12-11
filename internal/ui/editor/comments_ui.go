@@ -747,7 +747,6 @@ func (e *BlockEditor) ScrollToCommentThread(threadID, blockID string, openPopove
 		}
 		e.programmaticScrollActive = true
 		e.programmaticScrollGrace = true
-		e.scrollingUpAnchorActive = false
 		e.scrollTargetBlockID = target.ID
 		e.pulseBlockID = target.ID
 		e.pulseStart = e.now()

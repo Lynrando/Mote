@@ -455,18 +455,22 @@ func TestPhaseD1UpwardScrollAnchor(t *testing.T) {
 	ed.scroll.Y = 0
 	ed.updateScrollAnchorTracking()
 	ed.recordTopBlockHeightAt(0, ed.doc.Blocks[0].ID, -20, 32, 112)
-	ed.commitUpwardScrollAnchor()
+	ed.commitScrollAnchor()
 	if ed.scroll.Y != 0 {
 		t.Fatalf("expected no shift at scrollY==0, got %.2f", ed.scroll.Y)
 	}
 
-	// 2. Downward scrolling disables upward-scroll anchoring.
+	// 2. Non-top continuous downward scroll also anchors height changes above scroll.Y.
+	// Jump cleanly to 1200 (draining disjoint-teleport grace), then step down to 1500.
+	ed.scroll.Y = 1200
+	ed.updateScrollAnchorTracking()
+	ed.updateScrollAnchorTracking()
 	ed.scroll.Y = 1500
 	ed.updateScrollAnchorTracking()
-	ed.recordTopBlockHeightAt(0, ed.doc.Blocks[0].ID, 900, 32, 112)
-	ed.commitUpwardScrollAnchor()
-	if ed.scroll.Y != 1500 {
-		t.Fatalf("expected no shift while scrolling downward, got %.2f", ed.scroll.Y)
+	ed.recordTopBlockHeightAt(0, ed.doc.Blocks[0].ID, 900, 112, 192)
+	ed.commitScrollAnchor()
+	if ed.scroll.Y != 1580 {
+		t.Fatalf("expected scroll.Y compensated to 1580 while scrolled downward, got %.2f", ed.scroll.Y)
 	}
 
 	// 3. Upward scroll ignores sub-pixel deltas (< 0.5).
@@ -474,7 +478,7 @@ func TestPhaseD1UpwardScrollAnchor(t *testing.T) {
 	ed.scroll.Y = 1200
 	ed.updateScrollAnchorTracking()
 	ed.recordTopBlockHeightAt(1, ed.doc.Blocks[1].ID, 900, 40, 40.3)
-	ed.commitUpwardScrollAnchor()
+	ed.commitScrollAnchor()
 	if ed.scroll.Y != 1200 {
 		t.Fatalf("expected sub-pixel delta ignored, got %.2f", ed.scroll.Y)
 	}
@@ -483,7 +487,7 @@ func TestPhaseD1UpwardScrollAnchor(t *testing.T) {
 	ed.updateScrollAnchorTracking()
 	ed.recordTopBlockHeightAt(3, ed.doc.Blocks[3].ID, 850, 32, 92)   // +60 above viewport top
 	ed.recordTopBlockHeightAt(4, ed.doc.Blocks[4].ID, 1300, 32, 220) // below viewport top -> ignored
-	ed.commitUpwardScrollAnchor()
+	ed.commitScrollAnchor()
 	if ed.scroll.Y != 1260 {
 		t.Fatalf("expected scroll.Y compensated to 1260, got %.2f", ed.scroll.Y)
 	}
@@ -491,19 +495,19 @@ func TestPhaseD1UpwardScrollAnchor(t *testing.T) {
 	// 5. Large upward shrink clamps scroll.Y >= 0.
 	ed.updateScrollAnchorTracking()
 	ed.recordTopBlockHeightAt(5, ed.doc.Blocks[5].ID, 400, 2000, 40)
-	ed.commitUpwardScrollAnchor()
+	ed.commitScrollAnchor()
 	if ed.scroll.Y != 0 {
 		t.Fatalf("expected scroll.Y clamped to 0, got %.2f", ed.scroll.Y)
 	}
 
-	// 6. Programmatic ScrollToHeading suppresses upward-scroll anchoring.
+	// 6. Programmatic ScrollToHeading suppresses anchoring.
 	ed.scroll.Y = 1400
 	ed.updateScrollAnchorTracking()
 	ed.ScrollToHeading("Target Heading")
 	ed.scroll.Y = 900
 	ed.updateScrollAnchorTracking()
 	ed.recordTopBlockHeightAt(6, ed.doc.Blocks[6].ID, 300, 32, 160)
-	ed.commitUpwardScrollAnchor()
+	ed.commitScrollAnchor()
 	if ed.scroll.Y != 900 {
 		t.Fatalf("expected ScrollToHeading to suppress anchor shift, got %.2f", ed.scroll.Y)
 	}

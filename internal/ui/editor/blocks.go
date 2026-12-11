@@ -267,7 +267,11 @@ func (e *BlockEditor) estimateTopLevelBlockHeight(blk *BlockNode) float32 {
 		} else {
 			lines = strings.Count(blk.CodeText(), "\n") + 1
 		}
-		return float32(min(2400, max(96, 48+lines*21)))
+		if tiptap.NormalizeCodeLanguage(blk.AttrString("language")) == "mermaid" {
+			return float32(min(2400, max(96, 48+lines*21)))
+		}
+		// Matches codeBlock card padding (12*2) + 1pt border (2) + top-level breathing pad (12) + 20pt lines.
+		return float32(min(2400, max(60, 38+lines*20)))
 	case "moteImage":
 		w := float32(blk.AttrInt("width", 0))
 		h := float32(blk.AttrInt("height", 0))
@@ -456,13 +460,18 @@ func (e *BlockEditor) containerPinnedChildIDs(container *BlockNode) map[string]b
 }
 
 func (e *BlockEditor) renderTopBlockItem(c *ui.Context, parent *BlockNode, list *[]*BlockNode, idx int, blk *BlockNode, blockTop, estH float32, props contracts.BlockEditorProps, depth int) {
-	prevIdx, prevTop, prevEst, prevHas := e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock
+	prevIdx, prevID, prevTop, prevEst, prevKnown, prevHas := e.curTopBlockIdx, e.curTopBlockID, e.curTopBlockTopY, e.curTopBlockEstH, e.curTopBlockKnownH, e.hasCurTopBlock
 	e.curTopBlockIdx = idx
+	e.curTopBlockID = ""
+	if blk != nil {
+		e.curTopBlockID = blk.ID
+	}
 	e.curTopBlockTopY = blockTop
 	e.curTopBlockEstH = estH
+	e.curTopBlockKnownH = 0
 	e.hasCurTopBlock = true
 	e.renderBlockItem(c, parent, list, idx, blk, props, depth)
-	e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock = prevIdx, prevTop, prevEst, prevHas
+	e.curTopBlockIdx, e.curTopBlockID, e.curTopBlockTopY, e.curTopBlockEstH, e.curTopBlockKnownH, e.hasCurTopBlock = prevIdx, prevID, prevTop, prevEst, prevKnown, prevHas
 }
 
 func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *[]*BlockNode, props contracts.BlockEditorProps, depth int) {
@@ -608,6 +617,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 		}
 
 		cursor := 0
+		var bitDelta float64
 		renderAt := func(idx int) {
 			if idx < cursor || idx >= n {
 				return
@@ -617,16 +627,16 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 				return
 			}
 			emitSpacer(cursor, idx)
-			blockTop := e.frameHeaderH + float32(e.topBIT.prefixSum(idx))
-			estH := max(float32(0), float32(e.topBIT.values[idx])-gap)
+			prevSlot := e.topBIT.values[idx]
+			blockTop := e.frameHeaderH + float32(e.topBIT.prefixSum(idx)-bitDelta)
+			estH := max(float32(0), float32(prevSlot)-gap)
 			e.frameEstY = blockTop
 			e.renderTopBlockItem(c, parent, list, idx, blk, blockTop, estH, props, depth)
 			if e.topBITValid && idx < e.topBIT.n && e.topBITDoc == e.doc {
 				if h, ok := e.topBlockHeights[blk.ID]; ok && h > 0 {
 					e.topBIT.set(idx, float64(h)+float64(gap))
-				} else if curEst := e.estimateTopLevelBlockHeight(blk); curEst >= 0 {
-					e.topBIT.set(idx, float64(curEst)+float64(gap))
 				}
+				bitDelta += e.topBIT.values[idx] - prevSlot
 				e.topBITMeasuredLen = len(e.topBlockHeights)
 			}
 			cursor = idx + 1
@@ -939,7 +949,16 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 	isHovered := row.Hovered()
 	rowBounds := row.Bounds()
 	topIdx, topY, topEst, hasTop := e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock
+	isTopLevel := depth == 0 && parent == nil
+	isContainer := len(blk.Children) > 0
+	anchorTop := topY
+	if isTopLevel {
+		anchorTop = e.computeTopBlockAnchorTop(topY, rowBounds)
+	}
 	isHeavyEmbed := isHeavyEmbedBlockType(blk.Type)
+	wasHeavyMounted := isHeavyEmbed && e.heavyEmbedMounted[blk.ID]
+	var topKnownH float32
+	var topGatedOffscreen bool
 	isSelected := e.selectedBlockID == blk.ID && e.mathEditBlockID != blk.ID
 	isMultiSelected := !isListContainer && e.selectedBlockIDs[blk.ID]
 	blockMenuOpen := e.blockMenuID == blk.ID
@@ -959,16 +978,16 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			if depth == 0 && parent == nil && !isListContainer {
 				e.recordSelectableRect(blk.ID, bodyBounds)
 			}
-			if isHeavyEmbed && e.heavyEmbedMounted[blk.ID] {
+			if wasHeavyMounted {
 				// Bounds() reports the previous frame's layout, which was live. Recording before
 				// renderBlockContent ensures an immediate offscreen transition uses the exact latest
 				// live inner height without ever feeding row's vertical breathing padding back in.
 				if bodyBounds.H > 0 {
 					e.recordEmbedInnerHeight(blk.ID, bodyBounds.H)
 				}
-				if depth == 0 && parent == nil && rowBounds.H > 0 {
+				if isTopLevel && rowBounds.H > 0 {
 					if hasTop {
-						e.recordTopBlockHeightAt(topIdx, blk.ID, topY, topEst, rowBounds.H)
+						e.recordTopBlockHeightAt(topIdx, blk.ID, anchorTop, topEst, rowBounds.H)
 					} else {
 						e.recordTopBlockHeight(blk.ID, rowBounds.H)
 					}
@@ -1044,11 +1063,18 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 				savedParent := e.renderingParent
 				savedBodyBounds := e.curBlockBodyBounds
 				savedGated := e.curBlockGatedOffscreen
+				if isTopLevel && hasTop {
+					e.curTopBlockKnownH = 0
+				}
 				e.renderingParent = parent
 				e.curBlockBodyBounds = bodyBounds
 				e.curBlockGatedOffscreen = false
 				e.renderBlockContent(c, blk, props, depth)
 				gatedOffscreen := e.curBlockGatedOffscreen
+				if isTopLevel && hasTop {
+					topKnownH = e.curTopBlockKnownH
+					topGatedOffscreen = gatedOffscreen
+				}
 				e.renderingParent = savedParent
 				e.curBlockBodyBounds = savedBodyBounds
 				e.curBlockGatedOffscreen = savedGated
@@ -1079,13 +1105,18 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			e.innerHoveredThisFrame = savedInner || childClaimedHover || thisClaimed
 		})
 	})
-	if depth == 0 && parent == nil && !isHeavyEmbed {
-		if rowBounds.H > 0 {
+	if isTopLevel {
+		if !isHeavyEmbed && rowBounds.H > 0 {
 			if hasTop {
-				e.recordTopBlockHeightAt(topIdx, blk.ID, topY, topEst, rowBounds.H)
+				e.recordTopBlockHeightAt(topIdx, blk.ID, anchorTop, topEst, rowBounds.H)
 			} else {
 				e.recordTopBlockHeight(blk.ID, rowBounds.H)
 			}
+		}
+		if hasTop {
+			persistMeasured := !isHeavyEmbed || !topGatedOffscreen
+			enteringLiveHeavy := isHeavyEmbed && !wasHeavyMounted && !topGatedOffscreen
+			e.applyTopBlockKnownHeight(topIdx, blk.ID, isContainer, anchorTop, topEst, rowBounds.H, topKnownH, persistMeasured, enteringLiveHeavy)
 		}
 	} else if depth > 0 && parent != nil && !isHeavyEmbed && isToggleContentType(parent.Type) && rowBounds.H > 0 {
 		e.recordToggleChildHeight(blk.ID, rowBounds.H)
@@ -2542,7 +2573,7 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 			delete(e.restoredRichHeights, blk.ID)
 		} else {
 			availW := e.estimateRichBlockWidth(ro)
-			viewTop := e.scroll.Y - 300
+			viewTop := e.scroll.Y - 620
 			viewBot := e.scroll.Y + max(e.frameViewportH, 800) + 500
 			nearViewport := e.frameEstY >= viewTop && e.frameEstY <= viewBot
 			docVer := st.doc.Version()
@@ -2593,11 +2624,29 @@ func (e *BlockEditor) renderRichTextBlockOpts(
 				blockH = max(minH, estH+extraH)
 			}
 			ed.Height(blockH)
-			if nearViewport && !st.settleRequested {
-				st.settleRequested = true
-				e.needsMeasureSettle = true
+			if !st.settleRequested {
+				visH := e.frameViewportH
+				if visH <= 0 {
+					visH = 800
+				}
+				if eb := ed.Bounds(); eb.H > 0 && (e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0) {
+					contentY := eb.Y - e.outerContentOrigin.Y
+					if contentY+eb.H > e.scroll.Y && contentY < e.scroll.Y+visH {
+						st.settleRequested = true
+						e.needsMeasureSettle = true
+					}
+				} else {
+					blkBottom := e.frameEstY + blockH + topPad + bottomPad
+					if blkBottom > e.scroll.Y && e.frameEstY < e.scroll.Y+visH {
+						if props.Header == nil || e.frameHeaderH > 0 || e.frameEstY < e.scroll.Y+visH-220 {
+							st.settleRequested = true
+						}
+						e.needsMeasureSettle = true
+					}
+				}
 			}
 		}
+		e.setTopBlockKnownHeight(blk.ID, blockH+topPad+bottomPad)
 		if !ro.tableCell {
 			e.frameEstY += blockH + topPad + bottomPad + 2
 		}
@@ -2864,10 +2913,14 @@ func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
 	availW float32,
 	minH float32,
 ) float32 {
-	if txt.Len() == 0 {
-		return minH
-	}
 	baseFont := opts.Font
+	lineH := baseFont.Size * baseFont.LineHeight
+	if lineH <= 0 {
+		lineH = minH
+	}
+	if txt.Len() == 0 {
+		return lineH
+	}
 	codeFamily := ""
 	codeScale := float32(0.90)
 	if rtTheme != nil {
@@ -2928,8 +2981,8 @@ func (e *BlockEditor) estimateRichBlockFirstFrameHeight(
 		}
 		totalH += lh
 	}
-	if totalH < minH {
-		return minH
+	if totalH < lineH {
+		return lineH
 	}
 	return totalH
 }
@@ -9804,6 +9857,8 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 						TextColor(design.ColorMutedForeground()).
 						TextAlign(ui.Center).
 						MaxWidth(maxW)
+				} else if dispH > 0 {
+					e.setTopBlockKnownHeight(blk.ID, dispH+8+visualBreathingPadV(blk.Type, 0, props.Compact))
 				}
 			} else {
 				showCaption := strings.TrimSpace(caption) != "" || imgHovered || isSelected || e.focusedCaptionBlockID == blk.ID
@@ -9898,12 +9953,16 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 						})
 					}
 				})
+				if dispH > 0 {
+					e.setTopBlockKnownHeight(blk.ID, dispH+32+visualBreathingPadV(blk.Type, 0, props.Compact))
+				}
 			}
 			return
 		}
 
 		// Empty image placeholder (/image without clipboard image): clickable whole card on 1× click, never a dead end!
 		if sha == "" {
+			e.setTopBlockKnownHeight(blk.ID, 112+6+visualBreathingPadV(blk.Type, 0, props.Compact))
 			card := renderBlockStateCard(c, blockStateCardOpts{
 				key:        "img-empty-" + blk.ID,
 				radius:     imgRad,
@@ -9976,6 +10035,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 		}
 
 		if loadFailed {
+			e.setTopBlockKnownHeight(blk.ID, 96+6+visualBreathingPadV(blk.Type, 0, props.Compact))
 			errCard := renderBlockStateCard(c, blockStateCardOpts{
 				key:       "img-err-" + blk.ID,
 				radius:    imgRad,
@@ -10042,18 +10102,21 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 		})
 		paintImgOverlay(loadingEl)
 		showLoadingLabel := true
+		maxW := e.imageBlockMaxWidth(props, imgCol.Bounds().W)
+		phOuterH := float32(120)
 		if w > 0 && h > 0 {
 			dispW, dispH := w, h
-			maxW := e.imageBlockMaxWidth(props, imgCol.Bounds().W)
 			if dispW > maxW {
 				ratio := maxW / dispW
 				dispW *= ratio
 				dispH *= ratio
 			}
-			loadingEl.Width(dispW).Height(dispH)
+			// Match loaded imgWrap's 1pt border around imgEl(dispW, dispH) under border-box sizing.
+			phOuterH = dispH + 2
+			loadingEl.Width(dispW + 2).Height(phOuterH)
 			showLoadingLabel = dispW >= 160 && dispH >= 48
 		} else {
-			loadingEl.Height(120).PaddingX(16)
+			loadingEl.Height(phOuterH).PaddingX(16)
 		}
 		loadingEl.Children(func() {
 			if !showLoadingLabel {
@@ -10062,6 +10125,26 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 			design.Icon(c, "image", 18, design.ColorMutedForeground())
 			ui.Text(c, "Loading image…").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 		})
+		if props.ReadOnly {
+			if strings.TrimSpace(caption) != "" {
+				ui.Text(c, caption).
+					Font(theme.UIFamily()).
+					FontSize(design.TextXS).
+					TextColor(design.ColorMutedForeground()).
+					TextAlign(ui.Center).
+					MaxWidth(maxW)
+			} else {
+				e.setTopBlockKnownHeight(blk.ID, phOuterH+6+visualBreathingPadV(blk.Type, 0, props.Compact))
+			}
+		} else {
+			capSlot := ui.Box(c).Key("img-cap-slot-" + blk.ID).Height(20)
+			if maxW > 0 {
+				capSlot.Width(maxW)
+			} else {
+				capSlot.FillWidth()
+			}
+			e.setTopBlockKnownHeight(blk.ID, phOuterH+30+visualBreathingPadV(blk.Type, 0, props.Compact))
+		}
 	})
 }
 
@@ -10837,6 +10920,7 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		estH := e.embedOffscreenInnerHeight(blk, depth, props, fallbackH)
 		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
 			e.curBlockGatedOffscreen = true
+			e.setTopBlockKnownHeight(blk.ID, estH+visualBreathingPadV(blk.Type, depth, props.Compact))
 			ui.Box(c).Key("html-blk-offscreen-" + blk.ID).FillWidth().Height(estH)
 			return
 		}
@@ -10863,7 +10947,13 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		// Yield inline native WebViews while the full-size HTML lightbox is open so
 		// background platform views never paint above the dimmed modal overlay.
 		if e.deps.RenderHTMLBlock != nil && e.lightboxHTMLKey == "" {
-			renderedLive = e.deps.RenderHTMLBlock(c, slotKey, rawHTML, availW, theme.Dark())
+			var htmlH float32
+			renderedLive, htmlH = contracts.CaptureHTMLBlockHeight(c, slotKey, func() bool {
+				return e.deps.RenderHTMLBlock(c, slotKey, rawHTML, availW, theme.Dark())
+			})
+			if renderedLive && htmlH > 0 {
+				e.setTopBlockKnownHeight(blk.ID, htmlH+2+visualBreathingPadV(blk.Type, depth, props.Compact))
+			}
 		}
 		if !renderedLive {
 			e.renderNativeHTMLPreviewFallback(c, blk, rawHTML, props)

@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -415,3 +416,52 @@ type WhiteboardHandle interface {
 
 // WhiteboardFactory constructs a new WhiteboardHandle wired to deps.
 type WhiteboardFactory func(deps WhiteboardDeps) WhiteboardHandle
+
+type htmlHeightCaptureKey struct {
+	ctx     *ui.Context
+	slotKey string
+}
+
+var (
+	htmlHeightCaptureMu sync.Mutex
+	htmlHeightCaptures  = make(map[htmlHeightCaptureKey]*float32)
+)
+
+// CaptureHTMLBlockHeight executes fn while capturing the synchronous DIP height reported via
+// ReportHTMLBlockHeight for the same (ui.Context, slotKey) pair so BlockEditor can anchor scroll
+// offsets on the exact frame an embedded htmlBlock resizes.
+func CaptureHTMLBlockHeight(c *ui.Context, slotKey string, fn func() bool) (rendered bool, height float32) {
+	if c == nil || slotKey == "" {
+		return fn(), 0
+	}
+	key := htmlHeightCaptureKey{ctx: c, slotKey: slotKey}
+	var out float32
+	htmlHeightCaptureMu.Lock()
+	prev, hadPrev := htmlHeightCaptures[key]
+	htmlHeightCaptures[key] = &out
+	htmlHeightCaptureMu.Unlock()
+	defer func() {
+		htmlHeightCaptureMu.Lock()
+		if hadPrev {
+			htmlHeightCaptures[key] = prev
+		} else {
+			delete(htmlHeightCaptures, key)
+		}
+		htmlHeightCaptureMu.Unlock()
+	}()
+	return fn(), out
+}
+
+// ReportHTMLBlockHeight records the rendered DIP height of slotKey during an active
+// CaptureHTMLBlockHeight call on c. Calling it outside a capture window is a cheap no-op.
+func ReportHTMLBlockHeight(c *ui.Context, slotKey string, height float32) {
+	if c == nil || slotKey == "" || height <= 0 {
+		return
+	}
+	key := htmlHeightCaptureKey{ctx: c, slotKey: slotKey}
+	htmlHeightCaptureMu.Lock()
+	if dst := htmlHeightCaptures[key]; dst != nil {
+		*dst = height
+	}
+	htmlHeightCaptureMu.Unlock()
+}

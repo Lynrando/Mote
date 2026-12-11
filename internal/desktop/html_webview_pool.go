@@ -24,6 +24,7 @@ import (
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 )
 
 const (
@@ -2425,6 +2426,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 				}
 				displayRadii := safeWebViewCornerRadii(snapRadii, isDarwin)
 				p.mu.Unlock()
+				contracts.ReportHTMLBlockHeight(c, slotKey, snapH)
 				box := ui.Box(c).Key("html-snap-" + slotKey).
 					FillWidth().
 					Height(snapH).
@@ -2949,6 +2951,7 @@ func (p *HTMLBlockPool) armWarmTimerLocked() {
 }
 
 func (p *HTMLBlockPool) renderDeferredHTMLSlot(c *ui.Context, slotKey string, h float32, fallbackBmp *ui.Bitmap, radii [4]float32) {
+	contracts.ReportHTMLBlockHeight(c, slotKey, h)
 	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h).
 		Draw(func(pt *ui.Painter, _ ui.Rect) { p.recordPainterScale(pt.Scale()) })
 	wrap.Children(func() {
@@ -2976,6 +2979,7 @@ func (p *HTMLBlockPool) renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *my
 	// a snapshot, cover OpHole with the exact page-matched backdrop so previous HTML pixels never
 	// flash through. Brand-new WebViews already have native BackgroundColor set to PageBg, so let
 	// their first painted tiles appear immediately with no mask.
+	contracts.ReportHTMLBlockHeight(c, slotKey, h)
 	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h).
 		Draw(func(pt *ui.Painter, _ ui.Rect) { p.recordPainterScale(pt.Scale()) })
 	wrap.Children(func() {

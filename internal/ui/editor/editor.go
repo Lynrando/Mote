@@ -319,21 +319,25 @@ type BlockEditor struct {
 	needsMeasureSettle          bool
 	topLevelVirtActiveThisFrame bool
 
-	// Frame counter (for richStates/codeStates LRU eviction) and upward-scroll delta anchor state
+	// Frame counter (for richStates/codeStates LRU eviction) and non-top scroll delta anchor state
 	frameSeq                 uint64
 	prevFrameScrollY         float32
 	hasPrevFrameScrollY      bool
-	scrollingUpAnchorActive  bool
 	programmaticScrollActive bool
 	programmaticScrollGrace  bool
+	scrollJumpFrame          bool
+	scrollJumpGrace          bool
 	frameScrollAnchorDelta   float32
 	lastPaperInnerW          float32
 	topWidthChangedThisFrame bool
 	topWidthChangeGrace      bool
 	curTopBlockIdx           int
+	curTopBlockID            string
 	curTopBlockTopY          float32
 	curTopBlockEstH          float32
+	curTopBlockKnownH        float32
 	hasCurTopBlock           bool
+	focusedTopBlockID        string
 
 	// Per-frame cached comment index, theme structs, heading TOC, and measured heights
 	docVersion                 uint64
@@ -380,6 +384,7 @@ type BlockEditor struct {
 	frameRTThemeTodoCol        ui.Color
 	frameRTThemeDark           bool
 	topBlockHeights            map[string]float32
+	topBlockKnownHeights       map[string]float32
 	toggleChildHeights         map[string]float32
 	embedInnerHeights          map[string]float32
 	heavyEmbedMounted          map[string]bool
@@ -646,15 +651,19 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	if e.topBlockHeights != nil {
 		clear(e.topBlockHeights)
 	}
+	if e.topBlockKnownHeights != nil {
+		clear(e.topBlockKnownHeights)
+	}
 	if e.toggleChildHeights != nil {
 		clear(e.toggleChildHeights)
 	}
 	e.topBITValid = false
 	e.hasPrevFrameScrollY = false
 	e.prevFrameScrollY = 0
-	e.scrollingUpAnchorActive = false
 	e.programmaticScrollActive = false
 	e.programmaticScrollGrace = false
+	e.scrollJumpFrame = false
+	e.scrollJumpGrace = false
 	e.frameScrollAnchorDelta = 0
 	e.topWidthChangedThisFrame = false
 	e.topWidthChangeGrace = false
@@ -1509,6 +1518,12 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 		e.lastScrollHeading = props.ScrollToHeading
 		e.ScrollToHeading(props.ScrollToHeading)
 	}
+	e.focusedTopBlockID = e.focusedBlockID
+	if e.focusedBlockID != "" && e.doc != nil {
+		if loc, ok := e.doc.FindBlock(e.focusedBlockID); ok && len(loc.Ancestors) > 0 && loc.Ancestors[0] != nil {
+			e.focusedTopBlockID = loc.Ancestors[0].ID
+		}
+	}
 	e.updateScrollAnchorTracking()
 
 	e.anyEditorFocused = false
@@ -1923,7 +1938,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 					})
 
 					e.renderBlockList(c, &e.doc.Blocks, props, 0)
-					e.commitUpwardScrollAnchor()
+					e.commitScrollAnchor()
 					if !useMarginRail {
 						e.renderPaperRightGutterCommentPills(c, paper, props)
 					}
@@ -2819,43 +2834,88 @@ func (e *BlockEditor) updateScrollAnchorTracking() {
 	if e.scrollTargetBlockID != "" || e.scrollNearestBlockID != "" {
 		e.programmaticScrollActive = true
 		e.programmaticScrollGrace = true
-		e.scrollingUpAnchorActive = false
 	} else if e.programmaticScrollActive {
 		if e.scroll.Scrolling() || e.programmaticScrollGrace {
 			e.programmaticScrollGrace = false
 		} else {
 			e.programmaticScrollActive = false
 		}
-		e.scrollingUpAnchorActive = false
 	}
-	curY := e.scroll.Y
-	if curY <= 0 {
-		e.scrollingUpAnchorActive = false
-	} else if !e.programmaticScrollActive && e.hasPrevFrameScrollY {
-		if curY < e.prevFrameScrollY-0.5 {
-			e.scrollingUpAnchorActive = true
-		} else if curY > e.prevFrameScrollY+0.5 {
-			e.scrollingUpAnchorActive = false
+	if e.scrollJumpFrame {
+		e.scrollJumpFrame = false
+		e.scrollJumpGrace = true
+	} else {
+		e.scrollJumpGrace = false
+	}
+	if e.hasPrevFrameScrollY {
+		jump := e.scroll.Y - e.prevFrameScrollY
+		if jump < 0 {
+			jump = -jump
+		}
+		if jump > max(float32(600), e.frameViewportH) {
+			e.scrollJumpFrame = true
+			e.scrollJumpGrace = false
 		}
 	}
-	e.prevFrameScrollY = curY
+	e.prevFrameScrollY = e.scroll.Y
 	e.hasPrevFrameScrollY = true
 	e.frameScrollAnchorDelta = 0
 }
 
-func (e *BlockEditor) canAnchorUpwardScroll() bool {
-	return e.scrollingUpAnchorActive &&
-		!e.programmaticScrollActive &&
+func (e *BlockEditor) canAnchorScroll() bool {
+	return !e.programmaticScrollActive &&
 		e.scrollTargetBlockID == "" &&
 		e.scrollNearestBlockID == "" &&
 		!e.topWidthChangedThisFrame &&
 		e.scroll.Y > 0
 }
 
-func (e *BlockEditor) commitUpwardScrollAnchor() {
+func (e *BlockEditor) setTopBlockKnownHeight(blockID string, h float32) {
+	if e.hasCurTopBlock && blockID != "" && e.curTopBlockID == blockID && h > 0 {
+		e.curTopBlockKnownH = h
+	}
+}
+
+func (e *BlockEditor) computeTopBlockAnchorTop(fallbackTop float32, rowBounds ui.Rect) float32 {
+	if rowBounds.H > 0 && (e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0) {
+		return rowBounds.Y - e.outerContentOrigin.Y
+	}
+	return fallbackTop
+}
+
+func (e *BlockEditor) isTopBlockContainer(idx int, blockID string) bool {
+	if e.doc == nil || idx < 0 || idx >= len(e.doc.Blocks) {
+		return false
+	}
+	blk := e.doc.Blocks[idx]
+	return blk != nil && blk.ID == blockID && len(blk.Children) > 0
+}
+
+func (e *BlockEditor) shouldAnchorTopBlock(blockID string, isContainer bool, blockTop, oldH float32) bool {
+	if oldH <= 0 || blockID == "" || blockID == e.focusedBlockID || blockID == e.focusedTopBlockID || !e.canAnchorScroll() {
+		return false
+	}
+	if isContainer {
+		// A container spanning across scroll.Y (e.g. a tall list, toggle, or table) can change
+		// height because descendants below the viewport mounted; only anchor once strictly above.
+		return blockTop+oldH <= e.scroll.Y+0.5
+	}
+	return blockTop < e.scroll.Y
+}
+
+func (e *BlockEditor) accumulateScrollAnchorDelta(blockID string, isContainer bool, blockTop, oldH, delta float32) {
+	if !e.shouldAnchorTopBlock(blockID, isContainer, blockTop, oldH) {
+		return
+	}
+	if delta >= 0.5 || delta <= -0.5 {
+		e.frameScrollAnchorDelta += delta
+	}
+}
+
+func (e *BlockEditor) commitScrollAnchor() {
 	delta := e.frameScrollAnchorDelta
 	e.frameScrollAnchorDelta = 0
-	if delta == 0 || !e.canAnchorUpwardScroll() {
+	if delta == 0 || !e.canAnchorScroll() {
 		return
 	}
 	nextY := max(float32(0), e.scroll.Y+delta)
@@ -2897,12 +2957,79 @@ func (e *BlockEditor) recordTopBlockHeightAt(idx int, blockID string, blockTop, 
 	}
 	e.topBlockHeights[blockID] = newH
 	e.updateTopBITHeight(idx, blockID, newH)
-	if oldH > 0 && blockID != e.focusedBlockID && e.canAnchorUpwardScroll() && blockTop < e.scroll.Y {
-		delta := newH - oldH
-		if delta >= 0.5 || delta <= -0.5 {
-			e.frameScrollAnchorDelta += delta
-		}
+	if !hadPrev && (e.scrollJumpFrame || e.scrollJumpGrace) {
+		return
 	}
+	e.accumulateScrollAnchorDelta(blockID, e.isTopBlockContainer(idx, blockID), blockTop, oldH, newH-oldH)
+}
+
+// applyTopBlockKnownHeight applies a deterministic current-frame height reported by a top-level
+// block so scroll anchoring updates e.scroll.Y in the same frame layout runs (avoiding a 1-frame
+// displaced flash while waiting for lagged row.Bounds()). Comparing successive knownH values when
+// prevRowH > 0 prevents feedback drift if wrapper geometry differs slightly from knownH.
+func (e *BlockEditor) applyTopBlockKnownHeight(
+	idx int,
+	blockID string,
+	isContainer bool,
+	blockTop, estBefore, prevRowH, knownH float32,
+	persistMeasured, enteringLiveHeavy bool,
+) {
+	if blockID == "" {
+		return
+	}
+	if knownH <= 0 {
+		delete(e.topBlockKnownHeights, blockID)
+		if prevRowH <= 0 && e.shouldAnchorTopBlock(blockID, isContainer, blockTop, estBefore) {
+			e.needsMeasureSettle = true
+		}
+		return
+	}
+	if e.topBlockKnownHeights == nil {
+		e.topBlockKnownHeights = make(map[string]float32, 64)
+	}
+	if prevRowH <= 0 {
+		oldH, hadPrev := e.topBlockHeights[blockID]
+		if !hadPrev || oldH <= 0 {
+			oldH = estBefore
+		}
+		e.topBlockKnownHeights[blockID] = knownH
+		if persistMeasured {
+			if e.topBlockHeights == nil {
+				e.topBlockHeights = make(map[string]float32, 64)
+			}
+			e.topBlockHeights[blockID] = knownH
+		}
+		e.updateTopBITHeight(idx, blockID, knownH)
+		if !e.scrollJumpFrame {
+			e.accumulateScrollAnchorDelta(blockID, isContainer, blockTop, oldH, knownH-oldH)
+		}
+		return
+	}
+	prevKnown, hasPrevKnown := e.topBlockKnownHeights[blockID]
+	e.topBlockKnownHeights[blockID] = knownH
+	if !hasPrevKnown {
+		if !enteringLiveHeavy {
+			return
+		}
+		prevKnown = prevRowH
+	}
+	delta := knownH - prevKnown
+	if delta < 0.5 && delta > -0.5 {
+		return
+	}
+	baseH := prevRowH
+	if recorded, ok := e.topBlockHeights[blockID]; ok && recorded > 0 {
+		baseH = recorded
+	}
+	nextH := max(float32(1), baseH+delta)
+	if persistMeasured {
+		if e.topBlockHeights == nil {
+			e.topBlockHeights = make(map[string]float32, 64)
+		}
+		e.topBlockHeights[blockID] = nextH
+		e.updateTopBITHeight(idx, blockID, nextH)
+	}
+	e.accumulateScrollAnchorDelta(blockID, isContainer, blockTop, baseH, delta)
 }
 
 func (e *BlockEditor) recordToggleChildHeight(blockID string, h float32) {
