@@ -1150,7 +1150,14 @@ func (a *App) markActiveNoteDirty(noteID string) {
 	a.noteSaveTimer = time.AfterFunc(noteAutosaveDebounce, func() {
 		a.onNoteAutosaveTimer(noteID, gen)
 	})
+	sameInSplit := a.split.open && a.split.noteID == noteID && a.split.note != nil
+	curTitle := a.noteTitle
 	a.mu.Unlock()
+	if sameInSplit && a.noteEditor != nil {
+		if liveJSON := a.noteEditor.GetDocumentJSON(); len(liveJSON) > 0 {
+			a.syncSplitEditorFromPrimary(noteID, curTitle, liveJSON, false)
+		}
+	}
 	if promotedDraft && a.st != nil {
 		a.st.Invalidate()
 	}
@@ -1200,7 +1207,14 @@ func (a *App) markActiveNoteTitleDirty(noteID, title string, fallbackJSON json.R
 	a.noteSaveTimer = time.AfterFunc(noteAutosaveDebounce, func() {
 		a.onNoteAutosaveTimer(noteID, gen)
 	})
+	sameInSplit := a.split.open && a.split.noteID == noteID && a.split.note != nil
+	curTitle := a.noteTitle
 	a.mu.Unlock()
+	if sameInSplit && a.noteEditor != nil {
+		if liveJSON := a.noteEditor.GetDocumentJSON(); len(liveJSON) > 0 {
+			a.syncSplitEditorFromPrimary(noteID, curTitle, liveJSON, false)
+		}
+	}
 	if promotedDraft && a.st != nil {
 		a.st.Invalidate()
 	}
@@ -1327,7 +1341,11 @@ func (a *App) scheduleNoteSave(noteID, title string, contentJSON json.RawMessage
 	a.noteSaveTimer = time.AfterFunc(noteAutosaveDebounce, func() {
 		a.onNoteAutosaveTimer(noteID, gen)
 	})
+	sameInSplit := a.split.open && a.split.noteID == noteID && a.split.note != nil
 	a.mu.Unlock()
+	if sameInSplit && len(jsonCopy) > 0 {
+		a.syncSplitEditorFromPrimary(noteID, title, jsonCopy, false)
+	}
 	if promotedDraft && a.st != nil {
 		a.st.Invalidate()
 	}
@@ -1454,6 +1472,9 @@ func (a *App) persistPendingNote(noteID string) {
 		a.noteDetailCache.delete(noteID)
 	}
 	a.searchHeadingLRU.invalidateNote(noteID)
+	if updated != nil {
+		a.syncSplitEditorFromPrimary(noteID, updated.Title, savedJSON, true)
+	}
 	if updated != nil && a.st != nil {
 		patchSeq := postSaveSeq
 		if updated.CommentsChanged || linksTouched {
@@ -1889,6 +1910,9 @@ func (a *App) flushActiveNoteWithOptions(reloadComments bool) error {
 		a.noteDetailCache.delete(noteID)
 	}
 	a.searchHeadingLRU.invalidateNote(noteID)
+	if updated != nil {
+		a.syncSplitEditorFromPrimary(noteID, updated.Title, savedJSON, true)
+	}
 	if updated != nil && a.st != nil {
 		patchSeq := postSaveSeq
 		if updated.CommentsChanged || linksTouched {
@@ -2361,6 +2385,11 @@ func (a *App) renderNoteView(
 					Renderer:          a.renderer,
 					Header:            renderNoteHeader,
 					Footer:            footerFn,
+					OnFocusChange: func(focused bool) {
+						if focused && a.IsSplitOpen() {
+							a.split.focused = false
+						}
+					},
 					OnUpAtDocStart: func() {
 						a.noteFocusRequest = true
 						a.st.Invalidate()
@@ -2370,6 +2399,8 @@ func (a *App) renderNoteView(
 							a.closeHistory()
 						} else if a.commentsDrawerOpen {
 							a.CloseCommentsDrawer()
+						} else if a.IsSplitOpen() && a.split.target.Kind == state.NavPDF {
+							a.CloseSplitView()
 						}
 					},
 					OnToastUndo: func(msg, undoLabel string, undo func()) {
@@ -2386,6 +2417,9 @@ func (a *App) renderNoteView(
 				}
 				if a.noteScrollHeading != "" {
 					a.noteScrollHeading = ""
+				}
+				if pendingBlk := a.consumePendingNoteScrollBlock(); pendingBlk != "" && a.noteEditor != nil {
+					a.noteEditor.ScrollToCommentThread("", pendingBlk, false)
 				}
 			})
 		})

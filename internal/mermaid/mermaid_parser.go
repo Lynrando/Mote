@@ -1,4 +1,4 @@
-package renderers
+package mermaid
 
 import (
 	"fmt"
@@ -14,6 +14,10 @@ const (
 	MermaidSequence
 	MermaidState
 	MermaidClass
+	MermaidER
+	MermaidMindmap
+	MermaidGantt
+	MermaidPie
 )
 
 func (k MermaidKind) Label() string {
@@ -26,6 +30,14 @@ func (k MermaidKind) Label() string {
 		return "State Diagram"
 	case MermaidClass:
 		return "Class Diagram"
+	case MermaidER:
+		return "ER Diagram"
+	case MermaidMindmap:
+		return "Mindmap"
+	case MermaidGantt:
+		return "Gantt Chart"
+	case MermaidPie:
+		return "Pie Chart"
 	default:
 		return "Mermaid"
 	}
@@ -57,6 +69,9 @@ const (
 	ShapeStateEnd
 	ShapeState
 	ShapeClass
+	ShapeEREntity
+	ShapeCloud
+	ShapePlain
 )
 
 // MermaidEdgeLine selects connector stroke style.
@@ -80,6 +95,10 @@ const (
 	MarkerHollowDiamond  // Aggregation
 	MarkerCross          // Sequence -x
 	MarkerCircle         // o--
+	MarkerERExactlyOne   // ||
+	MarkerERZeroOrOne    // |o or o|
+	MarkerEROneOrMore    // }| or |{
+	MarkerERZeroOrMore   // }o or o{
 )
 
 // MermaidNode represents a graph node (Flowchart / State / Class).
@@ -96,6 +115,9 @@ type MermaidNode struct {
 
 	// State diagram extra descriptions
 	Details []string
+
+	// ER diagram typed entity attributes
+	ERAttrs []ERAttribute
 }
 
 // MermaidEdge represents a directed or undirected connector between two nodes.
@@ -179,9 +201,10 @@ type SequenceBlock struct {
 type MermaidDiagram struct {
 	Kind      MermaidKind
 	Direction MermaidDirection
+	Title     string
 	Error     string
 
-	// Graph-like diagrams (Flowchart, State, Class)
+	// Graph-like diagrams (Flowchart, State, Class, ER)
 	Nodes     []*MermaidNode
 	Edges     []MermaidEdge
 	Subgraphs []*MermaidSubgraph
@@ -190,21 +213,41 @@ type MermaidDiagram struct {
 	Participants []*SequenceParticipant
 	SeqItems     []SequenceItem
 	SeqBlocks    []SequenceBlock
+
+	// Mindmap diagram
+	MindmapRoot *MindmapNode
+
+	// Gantt diagram
+	GanttSections []GanttSection
+	GanttTasks    []GanttTask
+	GanttDateFmt  string
+	GanttAxisFmt  string
+
+	// Pie diagram
+	PieSlices   []PieSlice
+	PieShowData bool
 }
 
 // ParseMermaid parses Mermaid source text into a structured MermaidDiagram.
 // Empty or invalid syntax returns a diagram with Error populated and never panics.
 func ParseMermaid(source string) *MermaidDiagram {
-	rawLines := preprocessMermaidLines(source)
-	if len(rawLines) == 0 {
+	indentedLines := preprocessMermaidIndentedLines(source)
+	if len(indentedLines) == 0 {
 		return &MermaidDiagram{
 			Kind:  MermaidUnknown,
 			Error: "Empty Mermaid diagram",
 		}
 	}
 
-	header := strings.TrimSpace(rawLines[0])
-	body := rawLines[1:]
+	header := strings.TrimSpace(indentedLines[0])
+	indentedBody := indentedLines[1:]
+	body := make([]string, 0, len(indentedBody))
+	for _, ln := range indentedBody {
+		if t := strings.TrimSpace(ln); t != "" {
+			body = append(body, t)
+		}
+	}
+
 	fields := strings.Fields(header)
 	if len(fields) == 0 {
 		return &MermaidDiagram{
@@ -227,6 +270,14 @@ func ParseMermaid(source string) *MermaidDiagram {
 		return parseStateDiagram(body)
 	case kw == "classdiagram":
 		return parseClassDiagram(body)
+	case kw == "erdiagram":
+		return parseERDiagram(body)
+	case kw == "mindmap":
+		return parseMindmap(indentedBody)
+	case kw == "gantt":
+		return parseGantt(body)
+	case kw == "pie":
+		return parsePie(header, body)
 	default:
 		return &MermaidDiagram{
 			Kind:  MermaidUnknown,
@@ -248,7 +299,7 @@ func parseMermaidDirection(tok string) MermaidDirection {
 	}
 }
 
-func preprocessMermaidLines(source string) []string {
+func preprocessMermaidIndentedLines(source string) []string {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
 	source = strings.ReplaceAll(source, "\r", "\n")
 	lines := strings.Split(source, "\n")
@@ -271,11 +322,22 @@ func preprocessMermaidLines(source string) []string {
 	var out []string
 	for ; i < len(lines); i++ {
 		line := stripMermaidComment(lines[i])
-		line = strings.TrimSpace(line)
-		if line == "" {
+		// Also skip %%{init: ...}%% directive lines cleanly when stripMermaidComment stripped them to empty.
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		out = append(out, line)
+		out = append(out, strings.TrimRight(line, " \t"))
+	}
+	return out
+}
+
+func preprocessMermaidLines(source string) []string {
+	indented := preprocessMermaidIndentedLines(source)
+	out := make([]string, 0, len(indented))
+	for _, ln := range indented {
+		if t := strings.TrimSpace(ln); t != "" {
+			out = append(out, t)
+		}
 	}
 	return out
 }

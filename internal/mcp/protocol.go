@@ -3,14 +3,20 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Lynrando/Mote/internal/export"
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
@@ -86,6 +92,7 @@ func annotationsForTool(name string) *toolAnnotations {
 		"list_notes",
 		"get_note",
 		"get_backlinks",
+		"get_unlinked_mentions",
 		"list_folders",
 		"list_tags",
 		"list_templates",
@@ -147,6 +154,9 @@ func annotationsForTool(name string) *toolAnnotations {
 		"update_folder",
 		"restore_folder",
 		"update_template",
+		"link_unlinked_mention",
+		"export_note",
+		"export_whiteboard_mermaid",
 		"seed_demo_workspace":
 		return makeToolAnnotations(false, false, true)
 
@@ -184,18 +194,49 @@ type callToolResult struct {
 // Engine implements MCP 2025-03-26 / 2025-06-18 JSON-RPC 2.0 method dispatch over noteops.Service.
 type Engine struct {
 	ops           *noteops.Service
+	broker        *events.Broker
 	serverVersion string
+
+	subMu sync.RWMutex
+	subs  map[string]map[string]string
 }
 
 // NewEngine constructs an MCP protocol engine backed by noteops.Service.
 func NewEngine(ops *noteops.Service, serverVersion string) *Engine {
 	if strings.TrimSpace(serverVersion) == "" {
-		serverVersion = "0.0.1-dev"
+		serverVersion = "0.1.0-dev"
+	}
+	var br *events.Broker
+	if ops != nil {
+		br = ops.Broker()
 	}
 	return &Engine{
 		ops:           ops,
+		broker:        br,
 		serverVersion: serverVersion,
+		subs:          make(map[string]map[string]string),
 	}
+}
+
+// SetBroker attaches or overrides the in-process event broker used for MCP resource notifications.
+func (e *Engine) SetBroker(broker *events.Broker) {
+	if e != nil {
+		e.broker = broker
+	}
+}
+
+// Broker returns the in-process event broker attached to this Engine (if any).
+func (e *Engine) Broker() *events.Broker {
+	if e == nil {
+		return nil
+	}
+	if e.broker != nil {
+		return e.broker
+	}
+	if e.ops != nil {
+		return e.ops.Broker()
+	}
+	return nil
 }
 
 // HandleMessage processes one raw JSON-RPC 2.0 message (single request/notification or batch array)
@@ -264,12 +305,20 @@ func (e *Engine) HandleRequest(ctx context.Context, req RPCRequest) *RPCResponse
 		return okResp(req.ID, map[string]any{"tools": e.toolDefinitions()})
 	case "tools/call":
 		return e.handleToolsCall(ctx, req)
+	case "prompts/list":
+		return e.handlePromptsList(req)
+	case "prompts/get":
+		return e.handlePromptsGet(ctx, req)
 	case "resources/list":
 		return okResp(req.ID, map[string]any{"resources": e.resourceDefinitions()})
 	case "resources/templates/list":
 		return okResp(req.ID, map[string]any{"resourceTemplates": e.resourceTemplateDefinitions()})
 	case "resources/read":
 		return e.handleResourcesRead(ctx, req)
+	case "resources/subscribe":
+		return e.handleResourcesSubscribe(ctx, req)
+	case "resources/unsubscribe":
+		return e.handleResourcesUnsubscribe(ctx, req)
 	default:
 		return errorResp(req.ID, ErrCodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
 	}
@@ -290,7 +339,8 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 		"protocolVersion": version,
 		"capabilities": map[string]any{
 			"tools":     map[string]any{"listChanged": false},
-			"resources": map[string]any{"subscribe": false, "listChanged": false},
+			"prompts":   map[string]any{"listChanged": false},
+			"resources": map[string]any{"subscribe": true, "listChanged": false},
 		},
 		"serverInfo": map[string]any{
 			"name":    "mote",
@@ -317,11 +367,12 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 	base := []toolDefinition{
 		{
 			Name:        "search_notes",
-			Description: "Search active notes across title, content, tags, and folder paths with relevance ranking.",
+			Description: "Search active notes across title, content, tags, and folder paths with relevance ranking (supports strict FTS5 or hybrid OR-term + TF-IDF cosine reranking).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query":              map[string]any{"type": "string", "description": "Search query keywords"},
+					"query":              map[string]any{"type": "string", "description": "Search query keywords or natural-language phrase"},
+					"mode":               map[string]any{"type": "string", "enum": []string{"fts", "hybrid"}, "default": "fts", "description": "Search mode: 'fts' (strict all-terms FTS5 match) or 'hybrid' (OR-term recall + character-3-gram & word TF-IDF cosine reranking)"},
 					"folder":             map[string]any{"type": "string", "description": "Optional folder path or ID filter"},
 					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
 					"tag":                map[string]any{"type": "string", "description": "Optional tag label filter"},
@@ -370,6 +421,30 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"hidden": mcpVisibilityFilterSchema(),
 				},
 				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "get_unlinked_mentions",
+			Description: "Find active notes whose plain text mentions a target note's title (word-boundary aware for Latin/ASCII, natural boundary for CJK) without yet linking to it in note_links.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string", "description": "Target note UUID, short prefix, or title"},
+					"note_id": map[string]any{"type": "string", "description": "Alias for id"},
+					"hidden":  mcpVisibilityFilterSchema(),
+				},
+			},
+		},
+		{
+			Name:        "link_unlinked_mention",
+			Description: "Convert unlinked plain-text occurrences of target_note_id's title inside source_note_id into resolved [[wikilink]] noteLink nodes (skipping code blocks, inline code, and existing links), saving a revision snapshot.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"source_note_id": map[string]any{"type": "string", "description": "Source note UUID, short prefix, or title whose prose mentions the target note"},
+					"target_note_id": map[string]any{"type": "string", "description": "Target note UUID, short prefix, or title to link to"},
+				},
+				"required": []string{"source_note_id", "target_note_id"},
 			},
 		},
 		{
@@ -432,6 +507,21 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
 				},
 				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "export_note",
+			Description: "Export a single note into a self-contained standalone HTML document (with Light/Dark --mote-* CSS, SVG Mermaid/Math, and base64 images) or a pure-Go multi-page PDF.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":          map[string]any{"type": "string", "description": "Note UUID, short prefix, or title"},
+					"note_id":     map[string]any{"type": "string", "description": "Alias for id"},
+					"format":      map[string]any{"type": "string", "enum": []string{"html", "pdf"}, "default": "html", "description": "Export format: 'html' or 'pdf'"},
+					"theme":       map[string]any{"type": "string", "enum": []string{"auto", "light", "dark"}, "default": "auto", "description": "Color theme: 'auto', 'light', or 'dark'"},
+					"output_path": map[string]any{"type": "string", "description": "Optional destination file path on disk to write the exported HTML/PDF"},
+					"out":         map[string]any{"type": "string", "description": "Alias for output_path"},
+				},
 			},
 		},
 		{
@@ -582,6 +672,7 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 	case "search_notes":
 		var args struct {
 			Query             string `json:"query"`
+			Mode              string `json:"mode"`
 			Folder            string `json:"folder"`
 			IncludeSubfolders *bool  `json:"include_subfolders"`
 			Tag               string `json:"tag"`
@@ -597,8 +688,12 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		if err != nil {
 			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
 		}
+		if _, err := noteops.ParseSearchMode(args.Mode); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
 		res, err := e.ops.SearchNotes(ctx, noteops.SearchNotesInput{
 			Query:             args.Query,
+			Mode:              args.Mode,
 			Scope:             args.Scope,
 			Folder:            args.Folder,
 			IncludeSubfolders: args.IncludeSubfolders,
@@ -661,6 +756,56 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		}
 		res, err := e.ops.GetBacklinksWithVisibility(ctx, args.ID, vis)
 		return toolResp(req.ID, res, err)
+
+	case "get_unlinked_mentions":
+		var args struct {
+			ID     string `json:"id"`
+			NoteID string `json:"note_id"`
+			Hidden string `json:"hidden"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		vis, err := parseMCPVisibility(args.Hidden)
+		if err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		ref := firstNonEmptyRef(args.ID, args.NoteID)
+		if ref == "" {
+			return errorResp(req.ID, ErrCodeInvalidParams, "id or note_id is required")
+		}
+		res, err := e.ops.GetUnlinkedMentionsResult(ctx, ref, vis)
+		return toolResp(req.ID, res, err)
+
+	case "link_unlinked_mention":
+		var args struct {
+			SourceNoteID string `json:"source_note_id"`
+			SourceID     string `json:"source_id"`
+			TargetNoteID string `json:"target_note_id"`
+			TargetID     string `json:"target_id"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		srcRef := firstNonEmptyRef(args.SourceNoteID, args.SourceID)
+		dstRef := firstNonEmptyRef(args.TargetNoteID, args.TargetID)
+		if srcRef == "" || dstRef == "" {
+			return errorResp(req.ID, ErrCodeInvalidParams, "source_note_id and target_note_id are required")
+		}
+		updated, count, err := e.ops.LinkUnlinkedMention(ctx, srcRef, dstRef)
+		if err != nil {
+			return toolResp(req.ID, nil, err)
+		}
+		resolvedTarget := dstRef
+		if tgt, gErr := e.ops.GetNote(ctx, dstRef); gErr == nil && tgt != nil {
+			resolvedTarget = tgt.ID
+		}
+		return toolResp(req.ID, noteops.LinkMentionResult{
+			Note:         updated,
+			SourceNoteID: updated.ID,
+			TargetNoteID: resolvedTarget,
+			LinkedCount:  count,
+		}, nil)
 
 	case "create_note":
 		var args noteops.CreateNoteInput
@@ -726,6 +871,66 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		}
 		res, err := e.ops.DeleteNote(ctx, args.ID, false)
 		return toolResp(req.ID, res, err)
+
+	case "export_note":
+		var args struct {
+			ID         string `json:"id"`
+			NoteID     string `json:"note_id"`
+			Format     string `json:"format"`
+			Theme      string `json:"theme"`
+			OutputPath string `json:"output_path"`
+			Out        string `json:"out"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
+		}
+		ref := firstNonEmptyRef(args.ID, args.NoteID)
+		if ref == "" {
+			return errorResp(req.ID, ErrCodeInvalidParams, "id or note_id is required")
+		}
+		outFile := firstNonEmptyRef(args.OutputPath, args.Out)
+		fmtOpt := strings.TrimSpace(args.Format)
+		if fmtOpt == "" && outFile != "" && strings.EqualFold(filepath.Ext(outFile), ".pdf") {
+			fmtOpt = "pdf"
+		}
+		if fmtOpt == "" {
+			fmtOpt = "html"
+		}
+		themeOpt := strings.TrimSpace(args.Theme)
+		if themeOpt == "" {
+			themeOpt = "auto"
+		}
+		noteID, filename, mimeType, data, err := export.ExportServiceNote(ctx, e.ops, nil, ref, fmtOpt, themeOpt)
+		if err != nil {
+			return toolResp(req.ID, nil, err)
+		}
+		respObj := map[string]any{
+			"note_id":    noteID,
+			"filename":   filename,
+			"format":     strings.ToLower(fmtOpt),
+			"theme":      strings.ToLower(themeOpt),
+			"mime_type":  mimeType,
+			"size_bytes": len(data),
+		}
+		if outFile != "" {
+			if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+				return toolResp(req.ID, nil, err)
+			}
+			tmpPath := outFile + ".tmp"
+			if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+				return toolResp(req.ID, nil, err)
+			}
+			if err := os.Rename(tmpPath, outFile); err != nil {
+				_ = os.Remove(tmpPath)
+				return toolResp(req.ID, nil, err)
+			}
+			respObj["output_path"] = outFile
+		} else if strings.EqualFold(fmtOpt, "pdf") {
+			respObj["pdf_base64"] = base64.StdEncoding.EncodeToString(data)
+		} else {
+			respObj["html"] = string(data)
+		}
+		return toolResp(req.ID, respObj, nil)
 
 	case "list_folders":
 		var args struct {
@@ -980,6 +1185,9 @@ func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCRe
 			rawID = decoded
 		}
 		note, err := e.ops.GetNote(ctx, rawID)
+		if errors.Is(err, noteops.ErrNotFound) {
+			note, err = e.ops.GetNoteByRefOrTitle(ctx, rawID)
+		}
 		if err != nil {
 			if errors.Is(err, noteops.ErrNotFound) {
 				return errorResp(req.ID, ErrCodeResourceNotFound, err.Error())

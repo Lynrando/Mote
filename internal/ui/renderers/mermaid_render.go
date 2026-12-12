@@ -359,10 +359,14 @@ func paintDirectMermaid(
 	fitRatio := max(1, dst.W) / max(1, layout.Width)
 	if math.Abs(float64(fitRatio-1)) > 1e-3 {
 		p.Transform(ui.Scaling(fitRatio, fitRatio), dst.X, dst.Y, func() {
-			paintMermaidLayout(p, layout, dst.X, dst.Y, mp)
+			theme.WithDark(dark, func() {
+				paintMermaidLayout(p, layout, dst.X, dst.Y, mp)
+			})
 		})
 	} else {
-		paintMermaidLayout(p, layout, dst.X, dst.Y, mp)
+		theme.WithDark(dark, func() {
+			paintMermaidLayout(p, layout, dst.X, dst.Y, mp)
+		})
 	}
 }
 
@@ -460,14 +464,26 @@ func paintMermaidLayout(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp
 		return
 	}
 	// Paint directly over the transparent host canvas (never an opaque BgBody cutout).
-	if layout.Diagram.Kind == MermaidSequence {
+	switch layout.Diagram.Kind {
+	case MermaidSequence:
 		paintSequenceDiagram(p, layout, ox, oy, mp)
-		return
+	case MermaidMindmap:
+		paintMindmapDiagram(p, layout, ox, oy, mp, theme.Dark())
+	case MermaidGantt:
+		paintGanttDiagram(p, layout, ox, oy, mp, theme.Dark())
+	case MermaidPie:
+		paintPieDiagram(p, layout, ox, oy, mp, theme.Dark())
+	default:
+		paintLayeredGraph(p, layout, ox, oy, mp)
 	}
-	paintLayeredGraph(p, layout, ox, oy, mp)
 }
 
 func paintLayeredGraph(p *ui.Painter, layout *MermaidLayout, ox, oy float32, mp mermaidPalette) {
+	if layout.Diagram != nil && layout.Diagram.Title != "" {
+		hdrFont := mermaidLabelFont(14.5, 600)
+		drawCenteredLines(p, []string{layout.Diagram.Title}, ui.Rect{X: ox, Y: oy + 6, W: layout.Width, H: 24}, hdrFont, 0, mp.nodeText)
+	}
+
 	// 1. Subgraph containers underneath edges and nodes.
 	titleFont := mermaidLabelFont(11.5, 600)
 	for _, sg := range layout.Subgraphs {
@@ -598,6 +614,9 @@ func paintGraphNode(p *ui.Painter, nl MermaidNodeLayout, ox, oy float32, mp merm
 
 	case ShapeClass:
 		paintClassBox(p, nl, ox, oy, mp)
+
+	case ShapeEREntity:
+		paintEREntityBox(p, nl, ox, oy, mp)
 	}
 }
 
@@ -809,6 +828,9 @@ func paintEdgeMarker(p *ui.Painter, tip, dir [2]float32, marker MermaidMarker, s
 		circ.Circle(cx, cy, r)
 		p.FillPath(&circ, fillBg)
 		p.StrokePath(&circ, 1.4, stroke)
+
+	case MarkerERExactlyOne, MarkerERZeroOrOne, MarkerEROneOrMore, MarkerERZeroOrMore:
+		paintEREdgeMarker(p, tip, dir, marker, stroke, fillBg)
 	}
 }
 

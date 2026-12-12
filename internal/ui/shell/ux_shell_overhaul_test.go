@@ -258,8 +258,7 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 		design.FormatShortcut("⌘F"),
 		"Duplicate",
 		"Move to…",
-		"Copy Markdown",
-		"Export Markdown…",
+		"Share & Export",
 		"Version history",
 		"Document info",
 		"Move to Trash",
@@ -293,7 +292,16 @@ func TestIssue49IconsTopbarSearchDocMenuAndSettingsBack(t *testing.T) {
 		t.Fatalf("expected global default PageWidth to stay %q (per-note only), got %q", state.PageWidthStandard, got)
 	}
 
-	// 5. Click Copy Markdown -> copies to clipboard and displays toast.
+	// 5. Open Share & Export submenu -> click Copy Markdown -> copies to clipboard and displays toast.
+	if err := tt.Click("Share & Export"); err != nil {
+		t.Fatalf("click Share & Export: %v", err)
+	}
+	tt.Frame()
+	for _, subWant := range []string{"Copy Deep Link", "Copy Markdown", "Export Markdown…", "Export HTML…", "Export PDF…"} {
+		if !tt.HasText(subWant) {
+			t.Fatalf("expected Share & Export submenu item %q, texts=%v", subWant, tt.Texts())
+		}
+	}
 	if err := tt.Click("Copy Markdown"); err != nil {
 		t.Fatalf("click Copy Markdown: %v", err)
 	}

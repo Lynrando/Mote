@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +25,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	ver := s.version
 	if ver == "" {
-		ver = "0.0.1-dev"
+		ver = "0.1.0-dev"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"app":     "mote",
@@ -100,7 +101,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request) {
 	ver := s.version
 	if ver == "" {
-		ver = "0.0.1-dev"
+		ver = "0.1.0-dev"
 	}
 	syncSt := s.currentSyncStatus()
 	payload := map[string]any{
@@ -160,4 +161,36 @@ func (s *Server) handlePatchDesktopSettings(w http.ResponseWriter, r *http.Reque
 		})
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handlePostDesktopOpenURL(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	rawURL := strings.TrimSpace(req.URL)
+	target, err := model.ParseDeepLink(rawURL)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_deep_link", err.Error())
+		return
+	}
+
+	fn := s.getDesktopOpenURLHandler()
+	if fn == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "desktop_unavailable", "no desktop UI window is attached to this Mote server")
+		return
+	}
+	if err := fn(rawURL); err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"opened": true,
+		"url":    rawURL,
+		"target": target,
+	})
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lynrando/Mote/internal/export"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
@@ -25,6 +26,11 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 	}
 	q := r.URL.Query()
 	query := strings.TrimSpace(q.Get("q"))
+	mode, err := noteops.ParseSearchMode(q.Get("mode"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
 	scope := strings.TrimSpace(q.Get("scope"))
 	folder := strings.TrimSpace(q.Get("folder_id"))
 	if folder == "" {
@@ -62,6 +68,7 @@ func (s *Server) handleListOrSearchNotes(w http.ResponseWriter, r *http.Request)
 	if query != "" {
 		res, err = s.noteOps.SearchNotes(r.Context(), noteops.SearchNotesInput{
 			Query:             query,
+			Mode:              mode,
 			Scope:             scope,
 			Folder:            folder,
 			IncludeSubfolders: includeSub,
@@ -248,12 +255,89 @@ func (s *Server) handleGetNoteBacklinks(w http.ResponseWriter, r *http.Request) 
 		writeNoteOpsError(w, err)
 		return
 	}
-	res, err := s.noteOps.GetBacklinksWithVisibility(r.Context(), r.PathValue("id"), vis)
+	res, err := s.noteOps.GetBacklinksWithVisibility(r.Context(), noteRefFromRequest(r), vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetNoteUnlinkedMentions(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	vis, err := noteops.ParseVisibilityFilter(r.URL.Query().Get("hidden"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	res, err := s.noteOps.GetUnlinkedMentionsResult(r.Context(), noteRefFromRequest(r), vis)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleLinkNoteMention(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req struct {
+		SourceNoteID string `json:"source_note_id"`
+		SourceID     string `json:"source_id"`
+		TargetNoteID string `json:"target_note_id"`
+		TargetID     string `json:"target_id"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+
+	pathRef := strings.TrimSpace(noteRefFromRequest(r))
+	srcRef := strings.TrimSpace(req.SourceNoteID)
+	if srcRef == "" {
+		srcRef = strings.TrimSpace(req.SourceID)
+	}
+	dstRef := strings.TrimSpace(req.TargetNoteID)
+	if dstRef == "" {
+		dstRef = strings.TrimSpace(req.TargetID)
+	}
+	if srcRef == "" && dstRef != "" {
+		srcRef = pathRef
+	} else if dstRef == "" && srcRef != "" {
+		dstRef = pathRef
+	}
+	if srcRef == "" || dstRef == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_request", "target_note_id or source_note_id is required")
+		return
+	}
+
+	updated, count, err := s.noteOps.LinkUnlinkedMention(r.Context(), srcRef, dstRef)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	resolvedTargetID := dstRef
+	if tgt, gErr := s.noteOps.GetNote(r.Context(), dstRef); gErr == nil && tgt != nil {
+		resolvedTargetID = tgt.ID
+	}
+	writeJSON(w, http.StatusOK, noteops.LinkMentionResult{
+		Note:         updated,
+		SourceNoteID: updated.ID,
+		TargetNoteID: resolvedTargetID,
+		LinkedCount:  count,
+	})
 }
 
 func (s *Server) handleGetNoteHeadings(w http.ResponseWriter, r *http.Request) {
@@ -678,6 +762,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
 	vis, err := noteops.ParseVisibilityFilter(r.URL.Query().Get("hidden"))
 	if err != nil {
 		writeNoteOpsError(w, err)
@@ -689,7 +774,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	res, err := s.noteOps.SearchDetailedWithVisibility(r.Context(), q, limit, vis)
+	res, err := s.noteOps.SearchDetailedWithMode(r.Context(), q, limit, vis, mode)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
@@ -713,6 +798,30 @@ func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+}
+
+func (s *Server) handleExportNote(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	q := r.URL.Query()
+	format := strings.TrimSpace(q.Get("format"))
+	theme := strings.TrimSpace(q.Get("theme"))
+
+	noteID, filename, mimeType, data, err := export.ExportServiceNote(r.Context(), s.noteOps, s.blobSvc, noteRefFromRequest(r), format, theme)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q; filename*=UTF-8''%s`, filename, url.PathEscape(filename)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if noteID != "" {
+		w.Header().Set("X-Mote-Note-Id", noteID)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleExportNoteMD(w http.ResponseWriter, r *http.Request) {

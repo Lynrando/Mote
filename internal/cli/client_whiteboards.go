@@ -106,15 +106,16 @@ func (c *Client) ExportWhiteboardSVG(ctx context.Context, boardRef string) (stri
 		return "", fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
 	}
 	trimmed := bytes.TrimSpace(rawResp)
+	svgStr := string(rawResp)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var env struct {
 			SVG string `json:"svg"`
 		}
 		if json.Unmarshal(trimmed, &env) == nil && env.SVG != "" {
-			return env.SVG, nil
+			svgStr = env.SVG
 		}
 	}
-	return string(rawResp), nil
+	return svgStr, nil
 }
 
 func (c *Client) ListWhiteboardElements(ctx context.Context, boardRef string) (*noteops.WhiteboardElementsResult, error) {

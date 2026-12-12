@@ -12,10 +12,21 @@ import (
 	"github.com/Lynrando/Mote/internal/service/blob"
 )
 
-// VaultAssetScheme is the read-only custom URL scheme that lets sandboxed HTML blocks
-// display images and media stored in the active local Mote vault CAS blob store
-// (`mote-asset://<64-hex-sha256>`) without ever exposing arbitrary local `file://` paths.
-const VaultAssetScheme = "mote-asset"
+const (
+	// VaultAssetScheme is the read-only custom URL scheme that lets sandboxed HTML blocks
+	// and media preview WebViews display images, PDFs, and audio stored in the active local
+	// Mote vault CAS blob store (`mote-asset://<64-hex-sha256>`) without ever exposing
+	// arbitrary local `file://` paths.
+	VaultAssetScheme = "mote-asset"
+
+	// VaultAssetDefaultCSP locks generic vault assets (images, SVG, raw blobs) in a strict sandbox.
+	VaultAssetDefaultCSP = "default-src 'none'; sandbox"
+
+	// VaultMediaPreviewCSP permits WebKit/WebView2/WebKitGTK built-in native PDF viewers and
+	// `<audio>` media controllers to render `mote-asset://blob/<sha256>` with zero network access
+	// and zero script execution.
+	VaultMediaPreviewCSP = "default-src 'none'; img-src 'self' data: blob: mote-asset:; media-src 'self' data: blob: mote-asset:; object-src 'self' mote-asset:; frame-src 'self' mote-asset:; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'"
+)
 
 // NewVaultAssetHandler returns a strictly read-only http.Handler serving CAS blobs
 // from the active vault returned by getBlobSvc.
@@ -54,10 +65,10 @@ func NewVaultAssetHandler(getBlobSvc func() *blob.Service) http.Handler {
 			return
 		}
 		mimeType := strings.TrimSpace(meta.MimeType)
+		if mimeType == "" {
+			mimeType = sniffVaultAssetMIME(r, svc, meta)
+		}
 		if r.Method == http.MethodHead {
-			if mimeType == "" {
-				mimeType = sniffVaultAssetMIME(r, svc, meta)
-			}
 			setVaultAssetHeaders(w, mimeType)
 			if meta.SizeBytes >= 0 {
 				w.Header().Set("Content-Length", strconv.FormatInt(meta.SizeBytes, 10))
@@ -91,9 +102,19 @@ func setVaultAssetHeaders(w http.ResponseWriter, mimeType string) {
 		w.Header().Set("Content-Type", mimeType)
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if isVaultMediaPreviewMIME(mimeType) {
+		w.Header().Set("Content-Security-Policy", VaultMediaPreviewCSP)
+	} else {
+		w.Header().Set("Content-Security-Policy", VaultAssetDefaultCSP)
+	}
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	w.Header().Set("Accept-Ranges", "bytes")
+}
+
+func isVaultMediaPreviewMIME(mimeType string) bool {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(mimeType)), ";")
+	base = strings.TrimSpace(base)
+	return base == "application/pdf" || strings.HasPrefix(base, "audio/") || base == "application/ogg"
 }
 
 func sniffVaultAssetMIME(r *http.Request, svc *blob.Service, meta *model.Blob) string {

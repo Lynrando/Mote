@@ -43,6 +43,7 @@ type workspaceCoordState struct {
 	pendingSwitchDir   string
 	pendingSwitchOpts  WorkspaceSwitchOptions
 	pendingSwitchToast string
+	pendingRecordVault bool
 }
 
 var (
@@ -136,11 +137,18 @@ func (a *App) applyPendingWorkspaceSwitch() {
 	dir := wc.pendingSwitchDir
 	opts := wc.pendingSwitchOpts
 	toastTitle := wc.pendingSwitchToast
+	recordVault := wc.pendingRecordVault
 	wc.pendingSwitch = false
 	wc.pendingSwitchDir = ""
 	wc.pendingSwitchOpts = WorkspaceSwitchOptions{}
 	wc.pendingSwitchToast = ""
+	wc.pendingRecordVault = false
 	workspaceCoordMu.Unlock()
+
+	if recordVault {
+		_, _ = a.SwitchToVault(dir)
+		return
+	}
 
 	savedDir, err := a.switchWorkspaceLive(dir, opts)
 	if err != nil {
@@ -197,8 +205,11 @@ func (a *App) FlushBeforeWorkspaceSwitch() {
 	}
 	a.mu.Unlock()
 
+	a.StopMainMediaPreview()
+	a.exitWhiteboardPresentationChromeIfActive()
 	a.flushActiveNote()
 	_ = a.drainPendingSwitchSaves("")
+	_ = a.FlushSplitView()
 	a.flushPeekNote()
 	a.flushTemplateEditor()
 	a.FlushQuickNoteDraft()
@@ -222,10 +233,15 @@ func (a *App) ResetAfterWorkspaceSwitch(keepOnboarding bool) {
 		return
 	}
 
+	a.StopMainMediaPreview()
+	a.exitWhiteboardPresentationChromeIfActive()
 	a.closeAllMenus()
 	a.closeNoteTagEditor()
 	a.closeHistory()
 	a.CloseCommentsDrawer()
+	a.resetSplitStateOnly()
+	a.resetGraphViewState()
+	a.CloseVaultSwitcher()
 
 	a.mu.Lock()
 	if a.noteSaveTimer != nil {

@@ -148,7 +148,7 @@ func (a *App) ensureUpdaterClient() *updater.Client {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.client == nil {
-		u.client = updater.NewClient("0.0.1-dev", false)
+		u.client = updater.NewClient("0.1.0-dev", false)
 	}
 	return u.client
 }
@@ -437,7 +437,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 	errMsg := u.errMsg
 	u.mu.Unlock()
 
-	curVer := "v0.0.1-dev"
+	curVer := "v0.1.0-dev"
 	if client != nil && strings.TrimSpace(client.CurrentVersion) != "" {
 		curVer = updater.NormalizeVersion(client.CurrentVersion)
 	}

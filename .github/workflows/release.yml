@@ -4,18 +4,23 @@
 # and modernc.org/sqlite — zero external C toolchain required):
 #   - macOS (darwin/arm64, darwin/amd64):
 #       Packaged on macos-15 via scripts/package_macos.sh into a signed Mote.app bundle
-#       (with AppIcon.icns, Info.plist, and .md/.markdown/.mdown/.mkd file associations),
-#       drag-to-Applications .dmg disk image, and standalone CLI/desktop .tar.gz archive.
+#       (with AppIcon.icns, Info.plist, mote:// URL scheme, and .md/.markdown/.mdown/.mkd
+#       file associations), drag-to-Applications .dmg disk image (optionally notarized),
+#       and standalone CLI/desktop .tar.gz archive.
 #   - Linux (linux/amd64, linux/arm64):
-#       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .tar.gz archives.
+#       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .tar.gz archives,
+#       Debian .deb packages, and portable .AppImage bundles via scripts/package_linux.sh.
 #   - Windows (windows/amd64, windows/arm64):
 #       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .zip archives.
 #
-# Optional macOS Developer ID signing secrets:
-#   - MACOS_CERTIFICATE          (base64-encoded .p12 certificate)
-#   - MACOS_CERTIFICATE_PASSWORD (password for the .p12 certificate)
-#   - APPLE_SIGNING_IDENTITY     (e.g. "Developer ID Application: ... (TEAMID)")
-# When unset, scripts/package_macos.sh cleanly falls back to ad-hoc codesigning.
+# Optional macOS Developer ID signing & Apple notarization secrets:
+#   - MACOS_CERTIFICATE           (base64-encoded .p12 certificate)
+#   - MACOS_CERTIFICATE_PASSWORD  (password for the .p12 certificate)
+#   - APPLE_SIGNING_IDENTITY      (e.g. "Developer ID Application: ... (TEAMID)")
+#   - APPLE_ID                    (Apple ID email for notarytool)
+#   - APPLE_TEAM_ID               (Apple Developer Team ID for notarytool)
+#   - APPLE_APP_SPECIFIC_PASSWORD (app-specific password for notarytool)
+# When unset, scripts/package_macos.sh cleanly falls back to ad-hoc codesigning and skips notarization.
 
 name: Release
 
@@ -26,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version/tag (e.g. v0.0.1). Defaults to exact git tag or v0.0.1-dev.<short-sha>."
+        description: "Release version/tag (e.g. v0.1.0). Defaults to exact git tag or v0.1.0-dev.<short-sha>."
         required: false
         type: string
         default: ""
@@ -84,7 +89,7 @@ jobs:
             if [[ -n "${TRIMMED_VERSION}" ]]; then
               VERSION="${TRIMMED_VERSION}"
             else
-              VERSION="$(git describe --tags --exact-match 2>/dev/null || echo "v0.0.1-dev.${COMMIT}")"
+              VERSION="$(git describe --tags --exact-match 2>/dev/null || echo "v0.1.0-dev.${COMMIT}")"
             fi
             if [[ "${INPUT_DRAFT}" == "false" ]]; then
               DRAFT="false"
@@ -185,6 +190,9 @@ jobs:
           COMMIT: ${{ needs.verify.outputs.commit }}
           ARCH: ${{ matrix.arch }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           set -euo pipefail
           ./scripts/package_macos.sh \
@@ -206,6 +214,8 @@ jobs:
           SUMS="SHA256SUMS-darwin-${ARCH}.txt"
 
           plutil -lint "${APP}/Contents/Info.plist"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLName raw -o - "${APP}/Contents/Info.plist")" = "io.github.lynrando.mote.url"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "${APP}/Contents/Info.plist")" = "mote"
           cmp -s build/icons/AppIcon.icns "${APP}/Contents/Resources/AppIcon.icns"
           codesign --verify --deep --strict "${APP}"
 
@@ -287,6 +297,35 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache appimagetool (Linux)
+        if: matrix.goos == 'linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/appimagetool
+          key: appimagetool-1.9.1-x86_64
+
+      - name: Install and verify appimagetool (Linux)
+        if: matrix.goos == 'linux'
+        run: |
+          set -euo pipefail
+          CACHE_DIR="${HOME}/.cache/appimagetool"
+          TOOL_BIN="${CACHE_DIR}/appimagetool-x86_64.AppImage"
+          EXPECTED_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          mkdir -p "${CACHE_DIR}"
+
+          if [[ ! -f "${TOOL_BIN}" ]] || ! echo "${EXPECTED_SHA256}  ${TOOL_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "${TOOL_BIN}"
+            curl -fsSL --retry 3 --retry-delay 2 \
+              "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" \
+              -o "${TOOL_BIN}"
+          fi
+
+          echo "${EXPECTED_SHA256}  ${TOOL_BIN}" | sha256sum -c -
+          chmod +x "${TOOL_BIN}"
+          ln -sf "${TOOL_BIN}" "${CACHE_DIR}/appimagetool"
+          APPIMAGE_EXTRACT_AND_RUN=1 "${CACHE_DIR}/appimagetool" --version
+          echo "${CACHE_DIR}" >> "${GITHUB_PATH}"
+
       - name: Build and archive binary
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -336,10 +375,51 @@ jobs:
             grep -qx "${BIN_NAME}" <<< "${ZIP_LIST}"
           fi
 
+          ARTIFACTS=("${ARCHIVE_NAME}")
+          if [[ "${TARGET_GOOS}" == "linux" ]]; then
+            ./scripts/package_linux.sh \
+              --version "${VERSION}" \
+              --arch "${TARGET_GOARCH}" \
+              --bin "${STAGE}/${BIN_NAME}" \
+              --out-dir dist \
+              --artifacts-file "${STAGE}/linux-artifacts.txt"
+
+            HAS_DEB=false
+            HAS_APPIMAGE=false
+            while IFS= read -r artifact_path; do
+              [[ -z "${artifact_path}" ]] && continue
+              test -f "${artifact_path}"
+              artifact_name="$(basename "${artifact_path}")"
+              case "${artifact_name}" in
+                *.deb)
+                  HAS_DEB=true
+                  if command -v dpkg-deb >/dev/null 2>&1; then
+                    dpkg-deb --info "${artifact_path}"
+                  fi
+                  ;;
+                *.AppImage)
+                  HAS_APPIMAGE=true
+                  test -x "${artifact_path}"
+                  if [[ "${TARGET_GOARCH}" == "amd64" ]]; then
+                    APPIMAGE_VER_OUT="$(APPIMAGE_EXTRACT_AND_RUN=1 "${artifact_path}" --version)"
+                    echo "${APPIMAGE_VER_OUT}"
+                    grep -Fq "${VERSION}" <<< "${APPIMAGE_VER_OUT}"
+                  fi
+                  ;;
+              esac
+              ARTIFACTS+=("${artifact_name}")
+            done < "${STAGE}/linux-artifacts.txt"
+
+            if [[ "${HAS_DEB}" != "true" || "${HAS_APPIMAGE}" != "true" ]]; then
+              echo "ERROR: expected both .deb and .AppImage artifacts from package_linux.sh (got: ${ARTIFACTS[*]})" >&2
+              exit 1
+            fi
+          fi
+
           SUMS="SHA256SUMS-${TARGET_GOOS}-${TARGET_GOARCH}.txt"
           (
             cd dist
-            sha256sum "${ARCHIVE_NAME}" > "${SUMS}"
+            sha256sum "${ARTIFACTS[@]}" > "${SUMS}"
             sha256sum -c "${SUMS}"
           )
 
@@ -350,6 +430,8 @@ jobs:
           if-no-files-found: error
           path: |
             dist/mote-*-${{ matrix.goos }}-${{ matrix.goarch }}.*
+            dist/mote_*_${{ matrix.goarch }}.deb
+            dist/Mote-*-${{ matrix.goos }}-${{ matrix.goarch }}.AppImage
             dist/SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}.txt
 
   package-cli:
@@ -478,6 +560,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -496,6 +581,19 @@ jobs:
           echo "=== Release Assets ==="
           ls -lh
 
+      - name: Generate Homebrew Cask and Winget manifests
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ./scripts/gen_dist_manifests.sh \
+            --version "${VERSION}" \
+            --checksums release-assets/SHA256SUMS.txt \
+            --out-dir release-assets/manifests \
+            --repo "${REPO}"
+          ls -la release-assets/manifests/homebrew/Casks release-assets/manifests/winget
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -508,6 +606,12 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release-assets/*.dmg
+            release-assets/*.deb
+            release-assets/*.AppImage
             release-assets/*.tar.gz
             release-assets/*.zip
             release-assets/SHA256SUMS.txt
+            release-assets/manifests/homebrew/Casks/mote.rb
+            release-assets/manifests/winget/Lynrando.Mote.yaml
+            release-assets/manifests/winget/Lynrando.Mote.locale.en-US.yaml
+            release-assets/manifests/winget/Lynrando.Mote.installer.yaml

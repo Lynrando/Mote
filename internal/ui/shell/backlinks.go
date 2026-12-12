@@ -2,11 +2,13 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -22,6 +24,7 @@ import (
 const (
 	linksTabBacklinks = 0 // Backlinks (N): incoming note backlinks + attached standalone whiteboards
 	linksTabOutgoing  = 1 // References (M): outgoing noteLink references extracted from ContentJSON
+	linksTabUnlinked  = 2 // Unlinked (K): active notes mentioning this note's title without an explicit link
 )
 
 var noteLinkMarkerBytes = []byte("noteLink")
@@ -57,6 +60,12 @@ type linksPanelState struct {
 	cachedWBVer          uint64
 	cachedIncludesHidden bool
 	cachedOutgoing       []refLinkItem
+
+	cachedUnlinkedValid    bool
+	cachedUnlinkedNotesVer uint64
+	cachedUnlinkedHidden   bool
+	cachedUnlinkedTitle    string
+	cachedUnlinked         []model.UnlinkedMention
 
 	deletedValid    bool
 	deletedNotesVer uint64
@@ -99,6 +108,10 @@ func getLinksPanelState(a *App, noteID string) *linksPanelState {
 		st.cachedNotesVer = 0
 		st.cachedWBVer = 0
 		st.cachedOutgoing = nil
+		st.cachedUnlinkedValid = false
+		st.cachedUnlinkedNotesVer = 0
+		st.cachedUnlinkedTitle = ""
+		st.cachedUnlinked = nil
 	}
 	return st
 }
@@ -568,11 +581,51 @@ func (a *App) renderBacklinksCard(
 	} else {
 		linksPanelMu.Lock()
 	}
+
+	// Cache Unlinked Mentions cleanly per (noteID, notesVer, includesHidden, trimmedTitle).
+	includeHidden := snap.IncludesHidden || a.route == RouteHidden
+	trimmedTitle := strings.TrimSpace(note.Title)
+	needUnlinked := !st.cachedUnlinkedValid ||
+		st.cachedUnlinkedNotesVer != notesVer ||
+		st.cachedUnlinkedHidden != includeHidden ||
+		st.cachedUnlinkedTitle != trimmedTitle
+	var unlinked []model.UnlinkedMention
+	if !needUnlinked {
+		unlinked = st.cachedUnlinked
+	}
+	linksPanelMu.Unlock()
+
+	if needUnlinked {
+		var fetched []model.UnlinkedMention
+		if ops := a.st.NoteOps(); ops != nil && utf8.RuneCountInString(trimmedTitle) >= 2 {
+			vis := noteops.VisibilityExcludeHidden
+			if includeHidden {
+				vis = noteops.VisibilityAll
+			}
+			if list, err := ops.GetUnlinkedMentions(context.Background(), noteID, vis); err == nil {
+				fetched = list
+			}
+		}
+		linksPanelMu.Lock()
+		if st.noteID == noteID {
+			st.cachedUnlinked = fetched
+			st.cachedUnlinkedNotesVer = notesVer
+			st.cachedUnlinkedHidden = includeHidden
+			st.cachedUnlinkedTitle = trimmedTitle
+			st.cachedUnlinkedValid = true
+		}
+		linksPanelMu.Unlock()
+		unlinked = fetched
+	}
+
+	linksPanelMu.Lock()
 	if !st.userSetTab {
 		if len(incoming) > 0 {
 			st.activeTab = linksTabBacklinks
 		} else if len(outgoing) > 0 {
 			st.activeTab = linksTabOutgoing
+		} else if len(unlinked) > 0 {
+			st.activeTab = linksTabUnlinked
 		} else {
 			st.activeTab = linksTabBacklinks
 		}
@@ -583,7 +636,8 @@ func (a *App) renderBacklinksCard(
 
 	inCount := len(incoming)
 	outCount := len(outgoing)
-	if inCount == 0 && outCount == 0 {
+	unlinkedCount := len(unlinked)
+	if inCount == 0 && outCount == 0 && unlinkedCount == 0 {
 		return
 	}
 
@@ -614,10 +668,10 @@ func (a *App) renderBacklinksCard(
 				AlignItems(ui.Stretch)
 
 			sec.Children(func() {
-				// Calm 38pt transparent header bar aligned 0.0pt flush with the reading column.
+				// Calm 40pt transparent header bar aligned 0.0pt flush with the reading column (UI_UX_SPEC.md §2.3 & §5).
 				hdr := ui.Row(c).Key("links-tab-bar").
 					FillWidth().
-					Height(38).
+					Height(40).
 					Background(ui.Transparent).
 					AlignItems(ui.Center)
 				hdr.Children(func() {
@@ -629,7 +683,7 @@ func (a *App) renderBacklinksCard(
 							FillHeight().
 							Background(ui.Transparent).
 							Padding(0, 0).
-							Margin(0, 20, 0, 0).
+							Margin(0, 16, 0, 0).
 							Column().
 							Justify(ui.SpaceBetween).
 							AlignItems(ui.Stretch).
@@ -678,8 +732,32 @@ func (a *App) renderBacklinksCard(
 
 					renderTab("links-tab-in", fmt.Sprintf("Backlinks (%d)", inCount), "Notes & canvases linking to this page", inCount, linksTabBacklinks)
 					renderTab("links-tab-out", fmt.Sprintf("References (%d)", outCount), "Pages linked from this page", outCount, linksTabOutgoing)
+					renderTab("links-tab-unlinked", fmt.Sprintf("Unlinked (%d)", unlinkedCount), "Notes mentioning this page's title without a link", unlinkedCount, linksTabUnlinked)
 
 					ui.Spacer(c)
+
+					// Subtle "View in Graph" icon action in References header (26x26 fixed slot, 0pt hover reflow).
+					graphBtn := ui.ButtonBase(c.Key("links-view-graph-btn")).
+						Label("View in Graph").
+						Tooltip("View in Knowledge Graph").
+						Size(26, 26).
+						Margin(0, 2, 0, 0).
+						Radius(design.SurfaceRadiusControl()).
+						Center().
+						FocusRing(false).
+						Cursor(ui.CursorPointer).
+						Transition(design.WithMotion(c, design.TransitionColors())).
+						OnClick(func() {
+							a.OpenGraphView(noteID)
+						})
+					if graphBtn.Hovered() {
+						graphBtn.Background(design.ColorWashHover())
+					} else {
+						graphBtn.Background(ui.Transparent)
+					}
+					graphBtn.Children(func() {
+						design.Icon(c, "share", 13.5, design.ColorMutedForeground())
+					})
 
 					// Right chevron toggle (same width, smooth pre-layout expand/collapse, zero "?" or "×").
 					toggleLabel := "Collapse references"
@@ -728,6 +806,11 @@ func (a *App) renderBacklinksCard(
 
 				// Smooth pre-layout collapsible transparent body flowing naturally inside the page scroll.
 				design.Disclosure(c, "links-panel-disclosure-"+noteID, expanded, func() {
+					if activeTab == linksTabUnlinked {
+						a.renderUnlinkedMentionsTabBody(c, st, noteID, unlinked)
+						return
+					}
+
 					activeList := incoming
 					emptyHint := "No backlinks yet"
 					if activeTab == linksTabOutgoing {
@@ -750,14 +833,21 @@ func (a *App) renderBacklinksCard(
 							item := ref
 							rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
 							hasCtx := item.Context != ""
-							row := ui.ButtonBase(c.Key(rowKey)).
+							var row ui.Element
+							row = ui.ButtonBase(c.Key(rowKey)).
 								Label(item.Title).
 								FillWidth().
 								Radius(design.SurfaceRadiusControl()).
 								FocusRing(false).
 								Cursor(ui.CursorPointer).
 								Transition(design.WithMotion(c, design.TransitionColors())).
-								OnClick(func() { a.openReferenceLink(noteID, item) })
+								OnClick(func() {
+									if isSplitModifierClick(c, row) {
+										a.openReferenceLinkSplit(item)
+										return
+									}
+									a.openReferenceLink(noteID, item)
+								})
 							if hasCtx {
 								row.Column().Padding(6, 8).Gap(2).AlignItems(ui.Stretch)
 							} else {
@@ -853,4 +943,198 @@ func (a *App) openReferenceLink(currentNoteID string, item refLinkItem) {
 		a.noteScrollHeading = item.Heading
 		a.OpenNote(item.TargetID)
 	}
+}
+
+func (a *App) openReferenceLinkSplit(item refLinkItem) {
+	if item.TargetID == "" {
+		return
+	}
+	switch item.Kind {
+	case refKindWhiteboard:
+		a.OpenSplitWhiteboard(item.TargetID)
+	default:
+		a.OpenSplitNote(item.TargetID)
+		if h := strings.TrimSpace(item.Heading); h != "" {
+			a.setPendingSplitScroll(h, "")
+			if a.split.noteEditor != nil && a.split.noteID == item.TargetID {
+				a.split.noteEditor.ScrollToHeading(h)
+			}
+		}
+	}
+}
+
+func (a *App) renderUnlinkedMentionsTabBody(
+	c *ui.Context,
+	st *linksPanelState,
+	activeNoteID string,
+	unlinked []model.UnlinkedMention,
+) {
+	if len(unlinked) == 0 {
+		ui.Row(c).FillWidth().Background(ui.Transparent).Padding(8, 0).Children(func() {
+			ui.Text(c, "No unlinked mentions").
+				Font(theme.UIFamily()).
+				FontSize(design.TextXS).
+				TextColor(design.ColorMutedForeground())
+		})
+		return
+	}
+
+	ui.Column(c).Key("links-unlinked-items").FillWidth().Background(ui.Transparent).Padding(4, 0, 4, 0).Gap(3).Children(func() {
+		for idx, mention := range unlinked {
+			m := mention
+			srcTitle := noteDisplayTitle(m.SourceTitle, m.Context)
+			rowKey := fmt.Sprintf("links-unlinked-row-%d-%s", idx, m.SourceNoteID)
+
+			rowWrap := ui.Row(c).Key(rowKey).
+				FillWidth().
+				Padding(4, 6, 4, 8).
+				Radius(design.SurfaceRadiusControl()).
+				AlignItems(ui.Center).
+				Gap(8).
+				Transition(design.WithMotion(c, design.TransitionColors()))
+			if rowWrap.Hovered() {
+				rowWrap.Background(design.ColorWashHover())
+			} else {
+				rowWrap.Background(ui.Transparent)
+			}
+
+			rowWrap.Children(func() {
+				var navBtn ui.Element
+				navBtn = ui.ButtonBase(c.Key(rowKey + ":open")).
+					Label(srcTitle).
+					Grow(1).
+					Shrink(1).
+					MinWidth(0).
+					Column().
+					Gap(2).
+					AlignItems(ui.Stretch).
+					FocusRing(false).
+					Cursor(ui.CursorPointer).
+					OnClick(func() {
+						if isSplitModifierClick(c, navBtn) {
+							a.OpenSplitNote(m.SourceNoteID)
+							return
+						}
+						a.openReferenceLink(activeNoteID, refLinkItem{
+							Kind:     refKindNote,
+							TargetID: m.SourceNoteID,
+							Title:    srcTitle,
+						})
+					})
+				linkCol := theme.Link()
+				if navBtn.Hovered() {
+					linkCol = theme.LinkHover()
+				}
+				navBtn.Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						design.Icon(c, "file-text", 14, linkCol)
+						ui.Text(c, srcTitle).
+							SingleLine().
+							Shrink(1).
+							MinWidth(0).
+							Font(theme.UIFamily()).
+							FontSize(design.TextSM).
+							TextColor(linkCol)
+					})
+					if snippet := strings.TrimSpace(m.Context); snippet != "" {
+						ui.Text(c, truncateRunes(snippet, 96)).
+							SingleLine().
+							Padding(0, 0, 0, 22).
+							Font(theme.UIFamily()).
+							FontSize(11.5).
+							TextColor(design.ColorMutedForeground())
+					}
+				})
+
+				// Fixed-geometry Link action button (0pt hover reflow).
+				linkBtn := design.OutlineButton(rowKey + ":link").
+					Size(design.ButtonXs).
+					Height(24).
+					Icon("link").
+					Label("Link").
+					OnClick(func() {
+						a.linkUnlinkedMentionWithUndo(st, m.SourceNoteID, activeNoteID, srcTitle)
+					}).
+					Render(c)
+				design.TooltipBelow(c, linkBtn, "Convert mention to [[wikilink]]")
+			})
+		}
+	})
+}
+
+func (a *App) linkUnlinkedMentionWithUndo(st *linksPanelState, sourceNoteID, targetNoteID, sourceTitle string) {
+	if a == nil || a.st == nil {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(sourceNoteID) == "" || strings.TrimSpace(targetNoteID) == "" {
+		return
+	}
+	a.flushActiveNote()
+	_ = a.FlushSplitView()
+	ctx := context.Background()
+
+	// Capture prior revision of sourceNoteID BEFORE mutating so ToastUndo can restore it cleanly.
+	prevDetail, prevErr := ops.GetNoteSkipMarkdown(ctx, sourceNoteID)
+	var prevTitle string
+	var prevJSON json.RawMessage
+	if prevErr == nil && prevDetail != nil {
+		prevTitle = prevDetail.Title
+		prevJSON = append(json.RawMessage(nil), prevDetail.ContentJSON...)
+	}
+
+	_, linkedCount, err := ops.LinkUnlinkedMention(ctx, sourceNoteID, targetNoteID)
+	if err != nil {
+		a.ToastError("Failed to link mention", err.Error())
+		return
+	}
+	if linkedCount == 0 {
+		a.ToastInfo("No unlinked mentions found to convert")
+		return
+	}
+
+	refreshAfterLink := func() {
+		a.noteDetailCache.clear()
+		if st != nil {
+			linksPanelMu.Lock()
+			st.cachedUnlinkedValid = false
+			linksPanelMu.Unlock()
+		}
+		_ = a.st.Refresh(context.Background())
+		vis := noteops.VisibilityExcludeHidden
+		if a.route == RouteHidden {
+			vis = noteops.VisibilityAll
+		}
+		if bl, blErr := ops.GetBacklinksWithVisibility(context.Background(), targetNoteID, vis); blErr == nil && bl != nil {
+			a.mu.Lock()
+			if a.activeNoteID == targetNoteID {
+				a.noteBacklinks = bl.Backlinks
+				a.noteBacklinksID = targetNoteID
+			}
+			a.mu.Unlock()
+		}
+		if a.split.open && a.split.noteID == sourceNoteID {
+			a.ensureSplitNoteLoaded(sourceNoteID, true)
+		}
+		a.st.Invalidate()
+	}
+	refreshAfterLink()
+
+	msg := fmt.Sprintf("Linked mention in %q", sourceTitle)
+	if len(prevJSON) == 0 {
+		a.ToastSuccess(msg)
+		return
+	}
+	a.showToastUndo(msg, "Undo", func() {
+		restoreTitle := prevTitle
+		restoreJSON := append(json.RawMessage(nil), prevJSON...)
+		if _, uErr := ops.UpdateNote(context.Background(), sourceNoteID, noteops.UpdateNoteInput{
+			Title:       &restoreTitle,
+			ContentJSON: &restoreJSON,
+		}); uErr != nil {
+			a.ToastError("Failed to undo link", uErr.Error())
+			return
+		}
+		refreshAfterLink()
+	})
 }

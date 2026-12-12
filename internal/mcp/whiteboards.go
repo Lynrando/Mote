@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -114,7 +115,7 @@ func (e *Engine) whiteboardToolDefinitions() []toolDefinition {
 					"sticky_tone":     map[string]any{"type": "string", "enum": []string{"sun", "mint", "sky", "rose", "sand"}, "default": "sun"},
 					"note_id":         map[string]any{"type": "string", "description": "Note UUID, prefix, or title (required when type=noteCard)"},
 					"display_mode":    map[string]any{"type": "string", "enum": []string{"compact", "expanded"}, "default": "compact"},
-					"routing":         map[string]any{"type": "string", "enum": []string{"straight", "curved"}, "default": "straight"},
+					"routing":         map[string]any{"type": "string", "enum": []string{"straight", "curved", "orthogonal"}, "default": "straight"},
 					"start_arrowhead": map[string]any{"type": "string", "enum": []string{"none", "arrow"}},
 					"end_arrowhead":   map[string]any{"type": "string", "enum": []string{"none", "arrow"}},
 					"points":          map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "number"}}, "description": "Optional pen points [[x,y],[x,y,pressure],...]"},
@@ -144,7 +145,7 @@ func (e *Engine) whiteboardToolDefinitions() []toolDefinition {
 					"stroke_style":  map[string]any{"type": "string", "enum": []string{"solid", "dashed"}},
 					"sticky_tone":   map[string]any{"type": "string", "enum": []string{"sun", "mint", "sky", "rose", "sand"}},
 					"display_mode":  map[string]any{"type": "string", "enum": []string{"compact", "expanded"}},
-					"routing":       map[string]any{"type": "string", "enum": []string{"straight", "curved"}},
+					"routing":       map[string]any{"type": "string", "enum": []string{"straight", "curved", "orthogonal"}},
 					"z_index":       map[string]any{"type": "integer", "description": "Updated z-order index"},
 				},
 				"required": []string{"whiteboard_id", "element_id"},
@@ -163,7 +164,7 @@ func (e *Engine) whiteboardToolDefinitions() []toolDefinition {
 					"from_anchor":     map[string]any{"type": "string", "enum": []string{"top", "right", "bottom", "left", "center"}, "description": "Optional source anchor (auto-selected when omitted)"},
 					"to_anchor":       map[string]any{"type": "string", "enum": []string{"top", "right", "bottom", "left", "center"}, "description": "Optional target anchor (auto-selected when omitted)"},
 					"label":           map[string]any{"type": "string", "description": "Optional connector label"},
-					"routing":         map[string]any{"type": "string", "enum": []string{"straight", "curved"}, "default": "straight"},
+					"routing":         map[string]any{"type": "string", "enum": []string{"straight", "curved", "orthogonal"}, "default": "straight"},
 					"stroke_style":    map[string]any{"type": "string", "enum": []string{"solid", "dashed"}, "default": "solid"},
 					"stroke_color":    map[string]any{"type": "string", "description": "Optional stroke color token or #hex"},
 					"stroke_width":    map[string]any{"type": "number", "description": "Optional stroke width"},
@@ -192,6 +193,35 @@ func (e *Engine) whiteboardToolDefinitions() []toolDefinition {
 				"type": "object",
 				"properties": map[string]any{
 					"whiteboard_id": map[string]any{"type": "string", "description": "Target whiteboard UUID, unique prefix, or title"},
+					"id":            map[string]any{"type": "string", "description": "Alias for whiteboard_id"},
+				},
+			},
+		},
+		{
+			Name:        "convert_mermaid_to_whiteboard",
+			Description: "Convert Mermaid diagram source (flowchart/graph TD/TB/LR/RL/BT, stateDiagram, mindmap, subgraph frames, shapes, and connectors) into positioned vector whiteboard elements, creating a new whiteboard or importing into an existing whiteboard.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"mermaid":       map[string]any{"type": "string", "description": "Mermaid diagram source code (optional ```mermaid fences are stripped automatically)"},
+					"code":          map[string]any{"type": "string", "description": "Alias for mermaid"},
+					"title":         map[string]any{"type": "string", "description": "Title for a newly created whiteboard (or optional new title when importing into an existing whiteboard)"},
+					"folder":        map[string]any{"type": "string", "description": "Optional target folder path or ID"},
+					"whiteboard_id": map[string]any{"type": "string", "description": "Optional existing whiteboard UUID, unique prefix, or title to import into"},
+					"into":          map[string]any{"type": "string", "description": "Alias for whiteboard_id"},
+					"replace":       map[string]any{"type": "boolean", "description": "When importing into an existing whiteboard, replace existing elements instead of appending below them (default false)"},
+					"pinned":        map[string]any{"type": "boolean", "description": "Pin the created whiteboard"},
+					"hidden":        map[string]any{"type": "boolean", "description": "Hide the created whiteboard from desktop foreground views"},
+				},
+			},
+		},
+		{
+			Name:        "export_whiteboard_mermaid",
+			Description: "Serialize a whiteboard's shapes, stickies, note cards, frame subgraphs, and bound connectors into clean Mermaid flowchart code.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"whiteboard_id": map[string]any{"type": "string", "description": "Whiteboard UUID, unique prefix, or title"},
 					"id":            map[string]any{"type": "string", "description": "Alias for whiteboard_id"},
 				},
 			},
@@ -553,6 +583,97 @@ func (e *Engine) handleWhiteboardToolCall(ctx context.Context, id json.RawMessag
 		boardRef := pickBoardRef(args.WhiteboardID, args.BoardID, args.ID)
 		res, err := e.ops.ClearWhiteboardElements(ctx, boardRef)
 		return toolResp(id, res, err), true
+
+	case "convert_mermaid_to_whiteboard":
+		var args struct {
+			Mermaid      string         `json:"mermaid"`
+			Code         string         `json:"code"`
+			Source       string         `json:"source"`
+			Title        string         `json:"title"`
+			Folder       string         `json:"folder"`
+			WhiteboardID string         `json:"whiteboard_id"`
+			Into         string         `json:"into"`
+			BoardID      string         `json:"board_id"`
+			Replace      bool           `json:"replace"`
+			Pinned       model.FlexBool `json:"pinned"`
+			Hidden       model.FlexBool `json:"hidden"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(id, ErrCodeInvalidParams, err.Error()), true
+		}
+		mermaidSrc := pickBoardRef(args.Mermaid, args.Code, args.Source)
+		if mermaidSrc == "" {
+			return toolResp(id, nil, fmt.Errorf("mermaid diagram source is required")), true
+		}
+		rawScene, thumb, _, err := noteops.MermaidToWhiteboardScene(mermaidSrc)
+		if err != nil {
+			return toolResp(id, nil, err), true
+		}
+		intoRef := pickBoardRef(args.WhiteboardID, args.Into, args.BoardID)
+		title := strings.TrimSpace(args.Title)
+
+		var targetWB *model.Whiteboard
+		if intoRef != "" {
+			existing, getErr := e.ops.GetWhiteboard(ctx, intoRef)
+			if getErr != nil {
+				return toolResp(id, nil, getErr), true
+			}
+			mergedScene, mergedThumb, _, mErr := noteops.MergeMermaidIntoWhiteboardScene(existing.SceneJSON, mermaidSrc, args.Replace)
+			if mErr != nil {
+				return toolResp(id, nil, mErr), true
+			}
+			patch := noteops.UpdateWhiteboardInput{
+				SceneJSON:    &mergedScene,
+				ThumbnailSVG: &mergedThumb,
+			}
+			if title != "" {
+				patch.Title = &title
+			}
+			if f := strings.TrimSpace(args.Folder); f != "" {
+				patch.Folder = &f
+			}
+			targetWB, err = e.ops.UpdateWhiteboard(ctx, existing.ID, patch)
+			if err != nil {
+				return toolResp(id, nil, err), true
+			}
+		} else {
+			targetWB, err = e.ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+				Title:        title,
+				Folder:       strings.TrimSpace(args.Folder),
+				SceneJSON:    rawScene,
+				ThumbnailSVG: thumb,
+				Pinned:       args.Pinned,
+				Hidden:       args.Hidden,
+			})
+			if err != nil {
+				return toolResp(id, nil, err), true
+			}
+		}
+		detail, err := e.buildWhiteboardDetailResponse(ctx, targetWB.ID, false)
+		return toolResp(id, detail, err), true
+
+	case "export_whiteboard_mermaid":
+		var args struct {
+			WhiteboardID string `json:"whiteboard_id"`
+			BoardID      string `json:"board_id"`
+			ID           string `json:"id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorResp(id, ErrCodeInvalidParams, err.Error()), true
+		}
+		ref := pickBoardRef(args.WhiteboardID, args.BoardID, args.ID)
+		wb, err := e.ops.GetWhiteboard(ctx, ref)
+		if err != nil {
+			return toolResp(id, nil, err), true
+		}
+		mermaidCode, elemCount := noteops.WhiteboardSceneToMermaid(wb.SceneJSON)
+		return toolResp(id, map[string]any{
+			"id":            wb.ID,
+			"whiteboard_id": wb.ID,
+			"title":         wb.Title,
+			"element_count": elemCount,
+			"mermaid":       mermaidCode,
+		}, nil), true
 
 	default:
 		return nil, false

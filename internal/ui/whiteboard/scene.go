@@ -124,13 +124,26 @@ const (
 	StrokeDashed StrokeStyle = "dashed"
 )
 
-// ConnectorRouting selects straight or smoothly curved connector routing.
+// ConnectorRouting selects straight, smoothly curved, or orthogonal elbow connector routing.
 type ConnectorRouting string
 
 const (
-	RoutingStraight ConnectorRouting = "straight"
-	RoutingCurved   ConnectorRouting = "curved"
+	RoutingStraight   ConnectorRouting = "straight"
+	RoutingCurved     ConnectorRouting = "curved"
+	RoutingOrthogonal ConnectorRouting = "orthogonal"
 )
+
+// NormalizeConnectorRouting normalizes raw connector routing names to straight, curved, or orthogonal.
+func NormalizeConnectorRouting(raw string) ConnectorRouting {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "curved":
+		return RoutingCurved
+	case "orthogonal", "elbow", "ortho":
+		return RoutingOrthogonal
+	default:
+		return RoutingStraight
+	}
+}
 
 // ArrowheadType specifies whether a connector endpoint renders an arrowhead.
 type ArrowheadType string
@@ -209,6 +222,7 @@ type Element struct {
 	StrokeStyle StrokeStyle `json:"strokeStyle"`
 	Opacity     float64     `json:"opacity"`
 	FontSize    *float64    `json:"fontSize,omitempty"`
+	GroupID     string      `json:"groupId,omitempty"`
 	Locked      bool        `json:"locked,omitempty"`
 
 	// Shape & text fields (rect, ellipse, diamond, sticky, text)
@@ -290,6 +304,8 @@ func DefaultScene() Scene {
 	}
 }
 
+var nextElemIDSeq atomic.Uint64
+
 // NewElementID generates a short, collision-resistant element ID with prefix.
 func NewElementID(prefix string) string {
 	clean := strings.TrimSpace(prefix)
@@ -297,10 +313,11 @@ func NewElementID(prefix string) string {
 		clean = "el"
 	}
 	idHex := strings.ReplaceAll(model.NewUUIDv7(), "-", "")
-	if len(idHex) > 12 {
-		idHex = idHex[:12]
+	seq := nextElemIDSeq.Add(1) & 0xffff
+	if len(idHex) >= 8 {
+		return fmt.Sprintf("%s_%s%04x", clean, idHex[len(idHex)-8:], seq)
 	}
-	return clean + "_" + idHex
+	return fmt.Sprintf("%s_%s%04x", clean, idHex, seq)
 }
 
 var knownSceneKeys = map[string]struct{}{
@@ -322,6 +339,7 @@ var knownElementKeys = map[string]struct{}{
 	"strokeStyle":    {},
 	"opacity":        {},
 	"fontSize":       {},
+	"groupId":        {},
 	"locked":         {},
 	"cornerRadius":   {},
 	"text":           {},
@@ -460,6 +478,7 @@ type elementBaseWire struct {
 	StrokeStyle StrokeStyle `json:"strokeStyle"`
 	Opacity     float64     `json:"opacity"`
 	FontSize    *float64    `json:"fontSize,omitempty"`
+	GroupID     string      `json:"groupId,omitempty"`
 	Locked      bool        `json:"locked,omitempty"`
 }
 
@@ -561,15 +580,13 @@ func (e Element) normalizedBaseWire() elementBaseWire {
 		StrokeStyle: strokeStyle,
 		Opacity:     clampFloat(finiteOr(e.Opacity, 1), 0.05, 1),
 		FontSize:    fontSize,
+		GroupID:     strings.TrimSpace(e.GroupID),
 		Locked:      e.Locked,
 	}
 }
 
 func (e Element) normalizedConnectorHeadAndRouting() (ConnectorRouting, ArrowheadType, ArrowheadType) {
-	routing := e.Routing
-	if routing != RoutingCurved {
-		routing = RoutingStraight
-	}
+	routing := NormalizeConnectorRouting(string(e.Routing))
 	startHead := e.StartArrowhead
 	if startHead != ArrowheadArrow {
 		startHead = ArrowheadNone
@@ -681,6 +698,9 @@ func (e Element) MarshalJSON() ([]byte, error) {
 	if base.FontSize != nil {
 		out["fontSize"] = *base.FontSize
 	}
+	if base.GroupID != "" {
+		out["groupId"] = base.GroupID
+	}
 	if base.Locked {
 		out["locked"] = true
 	}
@@ -768,6 +788,7 @@ type elementFastDecode struct {
 	StrokeStyle    string           `json:"strokeStyle"`
 	Opacity        *float64         `json:"opacity"`
 	FontSize       *float64         `json:"fontSize"`
+	GroupID        string           `json:"groupId"`
 	Locked         bool             `json:"locked"`
 	CornerRadius   *float64         `json:"cornerRadius"`
 	Text           string           `json:"text"`
@@ -796,7 +817,7 @@ func isCanonicalFastElementKey(key []byte) bool {
 	switch string(key) {
 	case "id", "type", "x", "y", "width", "height",
 		"strokeColor", "fillColor", "strokeWidth", "strokeStyle", "opacity",
-		"fontSize", "locked", "cornerRadius", "text", "tone", "title",
+		"fontSize", "groupId", "locked", "cornerRadius", "text", "tone", "title",
 		"points", "startPoint", "endPoint", "startBinding", "endBinding",
 		"routing", "label", "startArrowhead", "endArrowhead",
 		"sha256", "alt", "naturalWidth", "naturalHeight",
@@ -980,6 +1001,7 @@ func (e *Element) unmarshalFast(data []byte) (bool, error) {
 		StrokeColor: dec.StrokeColor,
 		FillColor:   dec.FillColor,
 		StrokeStyle: StrokeSolid,
+		GroupID:     strings.TrimSpace(dec.GroupID),
 		Locked:      dec.Locked,
 	}
 	if el.ID == "" {
@@ -1066,11 +1088,7 @@ func (e *Element) unmarshalFast(data []byte) (bool, error) {
 		}
 		el.StartBinding = normalizeRawBinding(dec.StartBinding)
 		el.EndBinding = normalizeRawBinding(dec.EndBinding)
-		if dec.Routing == "curved" {
-			el.Routing = RoutingCurved
-		} else {
-			el.Routing = RoutingStraight
-		}
+		el.Routing = NormalizeConnectorRouting(dec.Routing)
 		el.Label = dec.Label
 		el.StartArrowhead = parseArrowheadString(dec.StartArrowhead, ArrowheadNone)
 		defaultEnd := ArrowheadNone
@@ -1165,6 +1183,7 @@ func (e *Element) unmarshalWithMap(data []byte) error {
 			el.FontSize = &fs
 		}
 	}
+	el.GroupID = strings.TrimSpace(readStringField(rawMap, "groupId", ""))
 	if rawLocked, ok := rawMap["locked"]; ok {
 		var locked bool
 		if json.Unmarshal(rawLocked, &locked) == nil {
@@ -1206,11 +1225,7 @@ func (e *Element) unmarshalWithMap(data []byte) error {
 		if routingStr == "" {
 			routingStr = readStringField(rawMap, "curve", "straight")
 		}
-		if routingStr == "curved" {
-			el.Routing = RoutingCurved
-		} else {
-			el.Routing = RoutingStraight
-		}
+		el.Routing = NormalizeConnectorRouting(routingStr)
 		el.Label = readStringField(rawMap, "label", "")
 
 		el.StartArrowhead = readArrowheadField(rawMap, "startArrowhead", "startArrow", ArrowheadNone)
@@ -1313,6 +1328,11 @@ func MarshalScene(s Scene) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.RawMessage(b), nil
+}
+
+// Clone returns a deep copy of e.
+func (e Element) Clone() Element {
+	return CloneElement(e)
 }
 
 // CloneElement returns a deep copy of el.

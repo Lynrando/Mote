@@ -1,6 +1,8 @@
 package tiptap
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,13 +40,63 @@ const (
 	MoteHTMLCloseComment = "<!-- /mote:html -->"
 )
 
-// IsMoteHTMLOpenLine reports whether trimmed is a Mote HTML block opening marker (`<!-- mote:html -->`).
-func IsMoteHTMLOpenLine(trimmed string) bool {
+// ParseMoteHTMLOpenComment parses a Mote HTML block opening marker (`<!-- mote:html -->`
+// or `<!-- mote:html state=<base64url-raw-json> -->`). When no state attribute is present
+// or the decoded JSON is empty/`"{}"`, stateJSON is `""` and ok is true.
+func ParseMoteHTMLOpenComment(trimmed string) (stateJSON string, ok bool) {
 	if !strings.HasPrefix(trimmed, "<!--") || !strings.HasSuffix(trimmed, "-->") {
-		return false
+		return "", false
 	}
 	inner := strings.TrimSpace(trimmed[4 : len(trimmed)-3])
-	return strings.EqualFold(inner, "mote:html")
+	if strings.EqualFold(inner, "mote:html") {
+		return "", true
+	}
+	const prefix = "mote:html"
+	if len(inner) > len(prefix) && strings.EqualFold(inner[:len(prefix)], prefix) {
+		rest := inner[len(prefix):]
+		if rest[0] != ' ' && rest[0] != '\t' {
+			return "", false
+		}
+		rest = strings.TrimSpace(rest)
+		const stateKey = "state="
+		if len(rest) >= len(stateKey) && strings.EqualFold(rest[:len(stateKey)], stateKey) {
+			b64 := strings.TrimSpace(rest[len(stateKey):])
+			b64 = strings.Trim(b64, `"'`)
+			if b64 == "" {
+				return "", true
+			}
+			decoded, err := base64.RawURLEncoding.DecodeString(b64)
+			if err != nil {
+				decoded, err = base64.URLEncoding.DecodeString(b64)
+			}
+			if err != nil || !json.Valid(decoded) {
+				return "", false
+			}
+			norm := strings.TrimSpace(string(decoded))
+			if norm == "" || norm == "{}" {
+				return "", true
+			}
+			return norm, true
+		}
+	}
+	return "", false
+}
+
+// FormatMoteHTMLOpenComment serializes the opening HTML block comment marker.
+// When stateJSON is empty, `"{}"`, or invalid JSON, it emits plain `<!-- mote:html -->`.
+func FormatMoteHTMLOpenComment(stateJSON string) string {
+	norm := strings.TrimSpace(stateJSON)
+	if norm == "" || norm == "{}" || !json.Valid([]byte(norm)) {
+		return MoteHTMLOpenComment
+	}
+	return "<!-- mote:html state=" + base64.RawURLEncoding.EncodeToString([]byte(norm)) + " -->"
+}
+
+// IsMoteHTMLOpenLine reports whether trimmed is a Mote HTML block opening marker
+// (`<!-- mote:html -->` or `<!-- mote:html state=<base64url-raw-json> -->`).
+func IsMoteHTMLOpenLine(trimmed string) bool {
+	_, ok := ParseMoteHTMLOpenComment(trimmed)
+	return ok
 }
 
 // IsMoteHTMLCloseLine reports whether trimmed is a Mote HTML block closing marker (`<!-- /mote:html -->`).

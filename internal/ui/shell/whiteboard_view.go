@@ -568,6 +568,76 @@ func (a *App) wireWhiteboardErrorCallback(h contracts.WhiteboardHandle) {
 			a.showToastUndoWithLabel(msg, undoLabel, undo)
 		})
 	}
+	if s, ok := h.(interface {
+		SetOnPresentationChange(func(active bool))
+	}); ok {
+		s.SetOnPresentationChange(func(active bool) {
+			a.setWhiteboardPresentationActive(h, active)
+		})
+	}
+}
+
+func (a *App) isWhiteboardPresentationActive() bool {
+	if a == nil {
+		return false
+	}
+	return a.wbPres.active
+}
+
+func (a *App) setWhiteboardPresentationActive(h contracts.WhiteboardHandle, active bool) {
+	if a == nil {
+		return
+	}
+	// Embedded modal canvas already runs inside its own full-panel overlay.
+	if a.wbModalOpen && a.wbModalHandle != nil && h == a.wbModalHandle {
+		return
+	}
+	if active {
+		if !a.wbPres.active {
+			a.wbPres.savedFocus = a.focusMode
+		}
+		a.wbPres.active = true
+		a.wbPres.handle = h
+		a.wbPres.fromSplitPane = a.split.wbHandle != nil && h == a.split.wbHandle
+		a.focusMode = true
+		a.closeAllMenus()
+		if a.isSidebarHoverOpen() {
+			a.closeFloatingSidebar(false)
+		}
+		if a.st != nil {
+			a.st.Invalidate()
+		}
+		return
+	}
+	if !a.wbPres.active {
+		return
+	}
+	if a.wbPres.handle != nil && h != nil && a.wbPres.handle != h {
+		return
+	}
+	restoreFocus := a.wbPres.savedFocus
+	a.wbPres = wbPresentationChromeState{}
+	a.focusMode = restoreFocus
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+func (a *App) exitWhiteboardPresentationChromeIfActive() {
+	if a == nil || !a.wbPres.active {
+		return
+	}
+	h := a.wbPres.handle
+	if p, ok := h.(interface {
+		InPresentation() bool
+		ExitPresentation()
+	}); ok && p.InPresentation() {
+		p.ExitPresentation()
+		return
+	}
+	restoreFocus := a.wbPres.savedFocus
+	a.wbPres = wbPresentationChromeState{}
+	a.focusMode = restoreFocus
 }
 
 func (a *App) newWhiteboardCanvas() contracts.WhiteboardHandle {
@@ -655,6 +725,65 @@ func (a *App) exportWhiteboardPNG(h interface{ ExportPNG() ([]byte, error) }, ti
 	}
 	name := sanitizeFilename(title, "canvas") + ".png"
 	a.saveFileWithDialog(name, pngBytes, "PNG Image", []string{"png"})
+}
+
+func (a *App) serializeWhiteboardMermaid(h contracts.WhiteboardHandle, wbID string) (string, error) {
+	if h != nil {
+		_ = h.FlushSave()
+		if exp, ok := h.(interface{ ExportMermaid() string }); ok {
+			return exp.ExportMermaid(), nil
+		}
+	}
+	if a == nil || a.st == nil {
+		return "", fmt.Errorf("workspace is not active")
+	}
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(wbID) == "" {
+		return "", fmt.Errorf("canvas unavailable")
+	}
+	wb, err := ops.GetWhiteboard(context.Background(), wbID)
+	if err != nil || wb == nil {
+		if err == nil {
+			err = fmt.Errorf("canvas not found")
+		}
+		return "", err
+	}
+	scene := whiteboard.ParseScene(wb.SceneJSON)
+	return whiteboard.SceneToMermaid(scene), nil
+}
+
+// CopyWhiteboardMermaid converts the active or specified canvas scene via whiteboard.SceneToMermaid,
+// copies it to the system clipboard, and shows a single "Mermaid copied" confirmation toast.
+func (a *App) CopyWhiteboardMermaid(c *ui.Context, h contracts.WhiteboardHandle, wbID string) string {
+	mermaidSrc, err := a.serializeWhiteboardMermaid(h, wbID)
+	if err != nil {
+		a.ToastError("Failed to copy Mermaid", err.Error())
+		return ""
+	}
+	if c != nil {
+		c.WriteClipboard(mermaidSrc)
+	} else {
+		dl := a.deepLinkUI()
+		deepLinkMu.Lock()
+		dl.pendingClipboard = mermaidSrc
+		deepLinkMu.Unlock()
+		if a != nil && a.st != nil {
+			a.st.Invalidate()
+		}
+	}
+	a.ToastSuccess("Mermaid copied")
+	return mermaidSrc
+}
+
+// ExportWhiteboardMermaid exports the canvas scene as a Mermaid (.mmd / .md) file using the native save dialog.
+func (a *App) ExportWhiteboardMermaid(h contracts.WhiteboardHandle, wbID, title string) {
+	mermaidSrc, err := a.serializeWhiteboardMermaid(h, wbID)
+	if err != nil {
+		a.ToastError("Failed to export Mermaid", err.Error())
+		return
+	}
+	name := sanitizeFilename(title, "canvas") + ".mmd"
+	a.saveFileWithDialog(name, []byte(mermaidSrc), "Mermaid Diagram", []string{"mmd", "md"})
 }
 
 // renderWhiteboardView mounts internal/ui/whiteboard full-bleed below the 54pt (HeaderH) topbar.
@@ -954,13 +1083,13 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				menuIdx := titleState.menuIdx
 				wbModalTitleMu.Unlock()
 				if renderMenu {
-					const popW float32 = 188
-					const popH float32 = 122
+					const popW float32 = 196
+					const popH float32 = 194
 					if menuRect.W <= 0 {
 						pRect := panel.Bounds()
 						menuRect = ui.Rect{X: pRect.X + pRect.W - 120, Y: pRect.Y + 14, W: 32, H: 32}
 					}
-					mLeft, mTop, mFitH, _ := placePopover(c, menuRect, design.AlignEnd, popW, popH, 240)
+					mLeft, mTop, mFitH, _ := placePopover(c, menuRect, design.AlignEnd, popW, popH, 280)
 					closeMenu := func() {
 						wbModalTitleMu.Lock()
 						titleState.menuOpen = false
@@ -982,6 +1111,10 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 								a.exportWhiteboardSVG(exp, title)
 							}
 						case 2:
+							a.CopyWhiteboardMermaid(c, h, wbID)
+						case 3:
+							a.ExportWhiteboardMermaid(h, wbID, title)
+						case 4:
 							a.closeWhiteboardModal()
 							a.OpenWhiteboard(wbID)
 						}
@@ -992,7 +1125,7 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 							Width(popW).
 							Fit(mFitH).
 							MenuNav(design.MenuNav{
-								Count: 3,
+								Count: 5,
 								Index: menuIdx,
 								OnIndex: func(next int) {
 									wbModalTitleMu.Lock()
@@ -1017,12 +1150,24 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 									Selected(menuIdx == 1).
 									OnClick(func() { runAction(1) }).
 									Render(c)
+								design.NewMenuItem("wb-modal-copy-mermaid").
+									Icon("code").
+									Label("Copy Mermaid").
+									Selected(menuIdx == 2).
+									OnClick(func() { runAction(2) }).
+									Render(c)
+								design.NewMenuItem("wb-modal-export-mermaid").
+									Icon("file-code").
+									Label("Export Mermaid…").
+									Selected(menuIdx == 3).
+									OnClick(func() { runAction(3) }).
+									Render(c)
 								design.MenuSeparator(c)
 								design.NewMenuItem("wb-modal-open-full").
 									Icon("maximize").
 									Label("Open full page").
-									Selected(menuIdx == 2).
-									OnClick(func() { runAction(2) }).
+									Selected(menuIdx == 4).
+									OnClick(func() { runAction(4) }).
 									Render(c)
 							}).
 							Absolute().Left(mLeft).Top(mTop)

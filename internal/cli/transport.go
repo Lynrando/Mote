@@ -254,6 +254,9 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 	}
 
 	ops := noteops.NewService(store, events.NewBroker())
+	if localStore, lsErr := local.New(cfg.DataDir); lsErr == nil {
+		ops.SetBlobService(blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB))
+	}
 	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, nil)
 	if err != nil {
 		_ = store.Close()

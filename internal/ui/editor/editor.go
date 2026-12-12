@@ -9,6 +9,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -62,7 +63,91 @@ type collectionPickerState struct {
 	focusSearch      bool
 }
 
+type embedPickerState struct {
+	open             bool
+	blockID          string
+	replaceBlockID   string // non-empty when linking an existing unlinked moteEmbed block in place
+	startRune        int
+	endRune          int
+	fromHandle       bool
+	anchorRect       ui.Rect
+	query            string
+	selectedIdx      int
+	lastHoveredRow   int
+	scrollToSelected bool
+	focusSearch      bool
+}
+
 var _ contracts.BlockEditorHandle = (*BlockEditor)(nil)
+
+func curGoroutineID() int64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	const prefix = "goroutine "
+	if n <= len(prefix) {
+		return -1
+	}
+	var id int64
+	for i := len(prefix); i < n; i++ {
+		ch := buf[i]
+		if ch < '0' || ch > '9' {
+			break
+		}
+		id = id*10 + int64(ch-'0')
+	}
+	if id <= 0 {
+		return -1
+	}
+	return id
+}
+
+// editorAccessGate serializes AST mutations, frame rendering, background JSON snapshots,
+// and async WebView IPC state callbacks across goroutines while allowing re-entrant calls
+// on the current owning goroutine (e.g. Render -> SetDocument or Render -> OnSubmitShortcut -> Flush).
+type editorAccessGate struct {
+	mu       sync.Mutex
+	cond     *sync.Cond
+	ownerGID int64
+	depth    int
+}
+
+func (g *editorAccessGate) enter() {
+	gid := curGoroutineID()
+	g.mu.Lock()
+	if g.depth > 0 && gid > 0 && g.ownerGID == gid {
+		g.depth++
+		g.mu.Unlock()
+		return
+	}
+	for g.depth > 0 {
+		if g.cond == nil {
+			g.cond = sync.NewCond(&g.mu)
+		}
+		g.cond.Wait()
+	}
+	g.ownerGID = gid
+	g.depth = 1
+	g.mu.Unlock()
+}
+
+func (g *editorAccessGate) leave() {
+	g.mu.Lock()
+	g.depth--
+	if g.depth <= 0 {
+		g.depth = 0
+		g.ownerGID = 0
+		if g.cond != nil {
+			g.cond.Broadcast()
+		}
+	}
+	g.mu.Unlock()
+}
+
+func (g *editorAccessGate) withUI(fn func()) {
+	g.enter()
+	defer g.leave()
+	fn()
+}
 
 // toolbarDropdownKind tracks which sub-popover of the floating selection toolbar is open.
 type toolbarDropdownKind uint8
@@ -78,6 +163,7 @@ const (
 // contracts.BlockEditorHandle with zero lobe-mygo imports, zero internal/nativeui imports,
 // and zero cross-frame ui.Element references.
 type BlockEditor struct {
+	gate            editorAccessGate
 	deps            contracts.BlockEditorDeps
 	defaultRenderer *renderers.Renderer
 
@@ -187,6 +273,7 @@ type BlockEditor struct {
 	slashMenu                   slashMenuState
 	linkMenu                    noteLinkMenuState
 	collectionPicker            collectionPickerState
+	embedPicker                 embedPickerState
 	toolbarDropdown             toolbarDropdownKind
 	tbTurnIdx                   int
 	tbColorIdx                  int
@@ -243,8 +330,14 @@ type BlockEditor struct {
 	lightboxImageCaption        string
 	lightboxImageFailedNotified string
 	lightboxHTMLKey             string
+	lightboxHTMLBlockID         string
 	lightboxHTMLTitle           string
 	lightboxHTMLRaw             string
+	lightboxHTMLProps           contracts.BlockEditorProps
+	lightboxPDFSHA              string
+	lightboxPDFFilename         string
+	lightboxPDFMimeType         string
+	lightboxPDFPages            int
 	previewWhiteboardID         string
 	previewWhiteboardTitle      string
 
@@ -253,13 +346,16 @@ type BlockEditor struct {
 	overlayInteractedThisFrame bool
 	overlayInteractedPending   bool
 
-	// NoteLink 250ms hover preview card
+	// NoteLink >=260ms hover preview card & modifier click tracking
 	hoverNoteKey              string
 	hoverNoteTargetID         string
+	hoverNoteLabel            string
+	hoverNoteIsWhiteboard     bool
 	hoverNoteSince            time.Time
 	hoverNoteRect             ui.Rect
 	hoverNoteMatchedThisFrame bool
 	lastHoverScrollY          float32
+	lastLinkClickMods         ui.Modifiers
 
 	// Find & Replace
 	find                 findReplaceState
@@ -309,6 +405,10 @@ type BlockEditor struct {
 	pendingImageMu         sync.Mutex
 	pendingImagePicks      []pendingImagePick
 	pendingAttachmentPicks []pendingAttachmentPick
+
+	attachmentMetaMu   sync.Mutex
+	attachmentCache    *boundedFIFOCache[attachmentMetaCacheKey, AttachmentMeta]
+	attachmentInflight map[string]bool
 
 	// First-frame richtext measurement estimation & post-paint settle trigger
 	curPaperInnerW              float32
@@ -447,6 +547,8 @@ func New(deps contracts.BlockEditorDeps) *BlockEditor {
 		commentSpanRects:     make(map[string]ui.Rect),
 		tableScrolls:         make(map[string]*ui.ScrollState),
 		imageLoadStarted:     make(map[string]time.Time),
+		attachmentCache:      newBoundedFIFOCache[attachmentMetaCacheKey, AttachmentMeta](256),
+		attachmentInflight:   make(map[string]bool),
 		instanceID:           fmt.Sprintf("ed%d", nextEditorInstanceID.Add(1)),
 	}
 }
@@ -463,6 +565,8 @@ func (e *BlockEditor) ScrollY() float32 {
 	if e == nil {
 		return 0
 	}
+	e.gate.enter()
+	defer e.gate.leave()
 	return e.scroll.Y
 }
 
@@ -634,6 +738,8 @@ func (e *BlockEditor) notifyDeleteUndo(props contracts.BlockEditorProps, msg, fa
 
 // SetDocument loads a new Tiptap ProseMirror JSON document for noteID, clearing undo history.
 func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
+	e.gate.enter()
+	defer e.gate.leave()
 	contentHash, contentLen := hashNoteJSONBytes(contentJSON)
 	if e.doc != nil &&
 		e.lastDecodedDoc == e.doc &&
@@ -761,6 +867,7 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.lastDropSide = dropNone
 	e.colDrag = columnDragState{}
 	e.collectionPicker = collectionPickerState{}
+	e.embedPicker = embedPickerState{}
 	e.toolbarDropdown = tbDropNone
 	e.linkInputBlock = ""
 	e.linkInputText = ""
@@ -794,8 +901,19 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.lightboxImageCaption = ""
 	e.lightboxImageFailedNotified = ""
 	e.lightboxHTMLKey = ""
+	e.lightboxHTMLBlockID = ""
 	e.lightboxHTMLTitle = ""
 	e.lightboxHTMLRaw = ""
+	e.lightboxHTMLProps = contracts.BlockEditorProps{}
+	if e.lightboxPDFSHA != "" {
+		e.lightboxPDFSHA = ""
+		e.lightboxPDFFilename = ""
+		e.lightboxPDFMimeType = ""
+		e.lightboxPDFPages = 0
+		if e.deps.OnClosePDFView != nil {
+			e.deps.OnClosePDFView()
+		}
+	}
 	e.previewWhiteboardID = ""
 	e.previewWhiteboardTitle = ""
 	e.overlayInteractedThisFrame = false
@@ -858,6 +976,8 @@ func (e *BlockEditor) recordEncodedSnapshot(raw json.RawMessage) {
 
 // GetDocumentJSON returns the latest lossless Tiptap ProseMirror JSON bytes.
 func (e *BlockEditor) GetDocumentJSON() json.RawMessage {
+	e.gate.enter()
+	defer e.gate.leave()
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
 	}
@@ -1063,6 +1183,8 @@ func (e *BlockEditor) flushPendingEditsToHistory(emit bool) bool {
 
 // Flush synchronizes any pending in-memory block buffers and breaks undo coalescing.
 func (e *BlockEditor) Flush() {
+	e.gate.enter()
+	defer e.gate.leave()
 	flushed := e.flushPendingEditsToHistory(false)
 	e.history.BreakCoalescing()
 	if !e.hasLastProps {
@@ -1098,6 +1220,8 @@ func (e *BlockEditor) Flush() {
 // Focus directs keyboard focus to the currently active block (or the first navigable block),
 // preserving the existing caret/selection when re-focusing an already-active text block.
 func (e *BlockEditor) Focus() {
+	e.gate.enter()
+	defer e.gate.leave()
 	if e.focusedBlockID != "" {
 		if loc, ok := e.doc.FindBlock(e.focusedBlockID); ok {
 			if isLeafNonTextBlock(loc.Block) || e.isMermaidPreviewCodeBlock(loc.Block) {
@@ -1136,6 +1260,8 @@ func (e *BlockEditor) Focus() {
 
 // FocusStart directs keyboard focus to the first navigable block in the document with caret at offset 0.
 func (e *BlockEditor) FocusStart() {
+	e.gate.enter()
+	defer e.gate.leave()
 	if e.doc == nil {
 		e.doc = NewEmptyDocumentAST()
 	}
@@ -1253,6 +1379,8 @@ func (e *BlockEditor) selectedSingleLineText() string {
 
 // OpenFindReplace opens the Calm in-page Find / Replace overlay bar.
 func (e *BlockEditor) OpenFindReplace(withReplace bool) {
+	e.gate.enter()
+	defer e.gate.leave()
 	if sel := e.selectedSingleLineText(); sel != "" {
 		e.find.query = sel
 	}
@@ -1268,16 +1396,22 @@ func (e *BlockEditor) OpenFindReplace(withReplace bool) {
 
 // CanUndo reports whether there is an undo step available.
 func (e *BlockEditor) CanUndo() bool {
+	e.gate.enter()
+	defer e.gate.leave()
 	return e.history.CanUndo()
 }
 
 // CanRedo reports whether there is a redo step available.
 func (e *BlockEditor) CanRedo() bool {
+	e.gate.enter()
+	defer e.gate.leave()
 	return e.history.CanRedo()
 }
 
 // Undo restores the previous immutable document snapshot.
 func (e *BlockEditor) Undo() {
+	e.gate.enter()
+	defer e.gate.leave()
 	if e.hasLastProps && e.lastProps.ReadOnly {
 		return
 	}
@@ -1293,6 +1427,8 @@ func (e *BlockEditor) Undo() {
 
 // Redo re-applies the latest undone document snapshot.
 func (e *BlockEditor) Redo() {
+	e.gate.enter()
+	defer e.gate.leave()
 	if e.hasLastProps && e.lastProps.ReadOnly {
 		return
 	}
@@ -1379,6 +1515,7 @@ func (e *BlockEditor) clearStaleMenuAndDragIDs() {
 	e.inlineMathEditFocus = false
 	e.toolbarDropdown = tbDropNone
 	e.collectionPicker = collectionPickerState{}
+	e.embedPicker = embedPickerState{}
 	e.draggingBlockID = ""
 	e.pressedHandleBlockID = ""
 	e.lastDropTargetID = ""
@@ -1463,6 +1600,8 @@ func (e *BlockEditor) ScrollState() ui.ScrollState {
 // ScrollToHeading finds the first matching heading or Toggle heading by text, auto-expands
 // any collapsed Toggle ancestor, schedules smooth scrolling into view, and triggers a pulse.
 func (e *BlockEditor) ScrollToHeading(heading string) {
+	e.gate.enter()
+	defer e.gate.leave()
 	target := strings.TrimSpace(heading)
 	if target == "" || e.doc == nil {
 		return
@@ -1505,6 +1644,8 @@ func resolvePaperWidth(props contracts.BlockEditorProps) (paperW float32, fullBl
 
 // Render paints the complete Mote pure-MyGo GPU block editor for the current frame.
 func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
+	e.gate.enter()
+	defer e.gate.leave()
 	prevGlassOverlay := e.HasGlassOverlay()
 	e.glassOverlayRenderedThisFrame = false
 	e.lastProps = props
@@ -2252,6 +2393,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	e.renderSlashMenuOverlay(c, props)
 	e.renderNoteLinkMenuOverlay(c, props)
 	e.renderCollectionPickerOverlay(c, props)
+	e.renderEmbedPickerOverlay(c, props)
 	e.renderSelectionToolbarOverlay(c, props)
 	e.renderMultiBlockToolbarOverlay(c, props)
 	e.finalizeCommentHoverState()
@@ -2260,9 +2402,10 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	if !e.hoverNoteMatchedThisFrame {
 		e.clearNoteLinkHover()
 	}
-	e.renderNoteLinkHoverOverlay(c)
+	e.renderNoteLinkHoverOverlay(c, props)
 	e.renderImageLightboxOverlay(c)
 	e.renderHTMLLightboxOverlay(c)
+	e.renderPDFLightboxOverlay(c)
 	e.renderWhiteboardLightboxOverlay(c)
 	e.renderFindReplaceOverlay(c, props)
 
@@ -2535,6 +2678,10 @@ func (e *BlockEditor) collectProtectedStateIDs() map[string]struct{} {
 	if e.collectionPicker.open {
 		add(e.collectionPicker.blockID)
 		add(e.collectionPicker.replaceBlockID)
+	}
+	if e.embedPicker.open {
+		add(e.embedPicker.blockID)
+		add(e.embedPicker.replaceBlockID)
 	}
 	for id, sel := range e.selectedBlockIDs {
 		if sel {
@@ -3656,10 +3803,12 @@ func (e *BlockEditor) emitChangeWithFlags(props contracts.BlockEditorProps, bump
 func (e *BlockEditor) hasNonTOCOverlay() bool {
 	return e.lightboxImageSHA != "" ||
 		e.lightboxHTMLKey != "" ||
+		e.lightboxPDFSHA != "" ||
 		e.previewWhiteboardID != "" ||
 		e.slashMenu.open ||
 		e.linkMenu.open ||
 		e.collectionPicker.open ||
+		e.embedPicker.open ||
 		e.blockMenuID != "" ||
 		e.calloutMenuID != "" ||
 		e.codeLangMenuID != "" ||
@@ -3688,7 +3837,9 @@ func (e *BlockEditor) keepSelectionOverlayOpen(blkID string) bool {
 		e.mathEditBlockID == blkID ||
 		e.commentPop.mode != commentPopNone ||
 		e.tableMenuID == blkID ||
-		e.codeLangMenuID == blkID
+		e.codeLangMenuID == blkID ||
+		(e.embedPicker.open && e.embedPicker.replaceBlockID == blkID) ||
+		(e.collectionPicker.open && e.collectionPicker.replaceBlockID == blkID)
 }
 
 func (e *BlockEditor) canHandleEscape(c *ui.Context, props contracts.BlockEditorProps) bool {
@@ -3697,6 +3848,7 @@ func (e *BlockEditor) canHandleEscape(c *ui.Context, props contracts.BlockEditor
 		e.tocOpen ||
 		e.hoverNoteKey != "" ||
 		e.hoverNoteTargetID != "" ||
+		e.hoverNoteLabel != "" ||
 		e.tableResize.active ||
 		e.colDrag.active ||
 		e.tableDrag.pressed ||
@@ -3746,7 +3898,7 @@ func (e *BlockEditor) handleEscape(props contracts.BlockEditorProps) bool {
 
 func (e *BlockEditor) dismissOverlays() bool {
 	hoverDismissed := false
-	if e.hoverNoteKey != "" || e.hoverNoteTargetID != "" {
+	if e.hoverNoteKey != "" || e.hoverNoteTargetID != "" || e.hoverNoteLabel != "" {
 		e.clearNoteLinkHover()
 		hoverDismissed = true
 	}
@@ -3768,8 +3920,10 @@ func (e *BlockEditor) dismissOverlays() bool {
 	}
 	if e.lightboxHTMLKey != "" {
 		e.lightboxHTMLKey = ""
+		e.lightboxHTMLBlockID = ""
 		e.lightboxHTMLTitle = ""
 		e.lightboxHTMLRaw = ""
+		e.lightboxHTMLProps = contracts.BlockEditorProps{}
 		restoreSelection()
 		return true
 	}
@@ -3820,6 +3974,19 @@ func (e *BlockEditor) dismissOverlays() bool {
 		blkID := e.collectionPicker.blockID
 		e.collectionPicker = collectionPickerState{}
 		if blkID != "" {
+			e.focusedBlockID = blkID
+			e.requestFocusBlockID = blkID
+		}
+		e.invalidate()
+		return true
+	}
+	if e.embedPicker.open {
+		blkID := e.embedPicker.blockID
+		replaceID := e.embedPicker.replaceBlockID
+		e.embedPicker = embedPickerState{}
+		if replaceID != "" {
+			e.selectBlock(replaceID)
+		} else if blkID != "" {
 			e.focusedBlockID = blkID
 			e.requestFocusBlockID = blkID
 		}

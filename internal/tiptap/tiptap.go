@@ -1788,6 +1788,17 @@ func collectBlockText(node *pmPlainNode, lines *[]string) {
 			}
 		}
 		return
+	case "moteEmbed":
+		target, _ := node.Attrs["target"].(string)
+		target = strings.TrimSpace(target)
+		heading, _ := node.Attrs["heading"].(string)
+		heading = strings.TrimSpace(heading)
+		if target != "" && heading != "" {
+			*lines = append(*lines, target+"#"+heading)
+		} else if target != "" {
+			*lines = append(*lines, target)
+		}
+		return
 	case "horizontalRule":
 		return
 	case "blockMath":
@@ -2131,6 +2142,15 @@ func walkApplyTemplateVars(v any, replacer StringReplacer) {
 					attrs["caption"] = replacer.Replace(s)
 				}
 			}
+		case "moteEmbed":
+			if attrs, ok := node["attrs"].(map[string]any); ok {
+				for _, key := range []string{"target", "heading"} {
+					if s, ok := attrs[key].(string); ok && s != "" {
+						attrs[key] = replacer.Replace(s)
+					}
+				}
+			}
+			return
 		case "moteWhiteboard", "moteCollection", "htmlBlock":
 			return
 		}
@@ -2157,10 +2177,13 @@ type ExtractedNoteLink struct {
 
 const maxLinkContextRunes = 160
 
-// ExtractNoteLinks walks a Tiptap ProseMirror JSON document and returns all noteLink nodes
-// in document order along with an enclosing paragraph/block plain-text context snippet (<=160 runes).
+// ExtractNoteLinks walks a Tiptap ProseMirror JSON document and returns all noteLink and
+// moteEmbed nodes in document order (deduplicated by target and heading) along with an
+// enclosing paragraph/block plain-text context snippet (<=160 runes).
 func ExtractNoteLinks(docJSON []byte) []ExtractedNoteLink {
-	if !bytes.Contains(docJSON, []byte("noteLink")) {
+	if !bytes.Contains(docJSON, []byte("noteLink")) &&
+		!bytes.Contains(docJSON, []byte("moteEmbed")) &&
+		!bytes.Contains(docJSON, []byte(`\u`)) {
 		return nil
 	}
 	doc := decodePlainNode(docJSON)
@@ -2206,14 +2229,171 @@ func collectNoteLinks(node *pmPlainNode, ctx *lazyPlainBlockText, out *[]Extract
 		local := lazyPlainBlockText{node: node}
 		ctx = &local
 	}
-	if node.Type == "noteLink" {
+	switch node.Type {
+	case "noteLink":
 		link := noteLinkFromAttrs(node.Attrs, ctx.get())
-		*out = append(*out, link)
+		appendDedupedExtractedNoteLink(out, link, true)
+		return
+	case "moteEmbed":
+		if link, ok := moteEmbedFromAttrs(node.Attrs, ctx.get()); ok {
+			appendDedupedExtractedNoteLink(out, link, false)
+		}
 		return
 	}
 	for _, child := range node.Content {
 		collectNoteLinks(child, ctx, out)
 	}
+}
+
+func isUUIDLikeString(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func moteEmbedFromAttrs(attrs map[string]any, blockText string) (ExtractedNoteLink, bool) {
+	if len(attrs) == 0 {
+		return ExtractedNoteLink{}, false
+	}
+	targetID, _ := attrs["targetId"].(string)
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		if noteID, ok := attrs["noteId"].(string); ok {
+			targetID = strings.TrimSpace(noteID)
+		}
+	}
+
+	rawTarget, _ := attrs["target"].(string)
+	rawTarget = strings.TrimSpace(rawTarget)
+
+	idAttr, _ := attrs["id"].(string)
+	idAttr = strings.TrimSpace(idAttr)
+	if strings.HasPrefix(idAttr, "blk_") {
+		idAttr = ""
+	}
+
+	if rawTarget == "" && idAttr != "" {
+		rawTarget = idAttr
+		if targetID == "" && isUUIDLikeString(idAttr) {
+			targetID = idAttr
+		}
+	} else if rawTarget != "" && idAttr != "" && targetID == "" && idAttr != rawTarget {
+		targetID = idAttr
+	}
+
+	heading, _ := attrs["heading"].(string)
+	heading = strings.TrimSpace(heading)
+	blockID, _ := attrs["blockId"].(string)
+	blockID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(blockID), "^"))
+
+	if heading == "" && blockID == "" && strings.Contains(rawTarget, "#") {
+		if hashIdx := strings.IndexByte(rawTarget, '#'); hashIdx >= 0 {
+			left := strings.TrimSpace(rawTarget[:hashIdx])
+			frag := strings.TrimSpace(rawTarget[hashIdx+1:])
+			if left != "" {
+				rawTarget = left
+				if strings.HasPrefix(frag, "^") {
+					blockID = strings.TrimSpace(frag[1:])
+				} else {
+					heading = frag
+				}
+			}
+		}
+	}
+
+	if rawTarget == "" && targetID != "" {
+		rawTarget = targetID
+	}
+	if rawTarget == "" && targetID == "" {
+		return ExtractedNoteLink{}, false
+	}
+
+	if targetID == "" && isUUIDLikeString(rawTarget) {
+		targetID = rawTarget
+	}
+
+	label, _ := attrs["label"].(string)
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = rawTarget
+	}
+
+	ctxSource := strings.TrimSpace(blockText)
+	if ctxSource == "" {
+		switch {
+		case blockID != "" && rawTarget != "":
+			ctxSource = rawTarget + "#^" + blockID
+		case heading != "" && rawTarget != "":
+			ctxSource = rawTarget + "#" + heading
+		default:
+			ctxSource = label
+		}
+	}
+
+	return ExtractedNoteLink{
+		TargetID:  targetID,
+		Label:     label,
+		Heading:   heading,
+		RawTarget: rawTarget,
+		Context:   buildLinkContext(ctxSource, label, maxLinkContextRunes),
+	}, true
+}
+
+func extractedLinkRawRef(l ExtractedNoteLink) string {
+	if r := strings.TrimSpace(l.RawTarget); r != "" {
+		return strings.ToLower(r)
+	}
+	return strings.ToLower(strings.TrimSpace(l.Label))
+}
+
+func appendDedupedExtractedNoteLink(out *[]ExtractedNoteLink, link ExtractedNoteLink, hasInlineContext bool) {
+	tid := strings.TrimSpace(link.TargetID)
+	rawRef := extractedLinkRawRef(link)
+	if tid == "" && rawRef == "" {
+		return
+	}
+	heading := strings.TrimSpace(link.Heading)
+	existing := *out
+	for i := range existing {
+		cur := &existing[i]
+		if !strings.EqualFold(strings.TrimSpace(cur.Heading), heading) {
+			continue
+		}
+		curTID := strings.TrimSpace(cur.TargetID)
+		if tid != "" && curTID != "" {
+			if tid != curTID {
+				continue
+			}
+		} else {
+			curRaw := extractedLinkRawRef(*cur)
+			if rawRef == "" || curRaw == "" || rawRef != curRaw {
+				continue
+			}
+		}
+		if curTID == "" && tid != "" {
+			cur.TargetID = tid
+		}
+		if hasInlineContext && strings.TrimSpace(link.Context) != "" &&
+			(cur.Context == "" || cur.Context == cur.Label || cur.Context == cur.RawTarget) {
+			cur.Context = link.Context
+		}
+		return
+	}
+	*out = append(*out, link)
 }
 
 func noteLinkFromAttrs(attrs map[string]any, blockText string) ExtractedNoteLink {
@@ -2296,7 +2476,7 @@ func ResolveNoteLinks(docJSON []byte, resolver func(link ExtractedNoteLink) (tar
 	// Fast path: canonical doc JSON is already validated (root type == "doc", top-level "content"
 	// present, valid JSON, no non-canonical \u escapes such as \u006eoteLink).
 	if isCanonicalDocJSON(trimmed) {
-		if !bytes.Contains(trimmed, []byte(`"noteLink"`)) {
+		if !bytes.Contains(trimmed, []byte(`"noteLink"`)) && !bytes.Contains(trimmed, []byte(`"moteEmbed"`)) {
 			return bytes.Clone(trimmed), nil, false, nil
 		}
 		if err := json.Unmarshal(trimmed, &root); err != nil {
@@ -2308,7 +2488,7 @@ func ResolveNoteLinks(docJSON []byte, resolver func(link ExtractedNoteLink) (tar
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if !bytes.Contains(norm, []byte(`"noteLink"`)) {
+		if !bytes.Contains(norm, []byte(`"noteLink"`)) && !bytes.Contains(norm, []byte(`"moteEmbed"`)) {
 			return norm, nil, false, nil
 		}
 		if err := json.Unmarshal(norm, &root); err != nil {
@@ -2356,7 +2536,8 @@ func walkResolveNoteLinks(node map[string]any, ctx *lazyRawBlockText, resolver f
 		local := lazyRawBlockText{node: node}
 		ctx = &local
 	}
-	if nodeType == "noteLink" {
+	switch nodeType {
+	case "noteLink":
 		attrs, _ := node["attrs"].(map[string]any)
 		if attrs == nil {
 			attrs = map[string]any{}
@@ -2377,7 +2558,35 @@ func walkResolveNoteLinks(node map[string]any, ctx *lazyRawBlockText, resolver f
 				link.TargetID = newID
 			}
 		}
-		*out = append(*out, link)
+		appendDedupedExtractedNoteLink(out, link, true)
+		return
+	case "moteEmbed":
+		attrs, _ := node["attrs"].(map[string]any)
+		link, ok := moteEmbedFromAttrs(attrs, ctx.get())
+		if !ok {
+			return
+		}
+		if resolver != nil {
+			if newID, update := resolver(link); update {
+				newID = strings.TrimSpace(newID)
+				curAttrID, _ := attrs["targetId"].(string)
+				curAttrID = strings.TrimSpace(curAttrID)
+				if newID != curAttrID {
+					if attrs == nil {
+						attrs = map[string]any{}
+						node["attrs"] = attrs
+					}
+					if newID == "" {
+						delete(attrs, "targetId")
+					} else {
+						attrs["targetId"] = newID
+					}
+					*changed = true
+				}
+				link.TargetID = newID
+			}
+		}
+		appendDedupedExtractedNoteLink(out, link, false)
 		return
 	}
 	children, _ := node["content"].([]any)
@@ -2570,6 +2779,8 @@ func serializeBlock(node *pmNode, indent string, assetURL func(sha string) strin
 		return serializeMoteWhiteboard(node)
 	case "moteCollection":
 		return serializeMoteCollection(node)
+	case "moteEmbed":
+		return serializeMoteEmbed(node)
 	case "htmlBlock":
 		return serializeMoteHTMLBlock(node)
 	default:

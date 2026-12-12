@@ -36,8 +36,8 @@ func canonicalExternalMDPath(absPath string) string {
 	return filepath.Clean(absPath)
 }
 
-func runDesktop(args []string, initialMarkdownFiles []string, explicit bool) error {
-	if !explicit && len(args) == 0 && len(initialMarkdownFiles) == 0 {
+func runDesktop(args []string, initialMarkdownFiles []string, initialDeepLinks []string, explicit bool) error {
+	if !explicit && len(args) == 0 && len(initialMarkdownFiles) == 0 && len(initialDeepLinks) == 0 {
 		printUsage()
 		return nil
 	}

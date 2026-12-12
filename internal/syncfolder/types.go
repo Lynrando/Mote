@@ -240,6 +240,23 @@ type SyncReport struct {
 	SkippedMalformed int      `json:"skipped_malformed"`
 }
 
+// GCOptions configures a Sync Folder garbage collection pass.
+type GCOptions struct {
+	DryRun        bool `json:"dry_run"`
+	KeepSnapshots int  `json:"keep_snapshots"`
+}
+
+// GCReport summarizes a Sync Folder garbage collection (or dry-run) pass.
+type GCReport struct {
+	DryRun            bool  `json:"dry_run"`
+	RetainedSnapshots int   `json:"retained_snapshots"`
+	DeletedSnapshots  int   `json:"deleted_snapshots"`
+	DeletedChunks     int   `json:"deleted_chunks"`
+	DeletedBlobs      int   `json:"deleted_blobs"`
+	ReclaimedBytes    int64 `json:"reclaimed_bytes"`
+	SnapshotCompacted bool  `json:"snapshot_compacted"`
+}
+
 // Options configures a Sync Folder Manager.
 type Options struct {
 	Store             *db.SQLStore

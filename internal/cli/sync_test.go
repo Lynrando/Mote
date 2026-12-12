@@ -4,13 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/server"
+	"github.com/Lynrando/Mote/internal/service/blob"
+	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
@@ -185,4 +193,189 @@ func TestCLISyncTwoDevicesOfflineOutboxFlushAndRoundTrip(t *testing.T) {
 	if err := runner.Run(context.Background(), []string{"--direct", "--data", dirB, "sync"}); err == nil {
 		t.Fatal("expected error running `mote sync` when sync folder is disabled")
 	}
+}
+
+func TestSyncGCCLIDirectAndHTTPServerModes(t *testing.T) {
+	t.Setenv(config.EnvSyncDir, "")
+	t.Setenv(config.EnvSyncPassphrase, "")
+	t.Setenv(config.EnvDeviceID, "cli_gc_dev")
+
+	passphrase := "cli-gc-passphrase-2026"
+
+	// Part 1: Direct offline mode (`--direct`).
+	t.Run("DirectOfflineMode", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "direct-local")
+		syncDir := filepath.Join(t.TempDir(), "direct-cloud-sync")
+
+		_ = runDirectCLIJSON(t, dataDir, "add", "--title", "Direct GC Note 1", "Body 1")
+		_ = runDirectCLIJSON(t, dataDir, "sync", "set", syncDir, "--passphrase", passphrase)
+		_ = runDirectCLIJSON(t, dataDir, "add", "--title", "Direct GC Note 2", "Body 2")
+
+		orphanPath := filepath.Join(syncDir, "blobs", "12", "34", strings.Repeat("1", 64)+syncfolder.BlobFileExt)
+		if err := os.MkdirAll(filepath.Dir(orphanPath), 0o755); err != nil {
+			t.Fatalf("MkdirAll orphan: %v", err)
+		}
+		if err := os.WriteFile(orphanPath, bytes.Repeat([]byte("D"), 150), 0o644); err != nil {
+			t.Fatalf("WriteFile orphan: %v", err)
+		}
+
+		// Lock -> `mote sync gc` must fail cleanly.
+		_ = runDirectCLIJSON(t, dataDir, "sync", "lock")
+		{
+			var out, errBuf bytes.Buffer
+			r := &Runner{In: strings.NewReader(""), Out: &out, ErrOut: &errBuf, StdinIsTTY: true}
+			if err := r.Run(context.Background(), []string{"--direct", "--data", dataDir, "sync", "gc", "--json"}); err == nil {
+				t.Fatal("expected `mote sync gc` while locked to fail")
+			}
+		}
+		_ = runDirectCLIJSON(t, dataDir, "sync", "unlock", "--passphrase", passphrase)
+
+		// Dry-run via CLI JSON.
+		rawDry := runDirectCLIJSON(t, dataDir, "sync", "gc", "--dry-run", "--keep-snapshots", "2")
+		var dryRep syncfolder.GCReport
+		if err := json.Unmarshal([]byte(rawDry), &dryRep); err != nil {
+			t.Fatalf("decode dry GCReport: %v", err)
+		}
+		if !dryRep.DryRun || dryRep.DeletedBlobs != 1 || dryRep.ReclaimedBytes != 150 {
+			t.Fatalf("unexpected direct dry-run GCReport: %+v", dryRep)
+		}
+		if _, err := os.Stat(orphanPath); err != nil {
+			t.Fatalf("expected orphan blob preserved after dry-run: %v", err)
+		}
+
+		// Real GC via CLI JSON compacts snapshot and prunes chunks + orphan blob.
+		rawReal := runDirectCLIJSON(t, dataDir, "sync", "gc", "--keep-snapshots", "2")
+		var realRep syncfolder.GCReport
+		if err := json.Unmarshal([]byte(rawReal), &realRep); err != nil {
+			t.Fatalf("decode real GCReport: %v", err)
+		}
+		if realRep.DryRun || !realRep.SnapshotCompacted || realRep.RetainedSnapshots != 1 ||
+			realRep.DeletedChunks < 2 || realRep.DeletedBlobs != 1 || realRep.ReclaimedBytes <= 150 {
+			t.Fatalf("unexpected direct real GCReport: %+v", realRep)
+		}
+		if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+			t.Fatal("expected orphan blob deleted after real CLI GC")
+		}
+
+		// Also verify human-readable non-JSON output works cleanly.
+		var humanOut, humanErr bytes.Buffer
+		r := &Runner{In: strings.NewReader(""), Out: &humanOut, ErrOut: &humanErr, StdinIsTTY: true}
+		if err := r.Run(context.Background(), []string{"--direct", "--data", dataDir, "sync", "gc", "--dry-run"}); err != nil {
+			t.Fatalf("human-readable sync gc --dry-run failed: %v", err)
+		}
+		if !strings.Contains(humanOut.String(), "Sync GC (dry-run)") {
+			t.Fatalf("unexpected human-readable output: %q", humanOut.String())
+		}
+	})
+
+	// Part 2: HTTP Server mode (`--server <url>`).
+	t.Run("HTTPServerMode", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		dataDir := filepath.Join(t.TempDir(), "http-local")
+		syncDir := filepath.Join(t.TempDir(), "http-cloud-sync")
+
+		cfg := config.Defaults()
+		cfg.DataDir = dataDir
+		if err := cfg.Finalize(); err != nil {
+			t.Fatalf("Finalize: %v", err)
+		}
+		store, err := sqlite.Open(ctx, cfg.DBPath())
+		if err != nil {
+			t.Fatalf("sqlite.Open: %v", err)
+		}
+		defer store.Close()
+
+		localStore, err := local.New(cfg.DataDir)
+		if err != nil {
+			t.Fatalf("local.New: %v", err)
+		}
+		broker := events.NewBroker()
+		blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
+		ops := noteops.NewService(store, broker)
+		syncMgr, err := syncfolder.New(syncfolder.Options{
+			Store:             store,
+			DataDir:           cfg.DataDir,
+			DeviceID:          "cli_http_gc_dev",
+			KDFParams:         &syncfolder.Argon2Params{Time: 1, MemoryKiB: 8 * 1024, Threads: 1},
+			SnapshotThreshold: 500,
+		})
+		if err != nil {
+			t.Fatalf("syncfolder.New: %v", err)
+		}
+		defer syncMgr.Close()
+
+		srv := server.New(server.Dependencies{
+			Config:      cfg,
+			Store:       store,
+			Broker:      broker,
+			BlobService: blobSvc,
+			NoteOps:     ops,
+			SyncManager: syncMgr,
+			Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Version:     "test-http",
+		})
+
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen: %v", err)
+		}
+		baseURL := "http://" + ln.Addr().String()
+		srvDone := make(chan error, 1)
+		go func() {
+			srvDone <- srv.ServeListener(ctx, ln)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-srvDone
+		})
+		<-srv.ServerInfoReady()
+
+		runHTTPCLI := func(args ...string) string {
+			t.Helper()
+			var out, errBuf bytes.Buffer
+			r := &Runner{In: strings.NewReader(""), Out: &out, ErrOut: &errBuf, StdinIsTTY: true}
+			full := append([]string{"--server", baseURL}, args...)
+			if err := r.Run(ctx, full); err != nil {
+				t.Fatalf("http cli %v failed: %v (stderr=%s)", full, err, errBuf.String())
+			}
+			return out.String()
+		}
+
+		_ = runHTTPCLI("add", "--title", "HTTP GC Note 1", "Alpha", "--json")
+		_ = runHTTPCLI("sync", "set", syncDir, "--passphrase", passphrase, "--json")
+		_ = runHTTPCLI("add", "--title", "HTTP GC Note 2", "Beta", "--json")
+		_ = runHTTPCLI("sync", "now", "--json")
+
+		orphanPath := filepath.Join(syncDir, "blobs", "98", "76", strings.Repeat("9", 64)+syncfolder.BlobFileExt)
+		if err := os.MkdirAll(filepath.Dir(orphanPath), 0o755); err != nil {
+			t.Fatalf("MkdirAll orphan: %v", err)
+		}
+		if err := os.WriteFile(orphanPath, bytes.Repeat([]byte("H"), 320), 0o644); err != nil {
+			t.Fatalf("WriteFile orphan: %v", err)
+		}
+
+		rawDry := runHTTPCLI("sync", "gc", "--dry-run", "--keep-snapshots", "1", "--json")
+		var dryRep syncfolder.GCReport
+		if err := json.Unmarshal([]byte(rawDry), &dryRep); err != nil {
+			t.Fatalf("decode HTTP dry GCReport: %v", err)
+		}
+		if !dryRep.DryRun || dryRep.DeletedBlobs != 1 || dryRep.ReclaimedBytes != 320 {
+			t.Fatalf("unexpected HTTP dry GCReport: %+v", dryRep)
+		}
+
+		rawReal := runHTTPCLI("sync", "gc", "--keep-snapshots", "1", "--json")
+		var realRep syncfolder.GCReport
+		if err := json.Unmarshal([]byte(rawReal), &realRep); err != nil {
+			t.Fatalf("decode HTTP real GCReport: %v", err)
+		}
+		if realRep.DryRun || !realRep.SnapshotCompacted || realRep.RetainedSnapshots != 1 ||
+			realRep.DeletedChunks < 2 || realRep.DeletedBlobs != 1 || realRep.ReclaimedBytes <= 320 {
+			t.Fatalf("unexpected HTTP real GCReport: %+v", realRep)
+		}
+		if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+			t.Fatal("expected orphan blob deleted via HTTP server mode CLI GC")
+		}
+	})
 }

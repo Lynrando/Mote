@@ -731,6 +731,8 @@ func findBlockByCommentThread(blocks []*BlockNode, threadID, blockID string) *Bl
 // ScrollToCommentThread scrolls smoothly to the block anchored by threadID/blockID, auto-expanding
 // any collapsed Toggle ancestors, pulsing the block, and optionally opening the anchored thread popover.
 func (e *BlockEditor) ScrollToCommentThread(threadID, blockID string, openPopover bool) {
+	e.gate.enter()
+	defer e.gate.leave()
 	if e.doc == nil {
 		return
 	}

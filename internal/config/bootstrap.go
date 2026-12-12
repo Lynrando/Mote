@@ -7,18 +7,31 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const (
 	// EnvBootstrapConfig optionally overrides the path to Mote's user-level bootstrap config file
 	// (primarily for deterministic isolated testing).
 	EnvBootstrapConfig = "MOTE_BOOTSTRAP_CONFIG"
+
+	// MaxRecentVaults caps the number of persisted recent vaults in bootstrap.json.
+	MaxRecentVaults = 12
 )
 
+// RecentVault records a workspace vault folder opened by the user.
+type RecentVault struct {
+	Path         string `json:"path"`
+	Name         string `json:"name,omitempty"`
+	LastOpenedAt int64  `json:"last_opened_at,omitempty"`
+}
+
 // BootstrapConfig stores minimal user-level startup configuration outside the workspace data
-// directory so Mote can open a custom DataDir chosen during Onboarding on subsequent launches.
+// directory so Mote can open a custom DataDir chosen during Onboarding on subsequent launches
+// and offer recent vaults in the Multi-Vault Switcher.
 type BootstrapConfig struct {
-	DataDir string `json:"data_dir,omitempty"`
+	DataDir      string        `json:"data_dir,omitempty"`
+	RecentVaults []RecentVault `json:"recent_vaults,omitempty"`
 }
 
 // BootstrapConfigPath returns the user-level bootstrap config file path
@@ -37,21 +50,174 @@ func BootstrapConfigPath() string {
 	return ""
 }
 
-// LoadBootstrapDataDir reads the persisted user-chosen DataDir from BootstrapConfigPath().
-// Returns "" if the file does not exist, is invalid, or specifies no directory.
-func LoadBootstrapDataDir() string {
+// VaultDisplayName derives a human-friendly display name for a vault data directory.
+func VaultDisplayName(rawDir string) string {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return ""
+	}
+	base := filepath.Base(dir)
+	if strings.EqualFold(base, ".mote") {
+		return "Default Vault (~/.mote)"
+	}
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return dir
+	}
+	return base
+}
+
+func loadBootstrapConfig() BootstrapConfig {
 	path := BootstrapConfigPath()
 	if path == "" {
-		return ""
+		return BootstrapConfig{}
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
-		return ""
+		return BootstrapConfig{}
 	}
 	var cfg BootstrapConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return ""
+		return BootstrapConfig{}
 	}
+	cfg.RecentVaults = normalizeRecentVaults(cfg.RecentVaults)
+	return cfg
+}
+
+func normalizeRecentVaults(entries []RecentVault) []RecentVault {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]RecentVault, 0, min(MaxRecentVaults, len(entries)))
+	for _, entry := range entries {
+		p := NormalizeDataDirPath(entry.Path)
+		if p == "" {
+			continue
+		}
+		dup := false
+		for _, existing := range out {
+			if SameDataDirPath(existing.Path, p) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		name := strings.TrimSpace(entry.Name)
+		if name == "" {
+			name = VaultDisplayName(p)
+		}
+		out = append(out, RecentVault{
+			Path:         p,
+			Name:         name,
+			LastOpenedAt: entry.LastOpenedAt,
+		})
+		if len(out) >= MaxRecentVaults {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func upsertRecentVaults(existing []RecentVault, rawDir string, now int64) []RecentVault {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return normalizeRecentVaults(existing)
+	}
+	cleaned := normalizeRecentVaults(existing)
+	if len(cleaned) > 0 && now <= cleaned[0].LastOpenedAt {
+		now = cleaned[0].LastOpenedAt + 1
+	}
+	name := VaultDisplayName(dir)
+	for _, entry := range cleaned {
+		if SameDataDirPath(entry.Path, dir) && strings.TrimSpace(entry.Name) != "" {
+			name = strings.TrimSpace(entry.Name)
+			break
+		}
+	}
+	out := make([]RecentVault, 0, min(MaxRecentVaults, len(cleaned)+1))
+	out = append(out, RecentVault{
+		Path:         dir,
+		Name:         name,
+		LastOpenedAt: now,
+	})
+	for _, entry := range cleaned {
+		if SameDataDirPath(entry.Path, dir) {
+			continue
+		}
+		out = append(out, entry)
+		if len(out) >= MaxRecentVaults {
+			break
+		}
+	}
+	return out
+}
+
+// ListRecentVaults returns the persisted recent vaults in most-recently-opened order
+// (deduplicated via SameDataDirPath and capped at MaxRecentVaults).
+func ListRecentVaults() []RecentVault {
+	cfg := loadBootstrapConfig()
+	if len(cfg.RecentVaults) == 0 {
+		return nil
+	}
+	out := make([]RecentVault, len(cfg.RecentVaults))
+	copy(out, cfg.RecentVaults)
+	return out
+}
+
+// RecordRecentVault records dir at the front of RecentVaults in bootstrap.json without
+// modifying the persisted startup DataDir field.
+func RecordRecentVault(rawDir string) error {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return fmt.Errorf("vault folder path cannot be empty")
+	}
+	cfgPath := BootstrapConfigPath()
+	if cfgPath == "" {
+		return fmt.Errorf("unable to resolve user configuration directory")
+	}
+	cfg := loadBootstrapConfig()
+	cfg.RecentVaults = upsertRecentVaults(cfg.RecentVaults, dir, time.Now().UnixMilli())
+	return writeBootstrapConfigAtomic(cfgPath, cfg)
+}
+
+// RemoveRecentVault removes any entry matching rawDir (via SameDataDirPath) from RecentVaults.
+func RemoveRecentVault(rawDir string) error {
+	dir := NormalizeDataDirPath(rawDir)
+	if dir == "" {
+		return nil
+	}
+	cfgPath := BootstrapConfigPath()
+	if cfgPath == "" {
+		return nil
+	}
+	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+		return nil
+	}
+	cfg := loadBootstrapConfig()
+	filtered := make([]RecentVault, 0, len(cfg.RecentVaults))
+	for _, entry := range cfg.RecentVaults {
+		if !SameDataDirPath(entry.Path, dir) {
+			filtered = append(filtered, entry)
+		}
+	}
+	cfg.RecentVaults = filtered
+	if strings.TrimSpace(cfg.DataDir) == "" && len(cfg.RecentVaults) == 0 {
+		if err := os.Remove(cfgPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove bootstrap config: %w", err)
+		}
+		return nil
+	}
+	return writeBootstrapConfigAtomic(cfgPath, cfg)
+}
+
+// LoadBootstrapDataDir reads the persisted user-chosen DataDir from BootstrapConfigPath().
+// Returns "" if the file does not exist, is invalid, or specifies no directory.
+func LoadBootstrapDataDir() string {
+	cfg := loadBootstrapConfig()
 	dir := expandHome(strings.TrimSpace(cfg.DataDir))
 	if dir == "" {
 		return ""
@@ -86,23 +252,34 @@ func SaveBootstrapDataDir(rawDir string) (string, error) {
 	if cfgPath == "" {
 		return "", fmt.Errorf("unable to resolve user configuration directory")
 	}
-	if err := writeBootstrapConfigAtomic(cfgPath, BootstrapConfig{DataDir: dir}); err != nil {
+	cfg := loadBootstrapConfig()
+	cfg.DataDir = dir
+	cfg.RecentVaults = upsertRecentVaults(cfg.RecentVaults, dir, time.Now().UnixMilli())
+	if err := writeBootstrapConfigAtomic(cfgPath, cfg); err != nil {
 		return "", err
 	}
 	return dir, nil
 }
 
-// ClearBootstrapDataDir removes any persisted custom bootstrap.json override so subsequent
-// launches default cleanly back to ~/.mote.
+// ClearBootstrapDataDir removes any persisted custom bootstrap.json DataDir override so
+// subsequent launches default cleanly back to ~/.mote, preserving RecentVaults if any exist.
 func ClearBootstrapDataDir() error {
 	cfgPath := BootstrapConfigPath()
 	if cfgPath == "" {
 		return nil
 	}
-	if err := os.Remove(cfgPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove bootstrap config: %w", err)
+	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+		return nil
 	}
-	return nil
+	cfg := loadBootstrapConfig()
+	if len(cfg.RecentVaults) == 0 {
+		if err := os.Remove(cfgPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove bootstrap config: %w", err)
+		}
+		return nil
+	}
+	cfg.DataDir = ""
+	return writeBootstrapConfigAtomic(cfgPath, cfg)
 }
 
 // NormalizeDataDirPath trims, expands ~, and resolves an absolute clean path for a data folder.

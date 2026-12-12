@@ -322,8 +322,14 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 
 	case ElementArrow, ElementLine:
 		start, end := ResolveConnectorEndpoints(el, byID)
+		var orthoPts []Point
 		fmt.Fprintf(b, `<g%s>`, opAttr)
-		if el.Routing == RoutingCurved {
+		if el.Routing == RoutingOrthogonal {
+			orthoPts = ResolveConnectorOrthoPoints(el, byID)
+			d := buildRoundedOrthoSVGPathD(orthoPts, 6.0)
+			fmt.Fprintf(b, `<path d="%s" fill="none" stroke="%s" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"%s/>`,
+				d, stroke, sw, dashAttr)
+		} else if el.Routing == RoutingCurved {
 			ctrl := ConnectorControlPoint(start, end, el.Routing)
 			fmt.Fprintf(b, `<path d="M %.1f %.1f Q %.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"%s/>`,
 				start.X, start.Y, ctrl.X, ctrl.Y, end.X, end.Y, stroke, sw, dashAttr)
@@ -332,11 +338,21 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 				start.X, start.Y, end.X, end.Y, stroke, sw, dashAttr)
 		}
 		if el.StartArrowhead == ArrowheadArrow {
-			tan := ConnectorTangent(start, end, el.Routing, true)
+			var tan Point
+			if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+				tan = OrthoConnectorTangent(orthoPts, true)
+			} else {
+				tan = ConnectorTangent(start, end, el.Routing, true)
+			}
 			writeSVGArrowhead(b, start, tan, sw, stroke)
 		}
 		if el.EndArrowhead == ArrowheadArrow {
-			tan := ConnectorTangent(start, end, el.Routing, false)
+			var tan Point
+			if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+				tan = OrthoConnectorTangent(orthoPts, false)
+			} else {
+				tan = ConnectorTangent(start, end, el.Routing, false)
+			}
 			writeSVGArrowhead(b, end, tan, sw, stroke)
 		}
 		if strings.TrimSpace(el.Label) != "" {
@@ -344,11 +360,16 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 			labelText := strings.TrimSpace(el.Label)
 			estW := math.Max(36, MeasureApproxTextWidth(labelText, 11.5)+16)
 			estH := 24.0
-			center := ConnectorLabelPosition(
-				start, end, el.Routing, estW, estH,
-				el.StartArrowhead == ArrowheadArrow,
-				el.EndArrowhead == ArrowheadArrow,
-			)
+			var center Point
+			if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+				center = OrthoConnectorLabelPosition(orthoPts, estW, estH, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+			} else {
+				center = ConnectorLabelPosition(
+					start, end, el.Routing, estW, estH,
+					el.StartArrowhead == ArrowheadArrow,
+					el.EndArrowhead == ArrowheadArrow,
+				)
+			}
 			fmt.Fprintf(b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="%s" stroke="%s" stroke-width="1"/>`,
 				center.X-estW/2, center.Y-estH/2, estW, estH, pillBg, cardBorderHex)
 			fmt.Fprintf(b, `<text x="%.1f" y="%.1f" text-anchor="middle" dominant-baseline="central" font-family="%s" font-size="11.5" fill="%s">%s</text>`,
@@ -414,6 +435,48 @@ func writeElementSVG(b *strings.Builder, el Element, opts SVGExportOptions, pal 
 		}
 		b.WriteString(`</g>`)
 	}
+}
+
+func buildRoundedOrthoSVGPathD(pts []Point, cornerRadius float64) string {
+	if len(pts) == 0 {
+		return ""
+	}
+	var d strings.Builder
+	fmt.Fprintf(&d, "M %.1f %.1f", pts[0].X, pts[0].Y)
+	if len(pts) == 1 {
+		return d.String()
+	}
+	if cornerRadius <= 0 || len(pts) == 2 {
+		for i := 1; i < len(pts); i++ {
+			fmt.Fprintf(&d, " L %.1f %.1f", pts[i].X, pts[i].Y)
+		}
+		return d.String()
+	}
+	for i := 1; i < len(pts)-1; i++ {
+		prev := pts[i-1]
+		cur := pts[i]
+		next := pts[i+1]
+		d1 := Distance(prev, cur)
+		d2 := Distance(cur, next)
+		r := math.Min(cornerRadius, math.Min(d1, d2)*0.45)
+		if r < 1.0 || d1 < 1e-3 || d2 < 1e-3 {
+			fmt.Fprintf(&d, " L %.1f %.1f", cur.X, cur.Y)
+			continue
+		}
+		inPt := Point{
+			X: cur.X - (cur.X-prev.X)/d1*r,
+			Y: cur.Y - (cur.Y-prev.Y)/d1*r,
+		}
+		outPt := Point{
+			X: cur.X + (next.X-cur.X)/d2*r,
+			Y: cur.Y + (next.Y-cur.Y)/d2*r,
+		}
+		fmt.Fprintf(&d, " L %.1f %.1f Q %.1f %.1f %.1f %.1f",
+			inPt.X, inPt.Y, cur.X, cur.Y, outPt.X, outPt.Y)
+	}
+	last := pts[len(pts)-1]
+	fmt.Fprintf(&d, " L %.1f %.1f", last.X, last.Y)
+	return d.String()
 }
 
 func writeSVGArrowhead(b *strings.Builder, tip, unitTangent Point, sw float64, stroke string) {

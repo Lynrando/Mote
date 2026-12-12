@@ -34,10 +34,12 @@ func (r *Runner) runSync(ctx context.Context, opts GlobalOptions, args []string)
 		return r.runSyncLock(ctx, opts, subArgs)
 	case "passwd", "passphrase", "change-passphrase":
 		return r.runSyncPasswd(ctx, opts, subArgs)
+	case "gc":
+		return r.runSyncGC(ctx, opts, subArgs)
 	case "off", "disable", "disconnect":
 		return r.runSyncOff(ctx, opts, subArgs)
 	default:
-		return fmt.Errorf("usage: mote sync [status | now | set <dir> | unlock | lock | passwd | off] [--json]")
+		return fmt.Errorf("usage: mote sync [status | now | set <dir> | unlock | lock | passwd | gc | off] [--json]")
 	}
 }
 
@@ -320,6 +322,56 @@ func (r *Runner) runSyncOff(ctx context.Context, opts GlobalOptions, args []stri
 	}
 	fmt.Fprintf(r.Out, "Folder sync disabled (local database stays in %s).\n", res.Status.LocalDataDir)
 	return nil
+}
+
+func (r *Runner) runSyncGC(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("sync gc", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	var dryRun bool
+	var keepSnapshots int
+	fs.BoolVar(&dryRun, "dry-run", false, "calculate reclaimable files and bytes without deleting")
+	fs.IntVar(&keepSnapshots, "keep-snapshots", 2, "minimum number of newest valid snapshots to retain")
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("usage: mote sync gc [--dry-run] [--keep-snapshots N] [--json]")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	rep, err := client.SyncGC(ctx, syncfolder.GCOptions{
+		DryRun:        dryRun,
+		KeepSnapshots: keepSnapshots,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(rep)
+	}
+	r.printSyncGC(rep)
+	return nil
+}
+
+func (r *Runner) printSyncGC(rep *syncfolder.GCReport) {
+	if rep == nil {
+		return
+	}
+	prefix := "Sync GC completed"
+	if rep.DryRun {
+		prefix = "Sync GC (dry-run)"
+	}
+	fmt.Fprintf(r.Out, "%s: retained %d snapshots | deleted %d snapshots, %d chunks, %d blobs | reclaimed %d bytes",
+		prefix, rep.RetainedSnapshots, rep.DeletedSnapshots, rep.DeletedChunks, rep.DeletedBlobs, rep.ReclaimedBytes)
+	if rep.SnapshotCompacted {
+		fmt.Fprint(r.Out, " (snapshot compacted)")
+	}
+	fmt.Fprintln(r.Out)
 }
 
 func (r *Runner) printSyncStatus(st *syncfolder.SyncStatus) {

@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +52,7 @@ type desktopSession struct {
 	initRefreshDone   chan struct{}
 
 	closePinnedWindows func()
+	focusMainWindow    func()
 	closed             bool
 }
 
@@ -105,6 +109,9 @@ func openDesktopSession(args []string, logger *slog.Logger) (*desktopSession, er
 	initPrefs := sess.appState.Prefs()
 	sess.app = shell.NewApp(sess.appState)
 	sess.app.SetLocalServerURL(baseURL)
+	if stack.server != nil {
+		stack.server.SetDesktopOpenURLHandler(sess.handleServerOpenURL)
+	}
 	if stack.syncMgr != nil {
 		sess.app.SetSyncManager(stack.syncMgr)
 		stack.syncMgr.SetOnStatusChange(func(_ syncfolder.SyncStatus) {
@@ -282,6 +289,35 @@ func (s *desktopSession) SetClosePinnedWindows(fn func()) {
 	s.mu.Unlock()
 }
 
+// SetFocusMainWindow registers the desktop window-manager hook that shows and focuses the main
+// Mote window (e.g. when /api/v1/desktop/open-url receives a mote:// deep link from CLI `mote open`).
+func (s *desktopSession) SetFocusMainWindow(fn func()) {
+	s.mu.Lock()
+	s.focusMainWindow = fn
+	s.mu.Unlock()
+}
+
+func (s *desktopSession) handleServerOpenURL(rawURL string) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("desktop session is closed")
+	}
+	app := s.app
+	focusFn := s.focusMainWindow
+	s.mu.Unlock()
+	if app == nil {
+		return errors.New("desktop shell unavailable")
+	}
+	if err := app.EnqueueDeepLink(rawURL); err != nil {
+		return err
+	}
+	if focusFn != nil {
+		focusFn()
+	}
+	return nil
+}
+
 // Start begins AppState's background broker/SSE refresh loops (for headless tests; desktop.Run
 // calls appState.Start inside mygo.App.WhenReady).
 func (s *desktopSession) Start() {
@@ -400,7 +436,8 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 		}
 	}
 
-	// Persist user bootstrap config only when targeting a non-default local data directory.
+	// Persist user bootstrap config only when targeting a non-default local data directory;
+	// when switching back to ~/.mote, clear any custom DataDir override while preserving RecentVaults.
 	savedDir := nextCfg.DataDir
 	if !config.SameDataDirPath(nextCfg.DataDir, config.DefaultDataDir()) {
 		savedDir, err = config.SaveBootstrapDataDir(nextCfg.DataDir)
@@ -408,6 +445,10 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 			cancelNext()
 			nextStack.close()
 			return "", err
+		}
+	} else if config.LoadBootstrapDataDir() != "" {
+		if clrErr := config.ClearBootstrapDataDir(); clrErr != nil {
+			s.logger.Warn("failed to clear bootstrap data dir override on switch to default vault", "error", clrErr)
 		}
 	}
 
@@ -484,6 +525,9 @@ func (s *desktopSession) SwitchDataDir(rawDir string, opts shell.WorkspaceSwitch
 	}
 
 	if s.app != nil {
+		if nextStack.server != nil {
+			nextStack.server.SetDesktopOpenURLHandler(s.handleServerOpenURL)
+		}
 		s.app.SetLocalServerURL(baseURL)
 		s.app.SetSyncManager(nextStack.syncMgr)
 		s.app.ResetAfterWorkspaceSwitch(opts.KeepOnboardingOpen)
@@ -699,4 +743,56 @@ func (s *desktopSession) Close() {
 	if stopStack != nil {
 		stopStack()
 	}
+}
+
+func tryForwardDeepLinksToRunningServer(args []string, deepLinks []string) (bool, error) {
+	if len(deepLinks) == 0 {
+		return false, nil
+	}
+	cfg, err := loadDesktopConfig(args)
+	if err != nil || cfg == nil {
+		return false, err
+	}
+
+	probeCtx, cancelProbe := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancelProbe()
+
+	var targetBaseURL string
+	if info, readErr := config.ReadServerInfo(cfg.DataDir); readErr == nil && info != nil && strings.TrimSpace(info.URL) != "" {
+		if existingURL, ok := desktop.ProbeExistingServerForDataDir(probeCtx, info.URL, cfg.DataDir); ok {
+			targetBaseURL = existingURL
+		}
+	}
+	if targetBaseURL == "" && strings.TrimSpace(cfg.Addr) != "" {
+		if existingURL, ok := desktop.ProbeExistingServerForDataDir(probeCtx, cfg.Addr, cfg.DataDir); ok {
+			targetBaseURL = existingURL
+		}
+	}
+	if targetBaseURL == "" {
+		return false, nil
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	endpoint := strings.TrimRight(targetBaseURL, "/") + "/api/v1/desktop/open-url"
+	for _, rawURL := range deepLinks {
+		body, err := json.Marshal(map[string]string{"url": rawURL})
+		if err != nil {
+			return false, err
+		}
+		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return false, fmt.Errorf("forward deep link %q failed with status %d", rawURL, resp.StatusCode)
+		}
+	}
+	return true, nil
 }

@@ -17,13 +17,22 @@
 #   --arch <arm64|amd64>  Target macOS architecture (default: host `go env GOARCH`)
 #   --out-dir <dir>       Output directory for packaged artifacts (default: dist)
 #   --skip-dmg            Build Mote.app and .tar.gz only; skip .dmg creation
+#   --notarize            Submit .dmg to Apple notary service and staple ticket
+#   --skip-notarize       Skip Apple notarization even if credentials are set
 #   -h, --help            Show this help message and exit
 #
 # Environment Variables:
-#   APPLE_SIGNING_IDENTITY  Optional Developer ID Application signing identity.
-#                           When set, signs Mote.app with hardened runtime + timestamp
-#                           (and signs the .dmg). When unset, performs ad-hoc signing
-#                           (`codesign --force --deep --sign -`).
+#   APPLE_SIGNING_IDENTITY       Optional Developer ID Application signing identity.
+#                                When set (and not "-"), signs Mote.app with hardened
+#                                runtime + timestamp (and signs the .dmg). When unset
+#                                or "-", performs ad-hoc signing (`codesign --sign -`).
+#   APPLE_ID                     Optional Apple ID email for notarization.
+#   APPLE_TEAM_ID                Optional Apple Developer Team ID for notarization.
+#   APPLE_APP_SPECIFIC_PASSWORD  Optional app-specific password for notarization.
+#                                When all three notarization variables AND a real
+#                                APPLE_SIGNING_IDENTITY are set (and --skip-notarize
+#                                is not passed), the .dmg is automatically submitted
+#                                via notarytool and stapled.
 
 set -euo pipefail
 
@@ -42,6 +51,7 @@ COMMIT=""
 ARCH=""
 OUT_DIR="dist"
 SKIP_DMG=false
+NOTARIZE_MODE="auto"
 
 usage() {
   cat <<'EOF'
@@ -56,16 +66,25 @@ Options:
   --arch <arm64|amd64>  Target GOARCH (default: host `go env GOARCH`)
   --out-dir <dir>       Output directory (default: dist)
   --skip-dmg            Skip creating the .dmg disk image
+  --notarize            Require Apple notarization and stapling of the .dmg
+  --skip-notarize       Skip Apple notarization even when credentials are set
   -h, --help            Show this help text
 
 Environment:
-  APPLE_SIGNING_IDENTITY  Optional Apple Developer ID signing identity.
-                          Defaults to ad-hoc signing (`codesign --sign -`).
+  APPLE_SIGNING_IDENTITY       Optional Apple Developer ID signing identity.
+                               Defaults to ad-hoc signing (`codesign --sign -`).
+  APPLE_ID                     Apple ID email for `xcrun notarytool`.
+  APPLE_TEAM_ID                Apple Developer Team ID for `xcrun notarytool`.
+  APPLE_APP_SPECIFIC_PASSWORD  App-specific password for `xcrun notarytool`.
 EOF
 }
 
 log() {
   printf '[package_macos] %s\n' "$*"
+}
+
+warn() {
+  printf '[package_macos] WARNING: %s\n' "$*" >&2
 }
 
 die() {
@@ -133,6 +152,14 @@ while [[ $# -gt 0 ]]; do
       SKIP_DMG=true
       shift
       ;;
+    --notarize)
+      NOTARIZE_MODE="force"
+      shift
+      ;;
+    --skip-notarize)
+      NOTARIZE_MODE="skip"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -170,6 +197,23 @@ fi
 
 if [[ ! -f "${ICON_SOURCE}" ]]; then
   die "missing application icon at ${ICON_SOURCE}"
+fi
+
+HAS_DEVELOPER_ID_SIGNING=false
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" && "${APPLE_SIGNING_IDENTITY}" != "-" ]]; then
+  HAS_DEVELOPER_ID_SIGNING=true
+fi
+
+if [[ "${NOTARIZE_MODE}" == "force" ]]; then
+  if [[ "${SKIP_DMG}" == "true" ]]; then
+    die "--notarize cannot be combined with --skip-dmg (no .dmg image to notarize)"
+  fi
+  if [[ "${HAS_DEVELOPER_ID_SIGNING}" != "true" ]]; then
+    die "--notarize requires APPLE_SIGNING_IDENTITY to be set to a valid Developer ID Application identity (ad-hoc signed builds cannot be notarized)"
+  fi
+  if [[ -z "${APPLE_ID:-}" || -z "${APPLE_TEAM_ID:-}" || -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+    die "--notarize requires APPLE_ID, APPLE_TEAM_ID, and APPLE_APP_SPECIFIC_PASSWORD environment variables"
+  fi
 fi
 
 # Resolve OUT_DIR relative to caller's working directory so relative paths behave predictably.
@@ -264,6 +308,19 @@ cat > "${INFO_PLIST}" <<EOF
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>${BUNDLE_ID}.url</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mote</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -333,7 +390,7 @@ fi
 
 # 4. Codesign Mote.app (Developer ID when APPLE_SIGNING_IDENTITY is set, else ad-hoc).
 if command -v codesign >/dev/null 2>&1; then
-  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  if [[ "${HAS_DEVELOPER_ID_SIGNING}" == "true" ]]; then
     log "Signing ${APP_BUNDLE} with identity '${APPLE_SIGNING_IDENTITY}'"
     codesign --force --deep --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP_BUNDLE}"
   else
@@ -370,13 +427,48 @@ if [[ "${SKIP_DMG}" == "false" ]]; then
     -format UDZO \
     "${DMG_PATH}"
 
-  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]] && command -v codesign >/dev/null 2>&1; then
+  if [[ "${HAS_DEVELOPER_ID_SIGNING}" == "true" ]] && command -v codesign >/dev/null 2>&1; then
     log "Signing ${DMG_PATH}"
     codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${DMG_PATH}"
   fi
   ARTIFACT_FILES+=("${DMG_NAME}")
 else
   log "Skipping .dmg creation (--skip-dmg)"
+fi
+
+# 5b. Optional Apple Notarization & Stapling (runs before SHA-256 checksums are computed).
+SHOULD_NOTARIZE=false
+if [[ "${SKIP_DMG}" == "true" ]]; then
+  if [[ "${NOTARIZE_MODE}" == "force" ]]; then
+    die "--notarize cannot be combined with --skip-dmg (no .dmg image to notarize)"
+  fi
+  log "Skipping Apple notarization (--skip-dmg)"
+elif [[ "${NOTARIZE_MODE}" == "skip" ]]; then
+  log "Skipping Apple notarization (--skip-notarize)"
+elif [[ "${NOTARIZE_MODE}" == "force" ]]; then
+  if [[ "${HAS_DEVELOPER_ID_SIGNING}" != "true" ]]; then
+    die "--notarize requires APPLE_SIGNING_IDENTITY to be set to a valid Developer ID Application identity (ad-hoc signed builds cannot be notarized)"
+  fi
+  if [[ -z "${APPLE_ID:-}" || -z "${APPLE_TEAM_ID:-}" || -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+    die "--notarize requires APPLE_ID, APPLE_TEAM_ID, and APPLE_APP_SPECIFIC_PASSWORD environment variables"
+  fi
+  SHOULD_NOTARIZE=true
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+  if [[ "${HAS_DEVELOPER_ID_SIGNING}" != "true" ]]; then
+    warn "Skipping Apple notarization: APPLE_SIGNING_IDENTITY is not configured (ad-hoc signed builds cannot be notarized)"
+  else
+    SHOULD_NOTARIZE=true
+  fi
+else
+  log "Skipping Apple notarization (APPLE_ID, APPLE_TEAM_ID, and APPLE_APP_SPECIFIC_PASSWORD not configured)"
+fi
+
+if [[ "${SHOULD_NOTARIZE}" == "true" ]]; then
+  command -v xcrun >/dev/null 2>&1 || die "xcrun is required for Apple notarization"
+  log "Submitting ${DMG_PATH} to Apple notary service (team=${APPLE_TEAM_ID})"
+  xcrun notarytool submit "$DMG_PATH" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait
+  log "Stapling notarization ticket to ${DMG_PATH}"
+  xcrun stapler staple "$DMG_PATH"
 fi
 
 # 6. Package standalone CLI/desktop archive (.tar.gz).

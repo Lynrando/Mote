@@ -933,6 +933,38 @@ func renderMiniBarSectionLabel(c *ui.Context, text string) {
 		TextColor(design.ColorMutedForeground())
 }
 
+func (cv *Canvas) renderMiniBarGroupButton(c *ui.Context, btnRadius float32) {
+	isUngroup := cv.CanUngroupSelected() && (cv.AllSelectedSameGroup() || !cv.CanGroupSelected())
+	groupIcon := resolveIconFallback("shapes", "board")
+	if isUngroup {
+		renderMiniBarActionIcon(
+			c,
+			"wb-sel-group",
+			groupIcon,
+			"Ungroup",
+			"Ungroup (⌘⇧G)",
+			btnRadius,
+			false,
+			true,
+			false,
+			cv.UngroupSelected,
+		)
+		return
+	}
+	renderMiniBarActionIcon(
+		c,
+		"wb-sel-group",
+		groupIcon,
+		"Group",
+		"Group (⌘G)",
+		btnRadius,
+		false,
+		false,
+		!cv.CanGroupSelected(),
+		cv.GroupSelected,
+	)
+}
+
 // renderSelectionMiniBar renders a compact contextual floating mini-bar directly above the selected
 // element(s) whenever !readOnly && len(cv.selected) > 0 && cv.drag == nil && cv.inlineEdit == nil.
 // Style choices (stroke color/width/style, fill color, connector routing/arrowheads) open in crisp
@@ -1007,6 +1039,8 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		}
 	}
 
+	showGroupBtn := len(selectedElems) >= 2 || cv.CanUngroupSelected()
+
 	// Estimate compact bar width for horizontal edge clamping inside [12, canvasW - barW - 12].
 	var estW float32
 	switch {
@@ -1014,8 +1048,14 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		estW = 156
 	case allSticky:
 		estW = 234
+		if showGroupBtn {
+			estW += 29
+		}
 	default:
 		estW = 104 // Duplicate + Lock + Delete + paddings
+		if showGroupBtn {
+			estW += 29
+		}
 		hasStyleTrigger := false
 		if !allImage {
 			estW += 40 // Stroke / Text color swatch trigger
@@ -1109,7 +1149,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			lockIcon := "lock"
 			lockLabel := "Lock"
 			if nc.Locked {
-				lockIcon = resolveIconFallback("unlock", "lock-open")
+				lockIcon = resolveIconFallback("lock-open", "lock")
 				lockLabel = "Unlock"
 			}
 
@@ -1135,7 +1175,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				false,
 				nc.Locked,
 				false,
-				cv.toggleLockSelected,
+				cv.ToggleLockSelected,
 			)
 			renderMiniBarActionIcon(
 				c,
@@ -1179,10 +1219,13 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			lockIcon := "lock"
 			lockLabel := "Lock"
 			if allLocked {
-				lockIcon = resolveIconFallback("unlock", "lock-open")
+				lockIcon = resolveIconFallback("lock-open", "lock")
 				lockLabel = "Unlock"
 			}
 
+			if showGroupBtn {
+				cv.renderMiniBarGroupButton(c, btnRadius)
+			}
 			renderMiniBarActionIcon(
 				c,
 				"wb-sel-dup",
@@ -1205,7 +1248,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				false,
 				allLocked,
 				false,
-				cv.toggleLockSelected,
+				cv.ToggleLockSelected,
 			)
 			renderMiniBarActionIcon(
 				c,
@@ -1319,7 +1362,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		}
 
 		if allConnector {
-			curCurved := first.Routing == RoutingCurved
+			curRouting := NormalizeConnectorRouting(string(first.Routing))
 			hasStart := first.StartArrowhead == ArrowheadArrow
 			hasEnd := first.EndArrowhead == ArrowheadArrow
 			previewCol := design.ColorForeground()
@@ -1345,22 +1388,42 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				func() {
 					ui.Box(c).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
 						var path ui.Path
-						if curCurved {
+						switch curRouting {
+						case RoutingCurved:
 							path.MoveTo(r.X+2, r.Y+r.H-2.5)
 							path.QuadTo(r.X+2, r.Y+2.5, r.X+r.W-2, r.Y+2.5)
-						} else {
+						case RoutingOrthogonal:
+							midX := r.X + r.W*0.5
+							path.MoveTo(r.X+2, r.Y+r.H-2.5)
+							path.LineTo(midX, r.Y+r.H-2.5)
+							path.LineTo(midX, r.Y+2.5)
+							path.LineTo(r.X+r.W-2, r.Y+2.5)
+						default:
 							path.MoveTo(r.X+2, r.Y+r.H-2.5)
 							path.LineTo(r.X+r.W-2, r.Y+2.5)
 						}
-						if hasEnd {
-							path.MoveTo(r.X+r.W-5.5, r.Y+2.5)
-							path.LineTo(r.X+r.W-2, r.Y+2.5)
-							path.LineTo(r.X+r.W-2, r.Y+6)
-						}
-						if hasStart {
-							path.MoveTo(r.X+2, r.Y+r.H-6)
-							path.LineTo(r.X+2, r.Y+r.H-2.5)
-							path.LineTo(r.X+5.5, r.Y+r.H-2.5)
+						if curRouting == RoutingOrthogonal {
+							if hasEnd {
+								path.MoveTo(r.X+r.W-5, r.Y+0.5)
+								path.LineTo(r.X+r.W-2, r.Y+2.5)
+								path.LineTo(r.X+r.W-5, r.Y+4.5)
+							}
+							if hasStart {
+								path.MoveTo(r.X+5, r.Y+r.H-4.5)
+								path.LineTo(r.X+2, r.Y+r.H-2.5)
+								path.LineTo(r.X+5, r.Y+r.H-0.5)
+							}
+						} else {
+							if hasEnd {
+								path.MoveTo(r.X+r.W-5.5, r.Y+2.5)
+								path.LineTo(r.X+r.W-2, r.Y+2.5)
+								path.LineTo(r.X+r.W-2, r.Y+6)
+							}
+							if hasStart {
+								path.MoveTo(r.X+2, r.Y+r.H-6)
+								path.LineTo(r.X+2, r.Y+r.H-2.5)
+								path.LineTo(r.X+5.5, r.Y+r.H-2.5)
+							}
 						}
 						p.StrokePath(&path, 1.5, previewCol)
 					})
@@ -1375,10 +1438,13 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		lockIcon := "lock"
 		lockLabel := "Lock"
 		if allLocked {
-			lockIcon = resolveIconFallback("unlock", "lock-open")
+			lockIcon = resolveIconFallback("lock-open", "lock")
 			lockLabel = "Unlock"
 		}
 
+		if showGroupBtn {
+			cv.renderMiniBarGroupButton(c, btnRadius)
+		}
 		renderMiniBarActionIcon(
 			c,
 			"wb-sel-dup",
@@ -1401,7 +1467,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 			false,
 			allLocked,
 			false,
-			cv.toggleLockSelected,
+			cv.ToggleLockSelected,
 		)
 		renderMiniBarActionIcon(
 			c,
@@ -1435,7 +1501,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 		popW = 196
 		popEstH = 58
 	case "connector":
-		popW = 192
+		popW = 224
 		popEstH = 62
 	default:
 		return
@@ -1608,7 +1674,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 				})
 
 			case "connector":
-				curCurved := first.Routing == RoutingCurved
+				curRouting := NormalizeConnectorRouting(string(first.Routing))
 				hasStart := first.StartArrowhead == ArrowheadArrow
 				hasEnd := first.EndArrowhead == ArrowheadArrow
 				ui.Row(c).FillWidth().AlignItems(ui.Start).Justify(ui.SpaceBetween).Gap(8).Children(func() {
@@ -1621,7 +1687,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 								"Straight",
 								"Straight connector",
 								btnRadius,
-								!curCurved,
+								curRouting == RoutingStraight,
 								allLocked,
 								func() { cv.applyConnectorRouting(RoutingStraight) },
 								func(p *ui.Painter, r ui.Rect, col ui.Color) {
@@ -1637,13 +1703,32 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 								"Curved",
 								"Curved connector",
 								btnRadius,
-								curCurved,
+								curRouting == RoutingCurved,
 								allLocked,
 								func() { cv.applyConnectorRouting(RoutingCurved) },
 								func(p *ui.Painter, r ui.Rect, col ui.Color) {
 									var path ui.Path
 									path.MoveTo(r.X+2, r.Y+r.H-2)
 									path.QuadTo(r.X+2, r.Y+2, r.X+r.W-2, r.Y+2)
+									p.StrokePath(&path, 1.6, col)
+								},
+							)
+							renderMiniBarPainterBtn(
+								c,
+								"wb-sel-route-orthogonal",
+								"Orthogonal",
+								"Orthogonal connector",
+								btnRadius,
+								curRouting == RoutingOrthogonal,
+								allLocked,
+								func() { cv.applyConnectorRouting(RoutingOrthogonal) },
+								func(p *ui.Painter, r ui.Rect, col ui.Color) {
+									midX := r.X + r.W*0.5
+									var path ui.Path
+									path.MoveTo(r.X+1.5, r.Y+r.H-2.5)
+									path.LineTo(midX, r.Y+r.H-2.5)
+									path.LineTo(midX, r.Y+2.5)
+									path.LineTo(r.X+r.W-1.5, r.Y+2.5)
 									p.StrokePath(&path, 1.6, col)
 								},
 							)
@@ -1795,13 +1880,17 @@ func (cv *Canvas) renderHelpDialog(c *ui.Context) {
 		{label: "Zoom in / Zoom out", chords: [][]string{{"⌘", "+"}, {"⌘", "-"}}},
 		{label: "Reset zoom (100%)", chords: [][]string{{"⌘", "0"}}},
 		{label: "Fit to canvas", chords: [][]string{{"⇧", "1"}}},
+		{label: "Present frames", chords: [][]string{{"⌘", "⌥", "P"}}},
 		{label: "Temporary pan", chords: [][]string{{"Space", "Drag"}}},
 	}
 	editRows := []helpShortcutRow{
 		{label: "Undo / Redo", chords: [][]string{{"⌘", "Z"}, {"⌘", "⇧", "Z"}}},
 		{label: "Duplicate", chords: [][]string{{"⌘", "D"}}},
 		{label: "Copy / Paste / Select all", chords: [][]string{{"⌘", "C"}, {"⌘", "V"}, {"⌘", "A"}}},
+		{label: "Group / Ungroup", chords: [][]string{{"⌘", "G"}, {"⌘", "⇧", "G"}}},
 		{label: "Lock / Unlock selection", chords: [][]string{{"⌘", "⇧", "L"}}},
+		{label: "Mindmap child / sibling", chords: [][]string{{"Tab"}, {"↵"}}},
+		{label: "Auto-layout", chords: [][]string{{"⇧", "⌘", "A"}}},
 		{label: "Delete selection", chords: [][]string{{"⌫"}}},
 		{label: "Cancel / Dismiss", chords: [][]string{{"Esc"}}},
 		{label: "Toggle shortcuts", chords: [][]string{{"?"}}},
@@ -1894,6 +1983,15 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				},
 			},
 			{
+				key:      "copy-mermaid",
+				label:    "Copy as Mermaid",
+				icon:     "code",
+				disabled: !cv.hasMermaidContent(),
+				action: func() {
+					cv.CopyAsMermaid(c)
+				},
+			},
+			{
 				key:    "fit",
 				label:  "Fit to canvas",
 				hotkey: "⇧1",
@@ -1957,7 +2055,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		lockIcon := "lock"
 		if isLocked {
 			lockLabel = "Unlock"
-			lockIcon = resolveIconFallback("unlock", "lock-open")
+			lockIcon = resolveIconFallback("lock-open", "lock")
 		}
 
 		destructiveRow := menuRow{
@@ -2042,9 +2140,34 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				icon:     lockIcon,
 				disabled: readOnly,
 				action: func() {
-					cv.toggleLockSelected()
+					cv.ToggleLockSelected()
 				},
 			},
+		)
+		if cv.CanUngroupSelected() && (cv.AllSelectedSameGroup() || !cv.CanGroupSelected()) {
+			rows = append(rows, menuRow{
+				key:      "ungroup",
+				label:    "Ungroup",
+				hotkey:   "⌘⇧G",
+				icon:     resolveIconFallback("shapes", "board"),
+				disabled: readOnly,
+				action: func() {
+					cv.UngroupSelected()
+				},
+			})
+		} else if len(cv.selected) >= 2 {
+			rows = append(rows, menuRow{
+				key:      "group",
+				label:    "Group",
+				hotkey:   "⌘G",
+				icon:     resolveIconFallback("shapes", "board"),
+				disabled: readOnly || !cv.CanGroupSelected(),
+				action: func() {
+					cv.GroupSelected()
+				},
+			})
+		}
+		rows = append(rows,
 			menuRow{divider: true},
 			destructiveRow,
 		)

@@ -83,8 +83,8 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		return nil, i, false
 	}
 
-	// 0. Rendered HTML block: <!-- mote:html --> ... <!-- /mote:html -->
-	if IsMoteHTMLOpenLine(trimmed) {
+	// 0. Rendered HTML block: <!-- mote:html [state=...] --> ... <!-- /mote:html -->
+	if stateJSON, ok := ParseMoteHTMLOpenComment(trimmed); ok {
 		var htmlLines []string
 		j := i + 1
 		for j < len(lines) {
@@ -95,9 +95,13 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 			htmlLines = append(htmlLines, lines[j])
 			j++
 		}
+		attrs := map[string]any{"html": strings.Join(htmlLines, "\n")}
+		if stateJSON != "" {
+			attrs["state"] = stateJSON
+		}
 		return []any{map[string]any{
 			"type":  "htmlBlock",
-			"attrs": map[string]any{"html": strings.Join(htmlLines, "\n")},
+			"attrs": attrs,
 		}}, j, true
 	}
 
@@ -183,7 +187,81 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		return []any{blk}, i + 1, true
 	}
 
+	// 10. Standalone Block Transclusion: ![[Target Note]], ![[Target Note#Heading]], or ![[Target Note#^blockId]]
+	if blk, ok := tryParseStandaloneMoteEmbed(trimmed, resolveImage); ok {
+		return []any{blk}, i + 1, true
+	}
+
 	return nil, i, false
+}
+
+// ParseMoteEmbedSyntax parses a standalone `![[Target]]`, `![[Target#Heading]]`, or
+// `![[Target#^blockId]]` line into `(target, heading, blockID, true)`.
+// Standard Markdown images `![alt](url)` are never matched.
+func ParseMoteEmbedSyntax(trimmed string) (target, heading, blockID string, ok bool) {
+	if !strings.HasPrefix(trimmed, "![[") || !strings.HasSuffix(trimmed, "]]") {
+		return "", "", "", false
+	}
+	inner := trimmed[3 : len(trimmed)-2]
+	if strings.ContainsAny(inner, "[]\r\n") {
+		return "", "", "", false
+	}
+	spec := inner
+	if pipe := strings.IndexByte(spec, '|'); pipe >= 0 {
+		spec = spec[:pipe]
+	}
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return "", "", "", false
+	}
+	if hashIdx := strings.IndexByte(spec, '#'); hashIdx >= 0 {
+		target = strings.TrimSpace(spec[:hashIdx])
+		frag := strings.TrimSpace(spec[hashIdx+1:])
+		if strings.HasPrefix(frag, "^") {
+			blockID = strings.TrimSpace(frag[1:])
+		} else {
+			heading = frag
+		}
+	} else {
+		target = spec
+	}
+	if target == "" {
+		return "", "", "", false
+	}
+	return target, heading, blockID, true
+}
+
+func tryParseStandaloneMoteEmbed(trimmed string, resolveImage ImageResolver) (map[string]any, bool) {
+	if !strings.HasPrefix(trimmed, "![[") || !strings.HasSuffix(trimmed, "]]") {
+		return nil, false
+	}
+	inner := trimmed[3 : len(trimmed)-2]
+	if strings.ContainsAny(inner, "[]\r\n") {
+		return nil, false
+	}
+	if resolveImage != nil {
+		imgTarget := inner
+		imgAlt := ""
+		if pipe := strings.IndexByte(inner, '|'); pipe >= 0 {
+			imgTarget = inner[:pipe]
+			imgAlt = strings.TrimSpace(inner[pipe+1:])
+		}
+		if img := resolveImage(strings.TrimSpace(imgTarget), imgAlt); img != nil && normalizeSHA256(img.SHA256) != "" {
+			return nil, false
+		}
+	}
+	target, heading, blockID, ok := ParseMoteEmbedSyntax(trimmed)
+	if !ok {
+		return nil, false
+	}
+	return map[string]any{
+		"type": "moteEmbed",
+		"attrs": map[string]any{
+			"target":  target,
+			"heading": heading,
+			"blockId": blockID,
+		},
+	}, true
 }
 
 func parseToggleBlockShorthandLine(trimmed string) (string, bool) {
@@ -1643,6 +1721,10 @@ func serializeToggleNode(node *pmNode, assetURL func(sha string) string) string 
 func serializeMoteWhiteboard(node *pmNode) string {
 	id, _ := node.Attrs["whiteboardId"].(string)
 	id = strings.TrimSpace(id)
+	if id == "" {
+		altID, _ := node.Attrs["id"].(string)
+		id = strings.TrimSpace(altID)
+	}
 	title, _ := node.Attrs["title"].(string)
 	title = strings.TrimSpace(title)
 	label := title
@@ -1676,13 +1758,39 @@ func serializeMoteCollection(node *pmNode) string {
 
 func serializeMoteHTMLBlock(node *pmNode) string {
 	raw, _ := node.Attrs["html"].(string)
+	state, _ := node.Attrs["state"].(string)
+	openComment := FormatMoteHTMLOpenComment(state)
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\r", "\n")
 	raw = strings.TrimRight(raw, "\n")
 	if raw == "" {
-		return MoteHTMLOpenComment + "\n" + MoteHTMLCloseComment
+		return openComment + "\n" + MoteHTMLCloseComment
 	}
-	return MoteHTMLOpenComment + "\n" + raw + "\n" + MoteHTMLCloseComment
+	return openComment + "\n" + raw + "\n" + MoteHTMLCloseComment
+}
+
+func serializeMoteEmbed(node *pmNode) string {
+	target, _ := node.Attrs["target"].(string)
+	target = strings.TrimSpace(target)
+	heading, _ := node.Attrs["heading"].(string)
+	heading = strings.TrimSpace(heading)
+	blockID, _ := node.Attrs["blockId"].(string)
+	blockID = strings.TrimSpace(strings.TrimPrefix(blockID, "^"))
+	if target == "" && heading == "" && blockID == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("![[")
+	b.WriteString(target)
+	if blockID != "" {
+		b.WriteString("#^")
+		b.WriteString(blockID)
+	} else if heading != "" {
+		b.WriteString("#")
+		b.WriteString(heading)
+	}
+	b.WriteString("]]")
+	return b.String()
 }
 
 // --- Rich Inline Extensions (noteLink metadata, highlight, underline, nested & unknown marks) ---

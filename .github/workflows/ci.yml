@@ -1,0 +1,66 @@
+# Continuous Integration pipeline for Mote (PR & Push to main).
+#
+# Verifies zero-CGO pure-Go compilation, static analysis, and unit tests for both
+# the full desktop application and standalone headless CLI (-tags cli) across
+# Linux, macOS, and Windows.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-15
+          - windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # go.mod pins the exact Go toolchain version (e.g. go 1.27.3); setup-go fetches it automatically.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go vet -tags cli ./cmd/mote
+
+      - name: Build desktop and standalone CLI
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build ./...
+          CGO_ENABLED=0 go build -tags cli ./cmd/mote
+          rm -f mote mote.exe
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -count=1 ./...
+          CGO_ENABLED=0 go test -count=1 -tags cli ./cmd/mote

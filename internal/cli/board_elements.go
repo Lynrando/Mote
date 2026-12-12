@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -386,7 +387,7 @@ func (r *Runner) runBoardElementAdd(ctx context.Context, opts GlobalOptions, arg
 	fs.StringVar(&tone, "tone", "", "Sticky note tone (sun|mint|sky|rose|sand)")
 	fs.StringVar(&noteRef, "note", "", "Note UUID, prefix, or title (for noteCard)")
 	fs.StringVar(&mode, "mode", "", "Note card display mode (compact|expanded)")
-	fs.StringVar(&routing, "routing", "", "Connector routing (straight|curved)")
+	fs.StringVar(&routing, "routing", "", "Connector routing (straight|curved|orthogonal)")
 
 	visited, err := parseSubcommandFlags(fs, &opts, args)
 	if err != nil {
@@ -496,7 +497,7 @@ func (r *Runner) runBoardElementUpdate(ctx context.Context, opts GlobalOptions, 
 	fs.StringVar(&styleAlias, "style", "", "Alias for --stroke-style")
 	fs.StringVar(&tone, "tone", "", "Updated sticky tone (sun|mint|sky|rose|sand)")
 	fs.StringVar(&mode, "mode", "", "Updated noteCard display mode (compact|expanded)")
-	fs.StringVar(&routing, "routing", "", "Updated connector routing (straight|curved)")
+	fs.StringVar(&routing, "routing", "", "Updated connector routing (straight|curved|orthogonal)")
 	fs.IntVar(&zIndex, "z-index", 0, "Updated z-index order")
 
 	visited, err := parseSubcommandFlags(fs, &opts, args)
@@ -629,7 +630,7 @@ func (r *Runner) runBoardElementConnect(ctx context.Context, opts GlobalOptions,
 	fs.StringVar(&textAlias, "text", "", "Alias for --label")
 	fs.StringVar(&fromAnchor, "from-anchor", "", "Source anchor (top|right|bottom|left|center; auto if omitted)")
 	fs.StringVar(&toAnchor, "to-anchor", "", "Target anchor (top|right|bottom|left|center; auto if omitted)")
-	fs.StringVar(&routing, "routing", "", "Connector routing (straight|curved)")
+	fs.StringVar(&routing, "routing", "", "Connector routing (straight|curved|orthogonal)")
 	fs.StringVar(&style, "style", "", "Stroke style (solid|dashed)")
 	fs.StringVar(&strokeStyle, "stroke-style", "", "Alias for --style")
 	fs.StringVar(&color, "color", "", "Stroke color token or hex")
@@ -643,7 +644,7 @@ func (r *Runner) runBoardElementConnect(ctx context.Context, opts GlobalOptions,
 		return err
 	}
 	if fs.NArg() < 3 {
-		return fmt.Errorf("usage: mote board element connect <board-ref> <from-elem-ref> <to-elem-ref> [--label ...] [--from-anchor ...] [--to-anchor ...] [--routing straight|curved] [--style solid|dashed] [--color ...] [--json]")
+		return fmt.Errorf("usage: mote board element connect <board-ref> <from-elem-ref> <to-elem-ref> [--label ...] [--from-anchor ...] [--to-anchor ...] [--routing straight|curved|orthogonal] [--style solid|dashed] [--color ...] [--json]")
 	}
 
 	in := noteops.ConnectWhiteboardElementsInput{
@@ -769,4 +770,201 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func (r *Runner) runBoardFromMermaid(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("board from-mermaid", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+
+	var (
+		filePath  string
+		codeSrc   string
+		folder    string
+		intoBoard string
+	)
+	fs.StringVar(&filePath, "file", "", "Path to Mermaid diagram file (or '-' for stdin)")
+	fs.StringVar(&codeSrc, "code", "", "Inline Mermaid diagram source")
+	fs.StringVar(&folder, "folder", "", "Optional target folder path or ID")
+	fs.StringVar(&intoBoard, "into", "", "Populate an existing whiteboard instead of creating a new one")
+
+	visited, err := parseSubcommandFlags(fs, &opts, args)
+	if err != nil {
+		return err
+	}
+
+	if visited["file"] && visited["code"] && strings.TrimSpace(filePath) != "" && strings.TrimSpace(codeSrc) != "" {
+		return fmt.Errorf("specify either --file <path|-> or --code <src>, not both")
+	}
+
+	var mermaidSrc string
+	switch {
+	case visited["code"]:
+		mermaidSrc = codeSrc
+	case visited["file"]:
+		trimmedPath := strings.TrimSpace(filePath)
+		if trimmedPath == "" {
+			return fmt.Errorf("--file path cannot be empty")
+		}
+		if trimmedPath == "-" {
+			if r.In == nil {
+				return fmt.Errorf("stdin is not available")
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(r.In, 4<<20))
+			if readErr != nil {
+				return fmt.Errorf("read mermaid from stdin: %w", readErr)
+			}
+			mermaidSrc = string(raw)
+		} else {
+			cleanPath := filepath.Clean(trimmedPath)
+			raw, readErr := os.ReadFile(cleanPath)
+			if readErr != nil {
+				return fmt.Errorf("read mermaid file %s: %w", cleanPath, readErr)
+			}
+			mermaidSrc = string(raw)
+		}
+	case !r.StdinIsTTY && r.In != nil:
+		raw, readErr := io.ReadAll(io.LimitReader(r.In, 4<<20))
+		if readErr != nil {
+			return fmt.Errorf("read mermaid from stdin: %w", readErr)
+		}
+		mermaidSrc = string(raw)
+	}
+
+	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	intoRef := strings.TrimSpace(intoBoard)
+	if (intoRef == "" && title == "") || strings.TrimSpace(mermaidSrc) == "" {
+		return fmt.Errorf("usage: mote board from-mermaid <title> [--file <path|->] [--code <src>] [--folder <ref>] [--into <board-ref>] [--json]")
+	}
+
+	// Validate Mermaid upfront before opening client.
+	rawScene, thumb, _, err := noteops.MermaidToWhiteboardScene(mermaidSrc)
+	if err != nil {
+		return err
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	if intoRef != "" {
+		existing, err := client.GetWhiteboard(ctx, intoRef)
+		if err != nil {
+			return err
+		}
+		mergedScene, mergedThumb, _, err := noteops.MergeMermaidIntoWhiteboardScene(existing.SceneJSON, mermaidSrc, false)
+		if err != nil {
+			return err
+		}
+		patch := noteops.UpdateWhiteboardInput{
+			SceneJSON:    &mergedScene,
+			ThumbnailSVG: &mergedThumb,
+		}
+		if title != "" {
+			patch.Title = &title
+		}
+		if f := strings.TrimSpace(folder); f != "" {
+			patch.Folder = &f
+		}
+		wb, err := client.UpdateWhiteboard(ctx, existing.ID, patch)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(wb)
+		}
+		display := wb.Title
+		if display == "" {
+			display = "(untitled)"
+		}
+		fmt.Fprintf(r.Out, "Imported Mermaid into whiteboard %s  %s (%d elements)\n", shortID(wb.ID), display, wb.ElementCount)
+		return nil
+	}
+
+	wb, err := client.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:        title,
+		Folder:       strings.TrimSpace(folder),
+		SceneJSON:    rawScene,
+		ThumbnailSVG: thumb,
+	})
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(wb)
+	}
+	display := wb.Title
+	if display == "" {
+		display = "(untitled)"
+	}
+	fmt.Fprintf(r.Out, "Created whiteboard %s  %s from Mermaid (%d elements)\n", shortID(wb.ID), display, wb.ElementCount)
+	return nil
+}
+
+func (r *Runner) runBoardToMermaid(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("board to-mermaid", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+
+	var outPath string
+	fs.StringVar(&outPath, "out", "", "Optional output Mermaid (.mmd) file path")
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: mote board to-mermaid <board-ref> [--out <path>] [--json]")
+	}
+	boardRef := fs.Arg(0)
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	wb, err := client.GetWhiteboard(ctx, boardRef)
+	if err != nil {
+		return err
+	}
+	mermaidCode, elemCount := noteops.WhiteboardSceneToMermaid(wb.SceneJSON)
+
+	if strings.TrimSpace(outPath) != "" {
+		cleanPath := filepath.Clean(outPath)
+		if dir := filepath.Dir(cleanPath); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create directory %s: %w", dir, err)
+			}
+		}
+		fileContent := mermaidCode
+		if !strings.HasSuffix(fileContent, "\n") {
+			fileContent += "\n"
+		}
+		if err := os.WriteFile(cleanPath, []byte(fileContent), 0o644); err != nil {
+			return fmt.Errorf("write mermaid %s: %w", cleanPath, err)
+		}
+		if opts.JSONOut {
+			return r.writeJSON(map[string]any{
+				"whiteboard_id": wb.ID,
+				"title":         wb.Title,
+				"element_count": elemCount,
+				"out_path":      cleanPath,
+				"bytes":         len(mermaidCode),
+				"mermaid":       mermaidCode,
+			})
+		}
+		fmt.Fprintf(r.Out, "Exported whiteboard Mermaid (%d bytes) to %s\n", len(mermaidCode), cleanPath)
+		return nil
+	}
+
+	if opts.JSONOut {
+		return r.writeJSON(map[string]any{
+			"whiteboard_id": wb.ID,
+			"title":         wb.Title,
+			"element_count": elemCount,
+			"bytes":         len(mermaidCode),
+			"mermaid":       mermaidCode,
+		})
+	}
+	fmt.Fprintln(r.Out, mermaidCode)
+	return nil
 }

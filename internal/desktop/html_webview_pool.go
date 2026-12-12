@@ -126,6 +126,226 @@ const htmlBlockPreloadJS = `(function(){
   var paintScheduled = false;
   var rafId = 0;
 
+  var titleQueue = [];
+  var titleDrainTimer = 0;
+  function drainTitleQueue() {
+    titleDrainTimer = 0;
+    if (!titleQueue.length) return;
+    var next = titleQueue.shift();
+    document.title = next;
+    if (titleQueue.length) {
+      titleDrainTimer = setTimeout(drainTitleQueue, 4);
+    }
+  }
+  function enqueueTitle(t) {
+    if (!t) return;
+    if (!titleDrainTimer && titleQueue.length === 0) {
+      document.title = t;
+      titleDrainTimer = setTimeout(drainTitleQueue, 4);
+      return;
+    }
+    titleQueue.push(t);
+    if (!titleDrainTimer) {
+      titleDrainTimer = setTimeout(drainTitleQueue, 4);
+    }
+  }
+
+  function toBase64URL(str) {
+    try {
+      if (typeof TextEncoder !== 'undefined' && typeof btoa === 'function') {
+        var bytes = new TextEncoder().encode(str);
+        var bin = '';
+        for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+    } catch (_) {}
+    return encodeURIComponent(str);
+  }
+
+  function utf8ByteLength(str) {
+    try {
+      if (typeof TextEncoder !== 'undefined') {
+        return new TextEncoder().encode(str).length;
+      }
+    } catch (_) {}
+    return unescape(encodeURIComponent(str)).length;
+  }
+
+  function sendIPC(payloadObj) {
+    var gen = (typeof window.__moteGen === 'number') ? window.__moteGen : 0;
+    if (gen <= 0) return false;
+    enqueueTitle('__mote_ipc:' + gen + ':' + toBase64URL(JSON.stringify(payloadObj)));
+    return true;
+  }
+
+  var MAX_STATE_BYTES = 65536;
+  var stateLoadedGen = -1;
+  var currentState = {};
+  var dataListeners = [];
+  var themeListeners = [];
+  var nextQuerySeq = 1;
+  var pendingQueries = {};
+
+  function cloneJSONValue(v) {
+    if (v === undefined) return {};
+    return JSON.parse(JSON.stringify(v));
+  }
+  function isPlainObject(v) {
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+  function ensureStateLoaded() {
+    var gen = (typeof window.__moteGen === 'number') ? window.__moteGen : 0;
+    if (gen !== stateLoadedGen && typeof window.__moteInitState !== 'undefined') {
+      stateLoadedGen = gen;
+      try {
+        currentState = cloneJSONValue(window.__moteInitState);
+      } catch (_) {
+        currentState = {};
+      }
+    }
+  }
+
+  window.__moteSyncState = function(nextVal) {
+    stateLoadedGen = (typeof window.__moteGen === 'number') ? window.__moteGen : 0;
+    try {
+      currentState = cloneJSONValue(nextVal);
+    } catch (_) {
+      currentState = {};
+    }
+  };
+
+  window.__moteResolveQuery = function(reqId, ok, payload) {
+    var entry = pendingQueries[reqId];
+    if (!entry) return;
+    delete pendingQueries[reqId];
+    clearTimeout(entry.timer);
+    if (ok) {
+      entry.resolve(payload);
+    } else {
+      entry.reject(new Error(typeof payload === 'string' ? payload : 'queryCollection failed'));
+    }
+    scheduleReport();
+  };
+
+  window.__moteNotifyDataChange = function() {
+    var copy = dataListeners.slice();
+    for (var i = 0; i < copy.length; i++) {
+      try { copy[i](); } catch (_) {}
+    }
+    scheduleReport();
+  };
+
+  window.mote = {
+    getState: function() {
+      ensureStateLoaded();
+      return cloneJSONValue(currentState);
+    },
+    setState: function(patchOrValue, opts) {
+      ensureStateLoaded();
+      var replace = !!(opts && opts.replace);
+      var next;
+      if (replace || !isPlainObject(currentState) || !isPlainObject(patchOrValue)) {
+        next = (patchOrValue === undefined) ? {} : cloneJSONValue(patchOrValue);
+      } else {
+        var patchCopy = cloneJSONValue(patchOrValue);
+        next = cloneJSONValue(currentState);
+        var keys = Object.keys(patchCopy);
+        for (var i = 0; i < keys.length; i++) {
+          next[keys[i]] = patchCopy[keys[i]];
+        }
+      }
+      var serialized = JSON.stringify(next);
+      if (typeof serialized !== 'string') {
+        serialized = '{}';
+        next = {};
+      }
+      if (utf8ByteLength(serialized) > MAX_STATE_BYTES) {
+        throw new RangeError('window.mote.setState: state exceeds 64 KiB limit');
+      }
+      currentState = next;
+      sendIPC({ op: 'setState', state: serialized });
+      scheduleReport();
+      return cloneJSONValue(currentState);
+    },
+    navigate: function(target, opts) {
+      if (typeof target !== 'string') return;
+      var trimmed = target.trim();
+      if (!trimmed) return;
+      sendIPC({ op: 'navigate', target: trimmed, split: !!(opts && opts.split) });
+    },
+    queryCollection: function(collectionRef, opts) {
+      return new Promise(function(resolve, reject) {
+        var ref = (typeof collectionRef === 'string') ? collectionRef.trim() : '';
+        if (!ref) {
+          reject(new Error('window.mote.queryCollection: collectionRef is required'));
+          return;
+        }
+        var reqId = 'q_' + (nextQuerySeq++) + '_' + Date.now();
+        var view = (opts && typeof opts.view === 'string') ? opts.view : '';
+        var limit = (opts && typeof opts.limit === 'number' && isFinite(opts.limit)) ? Math.floor(opts.limit) : 0;
+        var timeoutMs = (opts && typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0) ? opts.timeoutMs : 15000;
+        var timer = setTimeout(function() {
+          if (pendingQueries[reqId]) {
+            delete pendingQueries[reqId];
+            reject(new Error('window.mote.queryCollection timed out'));
+          }
+        }, timeoutMs);
+        pendingQueries[reqId] = { resolve: resolve, reject: reject, timer: timer };
+        if (!sendIPC({ op: 'queryCollection', reqId: reqId, collectionRef: ref, view: view, limit: limit })) {
+          clearTimeout(timer);
+          delete pendingQueries[reqId];
+          reject(new Error('window.mote bridge not initialized'));
+        }
+      });
+    },
+    onDataChange: function(fn) {
+      if (typeof fn !== 'function') return function() {};
+      dataListeners.push(fn);
+      return function() {
+        var idx = dataListeners.indexOf(fn);
+        if (idx >= 0) dataListeners.splice(idx, 1);
+      };
+    },
+    onThemeChange: function(fn) {
+      if (typeof fn !== 'function') return function() {};
+      themeListeners.push(fn);
+      return function() {
+        var idx = themeListeners.indexOf(fn);
+        if (idx >= 0) themeListeners.splice(idx, 1);
+      };
+    }
+  };
+
+  document.addEventListener('click', function(e) {
+    if (!e || e.defaultPrevented) return;
+    var el = e.target;
+    while (el && el !== document) {
+      if (el.getAttribute) {
+        var wl = el.getAttribute('data-wikilink');
+        if (wl && wl.trim()) {
+          e.preventDefault();
+          e.stopPropagation();
+          var t = wl.trim();
+          if (t.indexOf('[[') !== 0 && !/^mote:\/\//i.test(t)) {
+            t = '[[' + t + ']]';
+          }
+          window.mote.navigate(t, { split: !!(e.metaKey || e.ctrlKey) });
+          return;
+        }
+        if ((el.tagName || '').toUpperCase() === 'A') {
+          var href = (el.getAttribute('href') || '').trim();
+          if (/^mote:\/\//i.test(href)) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.mote.navigate(href, { split: !!(e.metaKey || e.ctrlKey) });
+            return;
+          }
+        }
+      }
+      el = el.parentNode;
+    }
+  }, true);
+
   var IGNORE_TAGS = {
     STYLE: 1, SCRIPT: 1, LINK: 1, META: 1, TITLE: 1,
     NOSCRIPT: 1, TEMPLATE: 1, DEFS: 1, DESC: 1, METADATA: 1
@@ -363,7 +583,7 @@ const htmlBlockPreloadJS = `(function(){
         paintedReported = true;
         var gen = (typeof window.__moteGen === 'number') ? window.__moteGen : 0;
         if (gen > 0) {
-          document.title = '__mote_p:' + gen;
+          enqueueTitle('__mote_p:' + gen);
         }
       });
     });
@@ -387,7 +607,7 @@ const htmlBlockPreloadJS = `(function(){
     if (!(lastReportedH > 0 && Math.abs(h - lastReportedH) < 1 && rStr === lastReportedR)) {
       lastReportedH = h;
       lastReportedR = rStr;
-      document.title = rStr ? ('__mote_h:' + gen + ':' + h + ':' + rStr) : ('__mote_h:' + gen + ':' + h);
+      enqueueTitle(rStr ? ('__mote_h:' + gen + ':' + h + ':' + rStr) : ('__mote_h:' + gen + ':' + h));
     }
     schedulePaintCommit();
   }
@@ -402,6 +622,10 @@ const htmlBlockPreloadJS = `(function(){
     if (el) el.textContent = cssText;
     if (document.documentElement) {
       document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    }
+    var copy = themeListeners.slice();
+    for (var i = 0; i < copy.length; i++) {
+      try { copy[i]({ dark: !!isDark, theme: isDark ? 'dark' : 'light' }); } catch (_) {}
     }
     scheduleReport();
   };
@@ -589,14 +813,25 @@ var (
 // BuildSandboxedHTMLDocument wraps rawHTML (fragment or full document) with Mote's strict CSP,
 // theme CSS variables, generation tag, and `#__mote_root` height-measuring container.
 func BuildSandboxedHTMLDocument(rawHTML string, gen uint64, tokens HTMLThemeTokens) string {
+	return BuildSandboxedHTMLDocumentWithState(rawHTML, "", gen, tokens)
+}
+
+// BuildSandboxedHTMLDocumentWithState wraps rawHTML like BuildSandboxedHTMLDocument while seeding
+// `window.__moteInitState` for `window.mote.getState()` when stateJSON carries persisted block state.
+func BuildSandboxedHTMLDocumentWithState(rawHTML, stateJSON string, gen uint64, tokens HTMLThemeTokens) string {
 	themeCSS := BuildHTMLThemeCSS(tokens)
+	canonState := canonicalHTMLState(stateJSON)
+	initScript := fmt.Sprintf(`<script>window.__moteGen=%d;</script>`, gen)
+	if canonState != "{}" {
+		initScript = fmt.Sprintf(`<script>window.__moteGen=%d;window.__moteInitState=%s;</script>`, gen, EscapeJSONForInlineScript(canonState))
+	}
 	headInject := fmt.Sprintf(
 		`<meta charset="utf-8">`+
 			`<meta name="viewport" content="width=device-width,initial-scale=1">`+
 			`<meta http-equiv="Content-Security-Policy" content="%s">`+
 			`<style id="__mote_theme">%s</style>`+
-			`<script>window.__moteGen=%d;</script>`,
-		HTMLBlockCSP, themeCSS, gen,
+			`%s`,
+		HTMLBlockCSP, themeCSS, initScript,
 	)
 	themeAttr := "light"
 	if tokens.Dark {
@@ -785,6 +1020,8 @@ type HTMLPoolConfig struct {
 	// sidebar, command palette, drawer, or menu) hovers above the canvas so ready slots paint
 	// their cached Retina snapshot above OpHole while the overlay is open.
 	IsGlassOverlayActive func() bool
+	// BridgeCallbacks optionally registers host handlers for `window.mote` inside HTML blocks.
+	BridgeCallbacks HTMLBridgeCallbacks
 }
 
 // HTMLPoolStats reports live performance and memory telemetry for a window's HTMLBlockPool.
@@ -1124,6 +1361,9 @@ type htmlLiveSlot struct {
 	slotKey            string
 	wv                 *mygo.WebView
 	lastRawHTML        string
+	lastStateJSON      string
+	lastHashSrc        string
+	onSetState         func(nextStateJSON string)
 	htmlHash           [32]byte
 	widthBucket        int
 	dark               bool
@@ -1173,6 +1413,7 @@ type HTMLBlockPool struct {
 
 	mu                   sync.Mutex
 	closed               bool
+	bridge               HTMLBridgeCallbacks
 	cacheEpoch           uint64
 	diskLoadEpoch        uint64
 	diskStore            *htmlSnapshotDiskStore
@@ -1270,6 +1511,7 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		cfg.OnDiskLoaded = c.OnDiskLoaded
 		cfg.TopGlassGuardDIP = c.TopGlassGuardDIP
 		cfg.IsGlassOverlayActive = c.IsGlassOverlayActive
+		cfg.BridgeCallbacks = c.BridgeCallbacks
 	}
 	if cfg.TopGlassGuardDIP == 0 {
 		cfg.TopGlassGuardDIP = DefaultTopGlassGuardDIP
@@ -1278,6 +1520,7 @@ func NewHTMLBlockPool(win *mygo.Window, invalidate func(), cfgs ...HTMLPoolConfi
 		win:             win,
 		invalidate:      invalidate,
 		cfg:             cfg,
+		bridge:          cfg.BridgeCallbacks,
 		shared:          cfg.SharedResources,
 		diskDecodeSem:   make(chan struct{}, htmlDiskDecodeWorkers),
 		diskLoadPending: make(map[htmlSnapshotKey]struct{}),
@@ -2102,7 +2345,11 @@ func (p *HTMLBlockPool) DestroyAllLive() {
 	for k, sl := range p.slots {
 		stopSlotTimersLocked(sl)
 		if !p.closed && sl.lastRawHTML != "" {
-			p.putHashCacheLocked(sl.slotKey, sl.lastRawHTML, sl.htmlHash)
+			hashSrc := sl.lastHashSrc
+			if hashSrc == "" {
+				hashSrc = htmlHashSource(sl.lastRawHTML, sl.lastStateJSON)
+			}
+			p.putHashCacheLocked(sl.slotKey, hashSrc, sl.htmlHash)
 		}
 		toDestroy = append(toDestroy, sl)
 		delete(p.slots, k)
@@ -2229,10 +2476,18 @@ func widthToBucket(w float32) int {
 // mygo.WebView (up to MaxLiveWebViews per window) or a cached Retina snapshot bitmap for
 // overflow blocks. Returns false if no live window is attached or an overflow block has no snapshot yet.
 func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
+	return p.RenderBlockWithState(c, slotKey, rawHTML, "", width, dark, nil)
+}
+
+// RenderBlockWithState renders an htmlBlock like RenderBlock while binding persisted per-block JSON
+// state (`window.mote.getState()` / `window.mote.setState(...)`) and delivering state mutations via onSetState.
+func (p *HTMLBlockPool) RenderBlockWithState(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool {
 	if p == nil || c == nil || p.win == nil || p.win.IsDestroyed() {
 		return false
 	}
 
+	canonState := canonicalHTMLState(stateJSON)
+	hashSrc := htmlHashSource(rawHTML, canonState)
 	wBucket := widthToBucket(width)
 	curSurface := theme.Surface()
 	tok := CurrentHTMLThemeTokens(dark)
@@ -2260,7 +2515,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 
 	// Fast-path content hash reuse: avoid copying and SHA-256 hashing unchanged rawHTML every frame,
 	// including overflow blocks that exceed MaxLiveWebViews.
-	hash, ok := p.contentHashLocked(slotKey, rawHTML)
+	hash, ok := p.contentHashLocked(slotKey, hashSrc)
 	if !ok {
 		p.mu.Unlock()
 		return false
@@ -2323,6 +2578,9 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		sl.lastFrame = curFrame
 		sl.lastUsedAt = p.now()
 		sl.lastRawHTML = rawHTML
+		sl.lastStateJSON = canonState
+		sl.lastHashSrc = hashSrc
+		sl.onSetState = onSetState
 		needReload := sl.htmlHash != hash
 		themeChanged := sl.dark != dark || sl.surface != curSurface || sl.themeSig != themeSig
 		scaleChanged := sl.scalePct != scalePct
@@ -2386,7 +2644,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 				_ = wv.SetBackgroundColor(tok.PageBg)
 			}
 			p.populateSlotLoadMeta(sl, nextGen, slotKey, rawHTML, sKey)
-			doc := BuildSandboxedHTMLDocument(rawHTML, nextGen, tok)
+			doc := BuildSandboxedHTMLDocumentWithState(rawHTML, canonState, nextGen, tok)
 			wv.Page().LoadHTML(doc, "")
 		} else if needTheme {
 			p.applyThemeAsync(sl, wv, dark, themeSig)
@@ -2446,7 +2704,11 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		}
 		delete(p.slots, evictSlot.slotKey)
 		if evictSlot.lastRawHTML != "" {
-			p.putHashCacheLocked(evictSlot.slotKey, evictSlot.lastRawHTML, evictSlot.htmlHash)
+			evictSrc := evictSlot.lastHashSrc
+			if evictSrc == "" {
+				evictSrc = htmlHashSource(evictSlot.lastRawHTML, evictSlot.lastStateJSON)
+			}
+			p.putHashCacheLocked(evictSlot.slotKey, evictSrc, evictSlot.htmlHash)
 		}
 		stopSlotTimersLocked(evictSlot)
 		p.totalEvictions++
@@ -2463,6 +2725,9 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			gen := p.nextDocGen
 			evictSlot.slotKey = slotKey
 			evictSlot.lastRawHTML = rawHTML
+			evictSlot.lastStateJSON = canonState
+			evictSlot.lastHashSrc = hashSrc
+			evictSlot.onSetState = onSetState
 			evictSlot.htmlHash = hash
 			evictSlot.widthBucket = wBucket
 			evictSlot.dark = dark
@@ -2499,7 +2764,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 				_ = wv.SetBackgroundColor(tok.PageBg)
 			}
 			p.populateSlotLoadMeta(evictSlot, gen, slotKey, rawHTML, sKey)
-			doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
+			doc := BuildSandboxedHTMLDocumentWithState(rawHTML, canonState, gen, tok)
 			wv.Page().LoadHTML(doc, "")
 			p.renderLiveHTMLSlot(c, slotKey, wv, h, false, true, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 			return true
@@ -2522,6 +2787,9 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 		gen := p.nextDocGen
 		spare.slotKey = slotKey
 		spare.lastRawHTML = rawHTML
+		spare.lastStateJSON = canonState
+		spare.lastHashSrc = hashSrc
+		spare.onSetState = onSetState
 		spare.htmlHash = hash
 		spare.widthBucket = wBucket
 		spare.dark = dark
@@ -2559,7 +2827,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 			_ = wv.SetBackgroundColor(tok.PageBg)
 		}
 		p.populateSlotLoadMeta(spare, gen, slotKey, rawHTML, sKey)
-		doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
+		doc := BuildSandboxedHTMLDocumentWithState(rawHTML, canonState, gen, tok)
 		wv.Page().LoadHTML(doc, "")
 		p.renderLiveHTMLSlot(c, slotKey, wv, h, false, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 		return true
@@ -2620,10 +2888,13 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	dk := snapshotDiskKeyFromMem(sKey)
 	dkID := dk.id()
 	sl = &htmlLiveSlot{
-		slotKey:      slotKey,
-		wv:           wv,
-		lastRawHTML:  rawHTML,
-		htmlHash:     hash,
+		slotKey:       slotKey,
+		wv:            wv,
+		lastRawHTML:   rawHTML,
+		lastStateJSON: canonState,
+		lastHashSrc:   hashSrc,
+		onSetState:    onSetState,
+		htmlHash:      hash,
 		widthBucket:  wBucket,
 		dark:         dark,
 		surface:      curSurface,
@@ -2660,7 +2931,7 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	}
 	p.mu.Unlock()
 
-	doc := BuildSandboxedHTMLDocument(rawHTML, gen, tok)
+	doc := BuildSandboxedHTMLDocumentWithState(rawHTML, canonState, gen, tok)
 	wv.Page().LoadHTML(doc, "")
 	p.renderLiveHTMLSlot(c, slotKey, wv, h, false, false, fallbackBmp, safeWebViewCornerRadii(fallbackRadii, isDarwin))
 	return true
@@ -3096,6 +3367,10 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 	pg.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	pg.OnWillDownload(func(e *mygo.DownloadEvent) { e.PreventDefault() })
 	pg.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if IsMoteInternalURL(req.URL) {
+			p.dispatchNavigateTarget(req.URL, false)
+			return nil
+		}
 		if IsSafeExternalURL(req.URL) {
 			u := req.URL
 			go func() { _ = mygo.Shell.OpenExternal(u) }()
@@ -3108,12 +3383,20 @@ func (p *HTMLBlockPool) attachSecurityAndSizingHandlers(sl *htmlLiveSlot) {
 			return
 		}
 		e.PreventDefault()
+		if IsMoteInternalURL(raw) {
+			p.dispatchNavigateTarget(raw, false)
+			return
+		}
 		if e.UserInitiated && IsSafeExternalURL(raw) {
 			go func() { _ = mygo.Shell.OpenExternal(raw) }()
 		}
 	})
 	pg.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
 		e.PreventDefault()
+		if gen, msg, ok := ParseIPCBridgeTitle(e.Title); ok {
+			p.handleIPCBridgeMessage(sl, gen, msg)
+			return
+		}
 		if gen, ok := ParsePaintTitle(e.Title); ok {
 			p.mu.Lock()
 			if p.closed || sl.gen == 0 || sl.gen != gen {
@@ -3389,8 +3672,10 @@ func (p *HTMLBlockPool) clearActiveOverflowHashesLocked() {
 // a 2-entry frame-scoped reference table released in EndFrame. Caller must hold p.mu; p.mu is
 // temporarily released on a cache miss and returns ok=false if the pool closes during hashing.
 func (p *HTMLBlockPool) contentHashLocked(slotKey, rawHTML string) ([32]byte, bool) {
-	if sl, exists := p.slots[slotKey]; exists && sl != nil && sl.lastRawHTML == rawHTML {
-		return sl.htmlHash, true
+	if sl, exists := p.slots[slotKey]; exists && sl != nil {
+		if (sl.lastHashSrc != "" && sl.lastHashSrc == rawHTML) || (sl.lastHashSrc == "" && sl.lastRawHTML == rawHTML) {
+			return sl.htmlHash, true
+		}
 	}
 	if entry, exists := p.hashCache[slotKey]; exists && entry.lastRawHTML == rawHTML {
 		p.hashSeq++

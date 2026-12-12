@@ -56,6 +56,8 @@ func (a *App) renderTopBar(
 			a.renderDocTopBar(c, snap, prefs, target)
 		case RouteCollection:
 			a.renderCollectionTopBar(c, snap, prefs, target)
+		case RouteGraph:
+			a.renderGraphTopBar(c, prefs)
 		case RouteSettings:
 			a.renderSettingsTopBar(c, prefs)
 		case RouteHidden:
@@ -85,6 +87,60 @@ func wrapGlassPillStyled(c *ui.Context, key string, padX float32, stylePill func
 		design.ApplyLiquidGlass(c, pill, design.GlassPill, design.RadiusPill)
 	}
 	pill.Children(child)
+}
+
+func (a *App) renderGraphTopBar(c *ui.Context, prefs state.UIPrefs) {
+	ui.Row(c).Key("tb-graph-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
+		wrapGlassPill(c, "tb-graph-crumb-pill", 12, func() {
+			ui.Row(c).Key("tb-graph-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				a.renderCrumbBtn(c, "tb-graph-home", "Workspace", func() { a.OpenWorkspaceRoot() })
+				renderCrumbSep(c)
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					design.Icon(c, "share", 13, design.ColorBrandAccent())
+					ui.Text(c, "Graph").
+						SingleLine().
+						Font(theme.UIFamily()).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(design.ColorForeground())
+				})
+			})
+		})
+	})
+
+	ui.Box(c).Key("tb-graph-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+
+	btnR := design.RadiusPill
+	wrapGlassPill(c, "tb-graph-right", 4, func() {
+		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, false, false, 0)
+		if prefs.SidebarCollapsed {
+			gSearchBtn := design.GhostButton("tb-graph-search").
+				Size(design.ButtonXs).
+				Width(26).Height(26).Radius(btnR).
+				Icon("search").
+				OnClick(func() { a.OpenCommandSearch() }).
+				Render(c).
+				Label("Search")
+			applyHoverSidebarFade(c, gSearchBtn, "sb-hover-fade", a.isSidebarHoverOpen())
+			design.TooltipBelow(c, gSearchBtn, "Search ("+design.FormatShortcut("⌘K")+")")
+		}
+		splitOpen := a.IsSplitOpen()
+		splitTip := "Open Split View (" + design.FormatShortcut("⌘⌥\\") + ")"
+		if splitOpen {
+			splitTip = "Close Split View (" + design.FormatShortcut("⌘⌥\\") + ")"
+		}
+		gSplitBtn := design.GhostButton("tb-graph-split").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
+			Icon("columns-2").
+			Selected(splitOpen).
+			OnClick(func() { a.ToggleSplitView() }).
+			Render(c).
+			Label("Split view")
+		styleLightActiveTopBarBtn(gSplitBtn, splitOpen)
+		design.TooltipBelow(c, gSplitBtn, splitTip)
+	})
 }
 
 func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
@@ -1049,6 +1105,23 @@ func (a *App) renderDocTopBar(
 			design.TooltipBelow(c, starBtn, starTip)
 		}
 
+		var splitBtn ui.Element
+		splitOpen := a.IsSplitOpen()
+		splitTip := "Open Split View (" + design.FormatShortcut("⌘⌥\\") + ")"
+		if splitOpen {
+			splitTip = "Close Split View (" + design.FormatShortcut("⌘⌥\\") + ")"
+		}
+		splitBtn = design.GhostButton("tb-doc-split").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
+			Icon("columns-2").
+			Selected(splitOpen).
+			OnClick(func() { a.ToggleSplitView() }).
+			Render(c).
+			Label("Split view")
+		styleLightActiveTopBarBtn(splitBtn, splitOpen)
+		design.TooltipBelow(c, splitBtn, splitTip)
+
 		var moreBtn ui.Element
 		moreBtn = design.GhostButton("tb-doc-more").
 			Size(design.ButtonXs).
@@ -1062,6 +1135,7 @@ func (a *App) renderDocTopBar(
 					a.docMenuRect = outerCapsuleRect(moreBtn.Bounds())
 					a.docMenuOpen = true
 					a.docMenuSubWidth = false
+					a.docMenuSubShare = false
 				}
 			}).
 			Render(c).
@@ -1232,6 +1306,22 @@ func (a *App) renderCollectionTopBar(
 			applyHoverSidebarFade(c, colSearchBtn, "sb-hover-fade", a.isSidebarHoverOpen())
 			design.TooltipBelow(c, colSearchBtn, "Search ("+design.FormatShortcut("⌘K")+")")
 		}
+
+		splitOpen := a.IsSplitOpen()
+		splitTip := "Open Split View (" + design.FormatShortcut("⌘⌥\\") + ")"
+		if splitOpen {
+			splitTip = "Close Split View (" + design.FormatShortcut("⌘⌥\\") + ")"
+		}
+		colSplitBtn := design.GhostButton("tb-col-split").
+			Size(design.ButtonXs).
+			Width(26).Height(26).Radius(btnR).
+			Icon("columns-2").
+			Selected(splitOpen).
+			OnClick(func() { a.ToggleSplitView() }).
+			Render(c).
+			Label("Split view")
+		styleLightActiveTopBarBtn(colSplitBtn, splitOpen)
+		design.TooltipBelow(c, colSplitBtn, splitTip)
 
 		if found {
 			var colMoreBtn ui.Element
@@ -1426,6 +1516,10 @@ func (a *App) renderTopBarMenus(
 						design.NewMenuItem("tbc-move").Icon("folder-input").Label("Move to…").OnClick(func() {
 							a.colTopMoreOpen = false
 							a.OpenMoveDialog(state.DocKindCollection, dbID)
+						}).Render(c)
+						design.NewMenuItem("tbc-copy-link").Icon("link").Label("Copy Deep Link").OnClick(func() {
+							a.colTopMoreOpen = false
+							a.CopyDeepLink(c, model.DeepLinkTarget{Kind: model.DeepLinkCollection, Ref: dbID})
 						}).Render(c)
 						design.MenuSeparator(c)
 						design.NewMenuItem("tbc-hide").Icon("eye-off").Label("Hide").OnClick(func() {

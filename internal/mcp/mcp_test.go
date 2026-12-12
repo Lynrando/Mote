@@ -86,8 +86,8 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 79 {
-		t.Fatalf("expected 79 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 84 {
+		t.Fatalf("expected 84 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
@@ -443,11 +443,16 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		t.Fatalf("expected include_embedded=true to return both whiteboards: %s", string(rawLWBAll))
 	}
 
-	// GET /mcp -> 405
+	// GET /mcp without Accept: text/event-stream -> 406; unsupported method PUT /mcp -> 405
 	getRec := httptest.NewRecorder()
 	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/mcp", nil))
-	if getRec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405 for GET /mcp, got %d", getRec.Code)
+	if getRec.Code != http.StatusNotAcceptable {
+		t.Fatalf("expected 406 for GET /mcp without Accept: text/event-stream, got %d", getRec.Code)
+	}
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/mcp", nil))
+	if putRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for PUT /mcp, got %d", putRec.Code)
 	}
 
 	// DELETE /mcp terminates session -> subsequent request returns 404
@@ -530,8 +535,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 79 {
-		t.Fatalf("expected 79 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 84 {
+		t.Fatalf("expected 84 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

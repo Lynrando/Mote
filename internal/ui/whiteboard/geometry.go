@@ -98,7 +98,7 @@ func Distance(a, b Point) float64 {
 func IsBindableElement(el Element) bool {
 	switch el.Type {
 	case ElementRect, ElementEllipse, ElementDiamond, ElementSticky,
-		ElementFrame, ElementImage, ElementNoteCard:
+		ElementText, ElementFrame, ElementImage, ElementNoteCard:
 		return true
 	default:
 		return false
@@ -259,6 +259,460 @@ func resolveConnectorEndpointsPtr(el *Element, byID map[string]*Element) (Point,
 	return start, end
 }
 
+const orthoStubDistance = 24.0
+
+func orthoAnchorNormal(anchor AnchorPosition, pt, toward Point, box *RectBounds) (dx, dy float64, explicit bool) {
+	switch anchor {
+	case AnchorRight:
+		return 1, 0, true
+	case AnchorLeft:
+		return -1, 0, true
+	case AnchorBottom:
+		return 0, 1, true
+	case AnchorTop:
+		return 0, -1, true
+	}
+	if box != nil {
+		if math.Abs(pt.X-(box.X+box.Width)) <= 1.5 {
+			return 1, 0, true
+		}
+		if math.Abs(pt.X-box.X) <= 1.5 {
+			return -1, 0, true
+		}
+		if math.Abs(pt.Y-(box.Y+box.Height)) <= 1.5 {
+			return 0, 1, true
+		}
+		if math.Abs(pt.Y-box.Y) <= 1.5 {
+			return 0, -1, true
+		}
+	}
+	if math.Abs(toward.X-pt.X) >= math.Abs(toward.Y-pt.Y) {
+		if toward.X >= pt.X {
+			return 1, 0, false
+		}
+		return -1, 0, false
+	}
+	if toward.Y >= pt.Y {
+		return 0, 1, false
+	}
+	return 0, -1, false
+}
+
+func collapseOrthogonalPoints(in []Point) []Point {
+	if len(in) <= 2 {
+		out := make([]Point, len(in))
+		copy(out, in)
+		return out
+	}
+	pts := make([]Point, 0, len(in))
+	for _, p := range in {
+		if len(pts) == 0 || Distance(pts[len(pts)-1], p) >= 0.5 {
+			pts = append(pts, p)
+		}
+	}
+	if len(pts) <= 2 {
+		if len(pts) == 1 {
+			return []Point{in[0], in[len(in)-1]}
+		}
+		return pts
+	}
+	for {
+		changed := false
+		next := make([]Point, 0, len(pts))
+		next = append(next, pts[0])
+		for i := 1; i < len(pts)-1; i++ {
+			a := next[len(next)-1]
+			b := pts[i]
+			c := pts[i+1]
+			sameX := math.Abs(a.X-b.X) < 0.5 && math.Abs(b.X-c.X) < 0.5
+			sameY := math.Abs(a.Y-b.Y) < 0.5 && math.Abs(b.Y-c.Y) < 0.5
+			if sameX || sameY {
+				changed = true
+				continue
+			}
+			next = append(next, b)
+		}
+		next = append(next, pts[len(pts)-1])
+		pts = next
+		if !changed || len(pts) <= 2 {
+			break
+		}
+	}
+	// Snap slight floating-point drift so horizontal/vertical segments remain strictly orthogonal.
+	for i := 1; i < len(pts)-1; i++ {
+		if math.Abs(pts[i].X-pts[i-1].X) < 0.5 {
+			pts[i].X = pts[i-1].X
+		}
+		if math.Abs(pts[i].Y-pts[i-1].Y) < 0.5 {
+			pts[i].Y = pts[i-1].Y
+		}
+	}
+	return pts
+}
+
+func orthoSegmentHitsBox(a, b Point, box *RectBounds, pad float64) bool {
+	if box == nil || box.Width <= 0 || box.Height <= 0 {
+		return false
+	}
+	bx0 := box.X - pad
+	by0 := box.Y - pad
+	bx1 := box.X + box.Width + pad
+	by1 := box.Y + box.Height + pad
+	if bx1 <= bx0 || by1 <= by0 {
+		return false
+	}
+	minX := math.Min(a.X, b.X)
+	maxX := math.Max(a.X, b.X)
+	minY := math.Min(a.Y, b.Y)
+	maxY := math.Max(a.Y, b.Y)
+	if math.Abs(a.Y-b.Y) < 0.5 {
+		// Horizontal segment
+		y := (a.Y + b.Y) * 0.5
+		return y > by0 && y < by1 && maxX > bx0 && minX < bx1
+	}
+	if math.Abs(a.X-b.X) < 0.5 {
+		// Vertical segment
+		x := (a.X + b.X) * 0.5
+		return x > bx0 && x < bx1 && maxY > by0 && minY < by1
+	}
+	return maxX > bx0 && minX < bx1 && maxY > by0 && minY < by1
+}
+
+// ComputeOrthogonalConnectorPoints computes smart axis-aligned elbow waypoints from start to end,
+// stepping outward along startAnchor/endAnchor normals by a clean 24pt stub, routing around
+// startBounds/endBounds so connectors don't cut back through boxes, and collapsing collinear segments.
+func ComputeOrthogonalConnectorPoints(
+	start, end Point,
+	startAnchor, endAnchor AnchorPosition,
+	startBounds, endBounds *RectBounds,
+) []Point {
+	if Distance(start, end) < 1.0 {
+		return []Point{start, end}
+	}
+
+	sdx, sdy, sExp := orthoAnchorNormal(startAnchor, start, end, startBounds)
+	edx, edy, eExp := orthoAnchorNormal(endAnchor, end, start, endBounds)
+
+	if !sExp && !eExp && startBounds == nil && endBounds == nil {
+		if math.Abs(start.X-end.X) < 0.5 || math.Abs(start.Y-end.Y) < 0.5 {
+			return []Point{start, end}
+		}
+		if math.Abs(end.X-start.X) >= math.Abs(end.Y-start.Y) {
+			mx := (start.X + end.X) * 0.5
+			return collapseOrthogonalPoints([]Point{start, {X: mx, Y: start.Y}, {X: mx, Y: end.Y}, end})
+		}
+		my := (start.Y + end.Y) * 0.5
+		return collapseOrthogonalPoints([]Point{start, {X: start.X, Y: my}, {X: end.X, Y: my}, end})
+	}
+
+	p1 := Point{X: start.X + sdx*orthoStubDistance, Y: start.Y + sdy*orthoStubDistance}
+	if startBounds != nil {
+		switch {
+		case sdx > 0:
+			p1 = Point{X: math.Max(start.X, startBounds.X+startBounds.Width) + orthoStubDistance, Y: start.Y}
+		case sdx < 0:
+			p1 = Point{X: math.Min(start.X, startBounds.X) - orthoStubDistance, Y: start.Y}
+		case sdy > 0:
+			p1 = Point{X: start.X, Y: math.Max(start.Y, startBounds.Y+startBounds.Height) + orthoStubDistance}
+		case sdy < 0:
+			p1 = Point{X: start.X, Y: math.Min(start.Y, startBounds.Y) - orthoStubDistance}
+		}
+	}
+
+	p2 := Point{X: end.X + edx*orthoStubDistance, Y: end.Y + edy*orthoStubDistance}
+	if endBounds != nil {
+		switch {
+		case edx > 0:
+			p2 = Point{X: math.Max(end.X, endBounds.X+endBounds.Width) + orthoStubDistance, Y: end.Y}
+		case edx < 0:
+			p2 = Point{X: math.Min(end.X, endBounds.X) - orthoStubDistance, Y: end.Y}
+		case edy > 0:
+			p2 = Point{X: end.X, Y: math.Max(end.Y, endBounds.Y+endBounds.Height) + orthoStubDistance}
+		case edy < 0:
+			p2 = Point{X: end.X, Y: math.Min(end.Y, endBounds.Y) - orthoStubDistance}
+		}
+	}
+
+	// Refine stub midpoints when two opposing anchors face each other across a positive gap < 2*stub.
+	if sdx == 1 && edx == -1 && end.X > start.X && end.X-start.X < 2*orthoStubDistance {
+		mx := (start.X + end.X) * 0.5
+		p1.X, p2.X = mx, mx
+	} else if sdx == -1 && edx == 1 && start.X > end.X && start.X-end.X < 2*orthoStubDistance {
+		mx := (start.X + end.X) * 0.5
+		p1.X, p2.X = mx, mx
+	} else if sdy == 1 && edy == -1 && end.Y > start.Y && end.Y-start.Y < 2*orthoStubDistance {
+		my := (start.Y + end.Y) * 0.5
+		p1.Y, p2.Y = my, my
+	} else if sdy == -1 && edy == 1 && start.Y > end.Y && start.Y-end.Y < 2*orthoStubDistance {
+		my := (start.Y + end.Y) * 0.5
+		p1.Y, p2.Y = my, my
+	}
+
+	candXs := make([]float64, 0, 12)
+	candYs := make([]float64, 0, 12)
+	candXs = append(candXs, (p1.X+p2.X)*0.5, p1.X, p2.X)
+	candYs = append(candYs, (p1.Y+p2.Y)*0.5, p1.Y, p2.Y)
+	if startBounds != nil {
+		candXs = append(candXs, startBounds.X-orthoStubDistance, startBounds.X+startBounds.Width+orthoStubDistance)
+		candYs = append(candYs, startBounds.Y-orthoStubDistance, startBounds.Y+startBounds.Height+orthoStubDistance)
+	}
+	if endBounds != nil {
+		candXs = append(candXs, endBounds.X-orthoStubDistance, endBounds.X+endBounds.Width+orthoStubDistance)
+		candYs = append(candYs, endBounds.Y-orthoStubDistance, endBounds.Y+endBounds.Height+orthoStubDistance)
+	}
+	if startBounds != nil && endBounds != nil {
+		minL := math.Min(startBounds.X, endBounds.X) - orthoStubDistance
+		maxR := math.Max(startBounds.X+startBounds.Width, endBounds.X+endBounds.Width) + orthoStubDistance
+		minT := math.Min(startBounds.Y, endBounds.Y) - orthoStubDistance
+		maxB := math.Max(startBounds.Y+startBounds.Height, endBounds.Y+endBounds.Height) + orthoStubDistance
+		candXs = append(candXs, minL, maxR)
+		candYs = append(candYs, minT, maxB)
+		if startBounds.X+startBounds.Width < endBounds.X {
+			candXs = append(candXs, (startBounds.X+startBounds.Width+endBounds.X)*0.5)
+		} else if endBounds.X+endBounds.Width < startBounds.X {
+			candXs = append(candXs, (endBounds.X+endBounds.Width+startBounds.X)*0.5)
+		}
+		if startBounds.Y+startBounds.Height < endBounds.Y {
+			candYs = append(candYs, (startBounds.Y+startBounds.Height+endBounds.Y)*0.5)
+		} else if endBounds.Y+endBounds.Height < startBounds.Y {
+			candYs = append(candYs, (endBounds.Y+endBounds.Height+startBounds.Y)*0.5)
+		}
+	}
+
+	var best []Point
+	bestScore := math.MaxFloat64
+
+	evaluate := func(raw []Point) {
+		pts := collapseOrthogonalPoints(raw)
+		if len(pts) < 2 {
+			return
+		}
+		// Reject non-orthogonal candidates (only evaluate strictly axis-aligned polylines).
+		for i := 1; i < len(pts); i++ {
+			if math.Abs(pts[i].X-pts[i-1].X) >= 0.5 && math.Abs(pts[i].Y-pts[i-1].Y) >= 0.5 {
+				return
+			}
+		}
+
+		badDirs := 0
+		if sExp || startBounds != nil {
+			v0x := pts[1].X - pts[0].X
+			v0y := pts[1].Y - pts[0].Y
+			if v0x*sdx+v0y*sdy <= 0.5 {
+				badDirs++
+			}
+		}
+		if eExp || endBounds != nil {
+			n := len(pts)
+			vnx := pts[n-1].X - pts[n-2].X
+			vny := pts[n-1].Y - pts[n-2].Y
+			if vnx*(-edx)+vny*(-edy) <= 0.5 {
+				badDirs++
+			}
+		}
+
+		boxHits := 0
+		for i := 1; i < len(pts); i++ {
+			a, b := pts[i-1], pts[i]
+			if i == 1 {
+				if orthoSegmentHitsBox(a, b, startBounds, -2.0) {
+					boxHits++
+				}
+				if orthoSegmentHitsBox(a, b, endBounds, 4.0) {
+					if !(len(pts) == 2 && orthoSegmentHitsBox(a, b, endBounds, -2.0) == false) {
+						boxHits++
+					}
+				}
+			} else if i == len(pts)-1 {
+				if orthoSegmentHitsBox(a, b, startBounds, 4.0) {
+					boxHits++
+				}
+				if orthoSegmentHitsBox(a, b, endBounds, -2.0) {
+					boxHits++
+				}
+			} else {
+				if orthoSegmentHitsBox(a, b, startBounds, 4.0) {
+					boxHits++
+				}
+				if orthoSegmentHitsBox(a, b, endBounds, 4.0) {
+					boxHits++
+				}
+			}
+		}
+
+		totalLen := 0.0
+		for i := 1; i < len(pts); i++ {
+			totalLen += Distance(pts[i-1], pts[i])
+		}
+		bends := len(pts) - 2
+		score := float64(badDirs)*1e7 + float64(boxHits)*1e5 + totalLen + float64(bends)*28.0
+		if score < bestScore {
+			bestScore = score
+			best = pts
+		}
+	}
+
+	if math.Abs(p1.X-p2.X) < 0.5 || math.Abs(p1.Y-p2.Y) < 0.5 {
+		evaluate([]Point{start, p1, p2, end})
+	}
+	evaluate([]Point{start, p1, {X: p2.X, Y: p1.Y}, p2, end})
+	evaluate([]Point{start, p1, {X: p1.X, Y: p2.Y}, p2, end})
+
+	for _, cx := range candXs {
+		evaluate([]Point{start, p1, {X: cx, Y: p1.Y}, {X: cx, Y: p2.Y}, p2, end})
+	}
+	for _, cy := range candYs {
+		evaluate([]Point{start, p1, {X: p1.X, Y: cy}, {X: p2.X, Y: cy}, p2, end})
+	}
+	for _, cx := range candXs {
+		for _, cy := range candYs {
+			evaluate([]Point{start, p1, {X: cx, Y: p1.Y}, {X: cx, Y: cy}, {X: p2.X, Y: cy}, p2, end})
+			evaluate([]Point{start, p1, {X: p1.X, Y: cy}, {X: cx, Y: cy}, {X: cx, Y: p2.Y}, p2, end})
+		}
+	}
+
+	if len(best) >= 2 {
+		return best
+	}
+	mx := (start.X + end.X) * 0.5
+	return collapseOrthogonalPoints([]Point{start, {X: mx, Y: start.Y}, {X: mx, Y: end.Y}, end})
+}
+
+// ResolveConnectorOrthoPoints resolves the live orthogonal elbow waypoints for an arrow or line element.
+func ResolveConnectorOrthoPoints(el Element, byID map[string]Element) []Point {
+	start := el.StartPoint
+	end := el.EndPoint
+	var startAnchor, endAnchor AnchorPosition
+	var startBounds, endBounds *RectBounds
+	if el.StartBinding != nil {
+		startAnchor = el.StartBinding.Anchor
+		if byID != nil {
+			if target, ok := byID[el.StartBinding.ElementID]; ok {
+				start = GetElementAnchorPoint(target, el.StartBinding.Anchor)
+				b := nonConnectorElementBounds(&target)
+				startBounds = &b
+			}
+		}
+	}
+	if el.EndBinding != nil {
+		endAnchor = el.EndBinding.Anchor
+		if byID != nil {
+			if target, ok := byID[el.EndBinding.ElementID]; ok {
+				end = GetElementAnchorPoint(target, el.EndBinding.Anchor)
+				b := nonConnectorElementBounds(&target)
+				endBounds = &b
+			}
+		}
+	}
+	return ComputeOrthogonalConnectorPoints(start, end, startAnchor, endAnchor, startBounds, endBounds)
+}
+
+func resolveConnectorOrthoPointsPtr(el *Element, byID map[string]*Element) []Point {
+	start := el.StartPoint
+	end := el.EndPoint
+	var startAnchor, endAnchor AnchorPosition
+	var startBounds, endBounds *RectBounds
+	if el.StartBinding != nil {
+		startAnchor = el.StartBinding.Anchor
+		if byID != nil {
+			if target := byID[el.StartBinding.ElementID]; target != nil {
+				start = GetElementAnchorPoint(*target, el.StartBinding.Anchor)
+				b := nonConnectorElementBounds(target)
+				startBounds = &b
+			}
+		}
+	}
+	if el.EndBinding != nil {
+		endAnchor = el.EndBinding.Anchor
+		if byID != nil {
+			if target := byID[el.EndBinding.ElementID]; target != nil {
+				end = GetElementAnchorPoint(*target, el.EndBinding.Anchor)
+				b := nonConnectorElementBounds(target)
+				endBounds = &b
+			}
+		}
+	}
+	return ComputeOrthogonalConnectorPoints(start, end, startAnchor, endAnchor, startBounds, endBounds)
+}
+
+// PolylineMidpoint returns the 50% arc-length point along a polyline.
+func PolylineMidpoint(pts []Point) Point {
+	if len(pts) == 0 {
+		return Point{}
+	}
+	if len(pts) == 1 {
+		return pts[0]
+	}
+	total := 0.0
+	for i := 1; i < len(pts); i++ {
+		total += Distance(pts[i-1], pts[i])
+	}
+	if total < 1e-6 {
+		return pts[0]
+	}
+	half := total * 0.5
+	acc := 0.0
+	for i := 1; i < len(pts); i++ {
+		seg := Distance(pts[i-1], pts[i])
+		if acc+seg >= half && seg > 1e-6 {
+			t := (half - acc) / seg
+			return Point{
+				X: pts[i-1].X + (pts[i].X-pts[i-1].X)*t,
+				Y: pts[i-1].Y + (pts[i].Y-pts[i-1].Y)*t,
+			}
+		}
+		acc += seg
+	}
+	return pts[len(pts)-1]
+}
+
+// OrthoConnectorTangent returns the outward unit tangent at start (atStart=true) or end (atStart=false) of an orthogonal polyline.
+func OrthoConnectorTangent(pts []Point, atStart bool) Point {
+	if len(pts) < 2 {
+		return Point{X: 1, Y: 0}
+	}
+	var dx, dy float64
+	if atStart {
+		dx = pts[0].X - pts[1].X
+		dy = pts[0].Y - pts[1].Y
+	} else {
+		n := len(pts)
+		dx = pts[n-1].X - pts[n-2].X
+		dy = pts[n-1].Y - pts[n-2].Y
+	}
+	l := math.Hypot(dx, dy)
+	if l < 1e-6 {
+		return Point{X: 1, Y: 0}
+	}
+	return Point{X: dx / l, Y: dy / l}
+}
+
+// OrthoConnectorLabelPosition returns the visual center for a label pill along an orthogonal polyline.
+func OrthoConnectorLabelPosition(pts []Point, labelW, labelH float64, hasStartHead, hasEndHead bool) Point {
+	if len(pts) < 2 {
+		if len(pts) == 1 {
+			return pts[0]
+		}
+		return Point{}
+	}
+	mid := PolylineMidpoint(pts)
+	total := 0.0
+	for i := 1; i < len(pts); i++ {
+		total += Distance(pts[i-1], pts[i])
+	}
+	headMargin := 16.0
+	if hasStartHead {
+		headMargin += 18.0
+	}
+	if hasEndHead {
+		headMargin += 18.0
+	}
+	if total < math.Max(labelW, labelH)+headMargin {
+		return Point{X: mid.X, Y: mid.Y - (labelH*0.5 + 10.0)}
+	}
+	return mid
+}
+
 // ConnectorControlPoint returns the quadratic Bezier control point for a curved connector.
 func ConnectorControlPoint(start, end Point, routing ConnectorRouting) Point {
 	mx := (start.X + end.X) * 0.5
@@ -278,8 +732,11 @@ func ConnectorControlPoint(start, end Point, routing ConnectorRouting) Point {
 	return Point{X: mx + nx*bend, Y: my + ny*bend}
 }
 
-// ConnectorMidpoint returns the visual midpoint on a straight or curved connector (for labels).
+// ConnectorMidpoint returns the visual midpoint on a straight, curved, or orthogonal connector (for labels).
 func ConnectorMidpoint(start, end Point, routing ConnectorRouting) Point {
+	if routing == RoutingOrthogonal {
+		return PolylineMidpoint(ComputeOrthogonalConnectorPoints(start, end, "", "", nil, nil))
+	}
 	if routing != RoutingCurved {
 		return Point{X: (start.X + end.X) * 0.5, Y: (start.Y + end.Y) * 0.5}
 	}
@@ -309,6 +766,10 @@ func ConnectorLabelPosition(
 	labelW, labelH float64,
 	hasStartHead, hasEndHead bool,
 ) Point {
+	if routing == RoutingOrthogonal {
+		pts := ComputeOrthogonalConnectorPoints(start, end, "", "", nil, nil)
+		return OrthoConnectorLabelPosition(pts, labelW, labelH, hasStartHead, hasEndHead)
+	}
 	mid := ConnectorMidpoint(start, end, routing)
 	dx := end.X - start.X
 	dy := end.Y - start.Y
@@ -352,6 +813,10 @@ func ConnectorLabelPosition(
 
 // ConnectorTangent returns the incoming unit tangent vector at the end (or start if atStart) of a connector.
 func ConnectorTangent(start, end Point, routing ConnectorRouting, atStart bool) Point {
+	if routing == RoutingOrthogonal {
+		pts := ComputeOrthogonalConnectorPoints(start, end, "", "", nil, nil)
+		return OrthoConnectorTangent(pts, atStart)
+	}
 	var dx, dy float64
 	if routing == RoutingCurved {
 		ctrl := ConnectorControlPoint(start, end, routing)
@@ -425,12 +890,19 @@ func SyncBoundConnectorsWithIndex(elements []Element, byID map[string]*Element, 
 	}
 }
 
-func elementBoundsFromEndpoints(el *Element, start, end Point) RectBounds {
+func elementBoundsFromEndpoints(el *Element, start, end Point, orthoPts []Point) RectBounds {
 	minX := math.Min(start.X, end.X)
 	minY := math.Min(start.Y, end.Y)
 	maxX := math.Max(start.X, end.X)
 	maxY := math.Max(start.Y, end.Y)
-	if el.Routing == RoutingCurved {
+	if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+		for _, pt := range orthoPts {
+			minX = math.Min(minX, pt.X)
+			minY = math.Min(minY, pt.Y)
+			maxX = math.Max(maxX, pt.X)
+			maxY = math.Max(maxY, pt.Y)
+		}
+	} else if el.Routing == RoutingCurved {
 		mid := ConnectorMidpoint(start, end, el.Routing)
 		minX = math.Min(minX, mid.X)
 		minY = math.Min(minY, mid.Y)
@@ -440,7 +912,12 @@ func elementBoundsFromEndpoints(el *Element, start, end Point) RectBounds {
 	if lbl := strings.TrimSpace(el.Label); lbl != "" {
 		lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
 		lh := 24.0
-		lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		var lc Point
+		if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+			lc = OrthoConnectorLabelPosition(orthoPts, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		} else {
+			lc = ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		}
 		minX = math.Min(minX, lc.X-lw/2)
 		minY = math.Min(minY, lc.Y-lh/2)
 		maxX = math.Max(maxX, lc.X+lw/2)
@@ -493,7 +970,11 @@ func nonConnectorElementBounds(el *Element) RectBounds {
 func elementBoundsPtr(el *Element, byID map[string]*Element) RectBounds {
 	if el.Type == ElementArrow || el.Type == ElementLine {
 		start, end := resolveConnectorEndpointsPtr(el, byID)
-		return elementBoundsFromEndpoints(el, start, end)
+		var orthoPts []Point
+		if el.Routing == RoutingOrthogonal {
+			orthoPts = resolveConnectorOrthoPointsPtr(el, byID)
+		}
+		return elementBoundsFromEndpoints(el, start, end, orthoPts)
 	}
 	return nonConnectorElementBounds(el)
 }
@@ -502,7 +983,11 @@ func elementBoundsPtr(el *Element, byID map[string]*Element) RectBounds {
 func ElementBounds(el Element, byID map[string]Element) RectBounds {
 	if el.Type == ElementArrow || el.Type == ElementLine {
 		start, end := ResolveConnectorEndpoints(el, byID)
-		return elementBoundsFromEndpoints(&el, start, end)
+		var orthoPts []Point
+		if el.Routing == RoutingOrthogonal {
+			orthoPts = ResolveConnectorOrthoPoints(el, byID)
+		}
+		return elementBoundsFromEndpoints(&el, start, end, orthoPts)
 	}
 	return nonConnectorElementBounds(&el)
 }
@@ -638,7 +1123,11 @@ func ComputeFitViewport(bounds RectBounds, viewW, viewH, padding float64) Viewpo
 func HitTestElement(pt Point, el Element, byID map[string]Element, tolerance float64) bool {
 	if el.Type == ElementArrow || el.Type == ElementLine {
 		start, end := ResolveConnectorEndpoints(el, byID)
-		return hitTestConnector(pt, &el, start, end, tolerance)
+		var orthoPts []Point
+		if el.Routing == RoutingOrthogonal {
+			orthoPts = ResolveConnectorOrthoPoints(el, byID)
+		}
+		return hitTestConnectorWithOrtho(pt, &el, start, end, orthoPts, tolerance)
 	}
 	return hitTestNonConnector(pt, &el, nil, tolerance)
 }
@@ -646,22 +1135,52 @@ func HitTestElement(pt Point, el Element, byID map[string]Element, tolerance flo
 func hitTestElementPtr(pt Point, el *Element, byID map[string]*Element, penCache *canvasPenPathCache, tolerance float64) bool {
 	if el.Type == ElementArrow || el.Type == ElementLine {
 		start, end := resolveConnectorEndpointsPtr(el, byID)
-		return hitTestConnector(pt, el, start, end, tolerance)
+		var orthoPts []Point
+		if el.Routing == RoutingOrthogonal {
+			orthoPts = resolveConnectorOrthoPointsPtr(el, byID)
+		}
+		return hitTestConnectorWithOrtho(pt, el, start, end, orthoPts, tolerance)
 	}
 	return hitTestNonConnector(pt, el, penCache, tolerance)
 }
 
 func hitTestConnector(pt Point, el *Element, start, end Point, tolerance float64) bool {
+	var orthoPts []Point
+	if el != nil && el.Routing == RoutingOrthogonal {
+		var sa, ea AnchorPosition
+		if el.StartBinding != nil {
+			sa = el.StartBinding.Anchor
+		}
+		if el.EndBinding != nil {
+			ea = el.EndBinding.Anchor
+		}
+		orthoPts = ComputeOrthogonalConnectorPoints(start, end, sa, ea, nil, nil)
+	}
+	return hitTestConnectorWithOrtho(pt, el, start, end, orthoPts, tolerance)
+}
+
+func hitTestConnectorWithOrtho(pt Point, el *Element, start, end Point, orthoPts []Point, tolerance float64) bool {
 	if tolerance < 4 {
 		tolerance = 4
 	}
 	hitDist := math.Max(tolerance, el.StrokeWidth*1.5+6)
-	if el.Routing == RoutingCurved {
+	switch el.Routing {
+	case RoutingOrthogonal:
+		pts := orthoPts
+		if len(pts) < 2 {
+			pts = ComputeOrthogonalConnectorPoints(start, end, "", "", nil, nil)
+		}
+		for i := 1; i < len(pts); i++ {
+			if distToSegment(pt, pts[i-1], pts[i]) <= hitDist {
+				return true
+			}
+		}
+	case RoutingCurved:
 		ctrl := ConnectorControlPoint(start, end, el.Routing)
 		if distToQuadBezier(pt, start, ctrl, end) <= hitDist {
 			return true
 		}
-	} else {
+	default:
 		if distToSegment(pt, start, end) <= hitDist {
 			return true
 		}
@@ -669,7 +1188,12 @@ func hitTestConnector(pt Point, el *Element, start, end Point, tolerance float64
 	if lbl := strings.TrimSpace(el.Label); lbl != "" {
 		lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
 		lh := 24.0
-		lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		var lc Point
+		if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+			lc = OrthoConnectorLabelPosition(orthoPts, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		} else {
+			lc = ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+		}
 		if pt.X >= lc.X-lw/2 && pt.X <= lc.X+lw/2 && pt.Y >= lc.Y-lh/2 && pt.Y <= lc.Y+lh/2 {
 			return true
 		}

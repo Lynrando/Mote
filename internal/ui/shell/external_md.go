@@ -77,6 +77,13 @@ type ExternalMDHooks struct {
 	ForceCloseWindow     func()
 	Invalidate           func()
 	RenderHTMLBlock      func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
+	RenderHTMLBlockState func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool
+	OnPreviewPDF         func(sha256, filename string, pageCount int) bool
+	RenderPDFView        func(c *ui.Context, sha256 string) bool
+	OnClosePDFView       func()
+	OnToggleAudio        func(sha256, filename string) bool
+	OnSeekAudio          func(sha256 string, ratio float64)
+	GetAudioState        func(sha256 string) contracts.InlineAudioState
 }
 
 type externalLocalImage struct {
@@ -241,6 +248,14 @@ func (s *ExternalMDSession) buildEditorDeps() contracts.BlockEditorDeps {
 	deps := s.app.buildEditorDeps()
 	deps.Invalidate = s.invalidate
 	deps.RenderHTMLBlock = s.hooks.RenderHTMLBlock
+	deps.RenderHTMLBlockState = s.hooks.RenderHTMLBlockState
+	deps.OnPreviewPDF = s.hooks.OnPreviewPDF
+	deps.IsPDFPreviewActive = nil
+	deps.RenderPDFView = s.hooks.RenderPDFView
+	deps.OnClosePDFView = s.hooks.OnClosePDFView
+	deps.OnToggleAudio = s.hooks.OnToggleAudio
+	deps.OnSeekAudio = s.hooks.OnSeekAudio
+	deps.GetAudioState = s.hooks.GetAudioState
 	deps.GetBlobBitmap = func(sha string, maxSide int) *ui.Bitmap {
 		if bmp, known := s.getLocalImageBitmap(sha, maxSide); known {
 			return bmp

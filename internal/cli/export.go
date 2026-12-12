@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Lynrando/Mote/internal/export"
 )
 
 // ExportResult summarizes a completed `mote export` archive.
@@ -74,6 +77,90 @@ func ExportZip(ctx context.Context, client *Client, outPath string, includeTrash
 		WhiteboardCount: whiteboardCount,
 		Files:           files,
 	}, nil
+}
+
+// ExportNoteResult summarizes a completed `mote export-note` command.
+type ExportNoteResult struct {
+	NoteID    string `json:"note_id,omitempty"`
+	OutPath   string `json:"out"`
+	Format    string `json:"format"`
+	Theme     string `json:"theme"`
+	SizeBytes int    `json:"size_bytes"`
+}
+
+func (r *Runner) runExportNote(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("export-note", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+
+	var (
+		outPath string
+		format  string
+		theme   string
+	)
+	fs.StringVar(&outPath, "out", "", "Destination .html or .pdf file path")
+	fs.StringVar(&format, "format", "", "Export format: html or pdf (auto-inferred from --out extension if omitted)")
+	fs.StringVar(&theme, "theme", "auto", "Export color theme: auto, light, or dark")
+
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 || strings.TrimSpace(outPath) == "" {
+		return fmt.Errorf("usage: mote export-note <note-ref> --out <file> [--format html|pdf] [--theme auto|light|dark] [--json]")
+	}
+	noteRef := fs.Arg(0)
+
+	if strings.TrimSpace(format) == "" {
+		switch strings.ToLower(filepath.Ext(strings.TrimSpace(outPath))) {
+		case ".pdf":
+			format = export.FormatPDF
+		default:
+			format = export.FormatHTML
+		}
+	}
+	normFormat, err := export.NormalizeFormat(format)
+	if err != nil {
+		return err
+	}
+	normTheme, err := export.NormalizeTheme(theme)
+	if err != nil {
+		return err
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	payload, err := client.DownloadExportNote(ctx, noteRef, normFormat, normTheme)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	tmpPath := outPath + ".tmp"
+	if err := os.WriteFile(tmpPath, payload.Data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+
+	res := ExportNoteResult{
+		NoteID:    payload.NoteID,
+		OutPath:   outPath,
+		Format:    normFormat,
+		Theme:     normTheme,
+		SizeBytes: len(payload.Data),
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	fmt.Fprintf(r.Out, "Exported note (%s, %s, %d bytes) to %s\n", res.Format, res.Theme, res.SizeBytes, res.OutPath)
+	return nil
 }
 
 func shortID(id string) string {

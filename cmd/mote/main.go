@@ -24,7 +24,7 @@ import (
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
-const defaultDevVersion = "0.0.1-dev"
+const defaultDevVersion = "0.1.0-dev"
 
 var (
 	version = defaultDevVersion
@@ -72,6 +72,7 @@ type classifiedLaunch struct {
 	Mode            launchMode
 	DesktopFlags    []string
 	MarkdownFiles   []string
+	DeepLinks       []string
 	ExplicitDesktop bool
 	PassArgs        []string
 	UnknownArg      string
@@ -83,7 +84,7 @@ func classifyLaunchArgs(args []string, workingDir string) classifiedLaunch {
 	}
 	switch args[0] {
 	case "desktop":
-		flags, mdFiles, unknown, _ := splitDesktopArgs(args[1:], workingDir)
+		flags, mdFiles, deepLinks, unknown, _ := splitDesktopArgs(args[1:], workingDir)
 		if len(unknown) > 0 {
 			return classifiedLaunch{Mode: launchModeUnknown, UnknownArg: unknown[0]}
 		}
@@ -91,6 +92,7 @@ func classifyLaunchArgs(args []string, workingDir string) classifiedLaunch {
 			Mode:            launchModeDesktop,
 			DesktopFlags:    flags,
 			MarkdownFiles:   mdFiles,
+			DeepLinks:       deepLinks,
 			ExplicitDesktop: true,
 		}
 	case "serve":
@@ -103,22 +105,23 @@ func classifyLaunchArgs(args []string, workingDir string) classifiedLaunch {
 		if cli.IsCLISubcommand(args[0]) || isLeadingCLIGlobalFlag(args) {
 			return classifiedLaunch{Mode: launchModeCLI, PassArgs: args}
 		}
-		flags, mdFiles, unknown, hadPSN := splitDesktopArgs(args, workingDir)
+		flags, mdFiles, deepLinks, unknown, hadPSN := splitDesktopArgs(args, workingDir)
 		if len(unknown) > 0 {
 			return classifiedLaunch{Mode: launchModeUnknown, UnknownArg: unknown[0]}
 		}
-		if len(mdFiles) > 0 || len(flags) > 0 || hadPSN {
+		if len(mdFiles) > 0 || len(deepLinks) > 0 || len(flags) > 0 || hadPSN {
 			return classifiedLaunch{
 				Mode:          launchModeDesktop,
 				DesktopFlags:  flags,
 				MarkdownFiles: mdFiles,
+				DeepLinks:     deepLinks,
 			}
 		}
 		return classifiedLaunch{Mode: launchModeUnknown, UnknownArg: args[0]}
 	}
 }
 
-func splitDesktopArgs(args []string, workingDir string) (flags, mdFiles, unknown []string, hadPSN bool) {
+func splitDesktopArgs(args []string, workingDir string) (flags, mdFiles, deepLinks, unknown []string, hadPSN bool) {
 	seen := make(map[string]struct{})
 	afterDouble := false
 	for i := 0; i < len(args); i++ {
@@ -145,6 +148,13 @@ func splitDesktopArgs(args []string, workingDir string) (flags, mdFiles, unknown
 				continue
 			}
 		}
+		trimmed := strings.TrimSpace(arg)
+		if strings.HasPrefix(strings.ToLower(trimmed), "mote://") {
+			if _, err := model.ParseDeepLink(trimmed); err == nil {
+				deepLinks = append(deepLinks, trimmed)
+				continue
+			}
+		}
 		if !cli.IsCLISubcommand(arg) {
 			if absPath, ok := resolveExternalMarkdownPath(arg, workingDir); ok {
 				canon := canonicalExternalMDPath(absPath)
@@ -157,7 +167,7 @@ func splitDesktopArgs(args []string, workingDir string) (flags, mdFiles, unknown
 		}
 		unknown = append(unknown, arg)
 	}
-	return flags, mdFiles, unknown, hadPSN
+	return flags, mdFiles, deepLinks, unknown, hadPSN
 }
 
 func run(args []string) error {
@@ -168,7 +178,7 @@ func run(args []string) error {
 	launch := classifyLaunchArgs(args, wd)
 	switch launch.Mode {
 	case launchModeDesktop:
-		return runDesktop(launch.DesktopFlags, launch.MarkdownFiles, launch.ExplicitDesktop)
+		return runDesktop(launch.DesktopFlags, launch.MarkdownFiles, launch.DeepLinks, launch.ExplicitDesktop)
 	case launchModeServe:
 		return runServe(launch.PassArgs)
 	case launchModeVersion:

@@ -771,6 +771,11 @@ func (a *App) renderSettingsSyncDataCard(c *ui.Context, snap state.WorkspaceSnap
 
 		design.Separator(c)
 
+		// Section 1b: Multi-Vault Switcher ("Recent Vaults" list)
+		a.renderSettingsVaultsRow(c)
+
+		design.Separator(c)
+
 		// Section 2: Data & backup (Import files/folder + Export .zip backup anytime)
 		a.renderSettingsDataBackupRow(c)
 

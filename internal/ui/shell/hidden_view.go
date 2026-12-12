@@ -199,6 +199,8 @@ func (a *App) resetHiddenViewState() {
 // OnMainWindowHidden flushes pending work and exits RouteHidden back to the foreground route
 // whenever the main window is hidden (Hide on Close) or minimized to tray.
 func (a *App) OnMainWindowHidden() {
+	a.StopMainMediaPreview()
+	a.exitWhiteboardPresentationChromeIfActive()
 	a.FlushAll()
 	a.resetHiddenViewState()
 	if a.route == RouteHidden {
@@ -496,6 +498,7 @@ func (a *App) findDatabaseForSnap(snap state.WorkspaceSnapshot, id string) (mode
 // --- Anti-Leak Runtime Guards (Triggered on Local Hide, SSE, and Every Frame) ---
 
 func (a *App) enforceHiddenGuards(snap state.WorkspaceSnapshot) {
+	a.enforceSplitHiddenGuards()
 	// 1. Immediately close any floating Pinned Note window whose note is now effectively hidden.
 	if len(snap.HiddenNotes) > 0 {
 		for _, sess := range a.snapshotPinnedSessions() {
@@ -1304,6 +1307,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 							a.docMenuRect = outerCapsuleRect(moreBtn.Bounds())
 							a.docMenuOpen = true
 							a.docMenuSubWidth = false
+							a.docMenuSubShare = false
 						}
 					}).
 					Render(c).

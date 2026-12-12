@@ -53,10 +53,19 @@ func TestWhiteboardDocMenuDeduplicated(t *testing.T) {
 		}
 	}
 
-	// Must keep clean document-level actions.
-	for _, want := range []string{"Duplicate", "Move to…", "Export PNG…", "Export SVG…", "Focus mode", "Move to Trash"} {
+	// Must keep clean document-level actions and progressive Share & Export submenu.
+	for _, want := range []string{"Focus mode", "Duplicate", "Move to…", "Share & Export", "Move to Trash"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Whiteboard '⋯' doc menu missing document action %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Share & Export"); err != nil {
+		t.Fatalf("open Whiteboard Share & Export submenu: %v", err)
+	}
+	tt.Frame()
+	for _, subWant := range []string{"Copy Deep Link", "Copy Mermaid", "Export PNG…", "Export SVG…", "Export Mermaid…"} {
+		if !tt.HasText(subWant) {
+			t.Fatalf("Whiteboard Share & Export submenu missing %q; texts=%v", subWant, tt.Texts())
 		}
 	}
 }

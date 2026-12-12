@@ -1106,6 +1106,14 @@ func (a *App) ensureQuickNoteEditor() contracts.BlockEditorHandle {
 	if a.qnEditor == nil {
 		qnDeps := a.buildEditorDeps()
 		qnDeps.RenderHTMLBlock = nil
+		qnDeps.RenderHTMLBlockState = nil
+		qnDeps.OnPreviewPDF = nil
+		qnDeps.IsPDFPreviewActive = nil
+		qnDeps.RenderPDFView = nil
+		qnDeps.OnClosePDFView = nil
+		qnDeps.OnToggleAudio = nil
+		qnDeps.OnSeekAudio = nil
+		qnDeps.GetAudioState = nil
 		qnDeps.Invalidate = a.invalidateQuickNote
 		qnDeps.OnCreateComment = nil
 		qnDeps.OnReplyComment = nil

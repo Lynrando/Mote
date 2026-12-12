@@ -206,3 +206,142 @@ func TestSyncEndpointsLifecycleAndValidation(t *testing.T) {
 		t.Fatalf("expected sync disabled, got %+v", actionRes.Status)
 	}
 }
+
+func TestSyncGCEndpointLifecycleDryRunAndLocked(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	syncDir := filepath.Join(t.TempDir(), "server-gc-vault")
+
+	cfg := config.Defaults()
+	cfg.DataDir = dataDir
+	if err := cfg.Finalize(); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	store, err := sqlite.Open(ctx, cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer store.Close()
+
+	broker := events.NewBroker()
+	ops := noteops.NewService(store, broker)
+	syncMgr, err := syncfolder.New(syncfolder.Options{
+		Store:             store,
+		DataDir:           dataDir,
+		DeviceID:          "srv_gc_dev",
+		KDFParams:         &syncfolder.Argon2Params{Time: 1, MemoryKiB: 8 * 1024, Threads: 1},
+		SnapshotThreshold: 500,
+	})
+	if err != nil {
+		t.Fatalf("syncfolder.New: %v", err)
+	}
+	defer syncMgr.Close()
+
+	srv := New(Dependencies{
+		Config:      cfg,
+		Store:       store,
+		Broker:      broker,
+		NoteOps:     ops,
+		SyncManager: syncMgr,
+		Version:     "test",
+	})
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. POST /api/v1/sync/gc while disabled -> 400.
+	rec := doReq(http.MethodPost, "/api/v1/sync/gc", map[string]any{"dry_run": true})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/v1/sync/gc while disabled = %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Configure sync folder, push 2 notes across 2 chunks, and stage an orphan .moteblob.
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "GC Note 1", Content: "First"}); err != nil {
+		t.Fatalf("CreateNote 1: %v", err)
+	}
+	rec = doReq(http.MethodPut, "/api/v1/sync/config", map[string]any{
+		"sync_dir":   syncDir,
+		"enabled":    true,
+		"passphrase": "server-gc-passphrase-123",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/sync/config = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if _, err := ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "GC Note 2", Content: "Second"}); err != nil {
+		t.Fatalf("CreateNote 2: %v", err)
+	}
+	rec = doReq(http.MethodPost, "/api/v1/sync/now", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/now = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	orphanBlobPath := filepath.Join(syncDir, "blobs", "ab", "cd", strings.Repeat("a", 64)+syncfolder.BlobFileExt)
+	if err := os.MkdirAll(filepath.Dir(orphanBlobPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll orphan blob: %v", err)
+	}
+	if err := os.WriteFile(orphanBlobPath, bytes.Repeat([]byte("B"), 200), 0o644); err != nil {
+		t.Fatalf("WriteFile orphan blob: %v", err)
+	}
+
+	// 3. Lock sync -> POST /api/v1/sync/gc must return 423 Locked.
+	rec = doReq(http.MethodPost, "/api/v1/sync/lock", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/lock = %d", rec.Code)
+	}
+	rec = doReq(http.MethodPost, "/api/v1/sync/gc", map[string]any{})
+	if rec.Code != http.StatusLocked {
+		t.Fatalf("POST /api/v1/sync/gc while locked = %d, want 423 (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/sync/unlock", map[string]any{"credential": "server-gc-passphrase-123"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/unlock = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 4. Dry-run GC reports orphan blob without deleting it.
+	rec = doReq(http.MethodPost, "/api/v1/sync/gc", map[string]any{"dry_run": true, "keep_snapshots": 2})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/gc dry_run = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var dryRep syncfolder.GCReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &dryRep); err != nil {
+		t.Fatalf("decode dry GCReport: %v", err)
+	}
+	if !dryRep.DryRun || dryRep.DeletedBlobs != 1 || dryRep.ReclaimedBytes != 200 {
+		t.Fatalf("unexpected dry GCReport: %+v", dryRep)
+	}
+	if _, err := os.Stat(orphanBlobPath); err != nil {
+		t.Fatalf("expected orphan blob to remain on disk after dry-run: %v", err)
+	}
+
+	// 5. Real GC compacts snapshot, prunes chunks & orphan blob, and reclaims bytes!
+	rec = doReq(http.MethodPost, "/api/v1/sync/gc", map[string]any{"dry_run": false, "keep_snapshots": 2})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/sync/gc real = %d (%s)", rec.Code, rec.Body.String())
+	}
+	var realRep syncfolder.GCReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &realRep); err != nil {
+		t.Fatalf("decode real GCReport: %v", err)
+	}
+	if realRep.DryRun || !realRep.SnapshotCompacted || realRep.RetainedSnapshots != 1 ||
+		realRep.DeletedChunks < 2 || realRep.DeletedBlobs != 1 || realRep.ReclaimedBytes <= 200 {
+		t.Fatalf("unexpected real GCReport: %+v", realRep)
+	}
+	if _, err := os.Stat(orphanBlobPath); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan blob deleted after real GC")
+	}
+}

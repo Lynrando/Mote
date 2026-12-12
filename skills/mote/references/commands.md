@@ -1,23 +1,61 @@
 # Mote CLI & MCP Full Reference
 
-Consult this reference when you need exact flags, supported enum values, or MCP tool names beyond the quick reference in `SKILL.md`.
+Consult this reference when you need exact flags, supported enum values, `window.mote` bridge APIs, deep link formats, or MCP tool/prompt/resource names beyond `SKILL.md`.
 
 ## Global Flags & Environment Variables
 
 | Flag | Env Var | Default | Behavior |
 |---|---|---|---|
-| `--data <dir>` | `MOTE_DATA_DIR`, `MOTE_DATA` | `~/.mote` | Local vault directory (`mote.db`, `assets/`). Passing `--data` without `--server` forces local direct mode. |
+| `--data <dir>` | `MOTE_DATA_DIR`, `MOTE_DATA` | `~/.mote` (or active desktop vault) | Local vault directory (`mote.db`, `assets/`). Passing `--data` without `--server` forces local direct mode. |
 | `--direct` | — | `false` | Always open local SQLite WAL in-process; skips the 150ms local server HTTP probe. |
 | `--server <url>` | `MOTE_SERVER` | auto (`server.json` or `http://127.0.0.1:5230`) | Explicitly target an HTTP server; disables local direct fallback unless `--direct` is also set. |
 | `--token <tok>` | `MOTE_TOKEN` | empty | Optional Bearer token for HTTP requests. |
-| `--json` | — | `false` | Emit pretty-printed JSON to stdout. |
+| `--json` | — | `false` | Emit pretty-printed JSON to stdout (`mote watch` always emits compact NDJSON lines). |
 
-## Block Types & Flags (`mote block`)
+## Search, Unlinked Mentions, Transclusion, Deep Links & Export
+
+- **Hybrid & FTS5 Search**:
+  - `mote search <query> [--hybrid] [--folder <path|id>] [--tag <tag>] [--hidden | --exclude-hidden] [--limit 20] [--offset 0] [--json]`
+  - Default mode runs strict all-terms FTS5 trigram matching; `--hybrid` enables local OR-term recall + character 3-gram and word TF-IDF cosine reranking (zero external APIs).
+- **Backlinks & Unlinked Mentions**:
+  - `mote backlinks <note-ref> [--unlinked] [--hidden | --exclude-hidden] [--json]` — returns incoming backlinks + outgoing wikilinks, or (with `--unlinked`) plain-text mentions of the note's title (word-boundary aware for Latin/ASCII, natural boundary for CJK) not yet in `note_links`.
+  - `mote link-mention <source-ref> <target-ref> [--json]` — converts unlinked plain-text mentions of `<target-ref>`'s title inside `<source-ref>` into resolved `[[wikilink]]` `noteLink` nodes (skipping code blocks, inline code, and existing links) and records a revision snapshot.
+- **Block Transclusion (`moteEmbed`)**:
+  - Author directly in Markdown (or via `/embed` and `![[` in Desktop):
+    - `![[Note Title]]` — embed full note preview
+    - `![[Note Title#Heading]]` — embed a specific heading section
+    - `![[Note Title#^blockId]]` — embed a specific block by ID
+  - Round-trips losslessly in Markdown and appears in `mote block ls --json` as `type: "moteEmbed"` with `attrs: {"target", "heading", "blockId"}` (standard Markdown images `![alt](url)` remain regular images).
+- **`mote://` Deep Links & `mote open`**:
+  - `mote open <mote://-url-or-note-ref> [--split] [--json]` — opens the destination in a running Mote Desktop window via local IPC (`--split` opens in Side-by-Side Split View), or resolves and prints the canonical `mote://` URL when headless/offline.
+  - Canonical URI forms:
+    - `mote://note/<ref>[?block=<id>&heading=<h>&split=1]` (also `#<heading>` fragment; alias `mote://notes/<ref>`)
+    - `mote://collection/<ref>[?view=<v>&row=<r>&split=1]` (aliases `mote://collections/<ref>`, `mote://db/<ref>`)
+    - `mote://board/<ref>[?split=1]` (aliases `mote://canvas/<ref>`, `mote://whiteboards/<ref>`)
+    - `mote://graph[?note=<ref>]`
+    - `mote://search?q=<query>`
+    - `mote://home`
+- **Single-Note & Full-Vault Export**:
+  - `mote export-note <note-ref> --out <file.html|file.pdf> [--format html|pdf] [--theme auto|light|dark] [--json]` — exports a single note as a self-contained HTML file (with `--mote-*` Light/Dark CSS, inline `<svg>` Mermaid/LaTeX, and base64 images) or a pure-Go multi-page PDF. Format auto-infers from `--out` extension when `--format` is omitted.
+  - `mote export --out <backup.zip> [--include-trash] [--json]` — full lossless Markdown + assets + whiteboards `.zip` archive.
+
+## Real-Time Event Stream (`mote watch`)
+
+```bash
+mote watch [--events comment,note,collection,board,sync] [--note <note-ref>] [--max-events N] [--timeout <dur>]
+```
+
+- Streams compact NDJSON lines (`{"seq":1,"entity":"comment","id":"<note-id>","action":"upsert"}`) flushed immediately after each event.
+- Connects to `GET /api/v1/events` (SSE) when Desktop or `mote serve` is running, and automatically falls back to direct SQLite WAL polling (`400ms` interval) when offline or `--direct` is set.
+- Event category filters (`--events`): `comment`, `note`, `collection` (matches `database`/`property`/`view`), `board` (matches `whiteboard`), `sync` (matches workspace sync events).
+- Bounded agent runs: combine `--max-events 1` and `--timeout 5m` to wait cleanly without indefinite hanging.
+
+## Block Types, GPU Mermaid & `window.mote` Bridge (`mote block`)
 
 Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
 
 - **Supported `--type` values**:
-  `paragraph`, `heading`, `toggleHeading`, `toggleBlock`, `bulletList`, `orderedList`, `taskList`, `blockquote`, `callout`, `codeBlock`, `mermaid`, `blockMath`, `htmlBlock` (alias `html`), `table`, `horizontalRule`, `columnList`, `moteCollection`, `moteWhiteboard`.
+  `paragraph`, `heading`, `toggleHeading`, `toggleBlock`, `bulletList`, `orderedList`, `taskList`, `blockquote`, `callout`, `codeBlock`, `mermaid`, `blockMath`, `htmlBlock` (alias `html`), `table`, `horizontalRule`, `columnList`, `moteCollection`, `moteWhiteboard` (plus `moteEmbed` via `![[Note#Heading]]` Markdown).
 - **Position flags (`insert` / `move`)**:
   - `--target <block-id-or-path>` (e.g., `0`, `2.1`, or block ID from `mote block ls --json`)
   - `--pos <start|end|before|after|inside>` (`append` defaults to `end`; `insert` with `--target` defaults to `after`)
@@ -25,13 +63,24 @@ Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
 - **Structured block flags (`append` / `insert` / `update` / `convert`)**:
   - Heading / toggle heading: `--level <1-4>`, `--open <true|false>`
   - Code / Mermaid: `--lang <go|ts|mermaid|...>`, `--code <source>`
+  - **8 Native GPU Mermaid Diagram Families** (rendered natively on GPU & exported as crisp `<svg>`):
+    `flowchart` (`TD`/`LR`, subgraphs, shapes), `sequenceDiagram` (`participant`, `actor`, `->>`, `-->>`, `loop`, `alt`/`else`, `opt`, `Note over`), `stateDiagram-v2` (`[*]`, composite states, transitions), `classDiagram` (stereotypes, fields/methods, `<|--`, `*--`, `-->`), `erDiagram` (entity attributes `type name PK/FK/UK "comment"` & crow's-foot `||--o{`), `mindmap` (indented topic tree), `gantt` (`title`, `dateFormat`, `section`, tasks), and `pie` (`pie showData`, `"Label" : value`).
   - Block math: `--latex <expr>`
-  - Rendered HTML block (pure-preview in Desktop, theme vars `--mote-bg/fg/muted/card/border/accent` + `color-scheme: light dark`): `--type html` or `--html <raw-html>` (or Markdown `<!-- mote:html -->...<!-- /mote:html -->`)
   - Callout: `--variant <info|tip|warn|note>`, `--emoji <char>`, `--hue <token>` (`update` only)
   - Task list: `--checked <true|false>`
   - Columns / table: `--cols <2-4>`, `--ratios <0.4,0.6>`
   - Embedded blocks: `--collection <col-ref>`, `--board <board-ref>`, `--title <text>`, `--height <px>` (`update` only)
   - Body source: `--content <text>`, `--file <path>` (use `-` for stdin)
+- **Live HTML Blocks & `window.mote` Interactive Bridge**:
+  - CLI/MCP: `--type html` or `--html <raw-html>` (`type: "htmlBlock"`, `html: "..."`).
+  - Markdown serialization: `<!-- mote:html -->` ... `<!-- /mote:html -->` when stateless, or `<!-- mote:html state=<base64url-json> -->` ... `<!-- /mote:html -->` when interactive per-block state is persisted.
+  - Theme CSS tokens (`color-scheme: light dark`): `--mote-bg`, `--mote-page-bg`, `--mote-fg`, `--mote-muted`, `--mote-card`, `--mote-border`, `--mote-accent`, `--mote-link`, `--mote-font-sans`, `--mote-font-mono`. Local vault blobs resolve via `mote-asset://<sha256>`.
+  - Sandboxed (`connect-src 'none'`; no external network/CDNs). Interactive host bridge methods on `window.mote` (guard with `if (window.mote)`):
+    - `window.mote.getState()` → returns a deep-cloned JSON object of persisted block state (defaults to `{}`).
+    - `window.mote.setState(patch, { replace?: boolean })` → shallow-merges `patch` into object state (or replaces completely when `{replace: true}`), enforces a `64 KiB` JSON limit, persists into the block's `state` attribute, and refreshes the Retina snapshot.
+    - `window.mote.navigate(target, { split?: boolean })` → opens `mote://...` URLs, note UUIDs/prefixes, or `[[Note Title]]` targets (`split: true` opens in Split View). Clicking `<a href="mote://...">` or any element with `data-wikilink="Note Title"` triggers `navigate` automatically (`⌘`/`Ctrl`+Click sets `split: true`).
+    - `await window.mote.queryCollection(collectionRef, { view?: string, limit?: number, timeoutMs?: number })` → executes a live read-only query against a local Collection and resolves with JSON records.
+    - `window.mote.onDataChange(fn)` / `window.mote.onThemeChange(fn)` → registers a listener invoked whenever workspace records or Light/Dark theme change (returns an unsubscribe function).
 
 ## Collections (`mote collection` / `mote db`)
 
@@ -55,13 +104,13 @@ Subcommands: `ls`, `get`, `append`, `insert`, `update`, `convert`, `move`, `rm`.
   - `prop rm <col-ref> <prop-ref> [--permanent]`
 
 ### Views (`mote collection view`)
-- **Layouts (`--type`)**: `table`, `board`, `gallery`, `list`.
+- **Layouts (`--type`)**: `table`, `board`, `gallery`, `list`, `calendar`.
 - **Filter rule syntax (`--filter`, repeatable)**: `<prop>:<op>[:<value>]` with `--match and|or`.
 - **Sort rule syntax (`--sort`, repeatable/CSV)**: `<prop>[:asc|desc]`.
 - Commands:
   - `view ls <col-ref>`
-  - `view add <col-ref> <name> [--type table|board|gallery|list] [--group-by <prop>] [--match and|or] [--filter ...] [--sort ...] [--visible-props p1,p2]`
-  - `view update <col-ref> <view-ref> [--name ...] [--type ...] [--group-by <prop>|--clear-group-by] [--match and|or] [--filter ...|--clear-filters] [--sort ...|--clear-sorts] [--visible-props ...|--clear-visible-props]`
+  - `view add <col-ref> <name> [--type table|board|gallery|list|calendar] [--group-by <prop>] [--match and|or] [--filter ...] [--sort ...] [--visible-props p1,p2]`
+  - `view update <col-ref> <view-ref> [--name ...] [--type table|board|gallery|list|calendar] [--group-by <prop>|--clear-group-by] [--match and|or] [--filter ...|--clear-filters] [--sort ...|--clear-sorts] [--visible-props ...|--clear-visible-props]`
   - `view duplicate <col-ref> <view-ref> [--name <new-name>]`
   - `view reorder <col-ref> <v1,v2,...>`
   - `view rm <col-ref> <view-ref> [--permanent]`
@@ -96,13 +145,21 @@ Title patterns support `@Today`, `@Now`, `@Time`, and `@Weekday`.
 
 ## Whiteboards (`mote board` / `mote canvas`)
 
-- Board ops: `ls [--include-embedded] [--include-deleted] [--hidden | --exclude-hidden]`, `new <title> [--folder <ref>] [--pin] [--hidden] [--embedded]`, `show <ref>`, `rename <ref> <new-title>`, `mv <ref> (--folder <ref> | --root)`, `pin <ref>`, `unpin <ref>`, `hide <ref>`, `unhide <ref>`, `svg <ref> [--out <file.svg>]`, `clear <ref>`, `attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded]`, `detach <board-ref> <note-ref>`, `rm <ref> [--permanent]`, `restore <ref>`.
+- Board ops:
+  - `ls [--include-embedded] [--include-deleted] [--hidden | --exclude-hidden]`
+  - `new <title> [--folder <ref>] [--pin] [--hidden] [--embedded]`
+  - `show <ref>`, `rename <ref> <new-title>`, `mv <ref> (--folder <ref> | --root)`, `pin <ref>`, `unpin <ref>`, `hide <ref>`, `unhide <ref>`
+  - `svg <ref> [--out <file.svg>]`
+  - `from-mermaid [<title>] [--file <path|->] [--code <src>] [--folder <ref>] [--into <board-ref>] [--json]` — converts Mermaid diagram source into positioned Canvas shapes and connectors (appending below existing elements when `--into` targets a non-empty board).
+  - `to-mermaid <board-ref> [--out <file.mmd>] [--json]` — exports a Canvas scene back into clean `flowchart` Mermaid syntax.
+  - `clear <ref>`, `attach <board-ref> <note-ref> [--x N] [--y N] [--mode compact|expanded]`, `detach <board-ref> <note-ref>`, `rm <ref> [--permanent]`, `restore <ref>`
 - Element ops (`mote board element`):
   - `ls <board-ref>`
-  - `add <board-ref> --type <rect|ellipse|diamond|frame|sticky|text|line|arrow|pen|noteCard> [--text ...] [--title ...] [--label ...] [--x N] [--y N] [--w N] [--h N] [--fill ...] [--stroke ...] [--stroke-width N] [--stroke-style solid|dashed] [--tone sun|mint|sky|rose|sand] [--note <note-ref>] [--mode compact|expanded] [--routing straight|curved]`
-  - `update <board-ref> <elem-ref> [...] [--z-index N]`
-  - `connect <board-ref> <from-elem> <to-elem> [--type arrow|line] [--label ...] [--from-anchor top|right|bottom|left|center] [--to-anchor ...] [--routing straight|curved] [--style solid|dashed] [--color ...] [--stroke-width N] [--start-arrowhead none|arrow] [--end-arrowhead none|arrow]`
+  - `add <board-ref> --type <rect|ellipse|diamond|frame|sticky|text|line|arrow|pen|noteCard> [--text ...] [--title ...] [--label ...] [--x N] [--y N] [--w N] [--h N] [--fill ...] [--stroke ...] [--stroke-width N] [--stroke-style solid|dashed] [--tone sun|mint|sky|rose|sand] [--note <note-ref>] [--mode compact|expanded] [--routing straight|curved|orthogonal]`
+  - `update <board-ref> <elem-ref> [...] [--routing straight|curved|orthogonal] [--z-index N]`
+  - `connect <board-ref> <from-elem> <to-elem> [--type arrow|line] [--label ...] [--from-anchor top|right|bottom|left|center] [--to-anchor ...] [--routing straight|curved|orthogonal] [--style solid|dashed] [--color ...] [--stroke-width N] [--start-arrowhead none|arrow] [--end-arrowhead none|arrow]`
   - `rm <board-ref> <elem-ref>`
+- Desktop Canvas interaction capabilities: obstacle-aware `orthogonal` connector routing, element grouping/ungrouping (`⌘G` / `⌘⇧G`), locking (`⌘⇧L`), auto-layout (`⌘⇧A`), mindmap quick-branching (`Tab` creates connected child, `Enter` creates sibling when a single node is selected), and Frame Presentation Mode (`⌘⌥P`, stepping frames ordered by numeric title prefix `1. ...` or top-to-bottom / left-to-right spatial bands).
 
 ## Comments (`mote comment`)
 
@@ -116,7 +173,7 @@ Title patterns support `@Today`, `@Now`, `@Time`, and `@Weekday`.
 
 ## Sync Folder (`mote sync`)
 
-Local SQLite (`mote.db`) and local assets always stay plaintext on local disk (`~/.mote` by default), so all `mote` CLI and `mote mcp` commands read and write plaintext seamlessly. All OpLog chunks (`.moteop`), snapshots (`.motesnap`), and attachments (`.moteblob`) written to the Sync Folder are end-to-end encrypted with `XChaCha20-Poly1305` (wrapped via `Argon2id` passphrase + `MOTE-XXXX-…` recovery key; unwrapped machine key cached locally at `~/.mote/keys/<vault_id>.key`).
+Local SQLite (`mote.db`) and local assets always stay plaintext on local disk (`~/.mote` by default), so all `mote` CLI and `mote mcp` commands read and write plaintext seamlessly. All OpLog chunks (`.moteop`), snapshots (`.motesnap`), and attachments (`.moteblob`) written to the Sync Folder are end-to-end encrypted with `XChaCha20-Poly1305` (wrapped via `Argon2id` passphrase + `MOTE-XXXX-…` recovery key; unwrapped machine key cached locally at `~/.mote/keys/<vault_id>.key`). Concurrent note edits across devices reconcile automatically via **block-level 3-way ProseMirror merge** (aligning blocks by stable `attrs.id` or canonical structural LCS so disjoint block edits, insertions, appends, and deletions merge cleanly, preserving a conflict copy in history only when two devices edit the exact same block incompatibly).
 
 - `mote sync status [--json]` — show sync state (`idle`/`locked`/`syncing`/`error`), encryption & lock status, Sync Folder path, local DB path, device/vault IDs, last sync time, and pending ops.
 - `mote sync [now] [--json]` — trigger an immediate encrypted Push + Pull + Blob sync pass.
@@ -124,17 +181,25 @@ Local SQLite (`mote.db`) and local assets always stay plaintext on local disk (`
 - `mote sync unlock [--passphrase <pw> | --recovery-key <rk> | --passphrase-stdin] [--json]` — unlock a locked Sync Folder on this machine and immediately flush queued local edits.
 - `mote sync lock [--json]` — clear this machine's cached vault key and pause remote Push/Pull while keeping local CLI/MCP plaintext editing and outbox queueing active.
 - `mote sync passwd (--passphrase <new_pw> | --passphrase-stdin) [--rotate-recovery] [--json]` — rotate the sync passphrase in `manifest.json` in `O(1)` without re-uploading chunks or blobs (never reads `MOTE_SYNC_PASSPHRASE`).
+- `mote sync gc [--dry-run] [--keep-snapshots N] [--json]` — compact and garbage-collect superseded encrypted snapshots (retaining at least `--keep-snapshots`, default `2`), compacted `.moteop` chunks, and unreferenced `.moteblob` files (`--dry-run` reports reclaimable counts and bytes without deleting).
 - `mote sync off [--json]` — disconnect folder sync and return to local-only mode without deleting any local notes or encrypted sync files.
 
 ## MCP Server (`mote mcp`)
 
-Run via stdio (`mote mcp [--direct] [--data <dir>] [--server <url>]`) or HTTP (`POST http://127.0.0.1:5230/mcp`).
+Run via stdio (`mote mcp [--direct] [--data <dir>] [--server <url>]`) or Streamable HTTP (`POST`/`GET` `http://127.0.0.1:5230/mcp`, protocol `2025-06-18` & `2025-03-26`). Exposes **84 annotated tools**, **4 prompts**, and **8 subscribable resources**.
 
-- **Notes & Folders**: `search_notes`, `list_notes`, `get_note`, `get_backlinks`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `list_folders`, `create_folder`, `update_folder`, `delete_folder`, `restore_folder`, `list_tags`.
+- **Notes, Hybrid Search, Mentions, Export & Folders**: `search_notes` (supports `mode: "fts" | "hybrid"`), `list_notes`, `get_note`, `get_backlinks`, `get_unlinked_mentions`, `link_unlinked_mention`, `create_note`, `append_note`, `update_note_meta`, `delete_note`, `export_note` (`format: "html" | "pdf"`, `theme: "auto" | "light" | "dark"`, optional `output_path`), `list_folders`, `create_folder`, `update_folder`, `delete_folder`, `restore_folder`, `list_tags`.
 - **Blocks & History**: `list_note_blocks`, `get_note_block`, `insert_note_blocks`, `update_note_block`, `convert_note_block`, `move_note_block`, `delete_note_block`, `list_note_revisions`, `get_note_revision`, `restore_note_revision`.
-- **Collections & Templates**: `list_collections`, `get_collection`, `create_collection` (supports inline `properties` & `views`), `update_collection`, `delete_collection`, `restore_collection`, `create_collection_property`, `update_collection_property`, `delete_collection_property`, `create_collection_view`, `update_collection_view`, `duplicate_collection_view`, `reorder_collection_views`, `delete_collection_view`, `list_collection_records`, `create_collection_record`, `upsert_collection_records` (batch idempotent upsert by title or `match_property`), `update_collection_record`, `delete_collection_record`, `collection_template_list`, `collection_template_get`, `collection_template_create`, `collection_template_update`, `collection_template_duplicate`, `collection_template_set_default`, `collection_template_delete`, `collection_template_instantiate`, `list_templates`, `get_template`, `create_template`, `update_template`, `delete_template`, `create_note_from_template`.
-- **Rich Markdown Authoring**: Native Callouts via `> [!INFO|TIP|WARNING|NOTE]` or `> 💡 ...` / `> ⚠️ ...`; native Toggles via `<details><summary>Title</summary>...</details>` (single- or multi-line), `>+ Summary`, `># Heading`, or `::: toggle`. Always attach tags via the top-level `tags` array (`--tag` in CLI); `#tokens` in Markdown bodies stay literal and are not auto-extracted.
-- **Whiteboards**: `list_whiteboards`, `get_whiteboard`, `create_whiteboard`, `update_whiteboard`, `delete_whiteboard`, `restore_whiteboard`, `attach_note_to_whiteboard`, `detach_note_from_whiteboard`, `list_whiteboard_elements`, `add_whiteboard_element`, `update_whiteboard_element`, `connect_whiteboard_elements`, `delete_whiteboard_element`, `clear_whiteboard_elements`.
+- **Collections & Templates**: `list_collections`, `get_collection`, `create_collection` (supports inline `properties` & `views`), `update_collection`, `delete_collection`, `restore_collection`, `create_collection_property`, `update_collection_property`, `delete_collection_property`, `create_collection_view` (`table|board|gallery|list|calendar`), `update_collection_view`, `duplicate_collection_view`, `reorder_collection_views`, `delete_collection_view`, `list_collection_records`, `create_collection_record`, `upsert_collection_records` (batch idempotent upsert by title or `match_property`), `update_collection_record`, `delete_collection_record`, `collection_template_list`, `collection_template_get`, `collection_template_create`, `collection_template_update`, `collection_template_duplicate`, `collection_template_set_default`, `collection_template_delete`, `collection_template_instantiate`, `list_templates`, `get_template`, `create_template`, `update_template`, `delete_template`, `create_note_from_template`.
+- **Rich Markdown Authoring**: Native Callouts via `> [!INFO|TIP|WARNING|NOTE]` or `> 💡 ...` / `> ⚠️ ...`; native Toggles via `<details><summary>Title</summary>...</details>`, `>+ Summary`, `># Heading`, or `::: toggle`; block transclusion via `![[Note]]`, `![[Note#Heading]]`, or `![[Note#^blockId]]`; interactive HTML blocks via `<!-- mote:html -->...<!-- /mote:html -->`. Always attach tags via the top-level `tags` array (`--tag` in CLI); `#tokens` in Markdown bodies stay literal.
+- **Whiteboards & Mermaid Conversion**: `list_whiteboards`, `get_whiteboard`, `create_whiteboard`, `update_whiteboard`, `delete_whiteboard`, `restore_whiteboard`, `attach_note_to_whiteboard`, `detach_note_from_whiteboard`, `list_whiteboard_elements`, `add_whiteboard_element` (`routing: "straight"|"curved"|"orthogonal"`), `update_whiteboard_element`, `connect_whiteboard_elements` (`routing: "straight"|"curved"|"orthogonal"`), `delete_whiteboard_element`, `clear_whiteboard_elements`, `convert_mermaid_to_whiteboard`, `export_whiteboard_mermaid`.
 - **Comments & Demo**: `list_comments`, `get_comment_thread`, `create_comment`, `reply_comment`, `edit_comment`, `resolve_comment`, `delete_comment`, `seed_demo_workspace`.
-- **Visibility & Hidden Space**: All read/list/search tools (`list_notes`, `search_notes`, `get_backlinks`, `list_folders`, `list_tags`, `list_whiteboards`, `list_collections`) accept optional `hidden?: "all" | "only" | "exclude"` (default `"all"`, preserving full normal access) and return `hidden_at`, `hidden`, and `effective_hidden` (reflecting folder/collection inheritance). Create/update tools (`create_note`, `update_note_meta`, `create_folder`, `update_folder`, `create_whiteboard`, `update_whiteboard`, `create_collection`, `update_collection`, `create_collection_record`, `update_collection_record`) accept optional `hidden?: boolean`.
-- **Resources**: `mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`.
+- **Visibility & Hidden Space**: Read/list/search tools (`list_notes`, `search_notes`, `get_backlinks`, `get_unlinked_mentions`, `list_folders`, `list_tags`, `list_whiteboards`, `list_collections`) accept optional `hidden?: "all" | "only" | "exclude"` (default `"all"`) and return `hidden_at`, `hidden`, and `effective_hidden`. Create/update tools (`create_note`, `update_note_meta`, `create_folder`, `update_folder`, `create_whiteboard`, `update_whiteboard`, `convert_mermaid_to_whiteboard`, `create_collection`, `update_collection`, `create_collection_record`, `update_collection_record`) accept optional `hidden?: boolean`.
+- **Prompts (`prompts/list`, `prompts/get`)**:
+  - `render-html-dashboard` (`goal` required; optional `note_id`, `collection`) — injects `--mote-*` CSS tokens, `window.mote` bridge rules, target note metadata, and live Collection property/view schema.
+  - `address-note-comments` (`note_id` required) — bundles the note's structured block tree with all open `inline`, `block`, and `page` comment threads for surgical block updates and `resolve_comment`.
+  - `summarize-knowledge-topic` (`query` required; optional `folder`) — runs local hybrid search and supplies top matching notes for `[[wikilink]]`-cited synthesis.
+  - `diagram-to-canvas-or-mermaid` (`topic` required; optional `format: "mermaid" | "canvas" | "auto"`) — guides authoring across all 8 native GPU Mermaid families or structured Canvas scenes.
+- **Resources & Live Subscriptions (`resources/list`, `resources/read`, `resources/subscribe`, `resources/unsubscribe`)**:
+  - URIs: `mote://notes/recent`, `mote://notes/{id}`, `mote://folders`, `mote://tags`, `mote://collections`, `mote://collections/{id}`, `mote://whiteboards`, `mote://whiteboards/{id}`.
+  - Subscribing to any `mote://` resource URI streams JSON-RPC `notifications/resources/updated` (`{"uri": "..."}`) whenever matching local notes, comments, folders, tags, collections, whiteboards, or sync state change (isolated per session across stdio and Streamable HTTP).

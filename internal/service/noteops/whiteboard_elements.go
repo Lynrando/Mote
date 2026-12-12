@@ -177,7 +177,7 @@ type AddWhiteboardElementInput struct {
 	Tone           string           `json:"tone,omitempty"`
 	NoteID         string           `json:"note_id,omitempty"`
 	DisplayMode    string           `json:"display_mode,omitempty"` // compact | expanded
-	Routing        string           `json:"routing,omitempty"`      // straight | curved
+	Routing        string           `json:"routing,omitempty"`      // straight | curved | orthogonal
 	StartPoint     *WhiteboardPoint `json:"start_point,omitempty"`
 	EndPoint       *WhiteboardPoint `json:"end_point,omitempty"`
 	StartArrowhead string           `json:"start_arrowhead,omitempty"` // none | arrow
@@ -208,7 +208,7 @@ type UpdateWhiteboardElementInput struct {
 	StickyTone     *string          `json:"sticky_tone,omitempty"` // sun | mint | sky | rose | sand
 	Tone           *string          `json:"tone,omitempty"`
 	DisplayMode    *string          `json:"display_mode,omitempty"` // compact | expanded
-	Routing        *string          `json:"routing,omitempty"`      // straight | curved
+	Routing        *string          `json:"routing,omitempty"`      // straight | curved | orthogonal
 	StartPoint     *WhiteboardPoint `json:"start_point,omitempty"`
 	EndPoint       *WhiteboardPoint `json:"end_point,omitempty"`
 	StartArrowhead *string          `json:"start_arrowhead,omitempty"`
@@ -227,7 +227,7 @@ type ConnectWhiteboardElementsInput struct {
 	ToAnchor       string   `json:"to_anchor,omitempty"`   // top | right | bottom | left | center (auto if empty)
 	Label          string   `json:"label,omitempty"`
 	Text           string   `json:"text,omitempty"`
-	Routing        string   `json:"routing,omitempty"`      // straight (default) | curved
+	Routing        string   `json:"routing,omitempty"`      // straight (default) | curved | orthogonal
 	StrokeStyle    string   `json:"stroke_style,omitempty"` // solid (default) | dashed
 	StrokeColor    string   `json:"stroke_color,omitempty"`
 	StrokeWidth    *float64 `json:"stroke_width,omitempty"`
@@ -1307,11 +1307,7 @@ func parseWhiteboardElementJSON(raw json.RawMessage) (WhiteboardElement, error) 
 		if rStr == "" {
 			rStr = wbReadString(rawMap, "curve", "straight")
 		}
-		if rStr == "curved" {
-			el.Routing = "curved"
-		} else {
-			el.Routing = "straight"
-		}
+		el.Routing = normalizeConnectorRouting(rStr)
 		el.Label = wbReadString(rawMap, "label", "")
 		el.StartArrowhead = wbReadArrowhead(rawMap, "startArrowhead", "startArrow", "none")
 		defEnd := "none"
@@ -1477,10 +1473,7 @@ func marshalWhiteboardElementSceneJSON(e WhiteboardElement) (json.RawMessage, er
 		}
 		out["points"] = pts
 	case "arrow", "line":
-		routing := e.Routing
-		if routing != "curved" {
-			routing = "straight"
-		}
+		routing := normalizeConnectorRouting(e.Routing)
 		startHead := e.StartArrowhead
 		if startHead != "arrow" {
 			startHead = "none"
@@ -1699,16 +1692,29 @@ func validateDisplayModeInput(raw string) (string, error) {
 	}
 }
 
+func normalizeConnectorRouting(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "curved", "curve", "bezier":
+		return "curved"
+	case "orthogonal", "elbow", "ortho":
+		return "orthogonal"
+	default:
+		return "straight"
+	}
+}
+
 func validateRoutingInput(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "straight":
 		return "straight", nil
 	case "curved":
 		return "curved", nil
+	case "orthogonal":
+		return "orthogonal", nil
 	default:
 		return "", &BadRequestError{
 			Code:    "invalid_routing",
-			Message: fmt.Sprintf("routing must be \"straight\" or \"curved\", got %q", raw),
+			Message: fmt.Sprintf("routing must be \"straight\", \"curved\", or \"orthogonal\", got %q", raw),
 		}
 	}
 }
@@ -2275,8 +2281,14 @@ func writeWBElementSVG(b *strings.Builder, el WhiteboardElement, dark bool, byID
 
 	case "arrow", "line":
 		start, end := resolveWBConnectorEndpoints(el, byID)
+		var orthoPts []WhiteboardPoint
 		fmt.Fprintf(b, `<g%s>`, opAttr)
-		if el.Routing == "curved" {
+		if el.Routing == "orthogonal" {
+			orthoPts = wbResolveConnectorOrthoPoints(el, byID)
+			d := wbBuildRoundedOrthoSVGPathD(orthoPts, 6.0)
+			fmt.Fprintf(b, `<path d="%s" fill="none" stroke="%s" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"%s/>`,
+				d, stroke, sw, dashAttr)
+		} else if el.Routing == "curved" {
 			ctrl := wbConnectorControlPoint(start, end, el.Routing)
 			fmt.Fprintf(b, `<path d="M %.1f %.1f Q %.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"%s/>`,
 				start.X, start.Y, ctrl.X, ctrl.Y, end.X, end.Y, stroke, sw, dashAttr)
@@ -2285,22 +2297,37 @@ func writeWBElementSVG(b *strings.Builder, el WhiteboardElement, dark bool, byID
 				start.X, start.Y, end.X, end.Y, stroke, sw, dashAttr)
 		}
 		if el.StartArrowhead == "arrow" {
-			tan := wbConnectorTangent(start, end, el.Routing, true)
+			var tan WhiteboardPoint
+			if el.Routing == "orthogonal" && len(orthoPts) >= 2 {
+				tan = wbOrthoConnectorTangent(orthoPts, true)
+			} else {
+				tan = wbConnectorTangent(start, end, el.Routing, true)
+			}
 			writeWBSVGArrowhead(b, start, tan, sw, stroke)
 		}
 		if el.EndArrowhead == "arrow" {
-			tan := wbConnectorTangent(start, end, el.Routing, false)
+			var tan WhiteboardPoint
+			if el.Routing == "orthogonal" && len(orthoPts) >= 2 {
+				tan = wbOrthoConnectorTangent(orthoPts, false)
+			} else {
+				tan = wbConnectorTangent(start, end, el.Routing, false)
+			}
 			writeWBSVGArrowhead(b, end, tan, sw, stroke)
 		}
 		if strings.TrimSpace(el.Label) != "" {
 			labelText := strings.TrimSpace(el.Label)
 			estW := math.Max(36, wbMeasureApproxTextWidth(labelText, 11.5)+16)
 			estH := 24.0
-			center := wbConnectorLabelPosition(
-				start, end, el.Routing, estW, estH,
-				el.StartArrowhead == "arrow",
-				el.EndArrowhead == "arrow",
-			)
+			var center WhiteboardPoint
+			if el.Routing == "orthogonal" && len(orthoPts) >= 2 {
+				center = wbOrthoConnectorLabelPosition(orthoPts, estW, estH, el.StartArrowhead == "arrow", el.EndArrowhead == "arrow")
+			} else {
+				center = wbConnectorLabelPosition(
+					start, end, el.Routing, estW, estH,
+					el.StartArrowhead == "arrow",
+					el.EndArrowhead == "arrow",
+				)
+			}
 			fmt.Fprintf(b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="%s" stroke="%s" stroke-width="1"/>`,
 				center.X-estW/2, center.Y-estH/2, estW, estH, cardBgHex, cardBorderHex)
 			fmt.Fprintf(b, `<text x="%.1f" y="%.1f" text-anchor="middle" dominant-baseline="central" font-family="%s" font-size="11.5" fill="%s">%s</text>`,
@@ -2395,7 +2422,16 @@ func wbElementBounds(el WhiteboardElement, byID map[string]WhiteboardElement) re
 		minY := math.Min(start.Y, end.Y)
 		maxX := math.Max(start.X, end.X)
 		maxY := math.Max(start.Y, end.Y)
-		if el.Routing == "curved" {
+		var orthoPts []WhiteboardPoint
+		if el.Routing == "orthogonal" {
+			orthoPts = wbResolveConnectorOrthoPoints(el, byID)
+			for _, pt := range orthoPts {
+				minX = math.Min(minX, pt.X)
+				minY = math.Min(minY, pt.Y)
+				maxX = math.Max(maxX, pt.X)
+				maxY = math.Max(maxY, pt.Y)
+			}
+		} else if el.Routing == "curved" {
 			mid := wbConnectorMidpoint(start, end, el.Routing)
 			minX = math.Min(minX, mid.X)
 			minY = math.Min(minY, mid.Y)
@@ -2405,7 +2441,12 @@ func wbElementBounds(el WhiteboardElement, byID map[string]WhiteboardElement) re
 		if lbl := strings.TrimSpace(el.Label); lbl != "" {
 			lw := math.Max(36, wbMeasureApproxTextWidth(lbl, 11.5)+16)
 			lh := 24.0
-			lc := wbConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == "arrow", el.EndArrowhead == "arrow")
+			var lc WhiteboardPoint
+			if el.Routing == "orthogonal" && len(orthoPts) >= 2 {
+				lc = wbOrthoConnectorLabelPosition(orthoPts, lw, lh, el.StartArrowhead == "arrow", el.EndArrowhead == "arrow")
+			} else {
+				lc = wbConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == "arrow", el.EndArrowhead == "arrow")
+			}
 			minX = math.Min(minX, lc.X-lw/2)
 			minY = math.Min(minY, lc.Y-lh/2)
 			maxX = math.Max(maxX, lc.X+lw/2)
@@ -2564,6 +2605,463 @@ func writeWBSVGArrowhead(b *strings.Builder, tip, unitTangent WhiteboardPoint, s
 	y2 := tip.Y - headLen*math.Sin(angle+spread)
 	fmt.Fprintf(b, `<path d="M %.1f %.1f L %.1f %.1f L %.1f %.1f" fill="none" stroke="%s" stroke-width="%.1f" stroke-linecap="round" stroke-linejoin="round"/>`,
 		x1, y1, tip.X, tip.Y, x2, y2, stroke, sw)
+}
+
+const wbOrthoStubDistance = 24.0
+
+func wbPointDistance(a, b WhiteboardPoint) float64 {
+	return math.Hypot(b.X-a.X, b.Y-a.Y)
+}
+
+func wbOrthoAnchorNormal(anchor string, pt, toward WhiteboardPoint, box *rectBox) (dx, dy float64, explicit bool) {
+	switch anchor {
+	case "right":
+		return 1, 0, true
+	case "left":
+		return -1, 0, true
+	case "bottom":
+		return 0, 1, true
+	case "top":
+		return 0, -1, true
+	}
+	if box != nil {
+		if math.Abs(pt.X-(box.x+box.w)) <= 1.5 {
+			return 1, 0, true
+		}
+		if math.Abs(pt.X-box.x) <= 1.5 {
+			return -1, 0, true
+		}
+		if math.Abs(pt.Y-(box.y+box.h)) <= 1.5 {
+			return 0, 1, true
+		}
+		if math.Abs(pt.Y-box.y) <= 1.5 {
+			return 0, -1, true
+		}
+	}
+	if math.Abs(toward.X-pt.X) >= math.Abs(toward.Y-pt.Y) {
+		if toward.X >= pt.X {
+			return 1, 0, false
+		}
+		return -1, 0, false
+	}
+	if toward.Y >= pt.Y {
+		return 0, 1, false
+	}
+	return 0, -1, false
+}
+
+func wbCollapseOrthogonalPoints(in []WhiteboardPoint) []WhiteboardPoint {
+	if len(in) <= 2 {
+		out := make([]WhiteboardPoint, len(in))
+		copy(out, in)
+		return out
+	}
+	pts := make([]WhiteboardPoint, 0, len(in))
+	for _, p := range in {
+		if len(pts) == 0 || wbPointDistance(pts[len(pts)-1], p) >= 0.5 {
+			pts = append(pts, p)
+		}
+	}
+	if len(pts) <= 2 {
+		if len(pts) == 1 {
+			return []WhiteboardPoint{in[0], in[len(in)-1]}
+		}
+		return pts
+	}
+	for {
+		changed := false
+		next := make([]WhiteboardPoint, 0, len(pts))
+		next = append(next, pts[0])
+		for i := 1; i < len(pts)-1; i++ {
+			a := next[len(next)-1]
+			b := pts[i]
+			c := pts[i+1]
+			sameX := math.Abs(a.X-b.X) < 0.5 && math.Abs(b.X-c.X) < 0.5
+			sameY := math.Abs(a.Y-b.Y) < 0.5 && math.Abs(b.Y-c.Y) < 0.5
+			if sameX || sameY {
+				changed = true
+				continue
+			}
+			next = append(next, b)
+		}
+		next = append(next, pts[len(pts)-1])
+		pts = next
+		if !changed || len(pts) <= 2 {
+			break
+		}
+	}
+	for i := 1; i < len(pts)-1; i++ {
+		if math.Abs(pts[i].X-pts[i-1].X) < 0.5 {
+			pts[i].X = pts[i-1].X
+		}
+		if math.Abs(pts[i].Y-pts[i-1].Y) < 0.5 {
+			pts[i].Y = pts[i-1].Y
+		}
+	}
+	return pts
+}
+
+func wbOrthoSegmentHitsBox(a, b WhiteboardPoint, box *rectBox, pad float64) bool {
+	if box == nil || box.w <= 0 || box.h <= 0 {
+		return false
+	}
+	bx0 := box.x - pad
+	by0 := box.y - pad
+	bx1 := box.x + box.w + pad
+	by1 := box.y + box.h + pad
+	if bx1 <= bx0 || by1 <= by0 {
+		return false
+	}
+	minX := math.Min(a.X, b.X)
+	maxX := math.Max(a.X, b.X)
+	minY := math.Min(a.Y, b.Y)
+	maxY := math.Max(a.Y, b.Y)
+	if math.Abs(a.Y-b.Y) < 0.5 {
+		y := (a.Y + b.Y) * 0.5
+		return y > by0 && y < by1 && maxX > bx0 && minX < bx1
+	}
+	if math.Abs(a.X-b.X) < 0.5 {
+		x := (a.X + b.X) * 0.5
+		return x > bx0 && x < bx1 && maxY > by0 && minY < by1
+	}
+	return maxX > bx0 && minX < bx1 && maxY > by0 && minY < by1
+}
+
+func wbResolveConnectorOrthoPoints(el WhiteboardElement, byID map[string]WhiteboardElement) []WhiteboardPoint {
+	start, end := resolveWBConnectorEndpoints(el, byID)
+	var startAnchor, endAnchor string
+	var startBounds, endBounds *rectBox
+	if el.StartBinding != nil {
+		startAnchor = el.StartBinding.Anchor
+		if byID != nil {
+			if target, ok := byID[el.StartBinding.ElementID]; ok {
+				b := rectBox{x: target.X, y: target.Y, w: math.Max(1, target.Width), h: math.Max(1, target.Height)}
+				startBounds = &b
+			}
+		}
+	}
+	if el.EndBinding != nil {
+		endAnchor = el.EndBinding.Anchor
+		if byID != nil {
+			if target, ok := byID[el.EndBinding.ElementID]; ok {
+				b := rectBox{x: target.X, y: target.Y, w: math.Max(1, target.Width), h: math.Max(1, target.Height)}
+				endBounds = &b
+			}
+		}
+	}
+	return wbComputeOrthogonalConnectorPoints(start, end, startAnchor, endAnchor, startBounds, endBounds)
+}
+
+func wbComputeOrthogonalConnectorPoints(
+	start, end WhiteboardPoint,
+	startAnchor, endAnchor string,
+	startBounds, endBounds *rectBox,
+) []WhiteboardPoint {
+	if wbPointDistance(start, end) < 1.0 {
+		return []WhiteboardPoint{start, end}
+	}
+
+	sdx, sdy, sExp := wbOrthoAnchorNormal(startAnchor, start, end, startBounds)
+	edx, edy, eExp := wbOrthoAnchorNormal(endAnchor, end, start, endBounds)
+
+	if !sExp && !eExp && startBounds == nil && endBounds == nil {
+		if math.Abs(start.X-end.X) < 0.5 || math.Abs(start.Y-end.Y) < 0.5 {
+			return []WhiteboardPoint{start, end}
+		}
+		if math.Abs(end.X-start.X) >= math.Abs(end.Y-start.Y) {
+			mx := (start.X + end.X) * 0.5
+			return wbCollapseOrthogonalPoints([]WhiteboardPoint{start, {X: mx, Y: start.Y}, {X: mx, Y: end.Y}, end})
+		}
+		my := (start.Y + end.Y) * 0.5
+		return wbCollapseOrthogonalPoints([]WhiteboardPoint{start, {X: start.X, Y: my}, {X: end.X, Y: my}, end})
+	}
+
+	p1 := WhiteboardPoint{X: start.X + sdx*wbOrthoStubDistance, Y: start.Y + sdy*wbOrthoStubDistance}
+	if startBounds != nil {
+		switch {
+		case sdx > 0:
+			p1 = WhiteboardPoint{X: math.Max(start.X, startBounds.x+startBounds.w) + wbOrthoStubDistance, Y: start.Y}
+		case sdx < 0:
+			p1 = WhiteboardPoint{X: math.Min(start.X, startBounds.x) - wbOrthoStubDistance, Y: start.Y}
+		case sdy > 0:
+			p1 = WhiteboardPoint{X: start.X, Y: math.Max(start.Y, startBounds.y+startBounds.h) + wbOrthoStubDistance}
+		case sdy < 0:
+			p1 = WhiteboardPoint{X: start.X, Y: math.Min(start.Y, startBounds.y) - wbOrthoStubDistance}
+		}
+	}
+
+	p2 := WhiteboardPoint{X: end.X + edx*wbOrthoStubDistance, Y: end.Y + edy*wbOrthoStubDistance}
+	if endBounds != nil {
+		switch {
+		case edx > 0:
+			p2 = WhiteboardPoint{X: math.Max(end.X, endBounds.x+endBounds.w) + wbOrthoStubDistance, Y: end.Y}
+		case edx < 0:
+			p2 = WhiteboardPoint{X: math.Min(end.X, endBounds.x) - wbOrthoStubDistance, Y: end.Y}
+		case edy > 0:
+			p2 = WhiteboardPoint{X: end.X, Y: math.Max(end.Y, endBounds.y+endBounds.h) + wbOrthoStubDistance}
+		case edy < 0:
+			p2 = WhiteboardPoint{X: end.X, Y: math.Min(end.Y, endBounds.y) - wbOrthoStubDistance}
+		}
+	}
+
+	if sdx == 1 && edx == -1 && end.X > start.X && end.X-start.X < 2*wbOrthoStubDistance {
+		mx := (start.X + end.X) * 0.5
+		p1.X, p2.X = mx, mx
+	} else if sdx == -1 && edx == 1 && start.X > end.X && start.X-end.X < 2*wbOrthoStubDistance {
+		mx := (start.X + end.X) * 0.5
+		p1.X, p2.X = mx, mx
+	} else if sdy == 1 && edy == -1 && end.Y > start.Y && end.Y-start.Y < 2*wbOrthoStubDistance {
+		my := (start.Y + end.Y) * 0.5
+		p1.Y, p2.Y = my, my
+	} else if sdy == -1 && edy == 1 && start.Y > end.Y && start.Y-end.Y < 2*wbOrthoStubDistance {
+		my := (start.Y + end.Y) * 0.5
+		p1.Y, p2.Y = my, my
+	}
+
+	candXs := make([]float64, 0, 12)
+	candYs := make([]float64, 0, 12)
+	candXs = append(candXs, (p1.X+p2.X)*0.5, p1.X, p2.X)
+	candYs = append(candYs, (p1.Y+p2.Y)*0.5, p1.Y, p2.Y)
+	if startBounds != nil {
+		candXs = append(candXs, startBounds.x-wbOrthoStubDistance, startBounds.x+startBounds.w+wbOrthoStubDistance)
+		candYs = append(candYs, startBounds.y-wbOrthoStubDistance, startBounds.y+startBounds.h+wbOrthoStubDistance)
+	}
+	if endBounds != nil {
+		candXs = append(candXs, endBounds.x-wbOrthoStubDistance, endBounds.x+endBounds.w+wbOrthoStubDistance)
+		candYs = append(candYs, endBounds.y-wbOrthoStubDistance, endBounds.y+endBounds.h+wbOrthoStubDistance)
+	}
+	if startBounds != nil && endBounds != nil {
+		minL := math.Min(startBounds.x, endBounds.x) - wbOrthoStubDistance
+		maxR := math.Max(startBounds.x+startBounds.w, endBounds.x+endBounds.w) + wbOrthoStubDistance
+		minT := math.Min(startBounds.y, endBounds.y) - wbOrthoStubDistance
+		maxB := math.Max(startBounds.y+startBounds.h, endBounds.y+endBounds.h) + wbOrthoStubDistance
+		candXs = append(candXs, minL, maxR)
+		candYs = append(candYs, minT, maxB)
+		if startBounds.x+startBounds.w < endBounds.x {
+			candXs = append(candXs, (startBounds.x+startBounds.w+endBounds.x)*0.5)
+		} else if endBounds.x+endBounds.w < startBounds.x {
+			candXs = append(candXs, (endBounds.x+endBounds.w+startBounds.x)*0.5)
+		}
+		if startBounds.y+startBounds.h < endBounds.y {
+			candYs = append(candYs, (startBounds.y+startBounds.h+endBounds.y)*0.5)
+		} else if endBounds.y+endBounds.h < startBounds.y {
+			candYs = append(candYs, (endBounds.y+endBounds.h+startBounds.y)*0.5)
+		}
+	}
+
+	var best []WhiteboardPoint
+	bestScore := math.MaxFloat64
+
+	evaluate := func(raw []WhiteboardPoint) {
+		pts := wbCollapseOrthogonalPoints(raw)
+		if len(pts) < 2 {
+			return
+		}
+		for i := 1; i < len(pts); i++ {
+			if math.Abs(pts[i].X-pts[i-1].X) >= 0.5 && math.Abs(pts[i].Y-pts[i-1].Y) >= 0.5 {
+				return
+			}
+		}
+
+		badDirs := 0
+		if sExp || startBounds != nil {
+			v0x := pts[1].X - pts[0].X
+			v0y := pts[1].Y - pts[0].Y
+			if v0x*sdx+v0y*sdy <= 0.5 {
+				badDirs++
+			}
+		}
+		if eExp || endBounds != nil {
+			n := len(pts)
+			vnx := pts[n-1].X - pts[n-2].X
+			vny := pts[n-1].Y - pts[n-2].Y
+			if vnx*(-edx)+vny*(-edy) <= 0.5 {
+				badDirs++
+			}
+		}
+
+		boxHits := 0
+		for i := 1; i < len(pts); i++ {
+			a, b := pts[i-1], pts[i]
+			if i == 1 {
+				if wbOrthoSegmentHitsBox(a, b, startBounds, -2.0) {
+					boxHits++
+				}
+				if wbOrthoSegmentHitsBox(a, b, endBounds, 4.0) {
+					if !(len(pts) == 2 && !wbOrthoSegmentHitsBox(a, b, endBounds, -2.0)) {
+						boxHits++
+					}
+				}
+			} else if i == len(pts)-1 {
+				if wbOrthoSegmentHitsBox(a, b, startBounds, 4.0) {
+					boxHits++
+				}
+				if wbOrthoSegmentHitsBox(a, b, endBounds, -2.0) {
+					boxHits++
+				}
+			} else {
+				if wbOrthoSegmentHitsBox(a, b, startBounds, 4.0) {
+					boxHits++
+				}
+				if wbOrthoSegmentHitsBox(a, b, endBounds, 4.0) {
+					boxHits++
+				}
+			}
+		}
+
+		totalLen := 0.0
+		for i := 1; i < len(pts); i++ {
+			totalLen += wbPointDistance(pts[i-1], pts[i])
+		}
+		bends := len(pts) - 2
+		score := float64(badDirs)*1e7 + float64(boxHits)*1e5 + totalLen + float64(bends)*28.0
+		if score < bestScore {
+			bestScore = score
+			best = pts
+		}
+	}
+
+	if math.Abs(p1.X-p2.X) < 0.5 || math.Abs(p1.Y-p2.Y) < 0.5 {
+		evaluate([]WhiteboardPoint{start, p1, p2, end})
+	}
+	evaluate([]WhiteboardPoint{start, p1, {X: p2.X, Y: p1.Y}, p2, end})
+	evaluate([]WhiteboardPoint{start, p1, {X: p1.X, Y: p2.Y}, p2, end})
+
+	for _, cx := range candXs {
+		evaluate([]WhiteboardPoint{start, p1, {X: cx, Y: p1.Y}, {X: cx, Y: p2.Y}, p2, end})
+	}
+	for _, cy := range candYs {
+		evaluate([]WhiteboardPoint{start, p1, {X: p1.X, Y: cy}, {X: p2.X, Y: cy}, p2, end})
+	}
+	for _, cx := range candXs {
+		for _, cy := range candYs {
+			evaluate([]WhiteboardPoint{start, p1, {X: cx, Y: p1.Y}, {X: cx, Y: cy}, {X: p2.X, Y: cy}, p2, end})
+			evaluate([]WhiteboardPoint{start, p1, {X: p1.X, Y: cy}, {X: cx, Y: cy}, {X: cx, Y: p2.Y}, p2, end})
+		}
+	}
+
+	if len(best) >= 2 {
+		return best
+	}
+	mx := (start.X + end.X) * 0.5
+	return wbCollapseOrthogonalPoints([]WhiteboardPoint{start, {X: mx, Y: start.Y}, {X: mx, Y: end.Y}, end})
+}
+
+func wbPolylineMidpoint(pts []WhiteboardPoint) WhiteboardPoint {
+	if len(pts) == 0 {
+		return WhiteboardPoint{}
+	}
+	if len(pts) == 1 {
+		return pts[0]
+	}
+	total := 0.0
+	for i := 1; i < len(pts); i++ {
+		total += wbPointDistance(pts[i-1], pts[i])
+	}
+	if total < 1e-6 {
+		return pts[0]
+	}
+	half := total * 0.5
+	acc := 0.0
+	for i := 1; i < len(pts); i++ {
+		seg := wbPointDistance(pts[i-1], pts[i])
+		if acc+seg >= half && seg > 1e-6 {
+			t := (half - acc) / seg
+			return WhiteboardPoint{
+				X: pts[i-1].X + (pts[i].X-pts[i-1].X)*t,
+				Y: pts[i-1].Y + (pts[i].Y-pts[i-1].Y)*t,
+			}
+		}
+		acc += seg
+	}
+	return pts[len(pts)-1]
+}
+
+func wbOrthoConnectorTangent(pts []WhiteboardPoint, atStart bool) WhiteboardPoint {
+	if len(pts) < 2 {
+		return WhiteboardPoint{X: 1, Y: 0}
+	}
+	var dx, dy float64
+	if atStart {
+		dx = pts[0].X - pts[1].X
+		dy = pts[0].Y - pts[1].Y
+	} else {
+		n := len(pts)
+		dx = pts[n-1].X - pts[n-2].X
+		dy = pts[n-1].Y - pts[n-2].Y
+	}
+	l := math.Hypot(dx, dy)
+	if l < 1e-6 {
+		return WhiteboardPoint{X: 1, Y: 0}
+	}
+	return WhiteboardPoint{X: dx / l, Y: dy / l}
+}
+
+func wbOrthoConnectorLabelPosition(pts []WhiteboardPoint, labelW, labelH float64, hasStartHead, hasEndHead bool) WhiteboardPoint {
+	if len(pts) < 2 {
+		if len(pts) == 1 {
+			return pts[0]
+		}
+		return WhiteboardPoint{}
+	}
+	mid := wbPolylineMidpoint(pts)
+	total := 0.0
+	for i := 1; i < len(pts); i++ {
+		total += wbPointDistance(pts[i-1], pts[i])
+	}
+	headMargin := 16.0
+	if hasStartHead {
+		headMargin += 18.0
+	}
+	if hasEndHead {
+		headMargin += 18.0
+	}
+	if total < math.Max(labelW, labelH)+headMargin {
+		return WhiteboardPoint{X: mid.X, Y: mid.Y - (labelH*0.5 + 10.0)}
+	}
+	return mid
+}
+
+func wbBuildRoundedOrthoSVGPathD(pts []WhiteboardPoint, cornerRadius float64) string {
+	if len(pts) == 0 {
+		return ""
+	}
+	var d strings.Builder
+	fmt.Fprintf(&d, "M %.1f %.1f", pts[0].X, pts[0].Y)
+	if len(pts) == 1 {
+		return d.String()
+	}
+	if cornerRadius <= 0 || len(pts) == 2 {
+		for i := 1; i < len(pts); i++ {
+			fmt.Fprintf(&d, " L %.1f %.1f", pts[i].X, pts[i].Y)
+		}
+		return d.String()
+	}
+	for i := 1; i < len(pts)-1; i++ {
+		prev := pts[i-1]
+		cur := pts[i]
+		next := pts[i+1]
+		d1 := wbPointDistance(prev, cur)
+		d2 := wbPointDistance(cur, next)
+		r := math.Min(cornerRadius, math.Min(d1, d2)*0.45)
+		if r < 1.0 || d1 < 1e-3 || d2 < 1e-3 {
+			fmt.Fprintf(&d, " L %.1f %.1f", cur.X, cur.Y)
+			continue
+		}
+		inPt := WhiteboardPoint{
+			X: cur.X - (cur.X-prev.X)/d1*r,
+			Y: cur.Y - (cur.Y-prev.Y)/d1*r,
+		}
+		outPt := WhiteboardPoint{
+			X: cur.X + (next.X-cur.X)/d2*r,
+			Y: cur.Y + (next.Y-cur.Y)/d2*r,
+		}
+		fmt.Fprintf(&d, " L %.1f %.1f Q %.1f %.1f %.1f %.1f",
+			inPt.X, inPt.Y, cur.X, cur.Y, outPt.X, outPt.Y)
+	}
+	last := pts[len(pts)-1]
+	fmt.Fprintf(&d, " L %.1f %.1f", last.X, last.Y)
+	return d.String()
 }
 
 func resolveWBStrokeHex(dark bool, raw string) string {

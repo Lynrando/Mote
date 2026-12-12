@@ -200,32 +200,74 @@ type CollectionSummary struct {
 	RecordCount int
 }
 
+// TranscludedPreview carries a read-only preview of a transcluded note or section (`![[Note#Heading]]`).
+type TranscludedPreview struct {
+	NoteID       string
+	Title        string
+	Heading      string
+	Lines        []string
+	PlainExcerpt string
+	Found        bool
+	NoteExists   bool
+}
+
+// InlineAudioState reports live playback progress for an in-app audio attachment card.
+type InlineAudioState struct {
+	Playing     bool
+	CurrentSec  float64
+	DurationSec float64
+	Progress    float32
+}
+
+// NoteHoverPreview carries metadata and a short excerpt for inline `[[wikilink]]` hover cards.
+type NoteHoverPreview struct {
+	NoteID       string
+	Title        string
+	FolderPath   string
+	Tags         []string
+	Excerpt      string
+	UpdatedLabel string
+}
+
 // --- Native Block Editor Contracts ---
 
 // BlockEditorDeps injects host services and callbacks into a native block editor instance.
 // Consumed uniformly by the Mote shell and expanded whiteboard note cards.
 type BlockEditorDeps struct {
-	Renderer                 MathMermaidRenderer
-	Now                      func() time.Time
-	GetBlobBitmap            func(sha256 string, maxSide int) *ui.Bitmap
-	OnOpenNoteLink           func(targetID, label, heading string)
-	OnCreateAndLink          func(title string) (id, createdTitle string, err error)
-	FetchHeadings            func(noteID string) []tiptap.HeadingItem
-	ListLinkableNotes        func() []LinkableNote
-	Templates                func() []TemplateSummary
-	OnInsertTemplate         func(templateID string) (json.RawMessage, error)
-	OnUploadBlob             func(filename, mimeType string, data []byte) (*UploadedBlob, error)
-	OnFetchExternalImage     func(rawURL string) (*UploadedBlob, error)
-	OnCreateWhiteboard       func() (id, title string, err error)
-	OnOpenWhiteboardModal    func(wbID string)
-	GetWhiteboardSummary     func(wbID string) (*model.WhiteboardSummary, bool)
-	RenderEmbeddedWhiteboard func(c *ui.Context, wbID string, height float32)
-	ListCollections          func() []CollectionSummary
-	OnCreateCollection       func() (id, title string, err error)
-	OnOpenCollection         func(dbID string)
-	RenderEmbeddedCollection func(c *ui.Context, blockID, dbID string, readOnly, compact bool)
-	RenderHTMLBlock          func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
-	OnBlockDeleted           func(label string, undo func())
+	Renderer                     MathMermaidRenderer
+	Now                          func() time.Time
+	GetBlobBitmap                func(sha256 string, maxSide int) *ui.Bitmap
+	GetBlobBytes                 func(sha256 string, maxBytes int) []byte
+	OnOpenNoteLink               func(targetID, label, heading string)
+	OnOpenNoteLinkSplit          func(targetID, label, heading string)
+	GetNoteHoverPreview          func(targetID, label string) (*NoteHoverPreview, bool)
+	FetchNotePreview             func(target, heading, blockID string) (*TranscludedPreview, bool)
+	OnCreateAndLink              func(title string) (id, createdTitle string, err error)
+	FetchHeadings                func(noteID string) []tiptap.HeadingItem
+	ListLinkableNotes            func() []LinkableNote
+	Templates                    func() []TemplateSummary
+	OnInsertTemplate             func(templateID string) (json.RawMessage, error)
+	OnUploadBlob                 func(filename, mimeType string, data []byte) (*UploadedBlob, error)
+	OnFetchExternalImage         func(rawURL string) (*UploadedBlob, error)
+	OnCreateWhiteboard           func() (id, title string, err error)
+	OnConvertMermaidToWhiteboard func(mermaidCode string) (wbID, title string, err error)
+	OnOpenWhiteboardModal        func(wbID string)
+	GetWhiteboardSummary         func(wbID string) (*model.WhiteboardSummary, bool)
+	RenderEmbeddedWhiteboard     func(c *ui.Context, wbID string, height float32)
+	ListCollections              func() []CollectionSummary
+	OnCreateCollection           func() (id, title string, err error)
+	OnOpenCollection             func(dbID string)
+	RenderEmbeddedCollection     func(c *ui.Context, blockID, dbID string, readOnly, compact bool)
+	RenderHTMLBlock              func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
+	RenderHTMLBlockState         func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool
+	OnPreviewPDF                 func(sha256, filename string, pageCount int) bool
+	IsPDFPreviewActive           func(sha256 string) bool
+	RenderPDFView                func(c *ui.Context, sha256 string) bool
+	OnClosePDFView               func()
+	OnToggleAudio                func(sha256, filename string) bool
+	OnSeekAudio                  func(sha256 string, ratio float64)
+	GetAudioState                func(sha256 string) InlineAudioState
+	OnBlockDeleted               func(label string, undo func())
 	// OnCreateComment persists a newly created comment thread. The host is responsible
 	// for surfacing ToastError when returning a non-nil error so only one error toast fires.
 	OnCreateComment       func(noteID string, in noteops.CreateCommentInput) (*model.CommentThread, error)

@@ -38,7 +38,7 @@ func (r *Runner) runUpgrade(ctx context.Context, opts GlobalOptions, args []stri
 	if client == nil {
 		ver := strings.TrimSpace(r.BuildVersion)
 		if ver == "" {
-			ver = "0.0.1-dev"
+			ver = "0.1.0-dev"
 		}
 		client = updater.NewClient(ver, r.CLIOnly)
 		if r.HTTPClient != nil {

@@ -62,7 +62,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP/skill/upgrade CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "search", "mv", "tag", "pin", "unpin", "hide", "unhide", "note", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "import", "demo", "seed", "sync", "mcp", "skill", "skills", "upgrade", "self-update":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "link-mention", "search", "mv", "tag", "pin", "unpin", "hide", "unhide", "note", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "export-note", "import", "demo", "seed", "sync", "watch", "open", "mcp", "skill", "skills", "upgrade", "self-update":
 		return true
 	default:
 		return false
@@ -199,6 +199,8 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runShow(ctx, opts, rest)
 	case "backlinks":
 		return r.runBacklinks(ctx, opts, rest)
+	case "link-mention":
+		return r.runLinkMention(ctx, opts, rest)
 	case "search":
 		return r.runSearch(ctx, opts, rest)
 	case "mv":
@@ -235,12 +237,18 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runComment(ctx, opts, rest)
 	case "export":
 		return r.runExport(ctx, opts, rest)
+	case "export-note":
+		return r.runExportNote(ctx, opts, rest)
 	case "import":
 		return r.runImport(ctx, opts, rest)
 	case "demo", "seed":
 		return r.runDemo(ctx, opts, rest)
 	case "sync":
 		return r.runSync(ctx, opts, rest)
+	case "watch":
+		return r.runWatch(ctx, opts, rest)
+	case "open":
+		return r.runOpen(ctx, opts, rest)
 	case "mcp":
 		return r.runMCP(ctx, opts, rest)
 	case "skill", "skills":
@@ -686,11 +694,13 @@ func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []st
 	fs := flag.NewFlagSet("backlinks", flag.ContinueOnError)
 	fs.SetOutput(r.ErrOut)
 	var (
+		unlinked      bool
 		onlyHidden    bool
 		excludeHidden bool
 	)
-	fs.BoolVar(&onlyHidden, "hidden", false, "Show only hidden backlinks")
-	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden backlinks")
+	fs.BoolVar(&unlinked, "unlinked", false, "Show unlinked plain-text mentions instead of explicit backlinks")
+	fs.BoolVar(&onlyHidden, "hidden", false, "Show only hidden backlinks/mentions")
+	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden backlinks/mentions")
 
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
@@ -700,7 +710,7 @@ func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []st
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: mote backlinks <id-prefix> [--hidden | --exclude-hidden] [--json]")
+		return fmt.Errorf("usage: mote backlinks <id-prefix> [--unlinked] [--hidden | --exclude-hidden] [--json]")
 	}
 
 	client, cleanup, err := r.openClient(ctx, opts)
@@ -708,6 +718,32 @@ func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []st
 		return err
 	}
 	defer cleanup()
+
+	if unlinked {
+		umRes, err := client.GetUnlinkedMentions(ctx, fs.Arg(0), vis)
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(umRes)
+		}
+		if len(umRes.UnlinkedMentions) == 0 {
+			fmt.Fprintln(r.Out, "(no unlinked mentions)")
+			return nil
+		}
+		fmt.Fprintf(r.Out, "Unlinked Mentions (%d):\n", len(umRes.UnlinkedMentions))
+		for _, m := range umRes.UnlinkedMentions {
+			title := strings.TrimSpace(m.SourceTitle)
+			if title == "" {
+				title = "(untitled)"
+			}
+			fmt.Fprintf(r.Out, "  %s  %s (x%d)\n", shortID(m.SourceNoteID), title, m.Count)
+			if snippet := strings.TrimSpace(m.Context); snippet != "" {
+				fmt.Fprintf(r.Out, "            %s\n", snippet)
+			}
+		}
+		return nil
+	}
 
 	res, err := client.GetBacklinks(ctx, fs.Arg(0), vis)
 	if err != nil {
@@ -759,6 +795,36 @@ func (r *Runner) runBacklinks(ctx context.Context, opts GlobalOptions, args []st
 	return nil
 }
 
+func (r *Runner) runLinkMention(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("link-mention", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return fmt.Errorf("usage: mote link-mention <source-ref> <target-ref> [--json]")
+	}
+	sourceRef := fs.Arg(0)
+	targetRef := fs.Arg(1)
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.LinkUnlinkedMention(ctx, sourceRef, targetRef)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	fmt.Fprintf(r.Out, "Linked %d mention(s) in %s -> %s\n", res.LinkedCount, shortID(res.SourceNoteID), shortID(res.TargetNoteID))
+	return nil
+}
+
 func (r *Runner) printBacklinkItem(b noteops.BacklinkItem) {
 	title := strings.TrimSpace(b.Title)
 	if title == "" {
@@ -806,6 +872,7 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 	var (
 		folder        string
 		tag           string
+		hybrid        bool
 		onlyHidden    bool
 		excludeHidden bool
 		limit         int
@@ -813,6 +880,7 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 	)
 	fs.StringVar(&folder, "folder", "", "Filter by folder path or ID")
 	fs.StringVar(&tag, "tag", "", "Filter by tag name")
+	fs.BoolVar(&hybrid, "hybrid", false, "Use local hybrid search (OR-term recall + TF-IDF cosine reranking)")
 	fs.BoolVar(&onlyHidden, "hidden", false, "Search only hidden notes")
 	fs.BoolVar(&excludeHidden, "exclude-hidden", false, "Exclude hidden notes from search")
 	fs.IntVar(&limit, "limit", 20, "Maximum number of results")
@@ -826,9 +894,13 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: mote search <query> [--folder <path|id>] [--tag <tag>] [--hidden | --exclude-hidden] [--limit 20] [--json]")
+		return fmt.Errorf("usage: mote search <query> [--hybrid] [--folder <path|id>] [--tag <tag>] [--hidden | --exclude-hidden] [--limit 20] [--json]")
 	}
 	query := strings.Join(fs.Args(), " ")
+	mode := ""
+	if hybrid {
+		mode = noteops.SearchModeHybrid
+	}
 
 	client, cleanup, err := r.openClient(ctx, opts)
 	if err != nil {
@@ -836,7 +908,7 @@ func (r *Runner) runSearch(ctx context.Context, opts GlobalOptions, args []strin
 	}
 	defer cleanup()
 
-	res, err := client.ListOrSearchNotes(ctx, query, "", folder, tag, limit, offset, vis)
+	res, err := client.SearchNotesWithMode(ctx, query, mode, "", folder, tag, limit, offset, vis)
 	if err != nil {
 		return err
 	}
@@ -1385,7 +1457,7 @@ func (r *Runner) runTemplate(ctx context.Context, opts GlobalOptions, args []str
 
 func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote board <ls|new|show|rename|mv|pin|unpin|hide|unhide|svg|clear|element|attach|detach|rm|restore> [args...]")
+		return fmt.Errorf("usage: mote board <ls|new|show|rename|mv|pin|unpin|hide|unhide|svg|from-mermaid|to-mermaid|clear|element|attach|detach|rm|restore> [args...]")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1404,6 +1476,10 @@ func (r *Runner) runBoard(ctx context.Context, opts GlobalOptions, args []string
 		return r.runBoardHide(ctx, opts, rest, false)
 	case "svg":
 		return r.runBoardSVG(ctx, opts, rest)
+	case "from-mermaid":
+		return r.runBoardFromMermaid(ctx, opts, rest)
+	case "to-mermaid":
+		return r.runBoardToMermaid(ctx, opts, rest)
 	case "clear":
 		return r.runBoardClear(ctx, opts, rest)
 	case "element", "elements", "el":

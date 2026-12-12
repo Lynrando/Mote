@@ -6,12 +6,21 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
-// renderDocMenu renders Mote's floating "…" document menu (1:1 port of mote/src/docmenu.rs)
-// with the floating 3-card Page Width submenu (Standard / Wide / Full).
+type docShareSubItem struct {
+	key       string
+	icon      string
+	label     string
+	sepBefore bool
+	run       func()
+}
+
+// renderDocMenu renders Mote's streamlined floating "…" document menu with progressive
+// submenus for Page width (Standard / Wide / Full) and Share & Export.
 func (a *App) renderDocMenu(
 	c *ui.Context,
 	_ state.WorkspaceSnapshot,
@@ -56,12 +65,9 @@ func (a *App) renderDocMenu(
 	closeMenu := func() {
 		a.docMenuOpen = false
 		a.docMenuSubWidth = false
+		a.docMenuSubShare = false
 	}
-	isHomeNote := strings.TrimSpace(prefs.HomeNoteID) == noteID
-	homeLabel := "Set as Home page"
-	if isHomeNote {
-		homeLabel = "Remove from Home"
-	}
+	isHomeNote := !isHidden && !isCollectionRec && strings.TrimSpace(prefs.HomeNoteID) == noteID
 
 	type dmAction struct {
 		run func()
@@ -73,6 +79,7 @@ func (a *App) renderDocMenu(
 		return idx
 	}
 	widthIdx := addAction(func() {
+		a.docMenuSubShare = false
 		a.docMenuSubWidth = !a.docMenuSubWidth
 		a.st.Invalidate()
 	})
@@ -89,10 +96,14 @@ func (a *App) renderDocMenu(
 		closeMenu()
 		a.DuplicateNote(noteID)
 	})
+	moveIdx := -1
 	saveTplIdx := -1
 	homeIdx := -1
-	moveIdx := -1
 	if !isHidden {
+		moveIdx = addAction(func() {
+			closeMenu()
+			a.OpenMoveDialog(state.DocKindNote, noteID)
+		})
 		saveTplIdx = addAction(func() {
 			closeMenu()
 			if isCollectionRec && recDBID != "" {
@@ -101,26 +112,17 @@ func (a *App) renderDocMenu(
 				a.SaveNoteAsTemplate(noteID)
 			}
 		})
-		homeIdx = addAction(func() {
-			closeMenu()
-			if isHomeNote {
+		if isHomeNote {
+			homeIdx = addAction(func() {
+				closeMenu()
 				a.SetHomeNote("")
-			} else {
-				a.SetHomeNote(noteID)
-			}
-		})
-		moveIdx = addAction(func() {
-			closeMenu()
-			a.OpenMoveDialog(state.DocKindNote, noteID)
-		})
+			})
+		}
 	}
-	copyMDIdx := addAction(func() {
-		closeMenu()
-		a.CopyNoteMarkdown(c, noteID)
-	})
-	exportMDIdx := addAction(func() {
-		closeMenu()
-		a.ExportNoteMarkdown(noteID)
+	shareIdx := addAction(func() {
+		a.docMenuSubWidth = false
+		a.docMenuSubShare = !a.docMenuSubShare
+		a.st.Invalidate()
 	})
 	historyIdx := addAction(func() {
 		closeMenu()
@@ -145,14 +147,66 @@ func (a *App) renderDocMenu(
 		}
 	})
 
-	estH := float32(372)
-	if isHidden {
-		estH = 264
+	shareItems := []docShareSubItem{
+		{
+			key:   "dm-copy-link",
+			icon:  "link",
+			label: "Copy Deep Link",
+			run: func() {
+				closeMenu()
+				a.CopyDeepLink(c, model.DeepLinkTarget{Kind: model.DeepLinkNote, Ref: noteID})
+			},
+		},
+		{
+			key:   "dm-copy-md",
+			icon:  "clipboard",
+			label: "Copy Markdown",
+			run: func() {
+				closeMenu()
+				a.CopyNoteMarkdown(c, noteID)
+			},
+		},
+		{
+			key:       "dm-export-md",
+			icon:      "download",
+			label:     "Export Markdown…",
+			sepBefore: true,
+			run: func() {
+				closeMenu()
+				a.ExportNoteMarkdown(noteID)
+			},
+		},
+		{
+			key:   "dm-export-html",
+			icon:  "file-code",
+			label: "Export HTML…",
+			run: func() {
+				closeMenu()
+				a.ExportNoteHTML(noteID)
+			},
+		},
+		{
+			key:   "dm-export-pdf",
+			icon:  "file-text",
+			label: "Export PDF…",
+			run: func() {
+				closeMenu()
+				a.ExportNotePDF(noteID)
+			},
+		},
 	}
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, estH, 480)
+
+	estH := float32(368)
+	if isHomeNote {
+		estH += 32
+	}
+	if isHidden {
+		estH = 272
+	}
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, estH, 500)
 
 	ui.Overlay(c, func() {
-		// Transparent backdrop to close menu when clicking outside both main menu and width submenu.
+		// Transparent backdrop to close menu when clicking outside main menu and submenus.
 		backdrop := ui.Box(c).Key("docmenu-backdrop").
 			Absolute().
 			Top(0).
@@ -166,8 +220,9 @@ func (a *App) renderDocMenu(
 		}
 
 		dismissSubOnHover := func(el ui.Element) {
-			if a.docMenuSubWidth && el.Hovered() {
+			if (a.docMenuSubWidth || a.docMenuSubShare) && el.Hovered() {
 				a.docMenuSubWidth = false
+				a.docMenuSubShare = false
 				a.st.Invalidate()
 			}
 		}
@@ -180,6 +235,9 @@ func (a *App) renderDocMenu(
 				if next != widthIdx && a.docMenuSubWidth {
 					a.docMenuSubWidth = false
 				}
+				if next != shareIdx && a.docMenuSubShare {
+					a.docMenuSubShare = false
+				}
 				a.st.Invalidate()
 			},
 			OnSelect: func(idx int) {
@@ -188,8 +246,9 @@ func (a *App) renderDocMenu(
 				}
 			},
 			OnClose: func() {
-				if a.docMenuSubWidth {
+				if a.docMenuSubWidth || a.docMenuSubShare {
 					a.docMenuSubWidth = false
+					a.docMenuSubShare = false
 					a.st.Invalidate()
 					return
 				}
@@ -198,13 +257,19 @@ func (a *App) renderDocMenu(
 			},
 			OnSubmenu: func(idx int) {
 				if idx == widthIdx && !a.docMenuSubWidth {
+					a.docMenuSubShare = false
 					a.docMenuSubWidth = true
+					a.st.Invalidate()
+				} else if idx == shareIdx && !a.docMenuSubShare {
+					a.docMenuSubWidth = false
+					a.docMenuSubShare = true
 					a.st.Invalidate()
 				}
 			},
 			OnParentMenu: func() {
-				if a.docMenuSubWidth {
+				if a.docMenuSubWidth || a.docMenuSubShare {
 					a.docMenuSubWidth = false
+					a.docMenuSubShare = false
 					a.st.Invalidate()
 				}
 			},
@@ -216,9 +281,7 @@ func (a *App) renderDocMenu(
 			Fit(fitH).
 			MenuNav(nav).
 			Render(c, func(c *ui.Context) {
-				// 1. Page width visual 3-card submenu (Standard / Wide / Full) —
-				// Favorites star lives directly in the adjacent Topbar pill (no duplicate here).
-				// Supports both hover-open and click-open/close cleanly without fighting each other.
+				// 1. View & Search (3 items)
 				var widthClicked bool
 				widthEl := design.NewMenuItem("dm-width").
 					Icon("page-width").
@@ -232,30 +295,13 @@ func (a *App) renderDocMenu(
 					}).
 					Render(c)
 				a.docMenuWidthRow = widthEl.Bounds()
-				wasHover := ui.Local(widthEl, "dm-width-hov", func() bool { return false })
-				openedByHover := ui.Local(widthEl, "dm-width-hov-open", func() bool { return false })
-				isHover := widthEl.Hovered()
-				if widthClicked {
-					if !a.docMenuSubWidth {
-						a.docMenuSubWidth = true
-						*openedByHover = false
-					} else if *openedByHover {
-						// User hovered to preview then clicked; keep submenu open.
-						*openedByHover = false
-					} else {
-						a.docMenuSubWidth = false
-					}
-				} else if isHover && !*wasHover && !a.docMenuSubWidth {
+				a.bindSubmenuHoverAndClick(widthEl, "dm-width", widthClicked, a.docMenuSubWidth, func() {
+					a.docMenuSubShare = false
 					a.docMenuSubWidth = true
-					*openedByHover = true
-					a.st.Invalidate()
-				}
-				if !isHover {
-					*openedByHover = false
-				}
-				*wasHover = isHover
+				}, func() {
+					a.docMenuSubWidth = false
+				})
 
-				// 2. Focus mode toggle switch (parity with Whiteboard's "⋯" menu).
 				dismissSubOnHover(design.NewMenuItem("dm-focus").
 					Icon("maximize").
 					Label("Focus mode").
@@ -264,7 +310,6 @@ func (a *App) renderDocMenu(
 					OnClick(actions[focusIdx].run).
 					Render(c))
 
-				// 3. Find in page (⌘F) — topbar magnifying glass is now consistently Global Search (⌘K)
 				dismissSubOnHover(design.NewMenuItem("dm-find").
 					Icon("search").
 					Label("Find in page").
@@ -275,7 +320,7 @@ func (a *App) renderDocMenu(
 
 				design.MenuSeparator(c)
 
-				// 4. Duplicate
+				// 2. Document Actions & Progressive Share/Export Submenu
 				dismissSubOnHover(design.NewMenuItem("dm-dup").
 					Icon("copy").
 					Label("Duplicate").
@@ -284,6 +329,13 @@ func (a *App) renderDocMenu(
 					Render(c))
 
 				if !isHidden {
+					dismissSubOnHover(design.NewMenuItem("dm-move").
+						Icon("folder-input").
+						Label("Move to…").
+						Selected(*navIdx == moveIdx).
+						OnClick(actions[moveIdx].run).
+						Render(c))
+
 					dismissSubOnHover(design.NewMenuItem("dm-save-tpl").
 						Icon("template").
 						Label("Save as template").
@@ -291,42 +343,39 @@ func (a *App) renderDocMenu(
 						OnClick(actions[saveTplIdx].run).
 						Render(c))
 
-					// 4b. Pin / unpin as custom Home page
-					dismissSubOnHover(design.NewMenuItem("dm-home-note").
-						Icon("home").
-						Label(homeLabel).
-						Selected(*navIdx == homeIdx).
-						OnClick(actions[homeIdx].run).
-						Render(c))
-
-					// 5. Move to…
-					dismissSubOnHover(design.NewMenuItem("dm-move").
-						Icon("folder-input").
-						Label("Move to…").
-						Selected(*navIdx == moveIdx).
-						OnClick(actions[moveIdx].run).
-						Render(c))
+					if isHomeNote && homeIdx >= 0 {
+						dismissSubOnHover(design.NewMenuItem("dm-home-note").
+							Icon("home").
+							Label("Remove from Home").
+							Selected(*navIdx == homeIdx).
+							OnClick(actions[homeIdx].run).
+							Render(c))
+					}
 				}
 
-				// 6. Copy Markdown
-				dismissSubOnHover(design.NewMenuItem("dm-copy-md").
-					Icon("clipboard").
-					Label("Copy Markdown").
-					Selected(*navIdx == copyMDIdx).
-					OnClick(actions[copyMDIdx].run).
-					Render(c))
-
-				// 7. Export Markdown…
-				dismissSubOnHover(design.NewMenuItem("dm-export-md").
-					Icon("download").
-					Label("Export Markdown…").
-					Selected(*navIdx == exportMDIdx).
-					OnClick(actions[exportMDIdx].run).
-					Render(c))
+				var shareClicked bool
+				shareEl := design.NewMenuItem("dm-share").
+					Icon("upload").
+					Label("Share & Export").
+					Submenu(true).
+					Selected(*navIdx == shareIdx).
+					Open(a.docMenuSubShare).
+					KeepFocus().
+					OnClick(func() {
+						shareClicked = true
+					}).
+					Render(c)
+				a.docMenuShareRow = shareEl.Bounds()
+				a.bindSubmenuHoverAndClick(shareEl, "dm-share", shareClicked, a.docMenuSubShare, func() {
+					a.docMenuSubWidth = false
+					a.docMenuSubShare = true
+				}, func() {
+					a.docMenuSubShare = false
+				})
 
 				design.MenuSeparator(c)
 
-				// 8. Version history
+				// 3. Inspect (2 items)
 				dismissSubOnHover(design.NewMenuItem("dm-history").
 					Icon("history").
 					Label("Version history").
@@ -334,7 +383,6 @@ func (a *App) renderDocMenu(
 					OnClick(actions[historyIdx].run).
 					Render(c))
 
-				// 9. Document info
 				dismissSubOnHover(design.NewMenuItem("dm-info").
 					Icon("info").
 					Label("Document info").
@@ -344,8 +392,8 @@ func (a *App) renderDocMenu(
 
 				design.MenuSeparator(c)
 
+				// 4. Lifecycle (2 items)
 				if !isHidden {
-					// 10. Hide (one-step with ToastUndo)
 					dismissSubOnHover(design.NewMenuItem("dm-hide").
 						Icon("eye-off").
 						Label("Hide").
@@ -354,7 +402,6 @@ func (a *App) renderDocMenu(
 						Render(c))
 				}
 
-				// 11. Move to Trash (Destructive)
 				dismissSubOnHover(design.NewMenuItem("dm-trash").
 					Icon("bin").
 					Label("Move to Trash").
@@ -370,7 +417,83 @@ func (a *App) renderDocMenu(
 		if a.docMenuSubWidth {
 			a.renderPageWidthSubmenu(c, prefs, noteID, left, top)
 		}
+		if a.docMenuSubShare {
+			a.renderDocShareSubmenu(c, "dm-share-submenu", left, design.MenuWMD, a.docMenuShareRow, shareItems)
+		}
 	})
+}
+
+func (a *App) renderDocShareSubmenu(
+	c *ui.Context,
+	popoverID string,
+	parentLeft, parentW float32,
+	rowRect ui.Rect,
+	items []docShareSubItem,
+) {
+	if len(items) == 0 {
+		return
+	}
+	const subW = design.MenuWMD
+	sepCount := 0
+	for _, it := range items {
+		if it.sepBefore {
+			sepCount++
+		}
+	}
+	subEstH := float32(12 + len(items)*int(design.MenuRowH) + sepCount*9)
+	subLeft, subTop := placeFloatingSubmenu(c, parentLeft, parentW, rowRect, subW, subEstH)
+
+	host := ui.Box(c).Key(popoverID + "-host")
+	subIdx := ui.Local(host, popoverID+"-idx", func() int { return -1 })
+	if *subIdx >= len(items) {
+		*subIdx = len(items) - 1
+	}
+
+	subNav := design.MenuNav{
+		Count: len(items),
+		Index: *subIdx,
+		OnIndex: func(next int) {
+			*subIdx = next
+			a.st.Invalidate()
+		},
+		OnSelect: func(idx int) {
+			if idx >= 0 && idx < len(items) && items[idx].run != nil {
+				items[idx].run()
+			}
+		},
+		OnClose: func() {
+			a.docMenuSubShare = false
+			a.st.Invalidate()
+		},
+		OnParentMenu: func() {
+			a.docMenuSubShare = false
+			a.st.Invalidate()
+		},
+	}
+
+	design.NewPopover(popoverID).
+		Menu().
+		Width(subW).
+		Fit(340).
+		MenuNav(subNav).
+		Render(c, func(c *ui.Context) {
+			for i, it := range items {
+				item := it
+				idx := i
+				if item.sepBefore {
+					design.MenuSeparator(c)
+				}
+				design.NewMenuItem(item.key).
+					Icon(item.icon).
+					Label(item.label).
+					Selected(*subIdx == idx).
+					OnClick(item.run).
+					Render(c)
+			}
+		}).
+		Absolute().
+		Left(subLeft).
+		Top(subTop)
 }
 
 func (a *App) renderPageWidthSubmenu(c *ui.Context, prefs state.UIPrefs, noteID string, menuLeft, menuTop float32) {
@@ -498,13 +621,20 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 		return
 	}
 
-	closeMenu := func() { a.docMenuOpen = false }
+	closeMenu := func() {
+		a.docMenuOpen = false
+		a.docMenuSubWidth = false
+		a.docMenuSubShare = false
+	}
 	var actions []func()
 	addAction := func(fn func()) int {
 		idx := len(actions)
 		actions = append(actions, fn)
 		return idx
 	}
+	focusIdx := addAction(func() {
+		a.ToggleFocusMode()
+	})
 	copyIdx := -1
 	moveIdx := -1
 	if !isHidden {
@@ -517,16 +647,9 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 			a.OpenMoveDialog(state.DocKindWhiteboard, wbID)
 		})
 	}
-	pngIdx := addAction(func() {
-		closeMenu()
-		a.exportWhiteboardPNG(a.wbHandle, a.wbTitle)
-	})
-	svgIdx := addAction(func() {
-		closeMenu()
-		a.exportWhiteboardSVG(a.wbHandle, a.wbTitle)
-	})
-	focusIdx := addAction(func() {
-		a.ToggleFocusMode()
+	shareIdx := addAction(func() {
+		a.docMenuSubShare = !a.docMenuSubShare
+		a.st.Invalidate()
 	})
 	hideIdx := -1
 	if !isHidden {
@@ -543,11 +666,60 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 		}
 	})
 
-	estH := float32(250)
-	if isHidden {
-		estH = 160
+	shareItems := []docShareSubItem{
+		{
+			key:   "wbm-copy-link",
+			icon:  "link",
+			label: "Copy Deep Link",
+			run: func() {
+				closeMenu()
+				a.CopyDeepLink(c, model.DeepLinkTarget{Kind: model.DeepLinkBoard, Ref: wbID})
+			},
+		},
+		{
+			key:   "wbm-copy-mermaid",
+			icon:  "code",
+			label: "Copy Mermaid",
+			run: func() {
+				closeMenu()
+				a.CopyWhiteboardMermaid(c, a.wbHandle, wbID)
+			},
+		},
+		{
+			key:       "wbm-export-png",
+			icon:      "image",
+			label:     "Export PNG…",
+			sepBefore: true,
+			run: func() {
+				closeMenu()
+				a.exportWhiteboardPNG(a.wbHandle, a.wbTitle)
+			},
+		},
+		{
+			key:   "wbm-export-svg",
+			icon:  "download",
+			label: "Export SVG…",
+			run: func() {
+				closeMenu()
+				a.exportWhiteboardSVG(a.wbHandle, a.wbTitle)
+			},
+		},
+		{
+			key:   "wbm-export-mermaid",
+			icon:  "file-code",
+			label: "Export Mermaid…",
+			run: func() {
+				closeMenu()
+				a.ExportWhiteboardMermaid(a.wbHandle, wbID, a.wbTitle)
+			},
+		},
 	}
-	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, estH, 460)
+
+	estH := float32(226)
+	if isHidden {
+		estH = 148
+	}
+	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, estH, 420)
 	ui.Overlay(c, func() {
 		backdrop := ui.Box(c).Key("wb-docmenu-backdrop").
 			Absolute().
@@ -561,6 +733,13 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 			*navIdx = len(actions) - 1
 		}
 
+		dismissSubOnHover := func(el ui.Element) {
+			if a.docMenuSubShare && el.Hovered() {
+				a.docMenuSubShare = false
+				a.st.Invalidate()
+			}
+		}
+
 		design.NewPopover("wb-docmenu-popover").
 			Menu().
 			Width(design.MenuWMD).
@@ -570,6 +749,9 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 				Index: *navIdx,
 				OnIndex: func(next int) {
 					*navIdx = next
+					if next != shareIdx && a.docMenuSubShare {
+						a.docMenuSubShare = false
+					}
 					a.st.Invalidate()
 				},
 				OnSelect: func(idx int) {
@@ -578,27 +760,64 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 					}
 				},
 				OnClose: func() {
+					if a.docMenuSubShare {
+						a.docMenuSubShare = false
+						a.st.Invalidate()
+						return
+					}
 					closeMenu()
 					a.st.Invalidate()
 				},
+				OnSubmenu: func(idx int) {
+					if idx == shareIdx && !a.docMenuSubShare {
+						a.docMenuSubShare = true
+						a.st.Invalidate()
+					}
+				},
+				OnParentMenu: func() {
+					if a.docMenuSubShare {
+						a.docMenuSubShare = false
+						a.st.Invalidate()
+					}
+				},
 			}).
 			Render(c, func(c *ui.Context) {
-				if !isHidden {
-					design.NewMenuItem("wbm-copy").Icon("copy").Label("Duplicate").Selected(*navIdx == copyIdx).OnClick(actions[copyIdx]).Render(c)
-					design.NewMenuItem("wbm-move").Icon("folder-input").Label("Move to…").Selected(*navIdx == moveIdx).OnClick(actions[moveIdx]).Render(c)
-				}
-				design.NewMenuItem("wbm-export-png").Icon("image").Label("Export PNG…").Selected(*navIdx == pngIdx).OnClick(actions[pngIdx]).Render(c)
-				design.NewMenuItem("wbm-export-svg").Icon("download").Label("Export SVG…").Selected(*navIdx == svgIdx).OnClick(actions[svgIdx]).Render(c)
-				design.MenuSeparator(c)
-				design.NewMenuItem("wbm-focus").Icon("maximize").Label("Focus mode").Switch(a.focusMode).Selected(*navIdx == focusIdx).OnClick(actions[focusIdx]).Render(c)
+				dismissSubOnHover(design.NewMenuItem("wbm-focus").Icon("maximize").Label("Focus mode").Switch(a.focusMode).Selected(*navIdx == focusIdx).OnClick(actions[focusIdx]).Render(c))
 				design.MenuSeparator(c)
 				if !isHidden {
-					design.NewMenuItem("wbm-hide").Icon("eye-off").Label("Hide").Selected(*navIdx == hideIdx).OnClick(actions[hideIdx]).Render(c)
+					dismissSubOnHover(design.NewMenuItem("wbm-copy").Icon("copy").Label("Duplicate").Selected(*navIdx == copyIdx).OnClick(actions[copyIdx]).Render(c))
+					dismissSubOnHover(design.NewMenuItem("wbm-move").Icon("folder-input").Label("Move to…").Selected(*navIdx == moveIdx).OnClick(actions[moveIdx]).Render(c))
 				}
-				design.NewMenuItem("wbm-trash").Icon("bin").Label("Move to Trash").Destructive(true).Selected(*navIdx == trashIdx).OnClick(actions[trashIdx]).Render(c)
+				var shareClicked bool
+				shareEl := design.NewMenuItem("wbm-share").
+					Icon("upload").
+					Label("Share & Export").
+					Submenu(true).
+					Selected(*navIdx == shareIdx).
+					Open(a.docMenuSubShare).
+					KeepFocus().
+					OnClick(func() {
+						shareClicked = true
+					}).
+					Render(c)
+				a.docMenuShareRow = shareEl.Bounds()
+				a.bindSubmenuHoverAndClick(shareEl, "wbm-share", shareClicked, a.docMenuSubShare, func() {
+					a.docMenuSubShare = true
+				}, func() {
+					a.docMenuSubShare = false
+				})
+				design.MenuSeparator(c)
+				if !isHidden {
+					dismissSubOnHover(design.NewMenuItem("wbm-hide").Icon("eye-off").Label("Hide").Selected(*navIdx == hideIdx).OnClick(actions[hideIdx]).Render(c))
+				}
+				dismissSubOnHover(design.NewMenuItem("wbm-trash").Icon("bin").Label("Move to Trash").Destructive(true).Selected(*navIdx == trashIdx).OnClick(actions[trashIdx]).Render(c))
 			}).
 			Absolute().
 			Left(left).
 			Top(top)
+
+		if a.docMenuSubShare {
+			a.renderDocShareSubmenu(c, "wbm-share-submenu", left, design.MenuWMD, a.docMenuShareRow, shareItems)
+		}
 	})
 }

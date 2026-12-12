@@ -70,8 +70,59 @@ func TestVaultAssetProtocolHandlerSecurityAndServing(t *testing.T) {
 		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 			t.Fatalf("GET %s: expected nosniff header, got %q", rawURL, got)
 		}
-		if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "default-src 'none'") {
-			t.Fatalf("GET %s: expected inert asset CSP, got %q", rawURL, got)
+		if got := rec.Header().Get("Content-Security-Policy"); got != VaultAssetDefaultCSP {
+			t.Fatalf("GET %s: expected strict sandboxed asset CSP %q, got %q", rawURL, VaultAssetDefaultCSP, got)
+		}
+	}
+
+	// 1b. PDF and Audio blobs receive VaultMediaPreviewCSP (no bare sandbox plugin block, strict zero-network).
+	pdfPayload := []byte("%PDF-1.7\n1 0 obj << /Type /Pages /Count 2 >> endobj\n%%EOF\n")
+	pdfBlob, err := blobSvc.Upload(ctx, "application/pdf", bytes.NewReader(pdfPayload), nil, nil)
+	if err != nil {
+		t.Fatalf("upload PDF blob: %v", err)
+	}
+	audioPayload := []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00")
+	audioBlob, err := blobSvc.Upload(ctx, "audio/wav; codecs=1", bytes.NewReader(audioPayload), nil, nil)
+	if err != nil {
+		t.Fatalf("upload audio blob: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		sha  string
+		want []byte
+	}{
+		{name: "pdf", sha: pdfBlob.SHA256, want: pdfPayload},
+		{name: "audio", sha: audioBlob.SHA256, want: audioPayload},
+	} {
+		rawURL := "mote-asset://blob/" + tc.sha
+		for _, method := range []string{http.MethodHead, http.MethodGet} {
+			req := httptest.NewRequest(method, rawURL, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s %s (%s): expected 200, got %d", method, rawURL, tc.name, rec.Code)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("%s %s (%s): expected nosniff, got %q", method, rawURL, tc.name, got)
+			}
+			csp := rec.Header().Get("Content-Security-Policy")
+			if csp != VaultMediaPreviewCSP {
+				t.Fatalf("%s %s (%s): expected VaultMediaPreviewCSP %q, got %q", method, rawURL, tc.name, VaultMediaPreviewCSP, csp)
+			}
+			if strings.Contains(csp, "sandbox") || !strings.Contains(csp, "connect-src 'none'") || !strings.Contains(csp, "form-action 'none'") {
+				t.Fatalf("%s %s (%s): unexpected CSP directives: %q", method, rawURL, tc.name, csp)
+			}
+			if method == http.MethodGet && !bytes.Equal(rec.Body.Bytes(), tc.want) {
+				t.Fatalf("GET %s (%s): body mismatch", rawURL, tc.name)
+			}
+		}
+		// Verify HTTP Range request works for PDF/Audio seeking.
+		rangeReq := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		rangeReq.Header.Set("Range", "bytes=0-3")
+		rangeRec := httptest.NewRecorder()
+		handler.ServeHTTP(rangeRec, rangeReq)
+		if rangeRec.Code != http.StatusPartialContent || !bytes.Equal(rangeRec.Body.Bytes(), tc.want[:4]) {
+			t.Fatalf("Range GET %s (%s): expected 206 with first 4 bytes, got %d (%q)", rawURL, tc.name, rangeRec.Code, rangeRec.Body.Bytes())
 		}
 	}
 

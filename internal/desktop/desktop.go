@@ -25,6 +25,7 @@ import (
 	"github.com/Lynrando/Mote/internal/assets"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -65,23 +66,29 @@ type Options struct {
 	Broker               *events.Broker
 	SettingsStore        *config.DesktopSettingsStore
 	AppState             *state.AppState
-	MainView             func(c *ui.Context)
-	BindMainHTMLRenderer     func(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool)
-	IsMainGlassOverlayActive func() bool
-	QuickNoteView        func(c *ui.Context)
-	BindQuickNoteCloser  func(closeWin func())
-	OnQuickNoteShown     func()
-	OnQuickNoteHidden    func()
-	OnMainWindowHide     func()
-	BuildPinnedNoteView  func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
-	BindPinNoteOpener    func(pinFn func(noteID string))
-	BindPinnedCloser     func(closeAllFn func())
-	BuildExternalMDView  func(filePath string, hooks ExternalMDHooks) func(c *ui.Context)
-	InitialMarkdownFiles []string
-	FocusMainNote        func(noteID string)
-	BindRelaunch         func(relaunchFn func(targetPath string, flavor updater.InstallFlavor))
-	OnGlobalHotkeyError  func(errMsg string)
-	OnShutdown           func()
+	MainView                        func(c *ui.Context)
+	BindMainHTMLRenderer            func(fn func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool)
+	BindMainHTMLPool                func(pool *HTMLBlockPool)
+	BindMainWindow                  func(win *mygo.Window, invalidate func(), shared *SharedHTMLPoolResources)
+	BindFocusMainWindow             func(focusFn func())
+	BindPinnedHTMLStateRenderer     func(fn func(noteID string, c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool)
+	BindExternalMDHTMLStateRenderer func(fn func(filePath string, c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool)
+	IsMainGlassOverlayActive        func() bool
+	QuickNoteView                   func(c *ui.Context)
+	BindQuickNoteCloser             func(closeWin func())
+	OnQuickNoteShown                func()
+	OnQuickNoteHidden               func()
+	OnMainWindowHide                func()
+	BuildPinnedNoteView             func(noteID string, hooks PinnedNoteHooks) func(c *ui.Context)
+	BindPinNoteOpener               func(pinFn func(noteID string))
+	BindPinnedCloser                func(closeAllFn func())
+	BuildExternalMDView             func(filePath string, hooks ExternalMDHooks) func(c *ui.Context)
+	InitialMarkdownFiles            []string
+	OnOpenURL                       func(rawURL string)
+	FocusMainNote                   func(noteID string)
+	BindRelaunch                    func(relaunchFn func(targetPath string, flavor updater.InstallFlavor))
+	OnGlobalHotkeyError             func(errMsg string)
+	OnShutdown                      func()
 }
 
 // MainWindowTrafficLightPosition returns the native macOS traffic-light origin
@@ -636,6 +643,18 @@ func Run(opts Options) error {
 			if hp != nil {
 				hp.Close()
 			}
+			if opts.BindPinnedHTMLStateRenderer != nil {
+				opts.BindPinnedHTMLStateRenderer(nil)
+			}
+			if opts.BindExternalMDHTMLStateRenderer != nil {
+				opts.BindExternalMDHTMLStateRenderer(nil)
+			}
+			if opts.BindFocusMainWindow != nil {
+				opts.BindFocusMainWindow(nil)
+			}
+			if opts.BindMainWindow != nil {
+				opts.BindMainWindow(nil, nil, nil)
+			}
 			if extMDMgr != nil {
 				extMDMgr.Shutdown()
 			}
@@ -746,7 +765,7 @@ func Run(opts Options) error {
 		var poolRef atomic.Pointer[HTMLBlockPool]
 		poolReady := make(chan struct{})
 		curCacheDir := ResolveHTMLSnapshotCacheDir(activeDataDir)
-		pool = NewHTMLBlockPool(w, func() {
+		invalidateMainWin := func() {
 			if w.IsDestroyed() {
 				return
 			}
@@ -755,7 +774,8 @@ func Run(opts Options) error {
 				return
 			}
 			w.Invalidate()
-		}, HTMLPoolConfig{
+		}
+		pool = NewHTMLBlockPool(w, invalidateMainWin, HTMLPoolConfig{
 			SharedResources:      sharedHTML,
 			UseSharedDiskStore:   true,
 			ShouldPersistSlot:    shouldPersistVisibleSlot,
@@ -828,6 +848,12 @@ func Run(opts Options) error {
 		if opts.BindMainHTMLRenderer != nil {
 			opts.BindMainHTMLRenderer(pool.RenderBlock)
 		}
+		if opts.BindMainHTMLPool != nil {
+			opts.BindMainHTMLPool(pool)
+		}
+		if opts.BindMainWindow != nil {
+			opts.BindMainWindow(w, invalidateMainWin, sharedHTML)
+		}
 		if err := w.SetIcon(assets.AppIconPNG()); err != nil {
 			logger.Debug("failed to set main window icon", "error", err)
 		}
@@ -889,6 +915,12 @@ func Run(opts Options) error {
 					if opts.BindMainHTMLRenderer != nil {
 						opts.BindMainHTMLRenderer(nil)
 					}
+					if opts.BindMainHTMLPool != nil {
+						opts.BindMainHTMLPool(nil)
+					}
+				}
+				if opts.BindMainWindow != nil {
+					opts.BindMainWindow(nil, nil, nil)
 				}
 			}
 			mu.Unlock()
@@ -1035,11 +1067,26 @@ func Run(opts Options) error {
 		return PinnedNoteDefaultTitle
 	}
 
+	focusMainWindow := func() {
+		if !mygo.App.IsReady() {
+			return
+		}
+		mygo.App.Show()
+		openMainWindow()
+		mygo.App.Focus()
+		appState.Invalidate()
+	}
+	if opts.BindFocusMainWindow != nil {
+		opts.BindFocusMainWindow(focusMainWindow)
+	}
+
 	focusMainNote := func(noteID string) {
 		if opts.FocusMainNote != nil && strings.TrimSpace(noteID) != "" {
 			opts.FocusMainNote(noteID)
 		}
+		mygo.App.Show()
 		openMainWindow()
+		mygo.App.Focus()
 		appState.Invalidate()
 	}
 
@@ -1063,6 +1110,9 @@ func Run(opts Options) error {
 	}
 	if opts.BindPinnedCloser != nil {
 		opts.BindPinnedCloser(pinnedMgr.CloseAll)
+	}
+	if opts.BindPinnedHTMLStateRenderer != nil {
+		opts.BindPinnedHTMLStateRenderer(pinnedMgr.RenderNoteHTMLBlockWithState)
 	}
 
 	extMDMgr = NewExternalMDWindowManager(ExternalMDWindowManagerConfig{
@@ -1090,21 +1140,68 @@ func Run(opts Options) error {
 	for _, p := range opts.InitialMarkdownFiles {
 		extMDMgr.EnqueueOrOpen(p)
 	}
+	if opts.BindExternalMDHTMLStateRenderer != nil {
+		opts.BindExternalMDHTMLStateRenderer(extMDMgr.RenderFileHTMLBlockWithState)
+	}
 
-	// Register OS open-file and single-instance listeners BEFORE mygo.App.Run() so cold macOS
-	// Finder double-clicks and warm second-instance CLI invocations are both captured cleanly.
+	var (
+		openURLMu       sync.Mutex
+		openURLReady    bool
+		pendingOpenURLs []string
+	)
+	enqueueOrDispatchOpenURL := func(rawURL string) bool {
+		trimmed := strings.TrimSpace(rawURL)
+		if trimmed == "" {
+			return false
+		}
+		if _, err := model.ParseDeepLink(trimmed); err != nil {
+			logger.Warn("ignoring invalid mote:// URL event", "url", trimmed, "error", err)
+			return false
+		}
+		openURLMu.Lock()
+		if !openURLReady {
+			pendingOpenURLs = append(pendingOpenURLs, trimmed)
+			openURLMu.Unlock()
+			return true
+		}
+		openURLMu.Unlock()
+
+		if opts.OnOpenURL != nil {
+			opts.OnOpenURL(trimmed)
+		}
+		if mygo.App.IsReady() {
+			focusMainWindow()
+		}
+		return true
+	}
+
+	// Register OS open-file, open-url, and single-instance listeners BEFORE mygo.App.Run() so cold
+	// macOS Finder double-clicks / application:openURLs: events and warm second-instance CLI
+	// invocations are captured cleanly.
 	mygo.App.OnOpenFile(func(path string) {
 		if extMDMgr.EnqueueOrOpen(path) && mygo.App.IsReady() {
+			mygo.App.Show()
 			mygo.App.Focus()
 		}
 	})
+	mygo.App.OnOpenURL(func(rawURL string) {
+		enqueueOrDispatchOpenURL(rawURL)
+	})
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		if extMDMgr.HandleSecondInstance(args, workingDir) == 0 {
-			if mygo.App.IsReady() {
-				openMainWindow()
+		deepLinks := ExtractDeepLinkArgs(args)
+		dispatchedLinks := 0
+		for _, dl := range deepLinks {
+			if enqueueOrDispatchOpenURL(dl) {
+				dispatchedLinks++
 			}
 		}
-		if mygo.App.IsReady() {
+		openedMD := extMDMgr.HandleSecondInstance(args, workingDir)
+		if dispatchedLinks > 0 || openedMD == 0 {
+			if mygo.App.IsReady() {
+				focusMainWindow()
+			}
+		} else if mygo.App.IsReady() {
+			mygo.App.Show()
 			mygo.App.Focus()
 		}
 	})
@@ -1153,9 +1250,25 @@ func Run(opts Options) error {
 
 		appState.Start(context.Background())
 
+		// Best-effort OS URL scheme registration for mote:// deep links (ignored in dev/unprivileged environments).
+		_ = mygo.App.RegisterURLScheme("mote")
+
+		openURLMu.Lock()
+		openURLReady = true
+		queuedURLs := append([]string(nil), pendingOpenURLs...)
+		pendingOpenURLs = nil
+		openURLMu.Unlock()
+		for _, u := range queuedURLs {
+			if opts.OnOpenURL != nil {
+				opts.OnOpenURL(u)
+			}
+		}
+
 		// Open & focus the primary window before rendering/registering the tray icon so
 		// first paint appears immediately on launch.
-		if openedExt := extMDMgr.MarkReady(); openedExt == 0 {
+		openedExt := extMDMgr.MarkReady()
+		if len(queuedURLs) > 0 || openedExt == 0 {
+			mygo.App.Show()
 			openMainWindow()
 		}
 		mygo.App.Focus()
@@ -1380,4 +1493,99 @@ func (t *visibleNoteTracker) CloneIfReady() (map[string]struct{}, bool) {
 		out[id] = struct{}{}
 	}
 	return out, true
+}
+
+// ExtractDeepLinkArgs extracts valid mote:// deep-link arguments from a desktop or
+// second-instance CLI argument slice while skipping desktop value flags.
+func ExtractDeepLinkArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	var (
+		out         []string
+		afterDouble bool
+	)
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		if arg == "" {
+			continue
+		}
+		if !afterDouble {
+			if i == 0 && arg == "desktop" {
+				continue
+			}
+			if arg == "--" {
+				afterDouble = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-psn_") {
+				continue
+			}
+			if IsDesktopValueFlag(arg) {
+				i++
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+		}
+		if strings.HasPrefix(strings.ToLower(arg), "mote://") {
+			if _, err := model.ParseDeepLink(arg); err == nil {
+				out = append(out, arg)
+			}
+		}
+	}
+	return out
+}
+
+// RenderNoteHTMLBlockWithState renders a stateful htmlBlock inside noteID's own floating
+// pinned window HTMLBlockPool, guaranteeing secondary window WebView pool isolation.
+func (m *PinnedWindowManager) RenderNoteHTMLBlockWithState(
+	noteID string,
+	c *ui.Context,
+	slotKey, rawHTML, stateJSON string,
+	width float32,
+	dark bool,
+	onSetState func(nextStateJSON string),
+) bool {
+	if m == nil {
+		return false
+	}
+	id := strings.TrimSpace(noteID)
+	m.mu.Lock()
+	var hp *HTMLBlockPool
+	if entry, ok := m.windows[id]; ok && entry != nil {
+		hp = entry.htmlPool
+	}
+	m.mu.Unlock()
+	if hp == nil {
+		return false
+	}
+	return hp.RenderBlockWithState(c, slotKey, rawHTML, stateJSON, width, dark, onSetState)
+}
+
+// RenderFileHTMLBlockWithState renders a stateful htmlBlock inside filePath's own standalone
+// external Markdown window HTMLBlockPool, guaranteeing secondary window WebView pool isolation.
+func (m *ExternalMDWindowManager) RenderFileHTMLBlockWithState(
+	filePath string,
+	c *ui.Context,
+	slotKey, rawHTML, stateJSON string,
+	width float32,
+	dark bool,
+	onSetState func(nextStateJSON string),
+) bool {
+	if m == nil {
+		return false
+	}
+	canon := CanonicalExternalMDPath(filePath)
+	m.mu.Lock()
+	var hp *HTMLBlockPool
+	if entry, ok := m.windows[canon]; ok && entry != nil {
+		hp = entry.htmlPool
+	}
+	m.mu.Unlock()
+	if hp == nil {
+		return false
+	}
+	return hp.RenderBlockWithState(c, slotKey, rawHTML, stateJSON, width, dark, onSetState)
 }

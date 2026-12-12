@@ -71,6 +71,7 @@ var baseSlashCommands = []SlashCommandItem{
 	{ID: "columns3", Group: "Layout & Data", Label: "Three columns", Shortcut: "/3col", Keywords: []string{"3col", "col3", "columns", "three", "ml", "fl", "sanlan", "fenlan", "duolan", "三栏", "分栏", "多栏"}, IconName: "columns-3", IconHue: "purple"},
 	{ID: "table", Group: "Layout & Data", Label: "Table", Shortcut: "/table", Keywords: []string{"table", "grid", "bg", "biaoge", "shuju", "表格", "数据"}, IconName: "table", IconHue: "blue"},
 	{ID: "collection", Group: "Layout & Data", Label: "Collection", Description: "Embed a live Collection view", Shortcut: "/col", Keywords: []string{"col", "collection", "db", "database", "jh", "sjk", "jihe", "shujuku", "集合", "数据库", "内嵌视图"}, IconName: "layers", IconHue: "blue"},
+	{ID: "embed", Group: "Layout & Data", Label: "Embed note", Description: "Transclude a note or section", Shortcut: "/embed", Keywords: []string{"embed", "transclude", "include", "note", "section", "引用", "嵌入", "块引用", "笔记引用", "qr", "yy"}, IconName: "quote", IconHue: "blue"},
 
 	// Group 4: Diagrams & Media
 	{ID: "codeBlock", Group: "Diagrams & Media", Label: "Code block", Description: "Syntax-highlighted snippet", Shortcut: "```", Keywords: []string{"```", "code", "codeblock", "dm", "dmk", "daima", "daimakuai", "代码", "代码块"}, IconName: "braces", IconHue: "green"},
@@ -541,6 +542,25 @@ func (e *BlockEditor) executeSlashCommand(c *ui.Context, cmd SlashCommandItem, p
 		if e.deps.OnEditTags != nil {
 			e.deps.OnEditTags()
 		}
+		return
+	}
+
+	// Block Transclusion insertion via "/embed"
+	if cmd.ID == "embed" {
+		anchor := e.caretAnchorRect(48, 100)
+		if fromHandle && (e.slashMenu.handleAnchorRect.W > 0 || e.slashMenu.handleAnchorRect.H > 0) {
+			anchor = e.slashMenu.handleAnchorRect
+		}
+		e.embedPicker = embedPickerState{
+			open:        true,
+			blockID:     blkID,
+			startRune:   startRune,
+			endRune:     endRune,
+			fromHandle:  fromHandle,
+			anchorRect:  anchor,
+			focusSearch: true,
+		}
+		e.invalidate()
 		return
 	}
 
@@ -2014,7 +2034,388 @@ func (e *BlockEditor) renderCollectionPickerOverlay(c *ui.Context, props contrac
 	})
 }
 
+// --- 4c. Inline Note Transclusion Picker Popover (/embed) ---
+
+func parseEmbedTargetInput(raw string) (target, heading, blockID string) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "![[") && strings.HasSuffix(trimmed, "]]") {
+		if t, h, b, ok := tiptap.ParseMoteEmbedSyntax(trimmed); ok {
+			return t, h, b
+		}
+	}
+	trimmed = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]]"), "[[")
+	if pipe := strings.IndexByte(trimmed, '|'); pipe >= 0 {
+		trimmed = trimmed[:pipe]
+	}
+	if hash := strings.IndexByte(trimmed, '#'); hash >= 0 {
+		target = strings.TrimSpace(trimmed[:hash])
+		frag := strings.TrimSpace(trimmed[hash+1:])
+		if strings.HasPrefix(frag, "^") {
+			blockID = strings.TrimSpace(frag[1:])
+		} else {
+			heading = frag
+		}
+		return target, heading, blockID
+	}
+	return strings.TrimSpace(trimmed), "", ""
+}
+
+func (e *BlockEditor) insertEmbedBlockAt(
+	blkID string,
+	startRune, endRune int,
+	target, heading, blockID string,
+	props contracts.BlockEditorProps,
+) {
+	loc, ok := e.doc.FindBlock(blkID)
+	if !ok {
+		return
+	}
+	blk := loc.Block
+	var selectInsertedID string
+	e.mutateStructural(props, func() bool {
+		if endRune > startRune {
+			if st, exists := e.richStates[blk.ID]; exists {
+				textLen := st.doc.Text().Len()
+				s := clampInt(startRune, 0, textLen)
+				en := clampInt(endRune, s, textLen)
+				st.doc.Edit(func(ed *richtext.Edit) {
+					ed.ReplaceString(s, en, "", richtext.Attributes{})
+					ed.Select(s, s)
+				})
+				blk.Inlines = RichTextToInlines(st.doc.Text(), st.reg)
+				st.syncedVer = st.doc.Version()
+			}
+		}
+		insTarget, replaceEmpty := e.resolveSlashInsertTarget(blk)
+		emb := NewEmbedBlock(target, heading, blockID)
+		if replaceEmpty {
+			after := NewParagraphBlock("")
+			e.doc.ReplaceBlock(insTarget.ID, emb, after)
+			e.rebuildRichStateFromAST(after, 0)
+			e.focusedBlockID = after.ID
+			e.requestFocusBlockID = after.ID
+			delete(e.richStates, blk.ID)
+			delete(e.richStates, insTarget.ID)
+		} else {
+			e.doc.InsertBlockAfter(insTarget.ID, emb)
+			selectInsertedID = emb.ID
+		}
+		return true
+	})
+	if selectInsertedID != "" {
+		e.selectBlock(selectInsertedID)
+	}
+}
+
+func (e *BlockEditor) renderEmbedPickerOverlay(c *ui.Context, props contracts.BlockEditorProps) {
+	if !e.embedPicker.open || props.ReadOnly {
+		return
+	}
+	var allNotes []contracts.LinkableNote
+	if e.deps.ListLinkableNotes != nil {
+		allNotes = e.deps.ListLinkableNotes()
+	}
+
+	type embedPickOption struct {
+		key      string
+		target   string
+		heading  string
+		blockID  string
+		label    string
+		shortcut string
+		icon     string
+	}
+	var options []embedPickOption
+	recomputeOptions := func() {
+		options = options[:0]
+		rawQ := strings.TrimSpace(e.embedPicker.query)
+		noteQ, headQ, blkQ := parseEmbedTargetInput(rawQ)
+		hasHash := strings.Contains(rawQ, "#")
+
+		matched := FilterLinkableNotes(allNotes, e.currentNoteFolderID(), noteQ)
+		if hasHash && len(matched) > 0 && blkQ == "" && e.deps.FetchHeadings != nil {
+			topNote := matched[0]
+			headings := FilterHeadings(e.headingsForNote(topNote.ID), headQ)
+			for idx, h := range headings {
+				options = append(options, embedPickOption{
+					key:      fmt.Sprintf("emb-h-%s-%d", topNote.ID, idx),
+					target:   topNote.Title,
+					heading:  h.Text,
+					label:    topNote.Title + "#" + h.Text,
+					shortcut: fmt.Sprintf("H%d", h.Level),
+					icon:     "quote",
+				})
+			}
+		} else {
+			for _, n := range matched {
+				if n.ID == e.noteID && noteQ == "" {
+					continue
+				}
+				title := strings.TrimSpace(n.Title)
+				if title == "" {
+					title = "Untitled"
+				}
+				options = append(options, embedPickOption{
+					key:      "emb-n-" + n.ID,
+					target:   title,
+					heading:  headQ,
+					blockID:  blkQ,
+					label:    title,
+					shortcut: n.FolderPath,
+					icon:     "doc-blue-lines",
+				})
+			}
+		}
+		if noteQ != "" {
+			exact := false
+			for _, opt := range options {
+				if strings.EqualFold(opt.target, noteQ) && strings.EqualFold(opt.heading, headQ) && opt.blockID == blkQ {
+					exact = true
+					break
+				}
+			}
+			if !exact {
+				lbl := noteQ
+				if blkQ != "" {
+					lbl += "#^" + blkQ
+				} else if headQ != "" {
+					lbl += "#" + headQ
+				}
+				options = append(options, embedPickOption{
+					key:     "emb-custom",
+					target:  noteQ,
+					heading: headQ,
+					blockID: blkQ,
+					label:   "Embed " + lbl,
+					icon:    "quote",
+				})
+			}
+		}
+		if len(options) > 0 {
+			e.embedPicker.selectedIdx = clampInt(e.embedPicker.selectedIdx, 0, len(options)-1)
+		} else {
+			e.embedPicker.selectedIdx = 0
+		}
+	}
+	recomputeOptions()
+
+	closePicker := func(restoreFocus bool) {
+		blkID := e.embedPicker.blockID
+		replaceID := e.embedPicker.replaceBlockID
+		e.embedPicker = embedPickerState{}
+		if restoreFocus {
+			if replaceID != "" {
+				e.selectBlock(replaceID)
+			} else if blkID != "" {
+				e.focusedBlockID = blkID
+				e.requestFocusBlockID = blkID
+			}
+		}
+		e.invalidate()
+	}
+
+	chooseIdx := func(idx int) {
+		if idx < 0 || idx >= len(options) {
+			return
+		}
+		chosen := options[idx]
+		st := e.embedPicker
+		e.embedPicker = embedPickerState{}
+		if st.replaceBlockID != "" {
+			e.mutateStructural(props, func() bool {
+				loc, ok := e.doc.FindBlock(st.replaceBlockID)
+				if !ok || loc.Block == nil || loc.Block.Type != "moteEmbed" {
+					return false
+				}
+				loc.Block.SetAttr("target", chosen.target)
+				loc.Block.SetAttr("heading", chosen.heading)
+				loc.Block.SetAttr("blockId", chosen.blockID)
+				return true
+			})
+			e.selectBlock(st.replaceBlockID)
+			return
+		}
+		e.insertEmbedBlockAt(st.blockID, st.startRune, st.endRune, chosen.target, chosen.heading, chosen.blockID, props)
+	}
+
+	anchor := e.embedPicker.anchorRect
+	if anchor.W == 0 && anchor.H == 0 {
+		anchor = e.caretAnchorRect(48, 100)
+	}
+
+	ui.Overlay(c, func() {
+		const popW float32 = 304
+		estH := float32(76 + max(1, len(options))*int(design.MenuRowH))
+		left, top, fitH, _ := e.placePopover(c, anchor, design.AlignStart, popW, estH, 320)
+		pop := design.NewPopover("embed-picker-popover").
+			Menu().
+			Width(popW).
+			OnClickOutside(func() {
+				closePicker(!e.anyEditorFocused && e.requestFocusBlockID == "")
+			}).
+			Render(c, func(c *ui.Context) {
+				ui.Box(c).Padding(4, 6, 6, 6).Children(func() {
+					var embIn ui.Element
+					embField := design.NewField("embed-picker-search").
+						Size(design.FieldSm).
+						LeadingIcon("search").
+						PaddingRight(7).
+						Render(c, func(c *ui.Context) {
+							in := ui.TextInputBase(c.Key("embed-picker-search-input"), &e.embedPicker.query).
+								Grow(1).FillHeight().MinWidth(0).
+								Font(theme.UIFamily()).FontSize(design.GeoOf().Text).
+								TextColor(design.ColorForeground()).
+								Placeholder("Note or Note#Heading…").PlaceholderColor(design.ColorFieldPlaceholder()).
+								CaretColor(theme.Caret()).SelectionColor(theme.Selection()).
+								FocusRing(false).
+								Label("Note or Note#Heading…")
+							embIn = in
+							if e.embedPicker.focusSearch {
+								in.Focus()
+								e.embedPicker.focusSearch = false
+							}
+							if e.embedPicker.query != "" {
+								design.FieldClearButton(c, "embed-picker-search-clear", "Clear", func() {
+									e.embedPicker.query = ""
+									e.embedPicker.selectedIdx = 0
+									e.embedPicker.lastHoveredRow = 0
+									e.embedPicker.scrollToSelected = true
+									recomputeOptions()
+									in.Focus()
+								})
+							}
+							if in.Changed() {
+								e.embedPicker.selectedIdx = 0
+								e.embedPicker.lastHoveredRow = 0
+								e.embedPicker.scrollToSelected = true
+								recomputeOptions()
+							}
+							if in.Shortcut(0, ui.KeyEscape) {
+								closePicker(true)
+							}
+							if len(options) > 0 && in.Shortcut(0, ui.KeyDown) {
+								e.embedPicker.selectedIdx = (e.embedPicker.selectedIdx + 1) % len(options)
+								e.embedPicker.scrollToSelected = true
+								e.invalidate()
+							}
+							if len(options) > 0 && in.Shortcut(0, ui.KeyUp) {
+								e.embedPicker.selectedIdx = (e.embedPicker.selectedIdx - 1 + len(options)) % len(options)
+								e.embedPicker.scrollToSelected = true
+								e.invalidate()
+							}
+							if in.Shortcut(0, ui.KeyEnter) || in.Submitted() {
+								recomputeOptions()
+								if len(options) > 0 {
+									chooseIdx(e.embedPicker.selectedIdx)
+								}
+							}
+						})
+					design.AttachFieldFocus(embField, embIn)
+				})
+
+				design.MenuLabel(c, "Embed note or section")
+				sc := ui.Scroll(c).MaxHeight(max(design.MenuRowHMin, fitH-72))
+				design.ApplyScrollbar(sc, design.GeoOf().MenuR)
+				sc.Children(func() {
+					ui.Column(c).Children(func() {
+						if len(options) == 0 {
+							ui.Row(c).Height(design.MenuRowH).Padding(0, 12).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "Type a note title to embed…").Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
+							})
+							return
+						}
+						activeIdx := clampInt(e.embedPicker.selectedIdx, 0, len(options)-1)
+						hoveredRow := 0
+						for idx, opt := range options {
+							i := idx
+							el := design.NewMenuItem(opt.key).
+								Icon(opt.icon).
+								Label(opt.label).
+								Shortcut(opt.shortcut).
+								Selected(i == activeIdx).
+								KeepFocus().
+								OnClick(func() {
+									chooseIdx(i)
+								}).
+								Render(c)
+							if i == activeIdx && e.embedPicker.scrollToSelected {
+								el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
+								e.embedPicker.scrollToSelected = false
+							}
+							if el.Hovered() {
+								hoveredRow = i + 1
+							}
+						}
+						if hoveredRow != e.embedPicker.lastHoveredRow {
+							e.embedPicker.lastHoveredRow = hoveredRow
+							if hoveredRow > 0 {
+								e.embedPicker.selectedIdx = hoveredRow - 1
+								e.embedPicker.scrollToSelected = false
+								e.invalidate()
+							}
+						}
+					})
+				})
+			})
+		pop.Absolute().Left(left).Top(top)
+		e.trackOverlay(pop)
+	})
+}
+
 // --- 5. Mote Mote-Parity Floating Selection Bubble Menu ---
+
+func (e *BlockEditor) canConvertMermaidBlockToCanvas(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	if e == nil || props.ReadOnly || props.DisableWorkspaceEmbeds || blk == nil || e.deps.OnConvertMermaidToWhiteboard == nil {
+		return false
+	}
+	return blk.Type == "codeBlock" && tiptap.NormalizeCodeLanguage(blk.AttrString("language")) == "mermaid"
+}
+
+func (e *BlockEditor) convertMermaidBlockToCanvas(blk *BlockNode, props contracts.BlockEditorProps) bool {
+	if !e.canConvertMermaidBlockToCanvas(blk, props) {
+		return false
+	}
+	e.flushPendingBlockText(blk)
+	mermaidCode := blk.CodeText()
+	wbID, title, err := e.deps.OnConvertMermaidToWhiteboard(mermaidCode)
+	if err != nil {
+		e.notifyToast("error", "Failed to convert to canvas", err.Error())
+		e.invalidate()
+		return false
+	}
+	wbID = strings.TrimSpace(wbID)
+	title = strings.TrimSpace(title)
+	if wbID == "" {
+		return false
+	}
+	var newBlockID string
+	changed := e.mutateStructural(props, func() bool {
+		loc, ok := e.doc.FindBlock(blk.ID)
+		if !ok || loc.Block == nil {
+			return false
+		}
+		e.deleteSubtreeStates(loc.Block)
+		wbBlk := &BlockNode{
+			ID:   nextBlockID(),
+			Type: "moteWhiteboard",
+			Attrs: map[string]any{
+				"id":           wbID,
+				"whiteboardId": wbID,
+				"title":        title,
+				"height":       280,
+			},
+		}
+		if !e.doc.ReplaceBlock(loc.Block.ID, wbBlk) {
+			return false
+		}
+		newBlockID = wbBlk.ID
+		return true
+	})
+	if changed && newBlockID != "" {
+		e.selectBlock(newBlockID)
+	}
+	return changed
+}
 
 func blockTurnShortLabel(blk *BlockNode) string {
 	if blk == nil {

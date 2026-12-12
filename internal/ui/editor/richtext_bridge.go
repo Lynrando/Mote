@@ -1803,7 +1803,7 @@ func findClosedWikilinkAtCaret(inlines []InlineNode, caret int) (closedWikilinkM
 				return closedWikilinkMatch{}, false
 			}
 		}
-		if openIdx < 0 {
+		if openIdx < 0 || (openIdx > 0 && runes[openIdx-1] == '!') {
 			return closedWikilinkMatch{}, false
 		}
 		inner := strings.TrimSpace(string(runes[openIdx+2 : localCaret-2]))
@@ -1882,6 +1882,9 @@ func DetectInlineTrigger(plain string, caretRune int) TriggerMatch {
 			break
 		}
 		if line[i] == '[' && line[i-1] == '[' {
+			if i-1 > 0 && line[i-2] == '!' {
+				break
+			}
 			q := string(line[i+1:])
 			if !strings.ContainsAny(q, "[]\n\r") {
 				m := TriggerMatch{

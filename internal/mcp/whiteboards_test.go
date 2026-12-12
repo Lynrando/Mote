@@ -260,3 +260,110 @@ func TestMCPWhiteboardLifecycleElementsConnectorsAndResources(t *testing.T) {
 		t.Fatalf("expected deleted_at=nil after restore_whiteboard, got %+v", restoredWB)
 	}
 }
+
+func TestMCPWhiteboardOrthogonalRoutingAndMermaidTools(t *testing.T) {
+	h, ops := setupMCPHandler(t)
+
+	initRec, initResp := postMCP(t, h, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  map[string]any{"protocolVersion": mcp.ProtocolVersionLatest},
+	})
+	if initRec.Code != http.StatusOK || initResp.Error != nil {
+		t.Fatalf("initialize failed: %+v", initResp.Error)
+	}
+	sid := initRec.Header().Get(mcp.HeaderSessionID)
+
+	// Verify tools/list advertises convert_mermaid_to_whiteboard, export_whiteboard_mermaid, and orthogonal routing enum.
+	_, toolsResp := postMCP(t, h, sid, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+	rawTools, _ := json.Marshal(toolsResp.Result)
+	for _, want := range []string{`"convert_mermaid_to_whiteboard"`, `"export_whiteboard_mermaid"`, `"orthogonal"`} {
+		if !strings.Contains(string(rawTools), want) {
+			t.Fatalf("expected %s in tools/list: %s", want, string(rawTools))
+		}
+	}
+
+	// 1. convert_mermaid_to_whiteboard creates a positioned board with subgraph frames & bound connectors.
+	convSC := callMCPTool(t, h, sid, 10, "convert_mermaid_to_whiteboard", map[string]any{
+		"title":   "MCP Mermaid Flow",
+		"mermaid": "flowchart LR\n  subgraph Edge[\"Edge Tier\"]\n    GW[Gateway] --> Auth{Authorized?}\n  end\n  Auth -.->|\"allow\"| App((Worker))",
+	})
+	wbID := convSC["id"].(string)
+	if int(convSC["element_count"].(float64)) < 6 {
+		t.Fatalf("expected >=6 elements from convert_mermaid_to_whiteboard, got %+v", convSC)
+	}
+
+	// 2. Connect two elements with routing="orthogonal" and verify list_whiteboard_elements & get_whiteboard(include_svg=true).
+	elems := convSC["elements"].([]any)
+	var firstShape, lastShape string
+	for _, rawEl := range elems {
+		m := rawEl.(map[string]any)
+		tp, _ := m["type"].(string)
+		if tp == "rect" || tp == "diamond" || tp == "ellipse" {
+			if firstShape == "" {
+				firstShape = m["id"].(string)
+			}
+			lastShape = m["id"].(string)
+		}
+	}
+	orthoConn := callMCPTool(t, h, sid, 11, "connect_whiteboard_elements", map[string]any{
+		"whiteboard_id":   wbID,
+		"from_element_id": lastShape,
+		"to_element_id":   firstShape,
+		"routing":         "orthogonal",
+		"label":           "Retry Loop",
+	})
+	orthoEl := orthoConn["element"].(map[string]any)
+	orthoID := orthoEl["id"].(string)
+	if orthoEl["routing"] != "orthogonal" {
+		t.Fatalf("expected routing='orthogonal', got %+v", orthoEl)
+	}
+
+	// Update label on another element or same connector and ensure orthogonal routing persists in SceneJSON!
+	callMCPTool(t, h, sid, 12, "update_whiteboard_element", map[string]any{
+		"whiteboard_id": wbID,
+		"element_id":    orthoID,
+		"label":         "Ortho Retry",
+	})
+
+	gotDetail := callMCPTool(t, h, sid, 13, "get_whiteboard", map[string]any{
+		"id":          wbID,
+		"include_svg": true,
+	})
+	if !strings.Contains(gotDetail["svg"].(string), "<path d=\"M ") || !strings.Contains(gotDetail["svg"].(string), "Ortho Retry") {
+		t.Fatalf("expected orthogonal <path> in get_whiteboard SVG:\n%s", gotDetail["svg"])
+	}
+
+	dbWB, err := ops.GetWhiteboard(t.Context(), wbID)
+	if err != nil {
+		t.Fatalf("ops.GetWhiteboard: %v", err)
+	}
+	parsed := whiteboard.ParseScene(dbWB.SceneJSON)
+	foundSceneOrtho := false
+	for _, el := range parsed.Elements {
+		if el.ID == orthoID && el.Routing == whiteboard.RoutingOrthogonal {
+			foundSceneOrtho = true
+			break
+		}
+	}
+	if !foundSceneOrtho {
+		t.Fatalf("expected SceneJSON to store RoutingOrthogonal for %s", orthoID)
+	}
+
+	// 3. Import additional Mermaid diagram into existing whiteboard, then export_whiteboard_mermaid.
+	callMCPTool(t, h, sid, 14, "convert_mermaid_to_whiteboard", map[string]any{
+		"into":    wbID,
+		"mermaid": "flowchart TD\n  M[Metrics] --> L[Logs]",
+	})
+
+	expSC := callMCPTool(t, h, sid, 15, "export_whiteboard_mermaid", map[string]any{
+		"whiteboard_id": wbID,
+	})
+	mmd, _ := expSC["mermaid"].(string)
+	for _, want := range []string{"flowchart ", "subgraph ", "Edge Tier", "Gateway", "Authorized?", "Worker", "Ortho Retry", "Metrics", "Logs"} {
+		if !strings.Contains(mmd, want) {
+			t.Fatalf("expected %q in export_whiteboard_mermaid output:\n%s", want, mmd)
+		}
+	}
+}

@@ -240,6 +240,17 @@ type NoteLink struct {
 	CreatedAt    int64  `json:"created_at"`
 }
 
+// UnlinkedMention represents an active note whose plain text mentions another note's title
+// without yet having an explicit link edge in note_links.
+type UnlinkedMention struct {
+	SourceNoteID string `json:"source_note_id"`
+	SourceTitle  string `json:"source_title"`
+	MatchedText  string `json:"matched_text"`
+	Context      string `json:"context"`
+	Count        int    `json:"count"`
+	UpdatedAt    int64  `json:"updated_at"`
+}
+
 // NoteRevision represents a point-in-time local version snapshot of a note.
 type NoteRevision struct {
 	ID          string          `json:"id"`

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
+	"github.com/Lynrando/Mote/internal/export"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
@@ -28,6 +30,7 @@ import (
 	"github.com/Lynrando/Mote/internal/ui/editor"
 	"github.com/Lynrando/Mote/internal/ui/renderers"
 	"github.com/Lynrando/Mote/internal/ui/state"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 const noteAutosaveDebounce = 600 * time.Millisecond
@@ -59,6 +62,25 @@ type docInfoData struct {
 	chars    int
 	size     int64
 	location string
+}
+
+// MainMediaPreviewHooks binds the main desktop window's lazy in-app PDF preview WebView
+// and zero-network inline audio controller WebView into App's BlockEditorDeps.
+type MainMediaPreviewHooks struct {
+	OnPreviewPDF   func(sha256, filename string, pageCount int) bool
+	RenderPDFView  func(c *ui.Context, sha256 string) bool
+	OnClosePDFView func()
+	OnToggleAudio  func(sha256, filename string) bool
+	OnSeekAudio    func(sha256 string, ratio float64)
+	GetAudioState  func(sha256 string) contracts.InlineAudioState
+	StopAll        func()
+}
+
+type wbPresentationChromeState struct {
+	active        bool
+	savedFocus    bool
+	fromSplitPane bool
+	handle        contracts.WhiteboardHandle
 }
 
 // App is Mote's 1:1 Mote pure-MyGo desktop application shell built strictly on
@@ -243,6 +265,8 @@ type App struct {
 	docMenuRect           ui.Rect
 	docMenuSubWidth       bool
 	docMenuWidthRow       ui.Rect
+	docMenuSubShare       bool
+	docMenuShareRow       ui.Rect
 	noteTplSubOpen        bool
 	noteTplSubSource      string // "sb" | "tb" | "folder" | "blank"
 	noteTplSubRect        ui.Rect
@@ -291,9 +315,12 @@ type App struct {
 	drawerEditMsgFocus      bool
 	tbCommentsBtnPressed    bool
 
-	// --- On-Demand Sandboxed HTML Block Renderer (bound by main desktop window) ---
-	htmlRendererMu   sync.RWMutex
-	mainHTMLRenderer func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
+	// --- On-Demand Sandboxed HTML Block & Media Preview Renderers (bound by main desktop window) ---
+	htmlRendererMu        sync.RWMutex
+	mainHTMLRenderer      func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
+	mainHTMLStateRenderer func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool
+	mainMediaMu           sync.RWMutex
+	mainMediaPreview      MainMediaPreviewHooks
 
 	// --- Command & Search Dialog (⌘K / ⌘J) ---
 	searchOpen             bool
@@ -391,6 +418,10 @@ type App struct {
 	onPinNoteToDesktop   func(noteID string)
 	pinnedSessions       map[*PinnedNoteSession]struct{}
 	externalMDSessions   map[*ExternalMDSession]struct{}
+
+	// --- Side-by-Side Split View & Full-Bleed Canvas Presentation State ---
+	split  splitViewState
+	wbPres wbPresentationChromeState
 }
 
 // NewApp constructs a Mote desktop shell App bound to st.
@@ -421,6 +452,7 @@ func NewApp(st *state.AppState) *App {
 		wbThumbFailed:      make(map[string]bool),
 		pinnedSessions:     make(map[*PinnedNoteSession]struct{}),
 		externalMDSessions: make(map[*ExternalMDSession]struct{}),
+		split:              splitViewState{ratio: defaultSplitRatio},
 	}
 	a.routeAtomic.Store(int32(RouteHome))
 	for _, fid := range prefs.ExpandedFolderIDs {
@@ -461,6 +493,11 @@ func (a *App) ensureHistoryPreviewEditor() contracts.BlockEditorHandle {
 		if baseHTML := histDeps.RenderHTMLBlock; baseHTML != nil {
 			histDeps.RenderHTMLBlock = func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
 				return baseHTML(c, slotKey+":history", rawHTML, width, dark)
+			}
+		}
+		if baseHTMLState := histDeps.RenderHTMLBlockState; baseHTMLState != nil {
+			histDeps.RenderHTMLBlockState = func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, _ func(nextStateJSON string)) bool {
+				return baseHTMLState(c, slotKey+":history", rawHTML, stateJSON, width, dark, nil)
 			}
 		}
 		a.historyPreviewEditor = editor.New(histDeps)
@@ -945,6 +982,12 @@ func (a *App) Close() {
 		a.tplSaveTimer.Stop()
 		a.tplSaveTimer = nil
 	}
+	if a.split.noteSaveTimer != nil {
+		a.split.noteSaveTimer.Stop()
+		a.split.noteSaveTimer = nil
+	}
+	a.split.noteSaveDue = false
+	a.split.noteSaveTimerGen++
 	if a.sidebarHoverCloseTimer != nil {
 		a.sidebarHoverCloseTimer.Stop()
 		a.sidebarHoverCloseTimer = nil
@@ -956,6 +999,7 @@ func (a *App) Close() {
 		a.qnToaster = nil
 	}
 	a.mu.Unlock()
+	a.StopMainMediaPreview()
 	if unsub != nil {
 		unsub()
 	}
@@ -982,6 +1026,9 @@ func (a *App) Close() {
 	workspaceCoordMu.Unlock()
 	cleanupNoteTagsState(a)
 	cleanupHiddenState(a)
+	cleanupVaultSwitcherState(a)
+	cleanupDeepLinkState(a)
+	cleanupGraphState(a)
 	cleanupQuickNoteDraftSync(a)
 	a.stopPeekSaveTimer(a.colUI)
 	cleanupTemplateBodySaveState(a)
@@ -1025,6 +1072,7 @@ func (a *App) flushAllWithErr(reloadComments bool) error {
 	}
 	recordErr(a.flushActiveNoteWithOptions(reloadComments))
 	recordErr(a.drainPendingSwitchSaves(""))
+	recordErr(a.FlushSplitView())
 	if !a.flushPeekNote() {
 		recordErr(fmt.Errorf("failed to save side-peek note"))
 	}
@@ -1526,6 +1574,8 @@ func routeForTarget(target state.NavTarget) Route {
 		return RouteWhiteboard
 	case state.NavDatabase:
 		return RouteCollection
+	case state.NavGraph:
+		return RouteGraph
 	default:
 		return RouteHome
 	}
@@ -2061,6 +2111,9 @@ func (a *App) syncAfterNav(target state.NavTarget) {
 // --- P0 Autosave / SSE Self-Reload Race Protection ---
 
 func (a *App) setRoute(r Route) {
+	if r != RouteWhiteboard && a.wbPres.active && !a.wbPres.fromSplitPane {
+		a.exitWhiteboardPresentationChromeIfActive()
+	}
 	a.route = r
 	a.routeAtomic.Store(int32(r))
 }
@@ -2474,6 +2527,7 @@ func (a *App) closeAllMenus() bool {
 	if a.docMenuOpen {
 		a.docMenuOpen = false
 		a.docMenuSubWidth = false
+		a.docMenuSubShare = false
 		closed = true
 	}
 	if a.rowMenuKind != rowMenuNone {
@@ -2592,7 +2646,23 @@ func (a *App) activeEditorHasGlassOverlay() bool {
 			return true
 		}
 	}
+	if a.IsSplitOpen() && editorHasGlassOverlay(a.split.noteEditor) {
+		return true
+	}
 	return editorHasGlassOverlay(a.peekEditor)
+}
+
+func (a *App) isSplitPDFDismissibleForEsc() bool {
+	if a == nil || !a.IsSplitOpen() || a.split.target.Kind != state.NavPDF || a.route == RouteWhiteboard {
+		return false
+	}
+	if rep, ok := a.noteEditor.(editorOverlayReporter); ok && rep.HasOpenOverlay() {
+		return false
+	}
+	if a.peekEditorHasOpenOverlay() {
+		return false
+	}
+	return true
 }
 
 func (a *App) hasDismissibleDialogForEsc() bool {
@@ -2607,7 +2677,8 @@ func (a *App) hasDismissibleDialogForEsc() bool {
 		a.docInfoOpen ||
 		a.shortcutsOpen ||
 		a.historyOpen ||
-		a.commentsDrawerOpen
+		a.commentsDrawerOpen ||
+		a.isSplitPDFDismissibleForEsc()
 }
 
 func (a *App) hasShellEscTargetFor(c *ui.Context, prefs state.UIPrefs) bool {
@@ -2652,12 +2723,15 @@ func (a *App) hasShellEscTarget() bool {
 	return a.hasShellEscTargetFor(nil, a.st.Prefs())
 }
 
-func (a *App) isEditableRouteForSave(snap state.WorkspaceSnapshot, prefs state.UIPrefs) bool {
+func (a *App) isPrimaryEditableRouteForSave(snap state.WorkspaceSnapshot, prefs state.UIPrefs) bool {
 	if a.historyOpen && a.historyDetail != nil {
 		return false
 	}
-	if a.route != RouteSettings && a.colState().editingTemplateID != "" {
-		return true
+	if a.route != RouteSettings {
+		cs := a.colState()
+		if cs.editingTemplateID != "" || cs.peekNoteID != "" {
+			return true
+		}
 	}
 	switch a.route {
 	case RouteNote, RouteWhiteboard:
@@ -2688,8 +2762,25 @@ func (a *App) isEditableRouteForSave(snap state.WorkspaceSnapshot, prefs state.U
 	}
 }
 
+func (a *App) isSplitEditableForSave() bool {
+	if !a.IsSplitOpen() {
+		return false
+	}
+	switch a.split.target.Kind {
+	case state.NavNote, state.NavWhiteboard:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) isEditableRouteForSave(snap state.WorkspaceSnapshot, prefs state.UIPrefs) bool {
+	return a.isPrimaryEditableRouteForSave(snap, prefs) || a.isSplitEditableForSave()
+}
+
 func (a *App) hasBlockingDialog() bool {
 	return a.searchOpen ||
+		a.IsVaultSwitcherOpen() ||
 		a.confirmDlg.open ||
 		a.createFolderOpen ||
 		a.renameDlgOpen ||
@@ -2705,6 +2796,9 @@ func (a *App) closeActiveDialog() bool {
 		a.confirmDlg.open = false
 		a.confirmDlg.onConfirm = nil
 		return true
+	}
+	if a.IsVaultSwitcherOpen() {
+		return a.CloseVaultSwitcher()
 	}
 	if a.searchOpen {
 		a.closeCommandSearch()
@@ -2750,6 +2844,10 @@ func (a *App) closeActiveDialog() bool {
 	if a.closeCollectionDialogsOrPeek() {
 		return true
 	}
+	if a.isSplitPDFDismissibleForEsc() {
+		a.CloseSplitView()
+		return true
+	}
 	return false
 }
 
@@ -2761,9 +2859,12 @@ func (a *App) MainView(c *ui.Context) {
 	defer a.noteEditorGate.leaveUI()
 	a.peekEditorGate.enterUI()
 	defer a.peekEditorGate.leaveUI()
+	a.split.noteEditorGate.enterUI()
+	defer a.split.noteEditorGate.leaveUI()
 
 	a.applyPendingWorkspaceSwitch()
 	a.applyPendingSyncAction()
+	a.applyPendingDeepLinks(c)
 
 	prefs := a.st.Prefs()
 	snap := a.st.Snapshot()
@@ -2778,12 +2879,21 @@ func (a *App) MainView(c *ui.Context) {
 
 	a.applyPendingExternalNoteReload()
 	a.drainDueNoteAutosave()
+	a.drainDueSplitNoteAutosave()
 
 	winW, _ := c.Size()
-	if a.sidebarResizing {
+	if a.sidebarResizing || a.split.resizing {
 		// Keep every split pane, margin rail, and positioned element locked 1:1 to the pointer
 		// while dragging the divider (mygo snaps AnimateTo channels synchronously on instant frames).
 		c.DisableAnimations()
+		if !a.sidebarResizing {
+			if prefs.SidebarWidth != a.sidebarPrefSynced && prefs.SidebarWidth > 0 {
+				a.sidebarPrefSynced = prefs.SidebarWidth
+				a.sidebarWidth = clampSidebarWidthForWindow(prefs.SidebarWidth, winW)
+			} else {
+				a.sidebarWidth = clampSidebarWidthForWindow(a.sidebarWidth, winW)
+			}
+		}
 	} else {
 		if prefs.SidebarWidth != a.sidebarPrefSynced && prefs.SidebarWidth > 0 {
 			a.sidebarPrefSynced = prefs.SidebarWidth
@@ -2867,7 +2977,7 @@ func (a *App) MainView(c *ui.Context) {
 		return
 	}
 
-	showSidebar := !prefs.SidebarCollapsed && !a.focusMode
+	showSidebar := !prefs.SidebarCollapsed && !a.focusMode && !a.isWhiteboardPresentationActive()
 	if c.Vibrancy() && design.UseLiquidGlass(c) {
 		c.Root().Background(ui.Transparent)
 	} else {
@@ -2967,10 +3077,13 @@ func (a *App) MainView(c *ui.Context) {
 			workspace.Children(func() {
 				// Keep mote-topbar first in semantic/a11y tree order while ZIndex(4) floats it above
 				// the full-bleed scroll viewport (ZIndex 0) and progressive optical blur veil (ZIndex 3).
-				a.renderTopBar(c, snap, prefs, target)
-				refreshTarget(true)
+				// Hide floating topbar completely during full-bleed Canvas Frame Presentation Mode.
+				if !a.isWhiteboardPresentationActive() {
+					a.renderTopBar(c, snap, prefs, target)
+					refreshTarget(true)
+				}
 
-				if a.route != RouteWhiteboard && a.activeRouteScrolled(prefs, target) {
+				if !a.isWhiteboardPresentationActive() && a.route != RouteWhiteboard && a.activeRouteScrolled(prefs, target) {
 					// Extend full-bleed across the docked sidebar slot (still underneath mote-sidebar-host
 					// at ZIndex 5 and mote-topbar at ZIndex 4) so scrolled views never show a vertical veil
 					// edge above the sidebar's rounded top-right corner.
@@ -2987,28 +3100,34 @@ func (a *App) MainView(c *ui.Context) {
 				// and Note→Note switches remain instant and never unmount scroll state, while coarse route
 				// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
 				content.Children(func() {
-					stage := ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).Fill()
-					stage.Children(func() {
-						switch a.route {
-						case RouteNote:
-							a.renderNoteView(c, snap, prefs, target.ID)
-							a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
-						case RouteWhiteboard:
-							a.renderWhiteboardView(c, snap, target.ID)
-						case RouteCollection:
-							a.renderCollectionView(c, snap, prefs, target.ID)
-						case RouteSettings:
-							a.renderSettingsView(c)
-						case RouteHidden:
-							a.renderHiddenView(c, snap, prefs)
-						default:
-							// RouteHome, RouteFolder
-							a.renderHomeView(c)
-						}
-						if a.route != RouteSettings && a.route != RouteHidden {
-							a.renderNoteTemplateSidePeek(c, snap, prefs)
-						}
+					a.renderSplitWorkspaceStage(c, snap, prefs, func() {
+						stage := ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).Fill()
+						stage.Children(func() {
+							switch a.route {
+							case RouteNote:
+								a.renderNoteView(c, snap, prefs, target.ID)
+							case RouteWhiteboard:
+								a.renderWhiteboardView(c, snap, target.ID)
+							case RouteCollection:
+								a.renderCollectionView(c, snap, prefs, target.ID)
+							case RouteGraph:
+								a.renderGraphView(c, snap, prefs)
+							case RouteSettings:
+								a.renderSettingsView(c)
+							case RouteHidden:
+								a.renderHiddenView(c, snap, prefs)
+							default:
+								// RouteHome, RouteFolder
+								a.renderHomeView(c)
+							}
+						})
 					})
+					if a.route != RouteSettings && a.route != RouteHidden {
+						if a.route != RouteCollection || a.IsSplitOpen() {
+							a.renderRouteNoteCollectionSidePeek(c, snap, prefs)
+						}
+						a.renderNoteTemplateSidePeek(c, snap, prefs)
+					}
 				})
 				refreshTarget(true)
 			})
@@ -3037,6 +3156,7 @@ func (a *App) MainView(c *ui.Context) {
 	a.renderHistoryDrawer(c, snap)
 	a.renderCommentsDrawer(c, snap, target)
 	a.renderSearchDialog(c, snap, prefs)
+	a.renderVaultSwitcherDialog(c)
 	a.renderDialogs(c, snap)
 	if a.shortcutsOpen && !a.confirmDlg.open {
 		ui.Overlay(c, func() {
@@ -3154,10 +3274,19 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘S forces immediate synchronous flush on editable routes (silent on Home/Folder/Settings/read-only history).
+	// ⌘S forces immediate synchronous flush on editable routes and/or open Split View editable targets
+	// (silent on Home/Folder/Graph/Settings/read-only history when no editable pane is open).
 	if c.Shortcut(ui.Cmd, ui.KeyS) {
-		if a.isEditableRouteForSave(snap, prefs) {
-			if err := a.flushAllWithErr(true); err == nil {
+		primaryEditable := a.isPrimaryEditableRouteForSave(snap, prefs)
+		splitEditable := a.isSplitEditableForSave()
+		if primaryEditable || splitEditable {
+			var err error
+			if primaryEditable {
+				err = a.flushAllWithErr(true)
+			} else {
+				err = a.FlushSplitView()
+			}
+			if err == nil {
 				a.ToastInfo("Saved")
 			}
 		}
@@ -3171,6 +3300,12 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	}
 
 	if a.hasBlockingDialog() {
+		return
+	}
+
+	// ⌘⌥\ (Ctrl+Alt+\) toggles Side-by-Side Split View.
+	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyBackslash) || c.Shortcut(ui.Ctrl|ui.Alt, ui.KeyBackslash) {
+		a.ToggleSplitView()
 		return
 	}
 
@@ -3210,7 +3345,8 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		return
 	}
 
-	// ⌘F and ⌘⌥F open in-page Find / Replace on Note View (and custom pinned Home page, or open hidden note).
+	// ⌘F and ⌘⌥F open in-page Find / Replace on the focused Split View Note (when Split View is focused)
+	// or on primary Note View (and custom pinned Home page, or open hidden note).
 	// Keep Hidden Space browse excluded before calling c.Shortcut so hidden_view's own ⌘F stays intact,
 	// while gating validHomeNote behind the shortcut check so it never executes on non-shortcut frames.
 	isDirectNoteSurface := a.route == RouteNote
@@ -3230,7 +3366,19 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 		}
 		return liveHomeValid
 	}
-	if a.noteEditor != nil {
+	if a.IsSplitOpen() && a.split.focused {
+		if a.split.target.Kind == state.NavNote {
+			ed := a.ensureSplitNoteEditor()
+			if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+				ed.OpenFindReplace(true)
+				return
+			}
+			if c.Shortcut(ui.Cmd, ui.KeyF) {
+				ed.OpenFindReplace(false)
+				return
+			}
+		}
+	} else if a.noteEditor != nil {
 		if isDirectNoteSurface {
 			if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
 				a.noteEditor.OpenFindReplace(true)
@@ -3259,9 +3407,24 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.WorkspaceSnapshot,
 	// a checkbox, block menu action, or clicking empty canvas space). Guarded by !FocusTakesText()
 	// so the Note Title TextInput, Search inputs, and inline popovers retain their own Undo stack.
 	if !c.FocusTakesText() && !a.wbModalOpen && !a.historyOpen {
-		var undoTarget contracts.BlockEditorHandle
+		type undoRedoController interface {
+			Undo()
+			Redo()
+		}
+		var undoTarget undoRedoController
 		if cs := a.colState(); cs != nil && cs.peekNoteID != "" && a.peekEditor != nil {
 			undoTarget = a.peekEditor
+		} else if a.IsSplitOpen() && a.split.focused {
+			switch a.split.target.Kind {
+			case state.NavNote:
+				if a.split.noteEditor != nil && (a.split.note == nil || a.split.note.DeletedAt == nil) {
+					undoTarget = a.split.noteEditor
+				}
+			case state.NavWhiteboard:
+				if a.split.wbHandle != nil {
+					undoTarget = a.split.wbHandle
+				}
+			}
 		} else if (isDirectNoteSurface || maybePinnedHome) && a.noteEditor != nil && (a.activeNote == nil || a.activeNote.DeletedAt == nil) {
 			if isDirectNoteSurface {
 				undoTarget = a.noteEditor
@@ -3333,6 +3496,17 @@ func (a *App) CreateQuickDocAndOpen(folderID *string) {
 func (a *App) CreateNoteAndOpen(folderID *string) {
 	a.createBlankNoteAndOpen(folderID, nil)
 	a.recordLastCreatedKind(state.DocKindNote)
+}
+
+func (a *App) createNewNoteInCurrentContext() {
+	if a == nil {
+		return
+	}
+	if a.route == RouteHidden {
+		a.createHiddenNoteAndOpen(a.hiddenCurrentFolderID())
+		return
+	}
+	a.CreateNoteAndOpen(a.activeContextFolderID())
 }
 
 func (a *App) createBlankNoteAndOpen(folderID *string, databaseID *string) {
@@ -3999,15 +4173,66 @@ func (a *App) ExportNoteMarkdown(noteID string) {
 	if ops == nil || strings.TrimSpace(noteID) == "" {
 		return
 	}
-	if a.activeNoteID == noteID {
-		a.flushActiveNote()
-	}
+	a.flushNoteBeforeExport(noteID)
 	filename, md, err := ops.ExportNoteMarkdown(context.Background(), noteID)
 	if err != nil {
 		a.ToastError("Failed to export Markdown", err.Error())
 		return
 	}
 	a.saveFileWithDialog(filename, []byte(md), "Markdown", []string{"md"})
+}
+
+func (a *App) flushNoteBeforeExport(noteID string) {
+	if a == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	if a.activeNoteID == noteID {
+		a.flushActiveNote()
+	}
+	if a.IsSplitOpen() && a.split.noteID == noteID {
+		_ = a.FlushSplitView()
+	}
+	if cs := a.colState(); cs != nil && cs.peekNoteID == noteID {
+		_ = a.flushPeekNote()
+	}
+}
+
+// ExportNoteHTML exports noteID as a standalone self-contained .html file using the native save dialog.
+func (a *App) ExportNoteHTML(noteID string) {
+	if a == nil || a.st == nil {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	a.flushNoteBeforeExport(noteID)
+	svc := export.NewService(ops, a.st.BlobService())
+	_, filename, _, data, err := svc.ExportNote(context.Background(), noteID, export.FormatHTML, export.ThemeAuto)
+	if err != nil {
+		a.ToastError("Failed to export HTML", err.Error())
+		return
+	}
+	a.saveFileWithDialog(filename, data, "HTML Document", []string{"html"})
+}
+
+// ExportNotePDF exports noteID as a pure-Go .pdf document using the native save dialog.
+func (a *App) ExportNotePDF(noteID string) {
+	if a == nil || a.st == nil {
+		return
+	}
+	ops := a.st.NoteOps()
+	if ops == nil || strings.TrimSpace(noteID) == "" {
+		return
+	}
+	a.flushNoteBeforeExport(noteID)
+	svc := export.NewService(ops, a.st.BlobService())
+	_, filename, _, data, err := svc.ExportNote(context.Background(), noteID, export.FormatPDF, export.ThemeAuto)
+	if err != nil {
+		a.ToastError("Failed to export PDF", err.Error())
+		return
+	}
+	a.saveFileWithDialog(filename, data, "PDF Document", []string{"pdf"})
 }
 
 // ExportWorkspaceZip exports the entire workspace to a .zip backup archive.
@@ -4244,6 +4469,7 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 		dir := defaultExportDir(dataDir)
 		defaultPath := filepath.Join(dir, defaultName)
 		outPath := ""
+		var dialogErr error
 		func() {
 			defer func() {
 				if recover() != nil {
@@ -4256,11 +4482,15 @@ func (a *App) saveFileWithDialog(defaultName string, data []byte, filterName str
 				Filters:     []mygo.FileFilter{{Name: filterName, Extensions: exts}},
 			})
 			if err != nil {
-				outPath = defaultPath
+				dialogErr = err
 				return
 			}
 			outPath = chosen
 		}()
+		if dialogErr != nil {
+			a.ToastError("Export failed", dialogErr.Error())
+			return
+		}
 
 		if outPath == "" {
 			return
@@ -4286,13 +4516,259 @@ func (a *App) SetMainHTMLRenderer(fn func(c *ui.Context, slotKey, rawHTML string
 	a.htmlRendererMu.Unlock()
 }
 
+// SetMainHTMLStateRenderer binds the stateful sandboxed HTML block renderer (`window.mote.getState/setState`).
+func (a *App) SetMainHTMLStateRenderer(fn func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool) {
+	a.htmlRendererMu.Lock()
+	a.mainHTMLStateRenderer = fn
+	a.htmlRendererMu.Unlock()
+}
+
+// SetMainMediaPreview binds the main desktop window's lazy in-app PDF preview and inline audio controller hooks,
+// refreshing any already-constructed main-window block editors so they immediately reflect in-app media support.
+func (a *App) SetMainMediaPreview(hooks MainMediaPreviewHooks) {
+	if a == nil {
+		return
+	}
+	a.mainMediaMu.Lock()
+	a.mainMediaPreview = hooks
+	a.mainMediaMu.Unlock()
+
+	if a.noteEditor != nil {
+		var curID string
+		var curDoc json.RawMessage
+		a.mu.Lock()
+		curID = a.activeNoteID
+		if a.activeNote != nil {
+			curDoc = append(json.RawMessage(nil), a.activeNote.ContentJSON...)
+		}
+		a.mu.Unlock()
+		if curID != "" {
+			if live := a.noteEditor.GetDocumentJSON(); len(live) > 0 {
+				curDoc = append(json.RawMessage(nil), live...)
+			}
+		}
+		nextEd := editor.New(a.buildEditorDeps())
+		a.wireNoteEditorDirectActions(nextEd)
+		if curID != "" && len(curDoc) > 0 {
+			nextEd.SetDocument(curID, curDoc)
+		}
+		a.mu.Lock()
+		a.noteEditor = nextEd
+		a.noteExtVer++
+		a.mu.Unlock()
+	}
+
+	if a.split.noteEditor != nil {
+		var splitID string
+		var splitDoc json.RawMessage
+		a.mu.Lock()
+		splitID = a.split.noteID
+		if a.split.note != nil {
+			splitDoc = append(json.RawMessage(nil), a.split.note.ContentJSON...)
+		}
+		a.mu.Unlock()
+		if splitID != "" {
+			if live := a.split.noteEditor.GetDocumentJSON(); len(live) > 0 {
+				splitDoc = append(json.RawMessage(nil), live...)
+			}
+		}
+		nextSplitEd := editor.New(a.buildEditorDeps())
+		a.wireNoteEditorDirectActions(nextSplitEd)
+		if splitID != "" && len(splitDoc) > 0 {
+			nextSplitEd.SetDocument(splitID, splitDoc)
+		}
+		a.mu.Lock()
+		a.split.noteEditor = nextSplitEd
+		a.split.noteExtVer++
+		a.mu.Unlock()
+	}
+
+	a.mu.Lock()
+	a.peekEditor = nil
+	a.historyPreviewEditor = nil
+	clear(a.wbNoteEditors)
+	a.wbNoteEditorOrder = a.wbNoteEditorOrder[:0]
+	a.mu.Unlock()
+	if a.st != nil {
+		a.st.Invalidate()
+	}
+}
+
+// StopMainMediaPreview closes any active in-app PDF preview and stops in-app audio playback.
+func (a *App) StopMainMediaPreview() {
+	if a == nil {
+		return
+	}
+	a.mainMediaMu.RLock()
+	stopFn := a.mainMediaPreview.StopAll
+	closePDF := a.mainMediaPreview.OnClosePDFView
+	a.mainMediaMu.RUnlock()
+	if stopFn != nil {
+		stopFn()
+		return
+	}
+	if closePDF != nil {
+		closePDF()
+	}
+}
+
+func (a *App) closeMainPDFView() {
+	if a == nil {
+		return
+	}
+	a.mainMediaMu.RLock()
+	closePDF := a.mainMediaPreview.OnClosePDFView
+	a.mainMediaMu.RUnlock()
+	if closePDF != nil {
+		closePDF()
+	}
+}
+
+// NavigateFromHTMLBridge handles `window.mote.navigate(target, { split })` IPC requests
+// from sandboxed HTML blocks (`mote://...`, `[[Title]]`, or note ID/title).
+func (a *App) NavigateFromHTMLBridge(rawTarget string, split bool) {
+	if a == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(rawTarget)
+	if trimmed == "" {
+		return
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "mote://") {
+		parsed, err := model.ParseDeepLink(trimmed)
+		if err != nil {
+			return
+		}
+		if split {
+			parsed.Split = true
+		}
+		_ = a.EnqueueDeepLink(model.FormatDeepLink(parsed))
+		return
+	}
+	if strings.HasPrefix(trimmed, "[[") && strings.HasSuffix(trimmed, "]]") {
+		inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+		targetPart, _, _ := strings.Cut(inner, "|")
+		noteRef, heading, _ := strings.Cut(targetPart, "#")
+		noteRef = strings.TrimSpace(noteRef)
+		if noteRef == "" {
+			return
+		}
+		_ = a.EnqueueDeepLink(model.FormatDeepLink(model.DeepLinkTarget{
+			Kind:    model.DeepLinkNote,
+			Ref:     noteRef,
+			Heading: strings.TrimSpace(heading),
+			Split:   split,
+		}))
+		return
+	}
+	_ = a.EnqueueDeepLink(model.FormatDeepLink(model.DeepLinkTarget{
+		Kind:  model.DeepLinkNote,
+		Ref:   trimmed,
+		Split: split,
+	}))
+}
+
+// QueryCollectionForHTMLBridge handles `window.mote.queryCollection(ref, { view, limit })`
+// read-only IPC queries, strictly rejecting EffectiveHidden collections outside RouteHidden.
+func (a *App) QueryCollectionForHTMLBridge(ref, view string, limit int) (json.RawMessage, error) {
+	if a == nil || a.st == nil {
+		return nil, fmt.Errorf("workspace is not active")
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return nil, fmt.Errorf("noteops unavailable")
+	}
+	inHidden := a.route == RouteHidden
+	snap := a.st.Snapshot()
+	db, isHidden, ok := a.resolveDeepLinkCollection(snap, ref, inHidden)
+	if !ok {
+		return nil, fmt.Errorf("collection %q not found", ref)
+	}
+	if isHidden && !inHidden {
+		return nil, fmt.Errorf("collection %q is in Hidden Space", ref)
+	}
+
+	ctx := context.Background()
+	detail, err := ops.GetCollection(ctx, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	if detail != nil && (detail.EffectiveHidden || detail.Hidden) && !inHidden {
+		return nil, fmt.Errorf("collection %q is in Hidden Space", ref)
+	}
+
+	effLimit := limit
+	if effLimit <= 0 {
+		effLimit = 100
+	} else if effLimit > 500 {
+		effLimit = 500
+	}
+	recRes, err := ops.ListCollectionRecords(ctx, db.ID, strings.TrimSpace(view), effLimit, 0)
+	if err != nil {
+		return nil, err
+	}
+	var records []noteops.CollectionRecord
+	total := 0
+	viewID, viewName, viewType := "", "", ""
+	if recRes != nil {
+		viewID = recRes.ViewID
+		viewName = recRes.ViewName
+		viewType = recRes.ViewType
+		for _, rec := range recRes.Records {
+			if !inHidden && (rec.EffectiveHidden || rec.Hidden) {
+				continue
+			}
+			records = append(records, rec)
+		}
+		total = recRes.Total
+		if !inHidden && len(records) < len(recRes.Records) {
+			total = len(records)
+		}
+	}
+	if records == nil {
+		records = []noteops.CollectionRecord{}
+	}
+
+	payload := map[string]any{
+		"collection": detail,
+		"properties": func() any {
+			if detail != nil {
+				return detail.Properties
+			}
+			return []noteops.CollectionPropertyInfo{}
+		}(),
+		"views": func() any {
+			if detail != nil {
+				return detail.Views
+			}
+			return []noteops.CollectionViewInfo{}
+		}(),
+		"view_id":   viewID,
+		"view_name": viewName,
+		"view_type": viewType,
+		"records":   records,
+		"rows":      records,
+		"total":     total,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
+}
+
 // --- Shared Editor Deps Builder ---
 
 func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
+	a.mainMediaMu.RLock()
+	media := a.mainMediaPreview
+	a.mainMediaMu.RUnlock()
+
 	return contracts.BlockEditorDeps{
 		Renderer:            a.renderer,
 		Now:                 a.templateNow,
 		GetBlobBitmap:       a.st.GetBlobBitmap,
+		GetBlobBytes:        a.getEditorBlobBytes,
 		GetLastCodeLanguage: func() string { return a.st.Prefs().LastCodeLanguage },
 		OnCodeLanguageUsed:  func(lang string) { a.SetLastCodeLanguage(lang) },
 		RenderHTMLBlock: func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool {
@@ -4304,8 +4780,49 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 			}
 			return fn(c, slotKey, rawHTML, width, dark)
 		},
+		RenderHTMLBlockState: func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool {
+			a.htmlRendererMu.RLock()
+			stateFn := a.mainHTMLStateRenderer
+			plainFn := a.mainHTMLRenderer
+			a.htmlRendererMu.RUnlock()
+			if stateFn != nil {
+				return stateFn(c, slotKey, rawHTML, stateJSON, width, dark, onSetState)
+			}
+			if plainFn != nil {
+				return plainFn(c, slotKey, rawHTML, width, dark)
+			}
+			return false
+		},
+		OnPreviewPDF: func() func(sha256, filename string, pageCount int) bool {
+			if media.RenderPDFView == nil && media.OnPreviewPDF == nil {
+				return nil
+			}
+			return func(sha256, filename string, pageCount int) bool {
+				return a.OpenSplitPDF(sha256, filename, pageCount)
+			}
+		}(),
+		IsPDFPreviewActive: func(sha256 string) bool {
+			return a.IsSplitPDFActive(sha256)
+		},
+		// Workspace editors open PDFs side-by-side in the right Split View column via OnPreviewPDF
+		// instead of a blocking modal lightbox; floating secondary windows (PinnedNote / ExternalMD)
+		// override RenderPDFView with their own window hook.
+		RenderPDFView:  nil,
+		OnClosePDFView: media.OnClosePDFView,
+		OnToggleAudio:  media.OnToggleAudio,
+		OnSeekAudio:    media.OnSeekAudio,
+		GetAudioState:  media.GetAudioState,
 		OnOpenNoteLink: func(targetID, label, heading string) {
 			a.handleOpenNoteLink(targetID, label, heading)
+		},
+		OnOpenNoteLinkSplit: func(targetID, label, heading string) {
+			a.handleOpenNoteLinkSplit(targetID, label, heading)
+		},
+		GetNoteHoverPreview: func(targetID, label string) (*contracts.NoteHoverPreview, bool) {
+			return a.getEditorNoteHoverPreview(targetID, label)
+		},
+		FetchNotePreview: func(target, heading, blockID string) (*contracts.TranscludedPreview, bool) {
+			return a.fetchEditorNoteTransclusionPreview(target, heading, blockID)
 		},
 		OnCreateAndLink: func(title string) (string, string, error) {
 			ops := a.st.NoteOps()
@@ -4399,12 +4916,16 @@ func (a *App) buildEditorDeps() contracts.BlockEditorDeps {
 			wb, err := ops.CreateWhiteboard(context.Background(), noteops.CreateWhiteboardInput{
 				Title:      "Embedded Canvas",
 				IsEmbedded: model.FlexBool(true),
+				Hidden:     model.FlexBool(a.route == RouteHidden),
 			})
 			if err != nil {
 				return "", "", err
 			}
 			_ = a.st.Refresh(context.Background())
 			return wb.ID, wb.Title, nil
+		},
+		OnConvertMermaidToWhiteboard: func(mermaidCode string) (string, string, error) {
+			return a.convertMermaidToEmbeddedWhiteboard(mermaidCode)
 		},
 		OnOpenWhiteboardModal: func(wbID string) {
 			a.openWhiteboardModal(wbID)
@@ -4592,6 +5113,506 @@ func (a *App) handleOpenNoteLink(targetID, label, heading string) {
 	_ = a.st.Refresh(context.Background())
 	a.noteScrollHeading = strings.TrimSpace(heading)
 	a.NavigateTo(state.NavTarget{Kind: state.NavNote, ID: created.ID})
+}
+
+func (a *App) handleOpenNoteLinkSplit(targetID, label, heading string) {
+	inHidden := a.route == RouteHidden
+	snap := a.st.Snapshot()
+
+	var resolved noteops.NoteSummary
+	var isHidden, ok bool
+	if id := strings.TrimSpace(targetID); id != "" {
+		resolved, isHidden, ok = a.resolveDeepLinkNote(snap, id, inHidden)
+	}
+	if !ok && strings.TrimSpace(label) != "" {
+		resolved, isHidden, ok = a.resolveDeepLinkNote(snap, label, inHidden)
+	}
+	if ok {
+		if isHidden && !inHidden {
+			a.ToastInfo("Hidden Space", "Unlock or open Hidden Space (⌘⇧H) to view this item")
+			return
+		}
+		a.OpenSplitNote(resolved.ID)
+		if h := strings.TrimSpace(heading); h != "" {
+			a.setPendingSplitScroll(h, "")
+			if a.split.noteEditor != nil && a.split.noteID == resolved.ID {
+				a.split.noteEditor.ScrollToHeading(h)
+			}
+		}
+		return
+	}
+
+	lbl := strings.TrimSpace(label)
+	ops := a.st.NoteOps()
+	if lbl == "" || ops == nil {
+		return
+	}
+	var folderID *string
+	if _, active := a.currentActiveNote(); active != nil && active.FolderID != nil {
+		fid := *active.FolderID
+		folderID = &fid
+	}
+	created, err := ops.CreateNote(context.Background(), noteops.CreateNoteInput{
+		Title:    lbl,
+		FolderID: folderID,
+		Hidden:   model.FlexBool(inHidden),
+	})
+	if err != nil {
+		a.ToastError("Failed to create linked note", err.Error())
+		return
+	}
+	_ = a.st.Refresh(context.Background())
+	a.OpenSplitNote(created.ID)
+}
+
+func (a *App) getEditorNoteHoverPreview(targetID, label string) (*contracts.NoteHoverPreview, bool) {
+	if a == nil || a.st == nil {
+		return nil, false
+	}
+	inHidden := a.route == RouteHidden
+	snap := a.st.Snapshot()
+
+	var n noteops.NoteSummary
+	var isHidden, ok bool
+	if id := strings.TrimSpace(targetID); id != "" {
+		n, isHidden, ok = a.resolveDeepLinkNote(snap, id, inHidden)
+	}
+	if !ok && strings.TrimSpace(label) != "" {
+		n, isHidden, ok = a.resolveDeepLinkNote(snap, label, inHidden)
+	}
+	if !ok || (isHidden && !inHidden) {
+		return nil, false
+	}
+
+	fp := strings.TrimSpace(n.FolderPath)
+	if fp == "" && n.FolderID != nil && strings.TrimSpace(*n.FolderID) != "" {
+		fid := strings.TrimSpace(*n.FolderID)
+		for _, f := range snap.Folders {
+			if f.ID == fid && f.DeletedAt == nil {
+				if strings.TrimSpace(f.Path) != "" {
+					fp = strings.TrimSpace(f.Path)
+				} else {
+					fp = strings.TrimSpace(f.Name)
+				}
+				break
+			}
+		}
+	}
+	return &contracts.NoteHoverPreview{
+		NoteID:       n.ID,
+		Title:        noteDisplayTitle(n.Title, n.Excerpt),
+		FolderPath:   fp,
+		Tags:         append([]string(nil), n.Tags...),
+		Excerpt:      strings.TrimSpace(n.Excerpt),
+		UpdatedLabel: formatRelativeTime(n.UpdatedAt),
+	}, true
+}
+
+func (a *App) fetchEditorNoteTransclusionPreview(target, heading, blockID string) (*contracts.TranscludedPreview, bool) {
+	if a == nil || a.st == nil {
+		return nil, false
+	}
+	ref := strings.TrimSpace(target)
+	cleanHeading := strings.TrimSpace(heading)
+	cleanBlockID := strings.TrimSpace(blockID)
+	if strings.HasPrefix(ref, "![[") && strings.HasSuffix(ref, "]]") {
+		if t, h, b, ok := tiptap.ParseMoteEmbedSyntax(ref); ok {
+			ref = strings.TrimSpace(t)
+			if cleanHeading == "" {
+				cleanHeading = strings.TrimSpace(h)
+			}
+			if cleanBlockID == "" {
+				cleanBlockID = strings.TrimSpace(b)
+			}
+		}
+	}
+	if cleanHeading == "" && cleanBlockID == "" {
+		if hashIdx := strings.IndexByte(ref, '#'); hashIdx >= 0 {
+			frag := strings.TrimSpace(ref[hashIdx+1:])
+			ref = strings.TrimSpace(ref[:hashIdx])
+			if strings.HasPrefix(frag, "^") {
+				cleanBlockID = strings.TrimSpace(frag[1:])
+			} else {
+				cleanHeading = frag
+			}
+		}
+	}
+	cleanHeading = strings.TrimSpace(strings.TrimPrefix(cleanHeading, "#"))
+	if cleanBlockID == "" && strings.HasPrefix(cleanHeading, "^") {
+		cleanBlockID = strings.TrimSpace(cleanHeading[1:])
+		cleanHeading = ""
+	}
+	cleanBlockID = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(cleanBlockID, "#"), "^"))
+	if ref == "" {
+		return nil, false
+	}
+	inHidden := a.route == RouteHidden
+	snap := a.st.Snapshot()
+
+	n, isHidden, ok := a.resolveDeepLinkNote(snap, ref, inHidden)
+	if !ok || (isHidden && !inHidden) {
+		return nil, false
+	}
+
+	var rawJSON json.RawMessage
+	title := noteDisplayTitle(n.Title, n.Excerpt)
+	a.mu.Lock()
+	if a.activeNoteID == n.ID && a.activeNote != nil {
+		rawJSON = append(json.RawMessage(nil), a.activeNote.ContentJSON...)
+		title = noteDisplayTitle(a.noteTitle, a.activeNote.Excerpt)
+	} else if a.split.open && a.split.noteID == n.ID && a.split.note != nil {
+		rawJSON = append(json.RawMessage(nil), a.split.note.ContentJSON...)
+		title = noteDisplayTitle(a.split.noteTitle, a.split.note.Excerpt)
+	}
+	a.mu.Unlock()
+
+	if len(rawJSON) == 0 {
+		if cached, _ := a.noteDetailCache.getMatching(n, false); cached != nil {
+			rawJSON = cached.ContentJSON
+			title = noteDisplayTitle(cached.Title, cached.Excerpt)
+		} else if ops := a.st.NoteOps(); ops != nil {
+			if detail, err := ops.GetNoteSkipMarkdown(context.Background(), n.ID); err == nil && detail != nil {
+				if !inHidden && (detail.EffectiveHidden || detail.Hidden) {
+					return nil, false
+				}
+				rawJSON = detail.ContentJSON
+				title = noteDisplayTitle(detail.Title, detail.Excerpt)
+			}
+		}
+	}
+
+	displayHeading := cleanHeading
+	if displayHeading == "" && cleanBlockID != "" {
+		displayHeading = "^" + cleanBlockID
+	}
+
+	lines, matched := extractTransclusionPreviewLines(rawJSON, cleanHeading, cleanBlockID)
+	if !matched && (cleanHeading != "" || cleanBlockID != "") {
+		return &contracts.TranscludedPreview{
+			NoteID:     n.ID,
+			Title:      title,
+			Heading:    displayHeading,
+			Found:      false,
+			NoteExists: true,
+		}, true
+	}
+	if len(lines) == 0 && strings.TrimSpace(n.Excerpt) != "" {
+		lines = []string{strings.TrimSpace(n.Excerpt)}
+	}
+	return &contracts.TranscludedPreview{
+		NoteID:       n.ID,
+		Title:        title,
+		Heading:      displayHeading,
+		Lines:        lines,
+		PlainExcerpt: strings.Join(lines, "\n"),
+		Found:        true,
+		NoteExists:   true,
+	}, true
+}
+
+func extractTransclusionPreviewLines(contentJSON []byte, heading, blockID string) ([]string, bool) {
+	if len(bytes.TrimSpace(contentJSON)) == 0 {
+		return nil, heading == "" && blockID == ""
+	}
+	type pmNode struct {
+		Type    string         `json:"type"`
+		Text    string         `json:"text"`
+		Attrs   map[string]any `json:"attrs"`
+		Content []pmNode       `json:"content"`
+	}
+	var doc pmNode
+	if err := json.Unmarshal(contentJSON, &doc); err != nil {
+		return nil, false
+	}
+
+	var flattenText func(nd pmNode) string
+	flattenText = func(nd pmNode) string {
+		if nd.Type == "text" {
+			return nd.Text
+		}
+		if nd.Type == "noteLink" || nd.Type == "wikilink" {
+			if lbl, ok := nd.Attrs["label"].(string); ok && strings.TrimSpace(lbl) != "" {
+				return lbl
+			}
+			if raw, ok := nd.Attrs["rawTarget"].(string); ok && strings.TrimSpace(raw) != "" {
+				return raw
+			}
+		}
+		if nd.Type == "hardBreak" {
+			return "\n"
+		}
+		var sb strings.Builder
+		for _, ch := range nd.Content {
+			t := flattenText(ch)
+			if t == "" {
+				continue
+			}
+			if sb.Len() > 0 && ch.Type == "paragraph" {
+				sb.WriteByte(' ')
+			}
+			sb.WriteString(t)
+		}
+		return sb.String()
+	}
+
+	nodeAttrString := func(nd pmNode, key string) string {
+		if nd.Attrs == nil {
+			return ""
+		}
+		if s, ok := nd.Attrs[key].(string); ok {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	nodeLevel := func(nd pmNode) int {
+		if nd.Attrs == nil {
+			return 1
+		}
+		switch v := nd.Attrs["level"].(type) {
+		case float64:
+			if int(v) > 0 {
+				return int(v)
+			}
+		case int:
+			if v > 0 {
+				return v
+			}
+		}
+		return 1
+	}
+
+	var collectBlockLines func(nd pmNode, out *[]string)
+	collectBlockLines = func(nd pmNode, out *[]string) {
+		switch nd.Type {
+		case "bulletList", "orderedList", "taskList", "blockquote", "callout", "toggle":
+			if nd.Type == "toggle" {
+				if t := strings.TrimSpace(nodeAttrString(nd, "title")); t != "" {
+					*out = append(*out, t)
+				}
+			}
+			for _, ch := range nd.Content {
+				collectBlockLines(ch, out)
+			}
+		default:
+			for _, ln := range strings.Split(flattenText(nd), "\n") {
+				trimmed := strings.TrimSpace(ln)
+				if trimmed != "" {
+					*out = append(*out, trimmed)
+				}
+			}
+		}
+	}
+
+	matchBlockByID := func(rawBlk string) ([]string, bool) {
+		cleanBlk := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(rawBlk, "#"), "^"))
+		if cleanBlk == "" {
+			return nil, false
+		}
+		var matchedLines []string
+		var findBlk func(nodes []pmNode) bool
+		findBlk = func(nodes []pmNode) bool {
+			for _, nd := range nodes {
+				idAttr := strings.TrimPrefix(strings.TrimPrefix(nodeAttrString(nd, "id"), "#"), "^")
+				blockAttr := strings.TrimPrefix(strings.TrimPrefix(nodeAttrString(nd, "blockId"), "#"), "^")
+				txt := strings.TrimSpace(flattenText(nd))
+				hasTrailAnchor := false
+				suffix := "^" + cleanBlk
+				if len(txt) >= len(suffix) && strings.EqualFold(txt[len(txt)-len(suffix):], suffix) {
+					before := txt[:len(txt)-len(suffix)]
+					if before == "" || before[len(before)-1] == ' ' || before[len(before)-1] == '\t' || before[len(before)-1] == '\n' {
+						hasTrailAnchor = true
+					}
+				}
+				if (idAttr != "" && strings.EqualFold(idAttr, cleanBlk)) ||
+					(blockAttr != "" && strings.EqualFold(blockAttr, cleanBlk)) ||
+					hasTrailAnchor {
+					collectBlockLines(nd, &matchedLines)
+					for i, ln := range matchedLines {
+						if len(ln) >= len(suffix) && strings.EqualFold(ln[len(ln)-len(suffix):], suffix) {
+							matchedLines[i] = strings.TrimSpace(ln[:len(ln)-len(suffix)])
+						}
+					}
+					return true
+				}
+				if len(nd.Content) > 0 && findBlk(nd.Content) {
+					return true
+				}
+			}
+			return false
+		}
+		if findBlk(doc.Content) {
+			filtered := matchedLines[:0]
+			for _, ln := range matchedLines {
+				if ln != "" {
+					filtered = append(filtered, ln)
+				}
+			}
+			if len(filtered) > 10 {
+				filtered = filtered[:10]
+			}
+			return filtered, true
+		}
+		return nil, false
+	}
+
+	if blockID != "" {
+		return matchBlockByID(blockID)
+	}
+
+	if heading != "" {
+		// Support matching block IDs even without a leading ^ in ![[note#blk_...]]!
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(heading)), "blk_") {
+			if blkLines, ok := matchBlockByID(heading); ok {
+				return blkLines, true
+			}
+		}
+		lowHeading := strings.ToLower(heading)
+		inSection := false
+		secLevel := 0
+		var lines []string
+		for _, nd := range doc.Content {
+			isHeading := nd.Type == "heading"
+			lvl := nodeLevel(nd)
+			txt := strings.TrimSpace(flattenText(nd))
+			if !inSection {
+				if isHeading && strings.EqualFold(txt, lowHeading) {
+					inSection = true
+					secLevel = lvl
+				} else if (nd.Type == "toggle" || nd.Type == "toggleHeading" || nd.Type == "toggleBlock") && strings.EqualFold(nodeAttrString(nd, "title"), lowHeading) {
+					collectBlockLines(nd, &lines)
+					if len(lines) > 10 {
+						lines = lines[:10]
+					}
+					return lines, true
+				}
+				continue
+			}
+			if isHeading && lvl <= secLevel {
+				break
+			}
+			collectBlockLines(nd, &lines)
+			if len(lines) >= 10 {
+				lines = lines[:10]
+				break
+			}
+		}
+		if inSection {
+			return lines, true
+		}
+		// Fallback: also support custom non-blk_ block IDs referenced as ![[note#blockId]] without ^.
+		if blkLines, ok := matchBlockByID(heading); ok {
+			return blkLines, true
+		}
+		return nil, false
+	}
+
+	var lines []string
+	for _, nd := range doc.Content {
+		collectBlockLines(nd, &lines)
+		if len(lines) >= 8 {
+			lines = lines[:8]
+			break
+		}
+	}
+	return lines, true
+}
+
+func (a *App) getEditorBlobBytes(sha256 string, maxBytes int) []byte {
+	sha := strings.ToLower(strings.TrimSpace(sha256))
+	if len(sha) < 4 || a == nil || a.st == nil {
+		return nil
+	}
+	ctx := context.Background()
+	if blobSvc := a.st.BlobService(); blobSvc != nil {
+		if maxBytes > 0 {
+			if meta, err := blobSvc.GetMetadata(ctx, sha); err == nil && meta != nil {
+				if rc, _, openErr := blobSvc.OpenRange(ctx, meta, 0, int64(maxBytes)); openErr == nil && rc != nil {
+					data, readErr := io.ReadAll(io.LimitReader(rc, int64(maxBytes)))
+					_ = rc.Close()
+					if readErr == nil && len(data) > 0 {
+						return data
+					}
+				}
+			}
+		}
+		if data, _, err := blobSvc.ReadBytes(ctx, sha); err == nil && len(data) > 0 {
+			if maxBytes > 0 && len(data) > maxBytes {
+				return data[:maxBytes]
+			}
+			return data
+		}
+	}
+
+	// Fallback: direct read from <data_dir>/assets/<sha[:2]>/<sha> (or <data_dir>/assets/<sha>).
+	dataDir := strings.TrimSpace(a.st.DataDir())
+	if dataDir == "" {
+		return nil
+	}
+	for _, cand := range []string{
+		filepath.Join(dataDir, "assets", sha[:2], sha),
+		filepath.Join(dataDir, "assets", sha[:2], sha[:4], sha),
+		filepath.Join(dataDir, "assets", sha),
+	} {
+		f, err := os.Open(cand)
+		if err != nil {
+			continue
+		}
+		var data []byte
+		if maxBytes > 0 {
+			data, _ = io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+		} else {
+			data, _ = io.ReadAll(f)
+		}
+		_ = f.Close()
+		if len(data) > 0 {
+			return data
+		}
+	}
+	return nil
+}
+
+func (a *App) convertMermaidToEmbeddedWhiteboard(mermaidCode string) (string, string, error) {
+	if a == nil || a.st == nil {
+		return "", "", fmt.Errorf("workspace is not active")
+	}
+	ops := a.st.NoteOps()
+	if ops == nil {
+		return "", "", fmt.Errorf("noteops unavailable")
+	}
+	scene, err := whiteboard.MermaidToScene(mermaidCode)
+	if err != nil {
+		return "", "", err
+	}
+	sceneJSON, err := whiteboard.MarshalScene(scene)
+	if err != nil {
+		return "", "", err
+	}
+	svg := whiteboard.SceneToThumbnailSVG(scene, nil)
+	if strings.TrimSpace(svg) == "" {
+		svg = whiteboard.SceneToSVG(scene, false)
+	}
+
+	ctx := context.Background()
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:      "Mermaid Diagram",
+		IsEmbedded: model.FlexBool(true),
+		Hidden:     model.FlexBool(a.route == RouteHidden),
+	})
+	if err != nil {
+		return "", "", err
+	}
+	updated, err := ops.UpdateWhiteboard(ctx, wb.ID, noteops.UpdateWhiteboardInput{
+		SceneJSON:    &sceneJSON,
+		ThumbnailSVG: &svg,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	_ = a.st.Refresh(ctx)
+	if updated != nil {
+		return updated.ID, updated.Title, nil
+	}
+	return wb.ID, wb.Title, nil
 }
 
 func (a *App) cacheWhiteboardSummary(snapVer uint64, wbID string, sum *model.WhiteboardSummary) {

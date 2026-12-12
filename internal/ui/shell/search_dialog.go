@@ -17,6 +17,7 @@ import (
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/theme"
 	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/state"
 )
 
@@ -440,6 +441,7 @@ type searchItem struct {
 	isCommand bool
 	score     int
 	run       func()
+	runSplit  func()
 }
 
 // matchSearchScore checks whether every whitespace-separated lowercase token appears in
@@ -551,6 +553,13 @@ func (a *App) headingMatchesToItems(matches []searchHeadingMatch) []searchItem {
 				a.noteScrollHeading = headingText
 				a.OpenNote(nid)
 			},
+			runSplit: func() {
+				a.OpenSplitNote(nid)
+				a.setPendingSplitScroll(headingText, "")
+				if a.split.noteEditor != nil && a.split.noteID == nid {
+					a.split.noteEditor.ScrollToHeading(headingText)
+				}
+			},
 		})
 	}
 	return sortSearchSectionByScore(out)
@@ -648,6 +657,12 @@ func (a *App) buildSearchItemsCore(
 			run:      func() { a.OpenTags() },
 		},
 		{
+			key: "act-graph", section: "Navigate", title: "Open Knowledge Graph",
+			subtitle: "Visualize note wikilinks, backlinks, and canvases",
+			icon:     "share",
+			run:      func() { a.OpenGraphView("") },
+		},
+		{
 			key: "act-trash", section: "Navigate", title: "Open Trash", subtitle: "Restore or empty deleted notes, folders, canvases, and collections",
 			icon: "bin",
 			run:  func() { a.OpenSettingsSection(settingsSecTrash) },
@@ -676,6 +691,28 @@ func (a *App) buildSearchItemsCore(
 			run: func() { a.ToggleFocusMode() },
 		},
 		{
+			key: "act-split-open", section: "Actions", title: "Open Split View",
+			subtitle: "Edit a second note, collection, or canvas side-by-side",
+			icon:     "columns-2", keys: design.FormatShortcutTokens("⌘⌥\\"), isCommand: true,
+			run: func() {
+				if !a.IsSplitOpen() {
+					a.ToggleSplitView()
+				}
+			},
+		},
+		{
+			key: "act-split-swap", section: "Actions", title: "Swap Split Panes",
+			subtitle: "Swap left and right workspace panes",
+			icon:     "arrow-left", isCommand: true,
+			run:      func() { a.SwapSplitPanes() },
+		},
+		{
+			key: "act-split-close", section: "Actions", title: "Close Split View",
+			subtitle: "Close the secondary right-hand pane",
+			icon:     "x", isCommand: true,
+			run:      func() { a.CloseSplitView() },
+		},
+		{
 			key: "act-import-files", section: "Actions", title: "Import Markdown Files…", subtitle: "Markdown files or .zip backups",
 			icon: "upload", isCommand: true,
 			run: func() { a.TriggerImport() },
@@ -691,10 +728,83 @@ func (a *App) buildSearchItemsCore(
 			run: func() { a.ExportWorkspaceZip() },
 		},
 		{
+			key: "act-switch-vault", section: "Actions", title: "Switch Vault…", subtitle: "Open another Mote vault folder or recent workspace",
+			icon: "folder-open", isCommand: true,
+			run: func() { a.OpenVaultSwitcher() },
+		},
+		{
+			key: "act-copy-deeplink", section: "Actions", title: "Copy Deep Link", subtitle: "Copy canonical mote:// URL for the current view",
+			icon: "link", isCommand: true,
+			run: func() { a.CopyCurrentDeepLink(nil) },
+		},
+		{
 			key: "act-shortcuts", section: "Actions", title: "Keyboard Shortcuts",
 			icon: "keyboard", keys: design.FormatShortcutTokens("⌘/"), isCommand: true,
 			run: func() { a.OpenShortcuts() },
 		},
+	}
+
+	if exportNoteID := a.activeExportableNoteID(snap, prefs); exportNoteID != "" {
+		targetNoteID := exportNoteID
+		isHome := strings.TrimSpace(prefs.HomeNoteID) == targetNoteID
+		homeTitle := "Set as Home page"
+		homeSub := "Pin current note as your custom Home starting page"
+		if isHome {
+			homeTitle = "Remove from Home"
+			homeSub = "Restore the default Workspace gallery on Home"
+		}
+		utilityActions = append(utilityActions,
+			searchItem{
+				key: "act-note-save-tpl", section: "Actions", title: "Save as template",
+				subtitle: "Save current note structure as a reusable template",
+				icon:     "template", isCommand: true,
+				run: func() { a.SaveNoteAsTemplate(targetNoteID) },
+			},
+			searchItem{
+				key: "act-note-home-toggle", section: "Actions", title: homeTitle,
+				subtitle: homeSub,
+				icon:     "home", isCommand: true,
+				run: func() {
+					if isHome {
+						a.SetHomeNote("")
+					} else {
+						a.SetHomeNote(targetNoteID)
+					}
+				},
+			},
+			searchItem{
+				key: "act-export-note-html", section: "Actions", title: "Export Note as HTML…",
+				subtitle: "Save standalone HTML with embedded images and styles",
+				icon:     "file-code", isCommand: true,
+				run: func() { a.ExportNoteHTML(targetNoteID) },
+			},
+			searchItem{
+				key: "act-export-note-pdf", section: "Actions", title: "Export Note as PDF…",
+				subtitle: "Save pure-Go formatted PDF document",
+				icon:     "file-text", isCommand: true,
+				run: func() { a.ExportNotePDF(targetNoteID) },
+			},
+		)
+	}
+
+	if wbHandle, wbID, wbTitle := a.activeExportableWhiteboard(snap); wbID != "" {
+		targetHandle := wbHandle
+		targetWBID := wbID
+		targetWBTitle := wbTitle
+		utilityActions = append(utilityActions,
+			searchItem{
+				key: "act-wb-copy-mermaid", section: "Actions", title: "Copy Mermaid",
+				subtitle: "Convert current canvas scene to Mermaid flowchart on clipboard",
+				icon:     "code", isCommand: true,
+				run: func() { a.CopyWhiteboardMermaid(nil, targetHandle, targetWBID) },
+			},
+			searchItem{
+				key: "act-wb-export-mermaid", section: "Actions", title: "Export Mermaid…",
+				subtitle: "Save current canvas scene as a Mermaid (.mmd) file",
+				icon:     "file-code", isCommand: true,
+				run: func() { a.ExportWhiteboardMermaid(targetHandle, targetWBID, targetWBTitle) },
+			},
+		)
 	}
 
 	var items []searchItem
@@ -753,6 +863,7 @@ func (a *App) buildSearchItemsCore(
 					subtitle: collectionSearchSubtitleIdx(idx, ensureColCounts(), db),
 					icon:     "layers",
 					run:      func() { a.OpenCollection(dbID) },
+					runSplit: func() { a.OpenSplitCollection(dbID) },
 				})
 			}
 			appendRecentNote := func(n noteops.NoteSummary) {
@@ -776,6 +887,7 @@ func (a *App) buildSearchItemsCore(
 					subtitle: sub,
 					icon:     docKindIconName(state.DocKindNote),
 					run:      func() { a.OpenNote(nid) },
+					runSplit: func() { a.OpenSplitNote(nid) },
 				})
 			}
 			appendRecentWB := func(wb model.WhiteboardSummary) {
@@ -802,6 +914,7 @@ func (a *App) buildSearchItemsCore(
 					subtitle: sub,
 					icon:     docKindIconName(state.DocKindWhiteboard),
 					run:      func() { a.OpenWhiteboard(wbID) },
+					runSplit: func() { a.OpenSplitWhiteboard(wbID) },
 				})
 			}
 
@@ -920,6 +1033,13 @@ func (a *App) buildSearchItemsCore(
 									a.OpenNote(doc.ID)
 								}
 							},
+							runSplit: func() {
+								if doc.Kind == state.DocKindWhiteboard {
+									a.OpenSplitWhiteboard(doc.ID)
+								} else {
+									a.OpenSplitNote(doc.ID)
+								}
+							},
 						})
 						continue
 					}
@@ -988,6 +1108,7 @@ func (a *App) buildSearchItemsCore(
 				icon:     "doc",
 				score:    score,
 				run:      func() { a.OpenNote(nid) },
+				runSplit: func() { a.OpenSplitNote(nid) },
 			})
 			if len(headingCandidates) < 16 {
 				headingCandidates = append(headingCandidates, searchHeadingCandidate{
@@ -1071,6 +1192,7 @@ func (a *App) buildSearchItemsCore(
 					icon:     "doc",
 					score:    md.score,
 					run:      func() { a.OpenNote(nid) },
+					runSplit: func() { a.OpenSplitNote(nid) },
 				})
 				if len(headingCandidates) < 16 {
 					headingCandidates = append(headingCandidates, searchHeadingCandidate{
@@ -1094,6 +1216,7 @@ func (a *App) buildSearchItemsCore(
 				icon:     "board",
 				score:    md.score,
 				run:      func() { a.OpenWhiteboard(wbID) },
+				runSplit: func() { a.OpenSplitWhiteboard(wbID) },
 			})
 		}
 	}
@@ -1121,6 +1244,7 @@ func (a *App) buildSearchItemsCore(
 					icon:     "layers",
 					score:    score,
 					run:      func() { a.OpenCollection(dbID) },
+					runSplit: func() { a.OpenSplitCollection(dbID) },
 				},
 				order: colOrder,
 			})
@@ -1668,11 +1792,14 @@ func (a *App) cachedSearchItemsWithMode(
 	a.mu.Lock()
 	activeID := a.activeNoteID
 	a.mu.Unlock()
+	_, activeWBID, _ := a.activeExportableWhiteboard(snap)
+	ctxKey := a.activeExportableNoteID(snap, prefs) + "|" + activeWBID
 	if allowSyncRemote {
 		asyncGen = ^uint64(0)
 	}
 	prefsMatch := (prefsVer == 0 || a.searchCachePrefsVer == prefsVer) &&
 		a.searchCacheHomeNoteID == homeID &&
+		a.searchCacheRecentKey == ctxKey &&
 		slices.Equal(a.searchCacheRecentIDs, prefs.RecentNoteIDs)
 	if a.searchCacheValid &&
 		a.searchCacheQuery == a.searchQuery &&
@@ -1701,12 +1828,101 @@ func (a *App) cachedSearchItemsWithMode(
 	a.searchCacheTheme = string(prefs.ThemeMode)
 	a.searchCacheSidebarCol = prefs.SidebarCollapsed
 	a.searchCacheHomeNoteID = homeID
+	a.searchCacheRecentKey = ctxKey
 	a.searchCacheRecentIDs = append(a.searchCacheRecentIDs[:0], prefs.RecentNoteIDs...)
 	a.searchCacheAsyncGen = asyncGen
 	a.searchCacheItems = items
 	a.searchCacheTruncated = truncated
 	a.searchCacheErr = queryErr
 	return items, truncated, queryErr, localCands
+}
+
+func (a *App) activeExportableNoteID(snap state.WorkspaceSnapshot, prefs state.UIPrefs) string {
+	if a == nil || a.st == nil {
+		return ""
+	}
+	if cs := a.colState(); cs != nil && strings.TrimSpace(cs.peekNoteID) != "" {
+		return strings.TrimSpace(cs.peekNoteID)
+	}
+	if a.IsSplitOpen() && a.split.focused && a.split.target.Kind == state.NavNote && strings.TrimSpace(a.split.target.ID) != "" {
+		return strings.TrimSpace(a.split.target.ID)
+	}
+	if a.route == RouteHidden {
+		if hidNote, ok := a.isHiddenOpenNote(); ok && hidNote != "" {
+			return hidNote
+		}
+		return ""
+	}
+	if a.route == RouteNote {
+		a.mu.Lock()
+		id := strings.TrimSpace(a.activeNoteID)
+		a.mu.Unlock()
+		if id == "" {
+			id = strings.TrimSpace(a.st.History().Current().ID)
+		}
+		if id != "" {
+			return id
+		}
+	}
+	if a.route == RouteHome && !a.homeState().showAllBrowse {
+		if hn, ok := a.validHomeNote(snap, prefs); ok && hn.ID != "" {
+			return hn.ID
+		}
+	}
+	if a.IsSplitOpen() && a.split.target.Kind == state.NavNote && strings.TrimSpace(a.split.target.ID) != "" {
+		return strings.TrimSpace(a.split.target.ID)
+	}
+	return ""
+}
+
+func (a *App) activeExportableWhiteboard(snap state.WorkspaceSnapshot) (contracts.WhiteboardHandle, string, string) {
+	_ = snap
+	if a == nil || a.st == nil {
+		return nil, "", ""
+	}
+	if a.wbModalOpen && strings.TrimSpace(a.wbModalID) != "" {
+		return a.wbModalHandle, strings.TrimSpace(a.wbModalID), a.wbModalTitle
+	}
+	if a.IsSplitOpen() && a.split.focused && a.split.target.Kind == state.NavWhiteboard && strings.TrimSpace(a.split.target.ID) != "" {
+		id := strings.TrimSpace(a.split.target.ID)
+		title := "Canvas"
+		if wb, ok := a.st.FindWhiteboard(id); ok {
+			title = whiteboardDisplayTitle(wb.Title)
+		}
+		return a.split.wbHandle, id, title
+	}
+	if a.route == RouteHidden {
+		if hidWB, ok := a.isHiddenOpenWhiteboard(); ok && hidWB != "" {
+			title := a.wbTitle
+			if wb, found := a.st.FindWhiteboardAny(hidWB); found {
+				title = whiteboardDisplayTitle(wb.Title)
+			}
+			return a.wbHandle, hidWB, title
+		}
+		return nil, "", ""
+	}
+	if a.route == RouteWhiteboard {
+		id := strings.TrimSpace(a.st.History().Current().ID)
+		if id == "" {
+			id = strings.TrimSpace(a.wbID)
+		}
+		if id != "" {
+			title := a.wbTitle
+			if wb, ok := a.st.FindWhiteboard(id); ok {
+				title = whiteboardDisplayTitle(wb.Title)
+			}
+			return a.wbHandle, id, title
+		}
+	}
+	if a.IsSplitOpen() && a.split.target.Kind == state.NavWhiteboard && strings.TrimSpace(a.split.target.ID) != "" {
+		id := strings.TrimSpace(a.split.target.ID)
+		title := "Canvas"
+		if wb, ok := a.st.FindWhiteboard(id); ok {
+			title = whiteboardDisplayTitle(wb.Title)
+		}
+		return a.split.wbHandle, id, title
+	}
+	return nil, "", ""
 }
 
 // renderSearchDialog renders Mote's ⌘K / ⌘J Command & Search Palette built strictly on
@@ -1769,7 +1985,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		a.recordLastCreatedKind(state.DocKindWhiteboard)
 		a.OpenWhiteboard(created.ID)
 	}
-	runSelected := func() {
+	runSelectedWithMode := func(split bool) {
 		if !a.searchOpen {
 			return
 		}
@@ -1792,9 +2008,16 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		}
 		chosen := curItems[idx]
 		a.closeCommandSearch()
+		if split && chosen.runSplit != nil {
+			chosen.runSplit()
+			return
+		}
 		if chosen.run != nil {
 			chosen.run()
 		}
+	}
+	runSelected := func() {
+		runSelectedWithMode(false)
 	}
 
 	ui.Overlay(c, func() {
@@ -1805,6 +2028,10 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 			toggleJ := c.Shortcut(ui.Cmd, ui.KeyJ)
 			if toggleK || toggleJ {
 				closeDlg()
+				return
+			}
+			if c.Shortcut(ui.Cmd, ui.KeyEnter) || c.Shortcut(ui.Ctrl, ui.KeyEnter) {
+				runSelectedWithMode(true)
 				return
 			}
 			keyDown := c.Shortcut(0, ui.KeyDown)
@@ -2025,7 +2252,8 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									design.MenuLabel(c, item.section)
 								}
 								selected := i == a.searchIndex
-								row := ui.ButtonBase(c.Key("search-row-"+item.key)).
+								var row ui.Element
+								row = ui.ButtonBase(c.Key("search-row-"+item.key)).
 									Label(item.title).
 									FillWidth().
 									Padding(7, 10).
@@ -2038,7 +2266,12 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 									Cursor(ui.CursorPointer).
 									Transition(design.WithMotion(c, design.TransitionColors())).
 									OnClick(func() {
+										splitClick := isSplitModifierClick(c, row)
 										a.closeCommandSearch()
+										if splitClick && item.runSplit != nil {
+											item.runSplit()
+											return
+										}
 										if item.run != nil {
 											item.run()
 										}

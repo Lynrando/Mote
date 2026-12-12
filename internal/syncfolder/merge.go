@@ -67,6 +67,9 @@ func coalesceOutbox(deviceID string, entries []db.SyncOutboxEntry) []OpRecord {
 		k := entKey{typ: e.EntityType, id: e.EntityID}
 		if idx, exists := byKey[k]; exists {
 			prevBase := out[idx].BaseHLC
+			if e.BaseHLC != "" && e.BaseHLC != out[idx].HLC {
+				prevBase = e.BaseHLC
+			}
 			out[idx] = OpRecord{
 				HLC:        e.HLC,
 				DeviceID:   deviceID,
@@ -180,9 +183,10 @@ func applyOpRecordsTx(ctx context.Context, store *db.SQLStore, tx db.Tx, ops []O
 		}
 
 		// Special case: note checks for true concurrent edits, fails closed on hidden_at,
-		// and preserves loser into a deterministically ID'd, synced sync_conflict note_revision.
+		// attempts lossless ProseMirror block-level 3-way merge, and falls back to preserving
+		// loser into a deterministically ID'd, synced sync_conflict note_revision.
 		if op.EntityType == db.SyncEntityNote {
-			applied, conflict, err := applyNoteUpsertTx(ctx, store, tx, syncTx, op, localHead, nowMs, opts)
+			applied, conflict, err := applyNoteUpsertTx(ctx, store, tx, syncTx, op, ops, localHead, nowMs, opts)
 			if err != nil {
 				return stats, err
 			}
@@ -381,7 +385,7 @@ func jsonBytesEquivalent(a, b []byte) bool {
 	return false
 }
 
-func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, localHead string, nowMs int64, opts applyOptions) (applied bool, conflict bool, err error) {
+func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx db.TxSyncOps, op OpRecord, batchOps []OpRecord, localHead string, nowMs int64, opts applyOptions) (applied bool, conflict bool, err error) {
 	var remote model.Note
 	if err := json.Unmarshal(op.Payload, &remote); err != nil {
 		return false, false, fmt.Errorf("unmarshal note op %s: %w", op.EntityID, err)
@@ -404,6 +408,75 @@ func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx
 	isContentConflict := existing != nil && isConcurrentOp && !notesEquivalent(*existing, remote)
 
 	remoteWins := localHead == "" || db.CompareHLC(op.HLC, localHead) > 0
+
+	// Before falling back to creating a conflict copy revision, attempt a lossless
+	// ProseMirror block-level 3-way merge across top-level doc.content blocks.
+	if isContentConflict && existing.DeletedAt == nil && remote.DeletedAt == nil {
+		baseRev := locateBaseNoteRevisionTx(ctx, store, tx, syncTx, remote.ID, localHead, op, batchOps, opts)
+		hasBase := baseRev != nil
+		var baseTitle string
+		var baseJSON json.RawMessage
+		if hasBase {
+			baseTitle = baseRev.Title
+			baseJSON = baseRev.ContentJSON
+		}
+		if mergedTitle, titleOK := tryMergeNoteTitle(hasBase, baseTitle, existing.Title, remote.Title); titleOK {
+			if mergedContent, blocksOK := TryMergeNoteBlocks(baseJSON, existing.ContentJSON, remote.ContentJSON); blocksOK {
+				merged := *existing
+				if remoteWins {
+					merged = remote
+				}
+				merged.Title = mergedTitle
+				merged.ContentJSON = mergedContent
+				merged.HiddenAt = mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
+				if existing.UpdatedAt > merged.UpdatedAt {
+					merged.UpdatedAt = existing.UpdatedAt
+				}
+				if remote.UpdatedAt > merged.UpdatedAt {
+					merged.UpdatedAt = remote.UpdatedAt
+				}
+				if merged.FolderID != nil && merged.DatabaseID != nil {
+					merged.FolderID = nil
+				}
+				plain, excerpt, coverHash, _ := tiptap.ExtractProjection(merged.ContentJSON)
+				merged.PlainText = plain
+				merged.Excerpt = excerpt
+				merged.CoverBlobHash = coverHash
+
+				if err := tx.UpsertNote(ctx, merged); err != nil {
+					return false, false, err
+				}
+				if err := rebuildNoteLinksTx(ctx, tx, merged, nowMs); err != nil {
+					return false, false, err
+				}
+
+				needPropagate := !(remoteWins && notesEquivalent(merged, remote)) && !(!remoteWins && notesEquivalent(merged, *existing))
+				headHLC := localHead
+				if remoteWins || headHLC == "" {
+					headHLC = op.HLC
+				}
+				if needPropagate && store != nil {
+					causalBase := headHLC
+					if op.HLC != "" {
+						causalBase = op.HLC
+					}
+					if causalBase != "" {
+						if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityNote, merged.ID, causalBase); err != nil {
+							return false, false, err
+						}
+					}
+					if err := store.EnqueueSyncOutboxEntryInTx(ctx, tx, db.SyncEntityNote, merged.ID, db.SyncOpUpsert, merged); err != nil {
+						return false, false, err
+					}
+				} else if headHLC != "" {
+					if err := syncTx.SetSyncEntityHead(ctx, db.SyncEntityNote, merged.ID, headHLC); err != nil {
+						return false, false, err
+					}
+				}
+				return true, false, nil
+			}
+		}
+	}
 
 	if isContentConflict {
 		conflict = true
@@ -686,7 +759,167 @@ func notesEquivalent(a, b model.Note) bool {
 	if a.Title != b.Title {
 		return false
 	}
-	return bytes.Equal(bytes.TrimSpace(a.ContentJSON), bytes.TrimSpace(b.ContentJSON))
+	return canonicalJSONBytesEqual(a.ContentJSON, b.ContentJSON)
+}
+
+func locateBaseNoteRevisionTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx db.TxSyncOps, noteID, localHead string, op OpRecord, batchOps []OpRecord, opts applyOptions) *model.NoteRevision {
+	type revCandidate struct {
+		rev model.NoteRevision
+		hlc string
+	}
+	byID := make(map[string]revCandidate)
+	addCand := func(r model.NoteRevision, hlc string) {
+		if r.ID == "" || r.NoteID != noteID || r.Reason == "sync_conflict" || len(bytes.TrimSpace(r.ContentJSON)) == 0 {
+			return
+		}
+		if hlc == "" && syncTx != nil {
+			hlc, _ = syncTx.GetSyncEntityHead(ctx, db.SyncEntityNoteRevision, r.ID)
+		}
+		if prev, exists := byID[r.ID]; exists {
+			if prev.hlc == "" && hlc != "" {
+				prev.hlc = hlc
+				byID[r.ID] = prev
+			}
+			return
+		}
+		byID[r.ID] = revCandidate{rev: r, hlc: hlc}
+	}
+
+	for _, bOp := range batchOps {
+		if bOp.EntityType != db.SyncEntityNoteRevision || bOp.OpType != db.SyncOpUpsert {
+			continue
+		}
+		var r model.NoteRevision
+		if json.Unmarshal(bOp.Payload, &r) == nil {
+			if r.ID == "" {
+				r.ID = bOp.EntityID
+			}
+			addCand(r, bOp.HLC)
+		}
+	}
+	if latest, err := tx.GetLatestNoteRevision(ctx, noteID); err == nil && latest != nil {
+		addCand(*latest, "")
+	}
+	if store != nil {
+		if revs, err := store.ListNoteRevisions(ctx, noteID, 40); err == nil {
+			for _, r := range revs {
+				addCand(r, "")
+			}
+		}
+	}
+	if len(byID) == 0 {
+		return nil
+	}
+
+	cands := make([]revCandidate, 0, len(byID))
+	for _, c := range byID {
+		cands = append(cands, c)
+	}
+
+	anchorHLC := strings.TrimSpace(op.BaseHLC)
+	if anchorHLC == "" && opts.fromSnapshot {
+		anchorHLC = strings.TrimSpace(opts.snapshotHLC)
+	}
+
+	if anchorHLC != "" {
+		// Tier 1: Earliest pre-edit (or manual) snapshot recorded immediately after anchorHLC
+		// as one of the branches diverged from anchorHLC.
+		var postAnchor []revCandidate
+		_, _, localDev, hasLocalDev := db.ParseHLC(localHead)
+		for _, c := range cands {
+			if c.hlc == "" || db.CompareHLC(c.hlc, anchorHLC) <= 0 {
+				continue
+			}
+			_, _, revDev, hasRevDev := db.ParseHLC(c.hlc)
+			if hasRevDev && op.DeviceID != "" && revDev == op.DeviceID && op.HLC != "" && db.CompareHLC(c.hlc, op.HLC) > 0 {
+				continue
+			}
+			if hasRevDev && hasLocalDev && revDev == localDev && localHead != "" && db.CompareHLC(c.hlc, localHead) > 0 {
+				continue
+			}
+			postAnchor = append(postAnchor, c)
+		}
+		if len(postAnchor) > 0 {
+			sort.Slice(postAnchor, func(i, j int) bool {
+				if cmp := db.CompareHLC(postAnchor[i].hlc, postAnchor[j].hlc); cmp != 0 {
+					return cmp < 0
+				}
+				if postAnchor[i].rev.CreatedAt != postAnchor[j].rev.CreatedAt {
+					return postAnchor[i].rev.CreatedAt < postAnchor[j].rev.CreatedAt
+				}
+				return postAnchor[i].rev.ID < postAnchor[j].rev.ID
+			})
+			chosen := postAnchor[0].rev
+			return &chosen
+		}
+
+		// Tier 2: Explicit non-"auto" snapshot at or before anchorHLC, or un-HLC'd revision
+		// matching anchorHLC wall time (excluding pre-anchorHLC "auto" snapshots which hold
+		// pre-anchorHLC content).
+		baseWallMs, _, _, hasWall := db.ParseHLC(anchorHLC)
+		var atOrBefore []revCandidate
+		for _, c := range cands {
+			if c.hlc == anchorHLC {
+				chosen := c.rev
+				return &chosen
+			}
+			if c.hlc != "" {
+				if c.rev.Reason != "auto" && db.CompareHLC(c.hlc, anchorHLC) <= 0 {
+					atOrBefore = append(atOrBefore, c)
+				}
+				continue
+			}
+			// Un-HLC'd local revision (e.g. recorded while disconnected or seeded in tests).
+			if c.rev.Reason == "auto" && hasWall && c.rev.CreatedAt < baseWallMs {
+				continue
+			}
+			atOrBefore = append(atOrBefore, c)
+		}
+		if len(atOrBefore) > 0 {
+			sort.Slice(atOrBefore, func(i, j int) bool {
+				if hasWall {
+					di := absInt64(atOrBefore[i].rev.CreatedAt - baseWallMs)
+					dj := absInt64(atOrBefore[j].rev.CreatedAt - baseWallMs)
+					if di != dj {
+						return di < dj
+					}
+				}
+				if atOrBefore[i].rev.CreatedAt != atOrBefore[j].rev.CreatedAt {
+					return atOrBefore[i].rev.CreatedAt > atOrBefore[j].rev.CreatedAt
+				}
+				return atOrBefore[i].rev.ID > atOrBefore[j].rev.ID
+			})
+			chosen := atOrBefore[0].rev
+			return &chosen
+		}
+		return nil
+	}
+
+	// Fallback when BaseHLC is absent: only use an un-HLC'd or non-"auto" revision if unambiguous.
+	var fallback []revCandidate
+	for _, c := range cands {
+		if c.hlc == "" || c.rev.Reason != "auto" {
+			fallback = append(fallback, c)
+		}
+	}
+	if len(fallback) > 0 {
+		sort.Slice(fallback, func(i, j int) bool {
+			if fallback[i].rev.CreatedAt != fallback[j].rev.CreatedAt {
+				return fallback[i].rev.CreatedAt > fallback[j].rev.CreatedAt
+			}
+			return fallback[i].rev.ID > fallback[j].rev.ID
+		})
+		chosen := fallback[0].rev
+		return &chosen
+	}
+	return nil
+}
+
+func absInt64(x int64) int64 {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 func rebuildNoteLinksTx(ctx context.Context, tx db.Tx, n model.Note, nowMs int64) error {

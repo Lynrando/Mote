@@ -207,7 +207,16 @@ func spatialElementBounds(el *Element, byID map[string]*Element) RectBounds {
 		maxX := math.Max(start.X, end.X)
 		maxY := math.Max(start.Y, end.Y)
 		pad := math.Max(48.0, el.StrokeWidth*2+6)
-		if el.Routing == RoutingCurved {
+		var orthoPts []Point
+		if el.Routing == RoutingOrthogonal {
+			orthoPts = resolveConnectorOrthoPointsPtr(el, byID)
+			for _, pt := range orthoPts {
+				minX = math.Min(minX, pt.X)
+				minY = math.Min(minY, pt.Y)
+				maxX = math.Max(maxX, pt.X)
+				maxY = math.Max(maxY, pt.Y)
+			}
+		} else if el.Routing == RoutingCurved {
 			ctrl := ConnectorControlPoint(start, end, el.Routing)
 			minX = math.Min(minX, ctrl.X)
 			minY = math.Min(minY, ctrl.Y)
@@ -224,7 +233,12 @@ func spatialElementBounds(el *Element, byID map[string]*Element) RectBounds {
 		if lbl := strings.TrimSpace(el.Label); lbl != "" {
 			lw := math.Max(36, MeasureApproxTextWidth(lbl, 11.5)+16)
 			lh := 24.0
-			lc := ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+			var lc Point
+			if el.Routing == RoutingOrthogonal && len(orthoPts) >= 2 {
+				lc = OrthoConnectorLabelPosition(orthoPts, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+			} else {
+				lc = ConnectorLabelPosition(start, end, el.Routing, lw, lh, el.StartArrowhead == ArrowheadArrow, el.EndArrowhead == ArrowheadArrow)
+			}
 			lpad := math.Max(6, el.StrokeWidth*2)
 			minX = math.Min(minX, lc.X-lw/2-lpad)
 			minY = math.Min(minY, lc.Y-lh/2-lpad)

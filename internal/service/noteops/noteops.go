@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/tiptap"
@@ -62,6 +63,7 @@ func BadRequestCode(err error) string {
 type Service struct {
 	store            db.Store
 	broker           *events.Broker
+	blobSvc          *blob.Service
 	nowFn            func() time.Time
 	revisionInterval time.Duration
 	maxRevisions     int
@@ -77,6 +79,41 @@ func NewService(store db.Store, broker *events.Broker) *Service {
 		revisionInterval: defaultRevisionInterval,
 		maxRevisions:     defaultMaxRevisions,
 	}
+}
+
+// SetBlobService attaches an optional blob.Service used when exporting notes with embedded attachments.
+func (s *Service) SetBlobService(bs *blob.Service) {
+	if s != nil {
+		s.blobSvc = bs
+	}
+}
+
+// BlobService returns the optional blob.Service attached to this Service.
+func (s *Service) BlobService() *blob.Service {
+	if s == nil {
+		return nil
+	}
+	return s.blobSvc
+}
+
+// GetNoteByRefOrTitle loads full NoteDetail by UUID, unique short prefix, folder/title path, or note title.
+func (s *Service) GetNoteByRefOrTitle(ctx context.Context, ref string) (*NoteDetail, error) {
+	if strings.TrimSpace(ref) == "" {
+		return nil, &BadRequestError{Message: "note id is required"}
+	}
+	ws, note, err := s.loadMetadataAndFullNoteOrTitle(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildNoteDetailWithLinks(ctx, ws, *note)
+}
+
+// Broker returns the optional event broker attached to this Service.
+func (s *Service) Broker() *events.Broker {
+	if s == nil {
+		return nil
+	}
+	return s.broker
 }
 
 // SetNowFunc overrides the wall clock for deterministic tests.
@@ -240,6 +277,7 @@ type ListNotesInput struct {
 
 type SearchNotesInput struct {
 	Query             string
+	Mode              string // "" / "fts" | "hybrid"
 	Scope             string
 	Folder            string
 	IncludeSubfolders *bool
@@ -1827,8 +1865,12 @@ func (s *Service) ListNotes(ctx context.Context, in ListNotesInput) (*NoteListRe
 	}, nil
 }
 
-// SearchNotes performs ranked full-text search returning NoteListResult (used by /api/v1/notes?q=, CLI, MCP).
+// SearchNotes performs ranked full-text or hybrid search returning NoteListResult (used by /api/v1/notes?q=, /api/v1/notes/search, CLI, MCP).
 func (s *Service) SearchNotes(ctx context.Context, in SearchNotesInput) (*NoteListResult, error) {
+	mode, err := ParseSearchMode(in.Mode)
+	if err != nil {
+		return nil, err
+	}
 	query := strings.TrimSpace(in.Query)
 	if query == "" {
 		return s.ListNotes(ctx, ListNotesInput{
@@ -1841,7 +1883,15 @@ func (s *Service) SearchNotes(ctx context.Context, in SearchNotesInput) (*NoteLi
 			Offset:            in.Offset,
 		})
 	}
-	ws, scored, err := s.searchScored(ctx, in)
+	var (
+		ws     *workspaceSnapshot
+		scored []scoredNote
+	)
+	if mode == SearchModeHybrid {
+		ws, scored, err = s.hybridSearchScored(ctx, in)
+	} else {
+		ws, scored, err = s.searchScored(ctx, in)
+	}
 	if err != nil {
 		return nil, err
 	}

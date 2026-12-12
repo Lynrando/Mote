@@ -949,6 +949,9 @@ func (cv *Canvas) commitNoteCardTitleEdit(elID, noteID string) {
 }
 
 func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, zoneOffset Point, readOnly bool) bool {
+	if cv.pres.active {
+		return false
+	}
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		if ev.Button == 1 {
@@ -960,7 +963,9 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, z
 					vp = cv.scene.Viewport
 				}
 				scr := WorldToScreen(Point{X: el.X, Y: el.Y}, vp)
-				cv.selected = map[string]bool{elID: true}
+				if !cv.selected[elID] || (el.GroupID != "" && !cv.allGroupMembersSelected(el.GroupID)) {
+					cv.selected = cv.expandGroupSelection(elID)
+				}
 				cv.openContextMenu(Point{
 					X: scr.X + zoneOffset.X + float64(ev.X),
 					Y: scr.Y + zoneOffset.Y + float64(ev.Y),
@@ -973,12 +978,15 @@ func (cv *Canvas) handleExpandedCardHeaderInput(elID string, ev ui.InputEvent, z
 		}
 		cv.closeContextMenu()
 		cv.noteCardMenuID = ""
-		cv.selected = map[string]bool{elID: true}
-		if readOnly {
+		if ev.Clicks >= 2 {
+			cv.selected = map[string]bool{elID: true}
+			if !readOnly {
+				cv.toggleNoteCardDisplayMode(elID)
+			}
 			return true
 		}
-		if ev.Clicks >= 2 {
-			cv.toggleNoteCardDisplayMode(elID)
+		cv.selected = cv.expandGroupSelection(elID)
+		if readOnly {
 			return true
 		}
 		idx := cv.findElementIndex(elID)

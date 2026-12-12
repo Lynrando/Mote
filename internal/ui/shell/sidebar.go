@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/design"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -433,6 +434,8 @@ func (a *App) renderSidebar(
 			})
 			tagsActive := a.route != RouteSettings && a.route != RouteHidden && (target.Kind == state.NavTags || target.Kind == state.NavTag)
 			a.renderSidebarTagsNavRow(c, snap, tagsActive)
+			graphActive := a.route == RouteGraph
+			a.renderSidebarGraphNavRow(c, graphActive)
 		})
 
 		// 3. Scrollable Favorites (shown only when >= 1 favorited item exists) + unified Workspace tree.
@@ -672,6 +675,48 @@ func (a *App) renderSidebarTagsNavRow(
 	})
 }
 
+func (a *App) renderSidebarGraphNavRow(c *ui.Context, active bool) {
+	row := ui.ButtonBase(c.Key("sb-nav-graph")).
+		Label("Graph").
+		FillWidth().
+		Height(SBRowH).
+		Padding(0, 8, 0, 6).
+		Radius(SBRowR).
+		Row().
+		Gap(9).
+		Justify(ui.Start).
+		AlignItems(ui.Center).
+		FocusRing(false).
+		Cursor(ui.CursorPointer).
+		OnClick(func() { a.OpenGraphView("") })
+
+	applySidebarRowStyle(c, row, active, row.Hovered())
+
+	fg := theme.SidebarText()
+	weight := 400
+	iconCol := theme.IconMuted()
+	if active {
+		fg = theme.SidebarTextOn()
+		weight = 500
+		iconCol = theme.IconColor()
+	}
+
+	row.Children(func() {
+		ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+			design.Icon(c, "share", sbCrispIcon, iconCol)
+		})
+		ui.Text(c, "Graph").
+			SingleLine().
+			Grow(1).
+			MinWidth(0).
+			Font(theme.UIFamily()).
+			FontSize(theme.UIFont()).
+			FontWeight(weight).
+			FixedLineHeight(20).
+			TextColor(fg)
+	})
+}
+
 // renderSidebarFavoritesSection renders a dedicated Favorites section above Workspace
 // strictly when at least 1 note or canvas is favorited (0pt footprint when empty).
 func (a *App) renderSidebarFavoritesSection(
@@ -817,7 +862,13 @@ func (a *App) renderSidebarFavoritesSection(
 					if row.RightClicked() {
 						a.openSidebarRowMenu(targetKind, d.ID, title, true, hasFolder, row.Bounds())
 					} else if !childAction && row.Clicked() {
-						if d.Kind == state.DocKindWhiteboard {
+						if isSplitModifierClick(c, row) {
+							if d.Kind == state.DocKindWhiteboard {
+								a.OpenSplitWhiteboard(d.ID)
+							} else {
+								a.OpenSplitNote(d.ID)
+							}
+						} else if d.Kind == state.DocKindWhiteboard {
 							a.OpenWhiteboard(d.ID)
 						} else {
 							a.OpenNote(d.ID)
@@ -1016,6 +1067,49 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 								FontWeight(600).
 								TextColor(design.ColorBrandAccent())
 						})
+				}
+			})
+
+			vaultName := a.CurrentVaultDisplayName()
+			activeDir := a.ActiveOrProposedDataDir()
+			isCustomVault := !a.IsWorkspaceDeferred() && strings.TrimSpace(activeDir) != "" && !config.SameDataDirPath(activeDir, config.DefaultDataDir())
+			vaultOpen := a.IsVaultSwitcherOpen()
+			vaultBtn := ui.ButtonBase(c.Key("sb-vault-btn")).
+				Label("Switch vault").
+				Tooltip("Switch vault (" + vaultName + ")").
+				Height(SBRowH).
+				MinWidth(28).
+				Radius(SBRowR).
+				Row().
+				Gap(4).
+				Center().
+				Shrink(0).
+				FocusRing(false).
+				Cursor(ui.CursorPointer).
+				OnClick(func() { a.OpenVaultSwitcher() })
+			if isCustomVault {
+				vaultBtn.Padding(0, 6).MaxWidth(84)
+			} else {
+				vaultBtn.Width(28)
+			}
+			applySidebarRowStyle(c, vaultBtn, vaultOpen, vaultBtn.Hovered())
+			vaultIconCol := theme.IconColor()
+			vaultTxtCol := theme.SidebarText()
+			if vaultOpen {
+				vaultIconCol = theme.SidebarTextOn()
+				vaultTxtCol = theme.SidebarTextOn()
+			}
+			vaultBtn.Children(func() {
+				design.Icon(c, "folder-open", sbCrispIcon, vaultIconCol)
+				if isCustomVault {
+					ui.Text(c, truncateRunes(vaultName, 10)).
+						SingleLine().
+						Shrink(1).
+						MinWidth(0).
+						Font(theme.UIFamily()).
+						FontSize(11).
+						FontWeight(500).
+						TextColor(vaultTxtCol)
 				}
 			})
 
@@ -2361,7 +2455,11 @@ func (a *App) renderSidebarCollectionRow(
 	if row.RightClicked() {
 		a.openSidebarRowMenu(rowMenuCollection, db.ID, title, false, hasFolder, row.Bounds())
 	} else if !childAction && !renaming && row.Clicked() {
-		a.OpenCollection(db.ID)
+		if isSplitModifierClick(c, row) {
+			a.OpenSplitCollection(db.ID)
+		} else {
+			a.OpenCollection(db.ID)
+		}
 	}
 	return row
 }
@@ -2479,7 +2577,13 @@ func (a *App) renderSidebarDocRow(
 	if row.RightClicked() {
 		a.openSidebarRowMenu(targetKind, doc.ID, title, doc.Pinned, hasFolder, row.Bounds())
 	} else if !childAction && !renaming && row.Clicked() {
-		if doc.Kind == state.DocKindWhiteboard {
+		if isSplitModifierClick(c, row) {
+			if doc.Kind == state.DocKindWhiteboard {
+				a.OpenSplitWhiteboard(doc.ID)
+			} else {
+				a.OpenSplitNote(doc.ID)
+			}
+		} else if doc.Kind == state.DocKindWhiteboard {
 			a.OpenWhiteboard(doc.ID)
 		} else {
 			a.OpenNote(doc.ID)

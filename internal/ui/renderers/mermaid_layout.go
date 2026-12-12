@@ -15,9 +15,16 @@ type MermaidNodeLayout struct {
 	Rank       int
 	Order      int
 	Lines      []string
-	HeaderH    float32 // Class/State header compartment height
-	FieldsH    float32 // Class fields compartment height
+	HeaderH    float32 // Class/State/ER header compartment height
+	FieldsH    float32 // Class/ER fields compartment height
 	MethodsH   float32 // Class methods compartment height
+
+	// ER table aligned column widths
+	ERTypeW float32
+	ERNameW float32
+	ERKeysW float32
+	ERCommW float32
+	ERRowH  float32
 }
 
 // Center returns the geometric center of the node box.
@@ -92,6 +99,16 @@ type MermaidLayout struct {
 	Participants []SeqParticipantLayout
 	SeqItems     []SeqItemLayout
 	SeqBlocks    []SeqBlockLayout
+
+	// Mindmap layout
+	MindmapNodes []MindmapNodeLayout
+	MindmapEdges []MindmapEdgeLayout
+
+	// Gantt layout
+	Gantt *GanttLayout
+
+	// Pie layout
+	Pie *PieLayout
 }
 
 // LayoutMermaid parses and lays out a Mermaid diagram into concrete 2D coordinates.
@@ -118,10 +135,18 @@ func LayoutMermaidDiagram(diag *MermaidDiagram) *MermaidLayout {
 			Height:  72,
 		}
 	}
-	if diag.Kind == MermaidSequence {
+	switch diag.Kind {
+	case MermaidSequence:
 		return layoutSequenceDiagram(diag)
+	case MermaidMindmap:
+		return layoutMindmapDiagram(diag)
+	case MermaidGantt:
+		return layoutGanttDiagram(diag)
+	case MermaidPie:
+		return layoutPieDiagram(diag)
+	default:
+		return layoutLayeredGraph(diag)
 	}
-	return layoutLayeredGraph(diag)
 }
 
 // --- Text Measurement Helpers ---
@@ -278,6 +303,40 @@ func layoutLayeredGraph(diag *MermaidDiagram) *MermaidLayout {
 	}
 
 	// Ensure end state node sits on the deepest rank in state diagrams.
+	// For ER diagrams with many isolated (0-edge) entities, wrap isolated tables into a 3-column grid.
+	if diag.Kind == MermaidER && n > 3 {
+		hasEdge := make([]bool, n)
+		for _, e := range diag.Edges {
+			if u, ok := layout.NodeByID[e.From]; ok {
+				hasEdge[u] = true
+			}
+			if v, ok := layout.NodeByID[e.To]; ok {
+				hasEdge[v] = true
+			}
+		}
+		baseRank := 0
+		hasAnyConnected := false
+		for i, r := range ranks {
+			if hasEdge[i] {
+				hasAnyConnected = true
+				if r > baseRank {
+					baseRank = r
+				}
+			}
+		}
+		isoCount := 0
+		startRank := 0
+		if hasAnyConnected {
+			startRank = baseRank + 1
+		}
+		for i := 0; i < n; i++ {
+			if !hasEdge[i] {
+				ranks[i] = startRank + isoCount/3
+				isoCount++
+			}
+		}
+	}
+
 	maxRank := 0
 	for i, r := range ranks {
 		layout.Nodes[i].Rank = r
@@ -396,6 +455,10 @@ func layoutLayeredGraph(diag *MermaidDiagram) *MermaidLayout {
 	if hasEdgeLabels {
 		effRankGapTD += 14
 		effRankGapLR += 22
+	}
+	if diag.Kind == MermaidER {
+		effRankGapTD += 22
+		effRankGapLR += 28
 	}
 
 	if !horizontal {
@@ -602,8 +665,12 @@ func layoutLayeredGraph(diag *MermaidDiagram) *MermaidLayout {
 		}
 	}
 
+	titleHeadroom := float32(0)
+	if diag.Title != "" {
+		titleHeadroom = 30
+	}
 	shiftX := margin - minX
-	shiftY := margin - minY
+	shiftY := margin + titleHeadroom - minY
 	for i := range layout.Nodes {
 		layout.Nodes[i].X += shiftX
 		layout.Nodes[i].Y += shiftY
@@ -849,6 +916,8 @@ func measureGraphNode(nd *MermaidNode) MermaidNodeLayout {
 		return nl
 	case ShapeClass:
 		return measureClassNode(nd)
+	case ShapeEREntity:
+		return measureEREntityNode(nd)
 	case ShapeState:
 		lines, tw, th := measureMultilineText(nd.Label, mermaidLabelFont(13, 600), 3)
 		nl.Lines = lines

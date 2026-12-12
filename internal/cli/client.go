@@ -117,9 +117,16 @@ func applyVisibilityQuery(vals url.Values, visibility ...noteops.VisibilityFilte
 }
 
 func (c *Client) ListOrSearchNotes(ctx context.Context, q, scope, folder, tag string, limit, offset int, visibility ...noteops.VisibilityFilter) (*noteops.NoteListResult, error) {
+	return c.SearchNotesWithMode(ctx, q, "", scope, folder, tag, limit, offset, visibility...)
+}
+
+func (c *Client) SearchNotesWithMode(ctx context.Context, q, mode, scope, folder, tag string, limit, offset int, visibility ...noteops.VisibilityFilter) (*noteops.NoteListResult, error) {
 	vals := url.Values{}
 	if q != "" {
 		vals.Set("q", q)
+	}
+	if strings.TrimSpace(mode) != "" {
+		vals.Set("mode", strings.TrimSpace(mode))
 	}
 	if scope != "" {
 		vals.Set("scope", scope)
@@ -138,6 +145,9 @@ func (c *Client) ListOrSearchNotes(ctx context.Context, q, scope, folder, tag st
 	}
 	applyVisibilityQuery(vals, visibility...)
 	path := "/api/v1/notes"
+	if q != "" && strings.TrimSpace(mode) != "" {
+		path = "/api/v1/notes/search"
+	}
 	if encoded := vals.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
@@ -160,8 +170,32 @@ func (c *Client) GetBacklinks(ctx context.Context, idOrPrefix string, visibility
 	var out noteops.NoteBacklinksResult
 	vals := url.Values{}
 	applyVisibilityQuery(vals, visibility...)
-	path := withQuery("/api/v1/notes/"+url.PathEscape(idOrPrefix)+"/backlinks", vals)
+	path := noteSubresourceAPIPath(idOrPrefix, "/backlinks", vals)
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) GetUnlinkedMentions(ctx context.Context, idOrPrefix string, visibility ...noteops.VisibilityFilter) (*noteops.UnlinkedMentionsResult, error) {
+	var out noteops.UnlinkedMentionsResult
+	vals := url.Values{}
+	applyVisibilityQuery(vals, visibility...)
+	path := noteSubresourceAPIPath(idOrPrefix, "/unlinked-mentions", vals)
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) LinkUnlinkedMention(ctx context.Context, sourceRef, targetRef string) (*noteops.LinkMentionResult, error) {
+	var out noteops.LinkMentionResult
+	path := noteSubresourceAPIPath(sourceRef, "/link-mention", nil)
+	body := map[string]string{
+		"source_note_id": strings.TrimSpace(sourceRef),
+		"target_note_id": strings.TrimSpace(targetRef),
+	}
+	if err := c.doJSON(ctx, http.MethodPost, path, body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -354,6 +388,122 @@ func (c *Client) DetachNoteFromWhiteboard(ctx context.Context, boardIDOrPrefix, 
 	return &out, nil
 }
 
+// ExportNotePayload holds the downloaded binary/HTML payload and metadata from GET /api/v1/notes/{id}/export.
+type ExportNotePayload struct {
+	NoteID   string
+	Format   string
+	Theme    string
+	MimeType string
+	Data     []byte
+}
+
+// OpenDesktopURLResult summarizes the outcome of POST /api/v1/desktop/open-url or offline deep-link resolution.
+type OpenDesktopURLResult struct {
+	OK     bool                 `json:"ok"`
+	Opened bool                 `json:"opened"`
+	Status string               `json:"status,omitempty"`
+	URL    string               `json:"url"`
+	Target model.DeepLinkTarget `json:"target"`
+}
+
+// OpenDesktopURL sends a validated mote:// deep link to POST /api/v1/desktop/open-url on a running server.
+// Returns (result, statusCode, error). When the server is headless (HTTP 503), statusCode is 503 and error is non-nil.
+func (c *Client) OpenDesktopURL(ctx context.Context, rawURL string) (*OpenDesktopURLResult, int, error) {
+	payload, err := json.Marshal(map[string]string{"url": strings.TrimSpace(rawURL)})
+	if err != nil {
+		return nil, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/desktop/open-url", bytes.NewReader(payload))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("request POST %s/api/v1/desktop/open-url failed: %w", c.BaseURL, err)
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if resp.StatusCode >= 400 {
+		var errObj struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(rawResp, &errObj) == nil && errObj.Message != "" {
+			return nil, resp.StatusCode, fmt.Errorf("server error (%d %s): %s", resp.StatusCode, errObj.Error, errObj.Message)
+		}
+		return nil, resp.StatusCode, fmt.Errorf("open-url failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+	}
+	var out OpenDesktopURLResult
+	if len(bytes.TrimSpace(rawResp)) > 0 {
+		if err := json.Unmarshal(rawResp, &out); err != nil {
+			return nil, resp.StatusCode, err
+		}
+	}
+	out.OK = true
+	out.Opened = true
+	if out.Status == "" {
+		out.Status = "opened"
+	}
+	return &out, resp.StatusCode, nil
+}
+
+// DownloadExportNote exports a single note as standalone HTML or PDF via GET /api/v1/notes/{id}/export.
+func (c *Client) DownloadExportNote(ctx context.Context, noteRef, format, theme string) (*ExportNotePayload, error) {
+	vals := url.Values{}
+	if strings.TrimSpace(format) != "" {
+		vals.Set("format", strings.TrimSpace(format))
+	}
+	if strings.TrimSpace(theme) != "" {
+		vals.Set("theme", strings.TrimSpace(theme))
+	}
+	path := noteSubresourceAPIPath(noteRef, "/export", vals)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request GET %s failed: %w", c.BaseURL+path, err)
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		var errObj struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &errObj) == nil && errObj.Message != "" {
+			return nil, fmt.Errorf("server error (%d %s): %s", resp.StatusCode, errObj.Error, errObj.Message)
+		}
+		return nil, fmt.Errorf("export note failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return &ExportNotePayload{
+		NoteID:   strings.TrimSpace(resp.Header.Get("X-Mote-Note-Id")),
+		Format:   strings.ToLower(strings.TrimSpace(format)),
+		Theme:    strings.ToLower(strings.TrimSpace(theme)),
+		MimeType: strings.TrimSpace(resp.Header.Get("Content-Type")),
+		Data:     data,
+	}, nil
+}
+
 // DownloadExportZip downloads the server-generated workspace .zip archive.
 func (c *Client) DownloadExportZip(ctx context.Context, includeTrash bool) ([]byte, error) {
 	path := "/api/v1/export/zip"
@@ -505,6 +655,14 @@ func (c *Client) ChangeSyncPassphrase(ctx context.Context, newPassphrase string,
 		"rotate_recovery": rotateRecovery,
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/passphrase", payload, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SyncGC(ctx context.Context, opts syncfolder.GCOptions) (*syncfolder.GCReport, error) {
+	var out syncfolder.GCReport
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/gc", opts, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

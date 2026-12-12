@@ -3135,7 +3135,7 @@ func (s *AppState) IsNavTargetValid(target NavTarget) bool {
 	defer s.mu.RUnlock()
 
 	switch target.Kind {
-	case NavHome, NavWhiteboards, NavTemplates, NavTrash, NavTags, NavTag:
+	case NavHome, NavWhiteboards, NavTemplates, NavTrash, NavTags, NavTag, NavGraph:
 		return true
 	case NavDatabase:
 		if strings.TrimSpace(target.ID) != "" {

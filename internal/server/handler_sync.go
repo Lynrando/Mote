@@ -3,10 +3,12 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
@@ -260,4 +262,36 @@ func (s *Server) handlePostSyncRecoveryAck(w http.ResponseWriter, _ *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, syncActionResponse{Status: s.syncMgr.Status()})
+}
+
+func (s *Server) handlePostSyncGC(w http.ResponseWriter, r *http.Request) {
+	var opts syncfolder.GCOptions
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+
+	mgr := s.syncMgr
+	if mgr == nil {
+		if sqlStore, ok := s.store.(*db.SQLStore); ok && s.cfg != nil {
+			tmpMgr, err := syncfolder.OpenForDataDir(sqlStore, s.cfg.DataDir, nil)
+			if err == nil && tmpMgr != nil {
+				defer tmpMgr.Close()
+				mgr = tmpMgr
+			}
+		}
+	}
+	if mgr == nil || !mgr.Enabled() {
+		writeErrorJSON(w, http.StatusBadRequest, "sync_disabled", "sync folder is not configured")
+		return
+	}
+
+	rep, err := mgr.GC(r.Context(), opts)
+	if err != nil {
+		writeSyncError(w, http.StatusInternalServerError, "sync_gc_failed", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
 }

@@ -29,6 +29,7 @@ type Dependencies struct {
 	NoteOps         *noteops.Service
 	DesktopSettings *config.DesktopSettingsStore
 	SyncManager     *syncfolder.Manager
+	DesktopOpenURL  func(rawURL string) error
 	Logger          *slog.Logger
 	Version         string
 }
@@ -49,6 +50,9 @@ type Server struct {
 	sseKeepaliveInterval time.Duration
 	handler              http.Handler
 
+	desktopOpenURLMu sync.RWMutex
+	desktopOpenURLFn func(rawURL string) error
+
 	serverInfoReadyOnce sync.Once
 	serverInfoReadyCh   chan struct{}
 }
@@ -67,6 +71,9 @@ func New(deps Dependencies) *Server {
 	ops := deps.NoteOps
 	if ops == nil && deps.Store != nil {
 		ops = noteops.NewService(deps.Store, deps.Broker)
+	}
+	if ops != nil && deps.BlobService != nil {
+		ops.SetBlobService(deps.BlobService)
 	}
 	desktopSettings := deps.DesktopSettings
 	if desktopSettings == nil {
@@ -88,6 +95,7 @@ func New(deps Dependencies) *Server {
 		logger:               deps.Logger,
 		version:              deps.Version,
 		sseKeepaliveInterval: 25 * time.Second,
+		desktopOpenURLFn:     deps.DesktopOpenURL,
 		serverInfoReadyCh:    make(chan struct{}),
 	}
 	s.handler = s.buildHandler()
@@ -99,6 +107,27 @@ func (s *Server) SetSSEKeepaliveInterval(d time.Duration) {
 	if d > 0 {
 		s.sseKeepaliveInterval = d
 	}
+}
+
+// SetDesktopOpenURLHandler registers or clears the callback invoked by POST /api/v1/desktop/open-url
+// to navigate an attached native desktop window to a validated mote:// deep link.
+func (s *Server) SetDesktopOpenURLHandler(fn func(rawURL string) error) {
+	if s == nil {
+		return
+	}
+	s.desktopOpenURLMu.Lock()
+	s.desktopOpenURLFn = fn
+	s.desktopOpenURLMu.Unlock()
+}
+
+func (s *Server) getDesktopOpenURLHandler() func(rawURL string) error {
+	if s == nil {
+		return nil
+	}
+	s.desktopOpenURLMu.RLock()
+	fn := s.desktopOpenURLFn
+	s.desktopOpenURLMu.RUnlock()
+	return fn
 }
 
 // Handler returns the fully wrapped root http.Handler.
@@ -120,8 +149,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sync/lock", s.handlePostSyncLock)
 	mux.HandleFunc("POST /api/v1/sync/passphrase", s.handlePostSyncPassphrase)
 	mux.HandleFunc("POST /api/v1/sync/recovery/ack", s.handlePostSyncRecoveryAck)
+	mux.HandleFunc("POST /api/v1/sync/gc", s.handlePostSyncGC)
 	mux.HandleFunc("GET /api/v1/desktop/settings", s.handleGetDesktopSettings)
 	mux.HandleFunc("PATCH /api/v1/desktop/settings", s.handlePatchDesktopSettings)
+	mux.HandleFunc("POST /api/v1/desktop/open-url", s.handlePostDesktopOpenURL)
 
 	// Workspace snapshot & real-time SSE
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
@@ -130,6 +161,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// Notes CRUD + append + restore + backlinks + headings + revisions + single-note markdown export
 	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
+	mux.HandleFunc("GET /api/v1/notes/search", s.handleListOrSearchNotes)
 	mux.HandleFunc("POST /api/v1/notes", s.handleCreateNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}", s.handleGetNote)
 	mux.HandleFunc("PATCH /api/v1/notes/{id}", s.handleUpdateNote)
@@ -137,6 +169,8 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notes/{id}/append", s.handleAppendNote)
 	mux.HandleFunc("POST /api/v1/notes/{id}/restore", s.handleRestoreNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}/backlinks", s.handleGetNoteBacklinks)
+	mux.HandleFunc("GET /api/v1/notes/{id}/unlinked-mentions", s.handleGetNoteUnlinkedMentions)
+	mux.HandleFunc("POST /api/v1/notes/{id}/link-mention", s.handleLinkNoteMention)
 	mux.HandleFunc("GET /api/v1/notes/{id}/headings", s.handleGetNoteHeadings)
 	mux.HandleFunc("GET /api/v1/notes/{id}/revisions", s.handleListNoteRevisions)
 	mux.HandleFunc("GET /api/v1/notes/{id}/revisions/{revId}", s.handleGetNoteRevision)
@@ -148,6 +182,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notes/{id}/blocks/{blockRef}/convert", s.handleConvertNoteBlock)
 	mux.HandleFunc("POST /api/v1/notes/{id}/blocks/{blockRef}/move", s.handleMoveNoteBlock)
 	mux.HandleFunc("DELETE /api/v1/notes/{id}/blocks/{blockRef}", s.handleDeleteNoteBlock)
+	mux.HandleFunc("GET /api/v1/notes/{id}/export", s.handleExportNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}/export/md", s.handleExportNoteMD)
 
 	// Comments (inline selection threads, block comments, page comments)

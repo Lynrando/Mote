@@ -836,10 +836,19 @@ func NewBlockMathBlock(latex string) *BlockNode {
 
 // NewHTMLBlock creates a pure-preview rendered HTML block node.
 func NewHTMLBlock(rawHTML string) *BlockNode {
+	return NewHTMLBlockWithState(rawHTML, "")
+}
+
+// NewHTMLBlockWithState creates a pure-preview rendered HTML block node with optional JSON state.
+func NewHTMLBlockWithState(rawHTML, stateJSON string) *BlockNode {
+	attrs := map[string]any{"html": rawHTML}
+	if trimmed := strings.TrimSpace(stateJSON); trimmed != "" && trimmed != "{}" {
+		attrs["state"] = trimmed
+	}
 	return &BlockNode{
 		ID:    nextBlockID(),
 		Type:  "htmlBlock",
-		Attrs: map[string]any{"html": rawHTML},
+		Attrs: attrs,
 	}
 }
 
@@ -919,6 +928,19 @@ func NewCollectionBlock(databaseID, title string) *BlockNode {
 	}
 }
 
+// NewEmbedBlock creates a note/section transclusion block (`![[Target#Heading]]`).
+func NewEmbedBlock(target, heading, blockID string) *BlockNode {
+	return &BlockNode{
+		ID:   nextBlockID(),
+		Type: "moteEmbed",
+		Attrs: map[string]any{
+			"target":  strings.TrimSpace(target),
+			"heading": strings.TrimSpace(heading),
+			"blockId": strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(blockID), "^")),
+		},
+	}
+}
+
 // --- Lossless JSON Decode & Encode ---
 
 type pmDocMark struct {
@@ -958,7 +980,7 @@ func isKnownBlockType(t string) bool {
 		"bulletList", "orderedList", "listItem", "taskList", "taskItem",
 		"blockquote", "callout", "codeBlock", "horizontalRule",
 		"table", "tableRow", "tableHeader", "tableCell",
-		"blockMath", "htmlBlock", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection",
+		"blockMath", "htmlBlock", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection", "moteEmbed",
 		"columnList", "column":
 		return true
 	default:
@@ -1300,7 +1322,11 @@ func convertPMBlockNode(n *pmDocNode, root []byte, rawIdx *rawDocIndex, path []i
 	if n.Attrs != nil {
 		if s, ok := n.Attrs["id"].(string); ok {
 			if trimmedID := strings.TrimSpace(s); trimmedID != "" {
-				blkID = trimmedID
+				wbID, _ := n.Attrs["whiteboardId"].(string)
+				wbID = strings.TrimSpace(wbID)
+				if n.Type != "moteWhiteboard" || (wbID != "" && wbID != trimmedID) {
+					blkID = trimmedID
+				}
 			}
 		}
 	}
@@ -1423,7 +1449,12 @@ func decodeBlockNode(raw json.RawMessage) *BlockNode {
 	}
 	blkID := ""
 	if s, ok := n.Attrs["id"].(string); ok && strings.TrimSpace(s) != "" {
-		blkID = strings.TrimSpace(s)
+		trimmedID := strings.TrimSpace(s)
+		wbID, _ := n.Attrs["whiteboardId"].(string)
+		wbID = strings.TrimSpace(wbID)
+		if n.Type != "moteWhiteboard" || (wbID != "" && wbID != trimmedID) {
+			blkID = trimmedID
+		}
 	}
 	if blkID == "" {
 		blkID = nextBlockID()
@@ -1904,6 +1935,15 @@ func collectASTProjection(b *BlockNode, lines *[]string, cover *string, seen map
 			*lines = append(*lines, t)
 		}
 		return
+	case "moteEmbed":
+		target := strings.TrimSpace(b.AttrString("target"))
+		heading := strings.TrimSpace(b.AttrString("heading"))
+		if target != "" && heading != "" {
+			*lines = append(*lines, target+"#"+heading)
+		} else if target != "" {
+			*lines = append(*lines, target)
+		}
+		return
 	case "horizontalRule":
 		return
 	case "blockMath":
@@ -2232,6 +2272,13 @@ func (b *BlockNode) PlainText() string {
 		return b.AttrString("title")
 	case "moteCollection":
 		return b.AttrString("title")
+	case "moteEmbed":
+		target := strings.TrimSpace(b.AttrString("target"))
+		heading := strings.TrimSpace(b.AttrString("heading"))
+		if target != "" && heading != "" {
+			return target + "#" + heading
+		}
+		return target
 	}
 	var parts []string
 	for _, ch := range b.Children {
@@ -2720,7 +2767,7 @@ func extractContainerBlocks(blk *BlockNode) []*BlockNode {
 			return []*BlockNode{NewParagraphBlock("")}
 		}
 		return out
-	case "codeBlock", "table", "blockMath", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection", "htmlBlock", "horizontalRule":
+	case "codeBlock", "table", "blockMath", "moteImage", "moteAttachment", "moteWhiteboard", "moteCollection", "moteEmbed", "htmlBlock", "horizontalRule":
 		return []*BlockNode{cloneForConversion(blk)}
 	default:
 		lines := extractRichLines(blk)

@@ -31,6 +31,7 @@ const (
 	RouteCollection
 	RouteSettings
 	RouteHidden
+	RouteGraph
 )
 
 // Mote shell geometry constants (matching mote/src/app.rs & sidebar.rs).

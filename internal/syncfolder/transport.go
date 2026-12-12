@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -268,6 +270,117 @@ func (t *LocalDirTransport) deleteSnapshot(_ context.Context, fileName string) e
 		return nil
 	}
 	return err
+}
+
+func (t *LocalDirTransport) deleteChunk(_ context.Context, deviceID, fileName string) error {
+	cleanDev := strings.TrimSpace(deviceID)
+	if cleanDev == "" || cleanDev == "." || cleanDev == ".." || strings.ContainsAny(cleanDev, `/\`) {
+		return fmt.Errorf("refusing to delete chunk from invalid device dir %q", deviceID)
+	}
+	if _, _, _, ok := parseChunkFileName(fileName); !ok {
+		return fmt.Errorf("refusing to delete non-canonical chunk filename %q", fileName)
+	}
+	err := os.Remove(filepath.Join(t.root, "ops", cleanDev, filepath.Base(fileName)))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+type remoteBlobEntry struct {
+	relPath string
+	blobID  string
+	size    int64
+}
+
+func (t *LocalDirTransport) listRemoteBlobs(ctx context.Context) ([]remoteBlobEntry, error) {
+	blobsRoot := filepath.Join(t.root, "blobs")
+	if _, err := os.Stat(blobsRoot); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var out []remoteBlobEntry
+	walkErr := filepath.WalkDir(blobsRoot, func(path string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if path == blobsRoot {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		lowerName := strings.ToLower(name)
+		if !strings.HasSuffix(lowerName, BlobFileExt) {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			if os.IsNotExist(infoErr) {
+				return nil
+			}
+			return infoErr
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(blobsRoot, path)
+		if relErr != nil {
+			return relErr
+		}
+		stem := strings.TrimSuffix(lowerName, BlobFileExt)
+		out = append(out, remoteBlobEntry{
+			relPath: rel,
+			blobID:  stem,
+			size:    info.Size(),
+		})
+		return nil
+	})
+	if walkErr != nil {
+		return nil, walkErr
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].relPath < out[j].relPath
+	})
+	return out, nil
+}
+
+func (t *LocalDirTransport) deleteRemoteBlob(_ context.Context, entry remoteBlobEntry) error {
+	cleanRel := filepath.Clean(entry.relPath)
+	if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+		return fmt.Errorf("refusing to delete invalid remote blob path %q", entry.relPath)
+	}
+	if !strings.HasSuffix(strings.ToLower(cleanRel), BlobFileExt) {
+		return fmt.Errorf("refusing to delete non-moteblob path %q", entry.relPath)
+	}
+	blobsRoot := filepath.Join(t.root, "blobs")
+	fullPath := filepath.Join(blobsRoot, cleanRel)
+	if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	sep := string(filepath.Separator)
+	for dir := filepath.Dir(fullPath); dir != blobsRoot && strings.HasPrefix(dir, blobsRoot+sep); dir = filepath.Dir(dir) {
+		if rErr := os.Remove(dir); rErr != nil {
+			break
+		}
+	}
+	return nil
 }
 
 func (t *LocalDirTransport) blobPath(blobIDHex string) (string, bool) {

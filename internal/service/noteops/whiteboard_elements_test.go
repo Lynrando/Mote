@@ -1,17 +1,22 @@
 package noteops_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
+	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 func setupWhiteboardOpsTest(t *testing.T) (*noteops.Service, <-chan any) {
@@ -275,5 +280,281 @@ func TestWhiteboardTitleResolutionElementsConnectorsAndDesktopSceneCompat(t *tes
 	}
 	if cleared.ElementCount != 0 || cleared.ThumbnailSVG != "" || len(cleared.AttachedNoteIDs) != 0 {
 		t.Fatalf("expected empty cleared whiteboard, got %+v", cleared)
+	}
+}
+
+func TestWhiteboardOrthogonalRoutingPreservationAndRESTAPI(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	store, err := sqlite.Open(ctx, filepath.Join(tmpDir, "mote.db"))
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	cfg := config.Defaults()
+	cfg.DataDir = tmpDir
+	if err := cfg.Finalize(); err != nil {
+		t.Fatalf("cfg.Finalize: %v", err)
+	}
+	broker := events.NewBroker()
+	ops := noteops.NewService(store, broker)
+
+	srv := server.New(server.Dependencies{
+		Config:  cfg,
+		Store:   store,
+		Broker:  broker,
+		NoteOps: ops,
+		Version: "test",
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	noteA, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Auth Service",
+		Content: "JWT validation details",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote A: %v", err)
+	}
+	noteB, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Audit Log",
+		Content: "Append-only event log",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote B: %v", err)
+	}
+
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title: "Orthogonal Routing Board",
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard: %v", err)
+	}
+
+	box1, err := ops.AddWhiteboardElement(ctx, wb.ID, noteops.AddWhiteboardElementInput{
+		Type:   "rect",
+		X:      f64(100),
+		Y:      f64(100),
+		Width:  f64(160),
+		Height: f64(90),
+		Text:   sPtr("Ingress"),
+	})
+	if err != nil {
+		t.Fatalf("AddWhiteboardElement box1: %v", err)
+	}
+	box2, err := ops.AddWhiteboardElement(ctx, wb.ID, noteops.AddWhiteboardElementInput{
+		Type:   "rect",
+		X:      f64(420),
+		Y:      f64(260),
+		Width:  f64(160),
+		Height: f64(90),
+		Text:   sPtr("Worker"),
+	})
+	if err != nil {
+		t.Fatalf("AddWhiteboardElement box2: %v", err)
+	}
+
+	// (a1) AddWhiteboardElement with routing="orthogonal" via noteops.
+	addedOrtho, err := ops.AddWhiteboardElement(ctx, wb.ID, noteops.AddWhiteboardElementInput{
+		Type:       "arrow",
+		Routing:    "orthogonal",
+		StartPoint: &noteops.WhiteboardPoint{X: 100, Y: 300},
+		EndPoint:   &noteops.WhiteboardPoint{X: 340, Y: 420},
+		Label:      sPtr("Standalone Elbow"),
+	})
+	if err != nil {
+		t.Fatalf("AddWhiteboardElement orthogonal: %v", err)
+	}
+	if addedOrtho.Element.Routing != "orthogonal" {
+		t.Fatalf("expected added element routing='orthogonal', got %q", addedOrtho.Element.Routing)
+	}
+
+	// (a2) ConnectWhiteboardElements with routing="orthogonal" via noteops.
+	connOrtho, err := ops.ConnectWhiteboardElements(ctx, wb.ID, noteops.ConnectWhiteboardElementsInput{
+		FromElementID: box1.Element.ID,
+		ToElementID:   box2.Element.ID,
+		Routing:       "orthogonal",
+		Label:         "Bound Elbow",
+	})
+	if err != nil {
+		t.Fatalf("ConnectWhiteboardElements orthogonal: %v", err)
+	}
+	if connOrtho.Element.Routing != "orthogonal" {
+		t.Fatalf("expected connected element routing='orthogonal', got %q", connOrtho.Element.Routing)
+	}
+
+	// (a3) UpdateWhiteboardElement switching straight -> orthogonal via noteops.
+	straightLine, err := ops.AddWhiteboardElement(ctx, wb.ID, noteops.AddWhiteboardElementInput{
+		Type:    "line",
+		Routing: "straight",
+	})
+	if err != nil {
+		t.Fatalf("AddWhiteboardElement straight line: %v", err)
+	}
+	upgradedLine, err := ops.UpdateWhiteboardElement(ctx, wb.ID, straightLine.Element.ID, noteops.UpdateWhiteboardElementInput{
+		Routing: sPtr("orthogonal"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateWhiteboardElement to orthogonal: %v", err)
+	}
+	if upgradedLine.Element.Routing != "orthogonal" {
+		t.Fatalf("expected updated line routing='orthogonal', got %q", upgradedLine.Element.Routing)
+	}
+
+	// Invalid routing value is still rejected cleanly.
+	if _, err := ops.AddWhiteboardElement(ctx, wb.ID, noteops.AddWhiteboardElementInput{
+		Type:    "arrow",
+		Routing: "zigzag",
+	}); err == nil {
+		t.Fatal("expected BadRequestError for invalid routing 'zigzag'")
+	}
+
+	// (a4) REST API: POST /elements, POST /connect, and PATCH /elements/{elemId} with routing="orthogonal".
+	doJSONReq := func(method, path string, payload any, wantStatus int) map[string]any {
+		t.Helper()
+		rawBody, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, ts.URL+path, bytes.NewReader(rawBody))
+		if err != nil {
+			t.Fatalf("NewRequest %s %s: %v", method, path, err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("HTTP %s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("HTTP %s %s status=%d (want %d), body=%+v", method, path, resp.StatusCode, wantStatus, out)
+		}
+		return out
+	}
+
+	restAdded := doJSONReq(http.MethodPost, "/api/v1/whiteboards/"+wb.ID+"/elements", map[string]any{
+		"type":        "arrow",
+		"routing":     "orthogonal",
+		"start_point": map[string]any{"x": 40, "y": 40},
+		"end_point":   map[string]any{"x": 220, "y": 90},
+		"label":       "REST Added Ortho",
+	}, http.StatusCreated)
+	restAddedEl := restAdded["element"].(map[string]any)
+	restAddedID := restAddedEl["id"].(string)
+	if restAddedEl["routing"] != "orthogonal" {
+		t.Fatalf("REST POST /elements routing = %v, want 'orthogonal'", restAddedEl["routing"])
+	}
+
+	restConn := doJSONReq(http.MethodPost, "/api/v1/whiteboards/"+wb.ID+"/connect", map[string]any{
+		"from_element_id": box2.Element.ID,
+		"to_element_id":   box1.Element.ID,
+		"routing":         "orthogonal",
+		"label":           "REST Connected Ortho",
+	}, http.StatusCreated)
+	restConnEl := restConn["element"].(map[string]any)
+	restConnID := restConnEl["id"].(string)
+	if restConnEl["routing"] != "orthogonal" {
+		t.Fatalf("REST POST /connect routing = %v, want 'orthogonal'", restConnEl["routing"])
+	}
+
+	// Switch upgradedLine back to curved, then back to orthogonal via REST PATCH!
+	doJSONReq(http.MethodPatch, "/api/v1/whiteboards/"+wb.ID+"/elements/"+upgradedLine.Element.ID, map[string]any{
+		"routing": "curved",
+	}, http.StatusOK)
+	restPatched := doJSONReq(http.MethodPatch, "/api/v1/whiteboards/"+wb.ID+"/elements/"+upgradedLine.Element.ID, map[string]any{
+		"routing": "orthogonal",
+	}, http.StatusOK)
+	if restPatched["element"].(map[string]any)["routing"] != "orthogonal" {
+		t.Fatalf("REST PATCH /elements routing = %v, want 'orthogonal'", restPatched["element"])
+	}
+
+	wantOrthoIDs := []string{
+		addedOrtho.Element.ID,
+		connOrtho.Element.ID,
+		upgradedLine.Element.ID,
+		restAddedID,
+		restConnID,
+	}
+
+	assertAllOrthoPreserved := func(step string) {
+		t.Helper()
+		listed, err := ops.ListWhiteboardElements(ctx, wb.ID)
+		if err != nil {
+			t.Fatalf("%s: ListWhiteboardElements: %v", step, err)
+		}
+		byID := make(map[string]noteops.WhiteboardElement, len(listed.Elements))
+		for _, el := range listed.Elements {
+			byID[el.ID] = el
+		}
+		for _, id := range wantOrthoIDs {
+			el, ok := byID[id]
+			if !ok {
+				t.Fatalf("%s: missing orthogonal connector %s", step, id)
+			}
+			if el.Routing != "orthogonal" {
+				t.Fatalf("%s: connector %s routing reset to %q, want 'orthogonal'", step, id, el.Routing)
+			}
+		}
+
+		fullWB, err := ops.GetWhiteboard(ctx, wb.ID)
+		if err != nil {
+			t.Fatalf("%s: GetWhiteboard: %v", step, err)
+		}
+		parsed := whiteboard.ParseScene(fullWB.SceneJSON)
+		sceneByID := make(map[string]whiteboard.Element, len(parsed.Elements))
+		for _, el := range parsed.Elements {
+			sceneByID[el.ID] = el
+		}
+		for _, id := range wantOrthoIDs {
+			if sceneByID[id].Routing != whiteboard.RoutingOrthogonal {
+				t.Fatalf("%s: SceneJSON connector %s routing=%q, want %q", step, id, sceneByID[id].Routing, whiteboard.RoutingOrthogonal)
+			}
+		}
+	}
+
+	assertAllOrthoPreserved("initial creation")
+
+	// (b1) UpdateWhiteboardElement on ANOTHER element (moving box1) must sync endpoints AND preserve all orthogonal connectors!
+	if _, err := ops.UpdateWhiteboardElement(ctx, wb.ID, box1.Element.ID, noteops.UpdateWhiteboardElementInput{
+		X:    f64(140),
+		Text: sPtr("Ingress Moved"),
+	}); err != nil {
+		t.Fatalf("UpdateWhiteboardElement box1: %v", err)
+	}
+	assertAllOrthoPreserved("after UpdateWhiteboardElement on box1")
+
+	// (b2) AttachNoteToWhiteboard must preserve all orthogonal connectors!
+	if _, err := ops.AttachNoteToWhiteboard(ctx, wb.ID, noteops.AttachNoteToWhiteboardInput{
+		NoteID:      noteA.ID,
+		DisplayMode: "compact",
+	}); err != nil {
+		t.Fatalf("AttachNoteToWhiteboard noteA: %v", err)
+	}
+	assertAllOrthoPreserved("after AttachNoteToWhiteboard noteA")
+
+	if _, err := ops.AttachNoteToWhiteboard(ctx, wb.ID, noteops.AttachNoteToWhiteboardInput{
+		NoteID:      noteB.ID,
+		DisplayMode: "expanded",
+	}); err != nil {
+		t.Fatalf("AttachNoteToWhiteboard noteB: %v", err)
+	}
+	assertAllOrthoPreserved("after AttachNoteToWhiteboard noteB")
+
+	// (b3) DetachNoteFromWhiteboard must also preserve all orthogonal connectors!
+	if _, err := ops.DetachNoteFromWhiteboard(ctx, wb.ID, noteB.ID); err != nil {
+		t.Fatalf("DetachNoteFromWhiteboard noteB: %v", err)
+	}
+	assertAllOrthoPreserved("after DetachNoteFromWhiteboard noteB")
+
+	// Verify ExportWhiteboardSVG renders orthogonal <path d="M ..."> cleanly.
+	svgOut, err := ops.ExportWhiteboardSVG(ctx, wb.ID)
+	if err != nil {
+		t.Fatalf("ExportWhiteboardSVG: %v", err)
+	}
+	if !strings.Contains(svgOut, `<path d="M `) || !strings.Contains(svgOut, "Bound Elbow") {
+		t.Fatalf("expected orthogonal <path> and label in SVG:\n%s", svgOut)
 	}
 }
