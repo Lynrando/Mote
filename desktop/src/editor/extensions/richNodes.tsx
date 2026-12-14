@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Node, mergeAttributes, NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
+import { Mark, Node, mergeAttributes, NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import {
   ChevronRight,
   Download,
   ExternalLink,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   Layers,
   Paperclip,
@@ -14,30 +15,73 @@ import {
 import { useWorkspace } from '../../state/useWorkspace';
 
 /* -------------------------------------------------------------------------- */
+/* Inline Comment Mark (preserves { type: "comment", attrs: { threadId } })   */
+/* -------------------------------------------------------------------------- */
+export const CommentMarkExtension = Mark.create({
+  name: 'comment',
+  inclusive: false,
+  excludes: '',
+
+  addAttributes() {
+    return {
+      threadId: { default: '' },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'span[data-comment-thread]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'span',
+      mergeAttributes(HTMLAttributes, {
+        'data-comment-thread': HTMLAttributes.threadId || '',
+        class: 'mote-comment-mark',
+      }),
+      0,
+    ];
+  },
+});
+
+/* -------------------------------------------------------------------------- */
 /* Callout                                                                    */
 /* -------------------------------------------------------------------------- */
 const CALLOUT_STYLES: Record<string, string> = {
   info: 'border-blue-500/30 bg-blue-500/8',
   tip: 'border-emerald-500/30 bg-emerald-500/8',
+  warn: 'border-amber-500/30 bg-amber-500/10',
   warning: 'border-amber-500/30 bg-amber-500/10',
   danger: 'border-red-500/30 bg-red-500/8',
   note: 'border-[var(--mote-border-strong)] bg-[var(--mote-card)]',
 };
 
+const CALLOUT_HUE_STYLES: Record<string, string> = {
+  blue: 'border-blue-500/30 bg-blue-500/8',
+  green: 'border-emerald-500/30 bg-emerald-500/8',
+  amber: 'border-amber-500/30 bg-amber-500/10',
+  rose: 'border-rose-500/30 bg-rose-500/8',
+  purple: 'border-purple-500/30 bg-purple-500/8',
+  slate: 'border-[var(--mote-border-strong)] bg-[var(--mote-card)]',
+};
+
 function CalloutView({ node, updateAttributes }: NodeViewProps) {
   const variant = String(node.attrs.variant || 'info');
+  const hue = String(node.attrs.hue || '');
   const emoji = String(node.attrs.emoji || node.attrs.icon || '💡');
+  const styleCls = (hue && CALLOUT_HUE_STYLES[hue]) || CALLOUT_STYLES[variant] || CALLOUT_STYLES.note;
   return (
     <NodeViewWrapper
-      className={`my-3 flex items-start gap-3 rounded-xl border px-4 py-3 ${CALLOUT_STYLES[variant] ?? CALLOUT_STYLES.note}`}
+      className={`my-3 flex items-start gap-3 rounded-xl border px-4 py-3 ${styleCls}`}
     >
       <button
         type="button"
         contentEditable={false}
         onClick={() => {
-          const variants = ['info', 'tip', 'warning', 'danger', 'note'];
-          const next = variants[(variants.indexOf(variant) + 1) % variants.length];
-          updateAttributes({ variant: next });
+          const variants = ['info', 'tip', 'warn', 'danger', 'note'];
+          const normalized = variant === 'warning' ? 'warn' : variant;
+          const next = variants[(variants.indexOf(normalized) + 1) % variants.length];
+          updateAttributes({ variant: next, hue: '' });
         }}
         title="Click to cycle callout style"
         className="mt-0.5 select-none text-lg leading-none cursor-pointer"
@@ -60,6 +104,7 @@ export const CalloutExtension = Node.create({
   addAttributes() {
     return {
       variant: { default: 'info' },
+      hue: { default: '' },
       emoji: { default: '💡' },
       icon: { default: '' },
     };
@@ -79,7 +124,7 @@ export const CalloutExtension = Node.create({
 });
 
 /* -------------------------------------------------------------------------- */
-/* Toggle Heading (matches internal/tiptap toggleHeading schema)              */
+/* Toggle Heading & Toggle Block (matches internal/tiptap schemas)            */
 /* -------------------------------------------------------------------------- */
 export const ToggleHeadingSummary = Node.create({
   name: 'toggleHeadingSummary',
@@ -89,7 +134,7 @@ export const ToggleHeadingSummary = Node.create({
     return [{ tag: 'summary[data-toggle-summary]' }];
   },
   renderHTML({ HTMLAttributes }) {
-    return ['summary', mergeAttributes(HTMLAttributes, { 'data-toggle-summary': 'true', class: 'font-semibold cursor-pointer' }), 0];
+    return ['summary', mergeAttributes(HTMLAttributes, { 'data-toggle-summary': 'true', class: 'list-none cursor-pointer' }), 0];
   },
 });
 
@@ -101,18 +146,20 @@ export const ToggleHeadingContent = Node.create({
     return [{ tag: 'div[data-toggle-content]' }];
   },
   renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes, { 'data-toggle-content': 'true', class: 'pl-5 pt-1' }), 0];
+    return ['div', mergeAttributes(HTMLAttributes, { 'data-toggle-content': 'true', class: 'pt-1' }), 0];
   },
 });
 
 function ToggleHeadingView({ node, updateAttributes }: NodeViewProps) {
   const open = node.attrs.open !== false;
-  const level = Number(node.attrs.level || 2);
-  const headingClass =
-    level === 1 ? 'text-xl font-bold' : level === 2 ? 'text-lg font-semibold' : 'text-base font-semibold';
+  const level = Math.max(1, Math.min(3, Number(node.attrs.level || 2)));
 
   return (
-    <NodeViewWrapper className="my-2 rounded-lg border border-transparent p-1 hover:border-[var(--mote-border)]">
+    <NodeViewWrapper
+      data-toggle-open={open ? 'true' : 'false'}
+      data-toggle-level={String(level)}
+      className="mote-toggle-heading my-2 rounded-lg border border-transparent p-1 hover:border-[var(--mote-border)]"
+    >
       <div className="flex items-start gap-1.5">
         <button
           type="button"
@@ -122,7 +169,7 @@ function ToggleHeadingView({ node, updateAttributes }: NodeViewProps) {
         >
           <ChevronRight className={`h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`} />
         </button>
-        <div className={`min-w-0 flex-1 ${open ? '' : '[&>[data-toggle-content]]:hidden'} ${headingClass}`}>
+        <div className="min-w-0 flex-1">
           <NodeViewContent />
         </div>
       </div>
@@ -153,6 +200,79 @@ export const ToggleHeadingExtension = Node.create({
 
   addNodeView() {
     return ReactNodeViewRenderer(ToggleHeadingView);
+  },
+});
+
+export const ToggleBlockSummary = Node.create({
+  name: 'toggleBlockSummary',
+  content: 'inline*',
+  defining: true,
+  parseHTML() {
+    return [{ tag: 'summary[data-toggle-block-summary]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['summary', mergeAttributes(HTMLAttributes, { 'data-toggle-block-summary': 'true', class: 'list-none font-medium cursor-pointer' }), 0];
+  },
+});
+
+export const ToggleBlockContent = Node.create({
+  name: 'toggleBlockContent',
+  content: 'block+',
+  defining: true,
+  parseHTML() {
+    return [{ tag: 'div[data-toggle-block-content]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes(HTMLAttributes, { 'data-toggle-block-content': 'true', 'data-toggle-content': 'true', class: 'pt-1' }), 0];
+  },
+});
+
+function ToggleBlockView({ node, updateAttributes }: NodeViewProps) {
+  const open = node.attrs.open !== false;
+  return (
+    <NodeViewWrapper
+      data-toggle-open={open ? 'true' : 'false'}
+      className="mote-toggle-block my-1.5 rounded-lg border border-transparent p-1 hover:border-[var(--mote-border)]"
+    >
+      <div className="flex items-start gap-1.5">
+        <button
+          type="button"
+          contentEditable={false}
+          onClick={() => updateAttributes({ open: !open })}
+          className="mt-0.5 rounded p-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+        >
+          <ChevronRight className={`h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <NodeViewContent />
+        </div>
+      </div>
+    </NodeViewWrapper>
+  );
+}
+
+export const ToggleBlockExtension = Node.create({
+  name: 'toggleBlock',
+  group: 'block',
+  content: 'toggleBlockSummary toggleBlockContent',
+  defining: true,
+
+  addAttributes() {
+    return {
+      open: { default: true },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'details[data-toggle-block]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['details', mergeAttributes(HTMLAttributes, { 'data-toggle-block': 'true', open: '' }), 0];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(ToggleBlockView);
   },
 });
 
@@ -192,13 +312,22 @@ export const ColumnListExtension = Node.create({
     return [{ tag: 'div[data-mote-columns]' }];
   },
   renderHTML({ node, HTMLAttributes }) {
+    const widths: number[] = [];
+    node.forEach((child) => {
+      const w = Number(child.attrs?.width);
+      widths.push(Number.isFinite(w) && w > 0 ? w : 0);
+    });
+    const hasCustomWidths = widths.length >= 2 && widths.every((w) => w > 0);
     const cols = Math.max(2, Math.min(4, Number(node.attrs.columns || node.childCount || 2)));
+    const template = hasCustomWidths
+      ? widths.map((w) => `minmax(0, ${w}fr)`).join(' ')
+      : `repeat(${cols}, minmax(0, 1fr))`;
     return [
       'div',
       mergeAttributes(HTMLAttributes, {
         'data-mote-columns': 'true',
         class: 'mote-columns',
-        style: `grid-template-columns: repeat(${cols}, minmax(0, 1fr))`,
+        style: `grid-template-columns: ${template}`,
       }),
       0,
     ];
@@ -392,14 +521,30 @@ export const MoteImageExtension = Node.create({
   },
 });
 
+function friendlyMimeLabel(mime: string, filename: string): string {
+  const m = mime.toLowerCase();
+  if (m === 'application/pdf' || filename.toLowerCase().endsWith('.pdf')) return 'PDF';
+  if (m.includes('wordprocessingml') || m.includes('msword')) return 'Word';
+  if (m.includes('spreadsheetml') || m.includes('excel') || m === 'text/csv') return 'Spreadsheet';
+  if (m.includes('presentationml') || m.includes('powerpoint')) return 'Presentation';
+  if (m.includes('zip') || m.includes('tar') || m.includes('gzip')) return 'Archive';
+  if (m.startsWith('audio/')) return 'Audio';
+  if (m.startsWith('video/')) return 'Video';
+  if (m.startsWith('image/')) return 'Image';
+  if (m.startsWith('text/')) return 'Text';
+  const ext = filename.includes('.') ? filename.split('.').pop()?.toUpperCase() : '';
+  return ext || 'File';
+}
+
 function MoteAttachmentView({ node }: NodeViewProps) {
-  const { api } = useWorkspace();
+  const { api, pushToast } = useWorkspace();
   const sha = String(node.attrs.sha256 || '');
   const filename = String(node.attrs.filename || 'Attachment');
   const mime = String(node.attrs.mimeType || '');
   const sizeBytes = Number(node.attrs.sizeBytes || 0);
   const url = sha ? api.blobUrl(sha) : '';
   const isAudio = mime.startsWith('audio/');
+  const label = friendlyMimeLabel(mime, filename);
 
   return (
     <NodeViewWrapper className="my-2.5" contentEditable={false}>
@@ -411,20 +556,51 @@ function MoteAttachmentView({ node }: NodeViewProps) {
           <div className="min-w-0">
             <div className="truncate text-sm font-medium">{filename}</div>
             <div className="text-xs text-[var(--mote-muted)]">
-              {mime || 'File'} {sizeBytes > 0 ? `· ${(sizeBytes / 1024).toFixed(1)} KB` : ''}
+              {label} {sizeBytes > 0 ? `· ${(sizeBytes / 1024).toFixed(1)} KB` : ''}
             </div>
             {isAudio && url && <audio controls src={url} className="mt-2 h-8 max-w-xs" />}
           </div>
         </div>
-        {url && (
-          <a
-            href={url}
-            download={filename}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)]"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Download
-          </a>
+        {sha && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {window.moteDesktop ? (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await window.moteDesktop?.openBlob(sha, filename);
+                    if (res && !res.ok) pushToast({ kind: 'error', message: res.error || 'Could not open attachment' });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open
+                </button>
+                <button
+                  type="button"
+                  title="Reveal in Folder"
+                  onClick={async () => {
+                    const res = await window.moteDesktop?.revealBlob(sha);
+                    if (res && !res.ok) pushToast({ kind: 'error', message: res.error || 'File not found on disk' });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : (
+              url && (
+                <a
+                  href={url}
+                  download={filename}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download
+                </a>
+              )
+            )}
+          </div>
         )}
       </div>
     </NodeViewWrapper>

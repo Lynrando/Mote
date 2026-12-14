@@ -8,17 +8,24 @@ export interface HtmlBlockContextCallbacks {
 }
 
 const MAX_STATE_BYTES = 64 * 1024;
+const HTML_BLOCK_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data:; img-src mote-asset: https: data: blob:; font-src https: data:; media-src mote-asset: https: data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
 
-function buildSrcDoc(
-  rawHTML: string,
-  stateJson: string,
-  dark: boolean,
-  nonce: string,
-): string {
+function themeVarsCss(dark: boolean): string {
+  return dark
+    ? `--mote-bg:#14171f;--mote-page-bg:#14171f;--mote-surface:#1c202a;--mote-card:#202531;--mote-fg:#f1f5f9;--mote-text:#f1f5f9;--mote-muted:#94a3b8;--mote-border:rgba(255,255,255,0.1);--mote-accent:#3b9cff;--mote-link:#3b9cff;--mote-accent-soft:rgba(59,156,255,0.16);--mote-font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;--mote-font-mono:"SF Mono",Menlo,Monaco,Consolas,monospace;color-scheme:dark;`
+    : `--mote-bg:#ffffff;--mote-page-bg:#ffffff;--mote-surface:#f8fafc;--mote-card:#ffffff;--mote-fg:#0f172a;--mote-text:#0f172a;--mote-muted:#64748b;--mote-border:rgba(15,23,42,0.1);--mote-accent:#007aff;--mote-link:#007aff;--mote-accent-soft:rgba(0,122,255,0.12);--mote-font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;--mote-font-mono:"SF Mono",Menlo,Monaco,Consolas,monospace;color-scheme:light;`;
+}
+
+function rewriteLocalAssets(html: string): string {
+  return html.replace(/(["'(])(?:\.?\/)?assets\/([a-fA-F0-9]{32,64})(?=["')?#])/g, '$1mote-asset://$2');
+}
+
+function buildSrcDoc(rawHTML: string, stateJson: string, dark: boolean, nonce: string): string {
   const safeState = (() => {
     try {
       const s = stateJson?.trim() || '{}';
-      if (s.length <= MAX_STATE_BYTES && JSON.parse(s)) {
+      if (new TextEncoder().encode(s).length <= MAX_STATE_BYTES && JSON.parse(s) !== undefined) {
         return s.replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
       }
     } catch {
@@ -27,36 +34,51 @@ function buildSrcDoc(
     return '{}';
   })();
 
-  const vars = dark
-    ? `--mote-bg:#14171f;--mote-surface:#1c202a;--mote-card:#202531;--mote-fg:#f1f5f9;--mote-text:#f1f5f9;--mote-muted:#94a3b8;--mote-border:rgba(255,255,255,0.1);--mote-accent:#3b9cff;--mote-accent-soft:rgba(59,156,255,0.16);color-scheme:dark;`
-    : `--mote-bg:#ffffff;--mote-surface:#f8fafc;--mote-card:#ffffff;--mote-fg:#0f172a;--mote-text:#0f172a;--mote-muted:#64748b;--mote-border:rgba(15,23,42,0.1);--mote-accent:#007aff;--mote-accent-soft:rgba(0,122,255,0.12);color-scheme:light;`;
-
-  return `<!doctype html>
-<html class="${dark ? 'dark' : ''}">
-<head>
-<meta charset="utf-8"/>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';"/>
-<style>
-:root{${vars}}
-html,body{margin:0;padding:0;background:transparent;color:var(--mote-fg);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;overflow:hidden;}
+  const lightVars = themeVarsCss(false);
+  const darkVars = themeVarsCss(true);
+  const injectedHead = `<meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="${HTML_BLOCK_CSP}"/>
+<style id="__mote_theme_style">
+:root{${dark ? darkVars : lightVars}}
+html,body{margin:0;padding:0;background:transparent;color:var(--mote-fg);font-family:var(--mote-font-sans);overflow:hidden;}
 *{box-sizing:border-box;}
-a{color:var(--mote-accent);}
+a{color:var(--mote-link);}
 </style>
 <script>
 (function(){
   var NONCE=${JSON.stringify(nonce)};
+  var LIGHT_VARS=${JSON.stringify(lightVars)};
+  var DARK_VARS=${JSON.stringify(darkVars)};
+  var MAX_BYTES=${MAX_STATE_BYTES};
   var _state=${safeState};
+  var _dark=${dark ? 'true' : 'false'};
   var _pending={};
-  var _listeners=[];
+  var _dataListeners=[];
+  var _themeListeners=[];
   var _reqSeq=0;
   function post(payload){ parent.postMessage(Object.assign({__moteHtml:true,nonce:NONCE},payload),'*'); }
+  function byteLen(s){ return typeof TextEncoder!=='undefined' ? new TextEncoder().encode(s).length : s.length*2; }
+  function applyTheme(isDark){
+    _dark=Boolean(isDark);
+    document.documentElement.classList.toggle('dark',_dark);
+    document.documentElement.setAttribute('data-theme',_dark?'dark':'light');
+    var st=document.getElementById('__mote_theme_style');
+    if(st){ st.textContent=':root{'+(_dark?DARK_VARS:LIGHT_VARS)+'}html,body{margin:0;padding:0;background:transparent;color:var(--mote-fg);font-family:var(--mote-font-sans);overflow:hidden;}*{box-sizing:border-box;}a{color:var(--mote-link);}'; }
+    _themeListeners.forEach(function(fn){ try{fn(_dark?'dark':'light');}catch(_){} });
+  }
   window.mote={
     getState:function(){ return JSON.parse(JSON.stringify(_state)); },
-    setState:function(patch){
-      if(patch && typeof patch==='object'){
-        _state=Object.assign({},_state,patch);
-        post({op:'setState',state:JSON.stringify(_state)});
-      }
+    setState:function(patch,opts){
+      var next=(opts && opts.replace)
+        ? patch
+        : (patch && typeof patch==='object' && !Array.isArray(patch) && _state && typeof _state==='object' && !Array.isArray(_state))
+          ? Object.assign({},_state,patch)
+          : patch;
+      var serialized=JSON.stringify(next===undefined?{}:next);
+      if(byteLen(serialized)>MAX_BYTES){ throw new RangeError('HTML block state exceeds 64 KiB limit'); }
+      _state=JSON.parse(serialized);
+      post({op:'setState',state:serialized});
+      setTimeout(reportHeight,0);
       return window.mote.getState();
     },
     navigate:function(target,opts){
@@ -64,15 +86,26 @@ a{color:var(--mote-accent);}
     },
     queryCollection:function(ref,opts){
       return new Promise(function(resolve,reject){
+        var trimmed=String(ref||'').trim();
+        if(!trimmed){ reject(new Error('Collection reference is required')); return; }
         var reqId='r'+(++_reqSeq);
-        _pending[reqId]={resolve:resolve,reject:reject};
-        post({op:'queryCollection',reqId:reqId,collectionRef:String(ref||''),view:opts&&opts.view||'',limit:opts&&opts.limit||50});
+        var timeoutMs=(opts && typeof opts.timeoutMs==='number' && opts.timeoutMs>0)?opts.timeoutMs:15000;
+        var timer=setTimeout(function(){
+          if(_pending[reqId]){ delete _pending[reqId]; reject(new Error('Collection query timed out')); }
+        }, timeoutMs);
+        _pending[reqId]={resolve:function(v){clearTimeout(timer);resolve(v);},reject:function(e){clearTimeout(timer);reject(e);}};
+        post({op:'queryCollection',reqId:reqId,collectionRef:trimmed,view:opts&&opts.view||'',limit:opts&&opts.limit||50});
       });
     },
     onDataChange:function(fn){
-      if(typeof fn==='function'){ _listeners.push(fn); }
-      return function(){ _listeners=_listeners.filter(function(f){return f!==fn;}); };
-    }
+      if(typeof fn==='function'){ _dataListeners.push(fn); }
+      return function(){ _dataListeners=_dataListeners.filter(function(f){return f!==fn;}); };
+    },
+    onThemeChange:function(fn){
+      if(typeof fn==='function'){ _themeListeners.push(fn); }
+      return function(){ _themeListeners=_themeListeners.filter(function(f){return f!==fn;}); };
+    },
+    getTheme:function(){ return _dark?'dark':'light'; }
   };
   window.addEventListener('message',function(ev){
     var d=ev.data;
@@ -81,14 +114,16 @@ a{color:var(--mote-accent);}
       var p=_pending[d.reqId]; delete _pending[d.reqId];
       if(d.error) p.reject(new Error(d.error)); else p.resolve(d.data);
     } else if(d.op==='dataChange'){
-      _listeners.forEach(function(fn){ try{fn(d.event);}catch(_){} });
+      _dataListeners.forEach(function(fn){ try{fn(d.event);}catch(_){} });
+    } else if(d.op==='themeChange'){
+      applyTheme(d.dark);
     }
   });
   document.addEventListener('click',function(e){
-    var a=e.target && e.target.closest ? e.target.closest('a') : null;
-    if(!a) return;
-    var wl=a.getAttribute('data-wikilink');
-    var href=a.getAttribute('href')||'';
+    var el=e.target && e.target.closest ? e.target.closest('[data-wikilink], a') : null;
+    if(!el) return;
+    var wl=el.getAttribute('data-wikilink');
+    var href=el.getAttribute('href')||'';
     if(wl){ e.preventDefault(); window.mote.navigate('[['+wl+']]',{split:e.metaKey||e.ctrlKey}); }
     else if(/^mote:\\/\\//i.test(href)){ e.preventDefault(); window.mote.navigate(href,{split:e.metaKey||e.ctrlKey}); }
   });
@@ -104,9 +139,22 @@ a{color:var(--mote-accent);}
     setTimeout(reportHeight, 120);
   });
 })();
-</script>
-</head>
-<body>${rawHTML}</body>
+</script>`;
+
+  const rewritten = rewriteLocalAssets(rawHTML);
+  const trimmed = rewritten.trim();
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    if (/<head[\s>]/i.test(rewritten)) {
+      return rewritten.replace(/<head([^>]*)>/i, `<head$1>${injectedHead}`);
+    }
+    if (/<html([^>]*)>/i.test(rewritten)) {
+      return rewritten.replace(/<html([^>]*)>/i, `<html$1><head>${injectedHead}</head>`);
+    }
+  }
+  return `<!doctype html>
+<html class="${dark ? 'dark' : ''}" data-theme="${dark ? 'dark' : 'light'}">
+<head>${injectedHead}</head>
+<body>${rewritten}</body>
 </html>`;
 }
 
@@ -118,31 +166,60 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
   const [height, setHeight] = useState(140);
   const [lightbox, setLightbox] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const lightboxIframeRef = useRef<HTMLIFrameElement | null>(null);
   const nonceRef = useRef(`mhb-${Math.random().toString(36).slice(2, 10)}`);
+  const initialDarkRef = useRef(isDark);
 
   const srcDoc = useMemo(
-    () => buildSrcDoc(rawHTML, stateJson, isDark, nonceRef.current),
-    // Keep iframe stable while editing state internally; rebuild only when rawHTML or theme changes
+    () => buildSrcDoc(rawHTML, stateJson, initialDarkRef.current, nonceRef.current),
+    // Keep iframe alive across state & theme changes (theme updates via postMessage without destroying JS state!)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rawHTML, isDark],
+    [rawHTML],
   );
 
-  // Forward workspace SSE data changes to live window.mote.onDataChange listeners
+  // Build fresh Lightbox srcDoc with current live stateJson when lightbox opens
+  const lightboxSrcDoc = useMemo(
+    () => (lightbox ? buildSrcDoc(rawHTML, stateJson, isDark, nonceRef.current) : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lightbox, rawHTML],
+  );
+
+  // Live theme sync without reloading iframe
   useEffect(() => {
-    if (!sseTick || !iframeRef.current?.contentWindow) return;
-    iframeRef.current.contentWindow.postMessage(
-      { __moteHost: true, nonce: nonceRef.current, op: 'dataChange', event: lastEvent },
-      '*',
-    );
+    const msg = { __moteHost: true, nonce: nonceRef.current, op: 'themeChange', dark: isDark };
+    iframeRef.current?.contentWindow?.postMessage(msg, '*');
+    lightboxIframeRef.current?.contentWindow?.postMessage(msg, '*');
+  }, [isDark]);
+
+  // Forward workspace SSE data changes to both inline & lightbox iframes
+  useEffect(() => {
+    if (!sseTick) return;
+    const msg = { __moteHost: true, nonce: nonceRef.current, op: 'dataChange', event: lastEvent };
+    iframeRef.current?.contentWindow?.postMessage(msg, '*');
+    lightboxIframeRef.current?.contentWindow?.postMessage(msg, '*');
   }, [sseTick, lastEvent]);
+
+  // Close Lightbox on Esc
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setLightbox(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
 
   useEffect(() => {
     const onMessage = async (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.__moteHtml !== true || d.nonce !== nonceRef.current) return;
+      const replyTarget = (ev.source as Window | null) ?? iframeRef.current?.contentWindow;
       if (d.op === 'resize' && typeof d.height === 'number' && d.height >= 40) {
-        setHeight(d.height);
-      } else if (d.op === 'setState' && typeof d.state === 'string' && d.state.length <= MAX_STATE_BYTES) {
+        if (ev.source === iframeRef.current?.contentWindow) setHeight(d.height);
+      } else if (d.op === 'setState' && typeof d.state === 'string' && new TextEncoder().encode(d.state).length <= MAX_STATE_BYTES) {
         updateAttributes({ state: d.state });
       } else if (d.op === 'navigate' && typeof d.target === 'string') {
         const target = d.target.trim();
@@ -150,27 +227,50 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
         if (/^mote:\/\//i.test(target)) {
           openDeepLink(target);
         } else {
-          const clean = target.replace(/^\[\[|\]\]$/g, '').trim();
+          // Support [[Title#Heading|Alias]] syntax cleanly
+          const stripped = target.replace(/^\[\[|\]\]$/g, '').split('|')[0].trim();
+          const hashIdx = stripped.indexOf('#');
+          const titlePart = (hashIdx >= 0 ? stripped.slice(0, hashIdx) : stripped).trim();
+          const headingPart = hashIdx >= 0 ? stripped.slice(hashIdx + 1).trim() : undefined;
           const match = workspace?.notes.find(
-            (n) => !n.deleted_at && (n.id === clean || n.title.toLowerCase() === clean.toLowerCase()),
+            (n) => !n.deleted_at && !n.effective_hidden && (n.id === titlePart || n.title.toLowerCase() === titlePart.toLowerCase()),
           );
-          if (match) navigate({ kind: 'note', noteId: match.id }, { split });
+          if (match) navigate({ kind: 'note', noteId: match.id, heading: headingPart }, { split });
         }
       } else if (d.op === 'queryCollection' && typeof d.reqId === 'string' && typeof d.collectionRef === 'string') {
-        const win = iframeRef.current?.contentWindow;
         try {
           const ref = d.collectionRef.trim();
+          if (!ref) throw new Error('Collection reference is required');
           const col = workspace?.databases.find(
-            (db) => !db.deleted_at && (db.id === ref || db.name.toLowerCase() === ref.toLowerCase()),
+            (db) => !db.deleted_at && !db.hidden_at && (db.id === ref || db.name.toLowerCase() === ref.toLowerCase()),
           );
-          const colId = col?.id ?? ref;
-          const res = await api.listCollectionRecords(colId, {
+          if (!col) throw new Error(`Collection "${ref}" not found`);
+          const res = await api.listCollectionRecords(col.id, {
             view: typeof d.view === 'string' && d.view ? d.view : undefined,
             limit: typeof d.limit === 'number' ? d.limit : 50,
           });
-          win?.postMessage({ __moteHost: true, nonce: nonceRef.current, op: 'queryResult', reqId: d.reqId, data: res }, '*');
+          const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === col.id);
+          const colViews = (workspace?.views || []).filter((v) => !v.deleted_at && v.database_id === col.id);
+          const rawRecs = Array.isArray(res.records) ? res.records : [];
+          replyTarget?.postMessage(
+            {
+              __moteHost: true,
+              nonce: nonceRef.current,
+              op: 'queryResult',
+              reqId: d.reqId,
+              data: {
+                ...res,
+                collection: col,
+                properties: colProps,
+                views: colViews,
+                records: rawRecs,
+                rows: rawRecs,
+              },
+            },
+            '*',
+          );
         } catch (err) {
-          win?.postMessage(
+          replyTarget?.postMessage(
             {
               __moteHost: true,
               nonce: nonceRef.current,
@@ -244,9 +344,10 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
               </button>
             </div>
             <iframe
+              ref={lightboxIframeRef}
               title="Mote Live HTML Block Expanded"
               sandbox="allow-scripts"
-              srcDoc={srcDoc}
+              srcDoc={lightboxSrcDoc}
               className="h-full w-full flex-1 rounded-xl border border-[var(--mote-border)] bg-transparent"
             />
           </div>

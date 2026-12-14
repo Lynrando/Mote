@@ -366,6 +366,19 @@ func (s *Server) handleListNoteRevisions(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": revs})
 }
 
+func (s *Server) handleCreateNoteRevision(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	rev, err := s.noteOps.CreateNoteRevision(r.Context(), noteRefFromRequest(r))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, rev)
+}
+
 func (s *Server) handleGetNoteRevision(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
@@ -392,10 +405,13 @@ func (s *Server) handleRestoreNoteRevision(w http.ResponseWriter, r *http.Reques
 	if decoded, err := url.PathUnescape(revID); err == nil {
 		revID = decoded
 	}
-	note, err := s.noteOps.RestoreNoteRevision(r.Context(), noteRefFromRequest(r), revID)
+	note, backupRevID, err := s.noteOps.RestoreNoteRevisionWithBackup(r.Context(), noteRefFromRequest(r), revID)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
+	}
+	if backupRevID != "" {
+		w.Header().Set("X-Mote-Backup-Revision-Id", backupRevID)
 	}
 	writeJSON(w, http.StatusOK, note)
 }

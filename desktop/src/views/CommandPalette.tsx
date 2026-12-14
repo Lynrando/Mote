@@ -129,7 +129,7 @@ export function CommandPalette() {
     if (!trimmed) {
       const recent: PaletteEntry[] = [];
       for (const rid of prefs.recent_note_ids || []) {
-        const n = workspace?.notes.find((x) => !x.deleted_at && x.id === rid);
+        const n = workspace?.notes.find((x) => !x.deleted_at && !x.effective_hidden && x.id === rid);
         if (n) {
           recent.push({
             id: `rec-${n.id}`,
@@ -249,7 +249,11 @@ export function CommandPalette() {
             entries.map((entry, idx) => (
               <button
                 key={entry.id}
+                ref={(el) => {
+                  if (idx === sel && el) el.scrollIntoView({ block: 'nearest' });
+                }}
                 type="button"
+                onMouseEnter={() => setSel(idx)}
                 onClick={(e) => {
                   entry.run(e.metaKey || e.ctrlKey);
                   setCommandPaletteOpen(false);

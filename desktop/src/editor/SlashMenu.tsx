@@ -80,9 +80,25 @@ export function buildSlashCommands(opts: {
       id: 'todo',
       title: 'Task List',
       subtitle: 'Checkboxes & todos',
-      keywords: ['todo', 'task', 'check', 'db', 'daiban', '待办'],
+      keywords: ['todo', 'task', 'check', 'daiban', '待办'],
       icon: <ListTodo className="h-4 w-4" />,
       run: (ed) => ed.chain().focus().toggleTaskList().run(),
+    },
+    {
+      id: 'toggle',
+      title: 'Toggle List',
+      subtitle: 'Collapsible block',
+      keywords: ['toggle', 'collapse', 'details', 'zd', 'zhedie', '折叠'],
+      icon: <List className="h-4 w-4" />,
+      run: (ed) =>
+        ed.chain().focus().insertContent({
+          type: 'toggleBlock',
+          attrs: { open: true },
+          content: [
+            { type: 'toggleBlockSummary', content: [{ type: 'text', text: 'Toggle title' }] },
+            { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
+          ],
+        }).run(),
     },
     {
       id: 'callout',
@@ -147,7 +163,7 @@ export function buildSlashCommands(opts: {
       subtitle: 'LaTeX math block',
       keywords: ['math', 'latex', 'equation', 'gs', 'gongshi', '公式'],
       icon: <Sigma className="h-4 w-4" />,
-      run: (ed) => ed.chain().focus().insertContent({ type: 'blockMath', attrs: { latex: 'E = mc^2' } }).run(),
+      run: (ed) => ed.chain().focus().insertContent({ type: 'blockMath', attrs: { latex: '' } }).run(),
     },
     {
       id: 'table',

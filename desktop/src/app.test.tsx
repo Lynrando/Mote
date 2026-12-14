@@ -44,7 +44,7 @@ describe('Mote Electron Frontend Core', () => {
 
   it('builds blob URLs cleanly on MoteApiClient', () => {
     const client = new MoteApiClient('http://127.0.0.1:5230/');
-    expect(client.blobUrl('deadbeef', 400)).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?w=400');
+    expect(client.blobUrl('deadbeef', 400)).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?thumb=w400');
   });
 
   it('enforces zero sparkles icon usage across the entire desktop frontend', () => {

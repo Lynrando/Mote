@@ -20,14 +20,16 @@ export function HistoryDrawer({
   const { api, pushToast } = useWorkspace();
   const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
   const [selected, setSelected] = useState<RevisionSummary | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showDiff, setShowDiff] = useState(true);
 
   const loadList = async () => {
     try {
       const res = await api.listRevisions(noteId);
       setRevisions(res.revisions || []);
-    } catch {
-      // ignore
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load version history');
     }
   };
 
@@ -36,23 +38,53 @@ export function HistoryDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const selectRev = async (rev: RevisionSummary) => {
     try {
       const full = await api.getRevision(noteId, rev.id);
       setSelected(full);
-    } catch {
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Failed to load snapshot: ${err instanceof Error ? err.message : String(err)}` });
       setSelected(rev);
     }
   };
 
   const handleRestore = async (rev: RevisionSummary) => {
     try {
-      await api.restoreRevision(noteId, rev.id);
+      const { backupRevisionId } = await api.restoreRevision(noteId, rev.id);
       await onRestored();
-      pushToast({ kind: 'success', message: 'Restored revision' });
+      await loadList();
+      pushToast({
+        kind: backupRevisionId ? 'undo' : 'success',
+        message: 'Restored revision',
+        onUndo: backupRevisionId
+          ? async () => {
+              await api.restoreRevision(noteId, backupRevisionId);
+              await onRestored();
+              await loadList();
+            }
+          : undefined,
+      });
     } catch (err) {
       pushToast({ kind: 'error', message: `Restore failed: ${err instanceof Error ? err.message : String(err)}` });
     }
+  };
+
+  const reasonLabel = (reason?: string) => {
+    if (reason === 'manual') return 'Manual snapshot';
+    if (reason === 'before_restore') return 'Before restore';
+    if (reason === 'sync_conflict') return 'Sync conflict';
+    return 'Auto snapshot';
   };
 
   const diffLines = useMemo(() => {
@@ -71,9 +103,14 @@ export function HistoryDrawer({
           <button
             type="button"
             onClick={async () => {
-              await onSaveSnapshot();
-              await loadList();
-              pushToast({ kind: 'success', message: 'Snapshot saved' });
+              try {
+                await onSaveSnapshot();
+                await api.createRevision(noteId);
+                await loadList();
+                pushToast({ kind: 'success', message: 'Snapshot saved' });
+              } catch (err) {
+                pushToast({ kind: 'error', message: `Snapshot failed: ${err instanceof Error ? err.message : String(err)}` });
+              }
             }}
             className="inline-flex items-center gap-1 rounded-md bg-[var(--mote-accent-soft)] px-2 py-1 text-xs font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
           >
@@ -92,6 +129,14 @@ export function HistoryDrawer({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        {loadError && (
+          <div className="flex items-center justify-between rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
+            <span className="truncate">{loadError}</span>
+            <button type="button" onClick={() => void loadList()} className="ml-2 underline cursor-pointer">
+              Retry
+            </button>
+          </div>
+        )}
         {revisions.length === 0 ? (
           <div className="py-10 text-center text-xs text-[var(--mote-muted)]">No snapshots recorded yet.</div>
         ) : (
@@ -105,9 +150,13 @@ export function HistoryDrawer({
                   : 'border-[var(--mote-border)] bg-[var(--mote-card)] hover:border-[var(--mote-border-strong)]'
               }`}
             >
-              <div className="flex items-center justify-between">
-                <span className="font-medium truncate">{rev.label || rev.title || 'Snapshot'}</span>
-                <span className="text-[11px] text-[var(--mote-muted)]">{formatRelativeTime(rev.created_at)}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium truncate">{rev.title || 'Untitled'}</span>
+                <span className="shrink-0 text-[11px] text-[var(--mote-muted)]">{formatRelativeTime(rev.created_at)}</span>
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--mote-muted)]">
+                <span className="rounded bg-zinc-500/12 px-1.5 py-0.5">{reasonLabel(rev.reason)}</span>
+                {rev.excerpt && <span className="truncate">{rev.excerpt}</span>}
               </div>
               {selected?.id === rev.id && (
                 <div className="mt-2 space-y-2 border-t border-[var(--mote-border)] pt-2">

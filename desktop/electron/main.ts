@@ -10,8 +10,9 @@ import {
 } from 'electron';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { APP_ORIGIN, mountAppStaticProtocol, registerAppSchemePrivileges } from './protocol';
+import { APP_ORIGIN, mountAppStaticProtocol, mountAssetProtocol, registerAppSchemePrivileges } from './protocol';
 import { GoSidecar, resolveSidecarBinaryPath } from './sidecar';
 import { WindowManager } from './windows';
 
@@ -370,6 +371,64 @@ function registerIpcHandlers(binaryPath: string): void {
     if (targetPath) shell.showItemInFolder(path.resolve(targetPath));
   });
 
+  const resolveBlobDiskPath = (hash: string): string | null => {
+    const clean = (hash || '').replace(/[^a-fA-F0-9]/g, '');
+    const dataDir = sidecar.readyInfo?.data_dir;
+    if (!clean || clean.length < 16 || !dataDir) return null;
+    const disk = path.join(dataDir, 'assets', clean.slice(0, 2), clean.slice(2, 4), clean);
+    return fs.existsSync(disk) ? disk : null;
+  };
+
+  ipcMain.handle('mote:open-blob', async (_ev, hash: string, filename?: string) => {
+    const disk = resolveBlobDiskPath(hash);
+    if (!disk) return { ok: false, error: 'Attachment file not found on disk' };
+    try {
+      let target = disk;
+      const ext = filename ? path.extname(filename) : '';
+      if (ext && /^[.a-zA-Z0-9_-]{2,12}$/.test(ext)) {
+        const safeBase = path.basename(filename || hash).replace(/[/\\:*?"<>|]/g, '_');
+        const previewDir = path.join(os.tmpdir(), 'mote-open-preview');
+        fs.mkdirSync(previewDir, { recursive: true });
+        target = path.join(previewDir, `${hash.slice(0, 12)}-${safeBase}`);
+        if (!fs.existsSync(target)) {
+          fs.copyFileSync(disk, target);
+        }
+      }
+      const errMsg = await shell.openPath(target);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('mote:reveal-blob', (_ev, hash: string) => {
+    const disk = resolveBlobDiskPath(hash);
+    if (!disk) return { ok: false, error: 'Attachment file not found on disk' };
+    shell.showItemInFolder(disk);
+    return { ok: true };
+  });
+
+  ipcMain.handle('mote:set-always-on-top', (ev, val: boolean) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (!win || win.isDestroyed()) return false;
+    win.setAlwaysOnTop(Boolean(val));
+    return win.isAlwaysOnTop();
+  });
+
+  ipcMain.handle('mote:open-note-in-main', (_ev, noteId: string) => {
+    if (noteId) winMgr?.openNoteInMain(noteId);
+  });
+
+  ipcMain.handle('mote:set-window-title', (ev, title: string) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (win && !win.isDestroyed()) win.setTitle(title || 'Mote');
+  });
+
+  ipcMain.handle('mote:set-document-edited', (ev, edited: boolean) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (win && !win.isDestroyed()) winMgr?.setDocumentEdited(win, Boolean(edited));
+  });
+
   ipcMain.handle('mote:get-perf-snapshot', () => {
     const raw = app.getAppMetrics();
     const metrics = raw.map((m) => ({
@@ -451,6 +510,7 @@ if (!gotLock) {
       const distDir = path.join(app.getAppPath(), 'dist');
       mountAppStaticProtocol(distDir);
     }
+    mountAssetProtocol(() => sidecar.readyInfo?.url ?? 'http://127.0.0.1:5230');
 
     const binaryPath =
       process.env.MOTE_SIDECAR_BIN ||
@@ -537,7 +597,11 @@ if (!gotLock) {
     app.quit();
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (winMgr && !winMgr.confirmCloseDirtyExternalWindows()) {
+      event.preventDefault();
+      return;
+    }
     winMgr?.setQuitting(true);
     globalShortcut.unregisterAll();
   });

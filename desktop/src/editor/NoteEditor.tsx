@@ -44,12 +44,16 @@ import {
   CalloutExtension,
   ColumnExtension,
   ColumnListExtension,
+  CommentMarkExtension,
   MoteAttachmentExtension,
   MoteCollectionExtension,
   MoteEmbedExtension,
   MoteImageExtension,
   MoteWhiteboardExtension,
   NoteLinkExtension,
+  ToggleBlockContent,
+  ToggleBlockExtension,
+  ToggleBlockSummary,
   ToggleHeadingContent,
   ToggleHeadingExtension,
   ToggleHeadingSummary,
@@ -60,15 +64,18 @@ import { HistoryDrawer } from './HistoryDrawer';
 
 interface NoteEditorProps {
   noteId: string;
+  heading?: string;
   compact?: boolean;
   scrollTarget?: string;
+  onStatusChange?: (status: { title: string; savingState: 'saved' | 'saving' | 'error' }) => void;
 }
 
-export default function NoteEditor({ noteId, compact = false, scrollTarget = 'primary' }: NoteEditorProps) {
+export default function NoteEditor({ noteId, heading, compact = false, scrollTarget = 'primary', onStatusChange }: NoteEditorProps) {
   const {
     api,
     workspace,
     prefs,
+    isDark,
     updatePrefs,
     navigate,
     pushToast,
@@ -107,6 +114,7 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
   // Slash & Wikilink menus
   const [slashState, setSlashState] = useState<{ query: string; pos: { top: number; left: number }; from: number } | null>(null);
   const [wikiState, setWikiState] = useState<{ query: string; pos: { top: number; left: number }; from: number } | null>(null);
+  const [wikiSel, setWikiSel] = useState(0);
   const [bubblePos, setBubblePos] = useState<{ top: number; left: number } | null>(null);
 
   // Sync & IME guards
@@ -117,8 +125,15 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
   const loadedNoteIdRef = useRef<string>('');
   const loadSeqRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const backspaceToTitleRef = useRef(prefs.backspace_to_title !== false);
+  backspaceToTitleRef.current = prefs.backspace_to_title !== false;
   const titleRef = useRef(title);
   titleRef.current = title;
+
+  useEffect(() => {
+    onStatusChange?.({ title, savingState });
+  }, [onStatusChange, savingState, title]);
 
   const noteWidth = prefs.note_page_widths?.[noteId] || prefs.page_width || 'standard';
   const maxWidthClass =
@@ -171,9 +186,13 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
       InlineMathExtension,
       BlockMathExtension,
       CalloutExtension,
+      CommentMarkExtension,
       ToggleHeadingSummary,
       ToggleHeadingContent,
       ToggleHeadingExtension,
+      ToggleBlockSummary,
+      ToggleBlockContent,
+      ToggleBlockExtension,
       ColumnExtension,
       ColumnListExtension,
       NoteLinkExtension,
@@ -186,6 +205,19 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     editorProps: {
       attributes: {
         class: 'mote-prose',
+      },
+      handleKeyDown: (view, event) => {
+        if (event.key === 'Backspace' && backspaceToTitleRef.current) {
+          const { empty, from } = view.state.selection;
+          if (empty && from <= 1) {
+            event.preventDefault();
+            titleInputRef.current?.focus();
+            const len = titleInputRef.current?.value.length ?? 0;
+            titleInputRef.current?.setSelectionRange(len, len);
+            return true;
+          }
+        }
+        return false;
       },
       handleDOMEvents: {
         compositionstart: () => {
@@ -256,6 +288,10 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
           if (node.type.name === 'heading') {
             const text = node.textContent.trim();
             if (text) found.push({ text, level: Number(node.attrs.level || 1), pos });
+          } else if (node.type.name === 'toggleHeading') {
+            const firstChild = node.firstChild;
+            const text = firstChild ? firstChild.textContent.trim() : '';
+            if (text) found.push({ text, level: Number(node.attrs.level || 2), pos });
           }
         });
         setHeadings(found);
@@ -345,16 +381,28 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
         editor.state.doc.descendants((n, pos) => {
           if (n.type.name === 'heading' && n.textContent.trim()) {
             found.push({ text: n.textContent.trim(), level: Number(n.attrs.level || 1), pos });
+          } else if (n.type.name === 'toggleHeading') {
+            const summary = n.firstChild?.textContent.trim();
+            if (summary) found.push({ text: summary, level: Number(n.attrs.level || 2), pos });
           }
         });
         setHeadings(found);
+        if (heading) {
+          const targetLower = heading.trim().toLowerCase();
+          const match = found.find((h) => h.text.toLowerCase() === targetLower || h.text.toLowerCase().includes(targetLower));
+          if (match) {
+            setTimeout(() => {
+              editor.chain().setTextSelection(match.pos + 1).scrollIntoView().run();
+            }, 30);
+          }
+        }
       }
-      if (scrollContainerRef.current) {
+      if (scrollContainerRef.current && !heading) {
         scrollContainerRef.current.scrollTop = 0;
       }
       setLoading(false);
     },
-    [editor],
+    [editor, heading],
   );
 
   // Load note content when noteId changes (instant from LRU cache; flush previous dirty note first)
@@ -390,7 +438,7 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     if (!compact) {
       void Promise.all([
         api.getBacklinks(noteId).then((r) => setBacklinks(r.backlinks || [])).catch(() => {}),
-        api.getUnlinkedMentions(noteId).then((r) => setUnlinked(r.mentions || [])).catch(() => {}),
+        api.getUnlinkedMentions(noteId).then((r) => setUnlinked(r.unlinked_mentions || [])).catch(() => {}),
       ]);
     }
   }, [api, applyDetailToEditor, compact, editor, getNoteCached, noteId, persistNow, pushToast, setNoteCached]);
@@ -402,6 +450,21 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
       if (headingTimerRef.current) clearTimeout(headingTimerRef.current);
     };
   }, [loadNote]);
+
+  // Flush dirty edits synchronously when window closes or editor unmounts
+  useEffect(() => {
+    const flushIfDirty = () => {
+      if (dirtyRef.current && loadedNoteIdRef.current && editor) {
+        dirtyRef.current = false;
+        void persistNow(editor.getJSON(), titleRef.current, false, loadedNoteIdRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', flushIfDirty);
+    return () => {
+      window.removeEventListener('beforeunload', flushIfDirty);
+      flushIfDirty();
+    };
+  }, [editor, persistNow]);
 
   // Apply external SSE updates cleanly when not composing or dirty
   useEffect(() => {
@@ -417,9 +480,14 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     }).catch(() => {});
   }, [api, editor, lastEvent, noteId, sseTick]);
 
-  // Keyboard shortcuts inside NoteEditor (Cmd+S, Cmd+F, Cmd+Opt+F, Cmd+Shift+M)
+  // Keyboard shortcuts & native Electron menu commands (Cmd+S, Cmd+F, Cmd+Opt+F, Cmd+Shift+M, Esc)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && tocOpen) {
+        e.preventDefault();
+        setTocOpen(false);
+        return;
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -435,12 +503,40 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
           const quote = empty ? '' : editor.state.doc.textBetween(from, to, ' ').slice(0, 180);
           setDraftCommentAnchor({ anchorType: quote ? 'inline' : 'page', quote: quote || undefined });
         }
+        setHistoryOpen(false);
         setCommentsOpen(true);
       }
     };
+    const onWinCmd = (ev: Event) => {
+      const cmd = (ev as CustomEvent<string>).detail;
+      if (cmd === 'save') {
+        if (editor) void persistNow(editor.getJSON(), titleRef.current);
+      } else if (cmd === 'find') {
+        setFindOpen(true);
+        setShowReplace(false);
+      } else if (cmd === 'find-replace') {
+        setFindOpen(true);
+        setShowReplace(true);
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [editor, persistNow]);
+    window.addEventListener('mote:window-command', onWinCmd);
+    const offDirect = window.moteDesktop?.onWindowCommand((cmd) => {
+      if (cmd === 'save' && editor) void persistNow(editor.getJSON(), titleRef.current);
+      else if (cmd === 'find') {
+        setFindOpen(true);
+        setShowReplace(false);
+      } else if (cmd === 'find-replace') {
+        setFindOpen(true);
+        setShowReplace(true);
+      }
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mote:window-command', onWinCmd);
+      offDirect?.();
+    };
+  }, [editor, persistNow, tocOpen]);
 
   const slashItems = useMemo(
     () =>
@@ -448,23 +544,35 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
         lastCodeLang: prefs.last_code_language,
         onCreateEmbeddedCanvas: async () => {
           if (!editor) return;
-          const wb = await api.createWhiteboard({ title: `${titleRef.current || 'Note'} Canvas`, is_embedded: true });
-          editor.chain().focus().insertContent({
-            type: 'moteWhiteboard',
-            attrs: { whiteboardId: wb.id, title: wb.title },
-          }).run();
+          try {
+            const wb = await api.createWhiteboard({ title: `${titleRef.current || 'Note'} Canvas`, is_embedded: true });
+            await refreshWorkspace();
+            editor.chain().focus().insertContent({
+              type: 'moteWhiteboard',
+              attrs: { whiteboardId: wb.id, title: wb.title },
+            }).run();
+          } catch (err) {
+            pushToast({ kind: 'error', message: `Create canvas failed: ${err instanceof Error ? err.message : String(err)}` });
+          }
         },
-        onInsertCollection: () => {
-          const first = workspace?.databases.find((d) => !d.deleted_at);
-          if (editor && first) {
+        onInsertCollection: async () => {
+          if (!editor) return;
+          try {
+            let target = workspace?.databases.find((d) => !d.deleted_at && !d.hidden_at);
+            if (!target) {
+              target = await api.createCollection({ name: `${titleRef.current || 'Note'} Table`, template: 'tasks' });
+              await refreshWorkspace();
+            }
             editor.chain().focus().insertContent({
               type: 'moteCollection',
-              attrs: { collectionId: first.id, databaseId: first.id, title: first.name },
+              attrs: { collectionId: target.id, databaseId: target.id, title: target.name },
             }).run();
+          } catch (err) {
+            pushToast({ kind: 'error', message: `Embed collection failed: ${err instanceof Error ? err.message : String(err)}` });
           }
         },
       }),
-    [api, editor, prefs.last_code_language, workspace?.databases],
+    [api, editor, prefs.last_code_language, pushToast, refreshWorkspace, workspace?.databases],
   );
 
   const handleSlashSelect = (item: SlashCommandItem) => {
@@ -479,25 +587,55 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     if (!wikiState) return [];
     const q = wikiState.query.trim().toLowerCase();
     return (workspace?.notes || [])
-      .filter((n) => !n.deleted_at && n.id !== noteId && (!q || (n.title || '').toLowerCase().includes(q)))
+      .filter((n) => !n.deleted_at && !n.effective_hidden && n.id !== noteId && (!q || (n.title || '').toLowerCase().includes(q)))
       .slice(0, 8);
   }, [noteId, wikiState, workspace?.notes]);
 
-  const insertWikilink = (targetId: string, label: string) => {
-    if (!editor || !wikiState) return;
-    const { from } = editor.state.selection;
-    editor
-      .chain()
-      .focus()
-      .deleteRange({ from: wikiState.from, to: from })
-      .insertContent({
-        type: 'noteLink',
-        attrs: { targetId, label, rawTarget: label, trigger: 'wikilink' },
-      })
-      .insertContent(' ')
-      .run();
-    setWikiState(null);
-  };
+  useEffect(() => {
+    setWikiSel(0);
+  }, [wikiState?.query, wikiCandidates.length]);
+
+  const insertWikilink = useCallback(
+    (targetId: string, label: string) => {
+      if (!editor || !wikiState) return;
+      const { from } = editor.state.selection;
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: wikiState.from, to: from })
+        .insertContent({
+          type: 'noteLink',
+          attrs: { targetId, label, rawTarget: label, trigger: 'wikilink' },
+        })
+        .insertContent(' ')
+        .run();
+      setWikiState(null);
+    },
+    [editor, wikiState],
+  );
+
+  // Keyboard navigation for [[Wikilink]] popup
+  useEffect(() => {
+    if (!wikiState || wikiCandidates.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setWikiSel((i) => (i + 1) % wikiCandidates.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setWikiSel((i) => (i - 1 + wikiCandidates.length) % wikiCandidates.length);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const chosen = wikiCandidates[wikiSel];
+        if (chosen) insertWikilink(chosen.id, chosen.title || 'Untitled');
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setWikiState(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [insertWikilink, wikiCandidates, wikiSel, wikiState]);
 
   const handleReplaceAll = () => {
     if (!editor || !findQuery) return;
@@ -524,58 +662,95 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
       setAddingTag(false);
       return;
     }
+    const prev = tags;
     const next = [...tags, clean];
     setTags(next);
     setTagInput('');
     setAddingTag(false);
-    await api.updateNote(noteId, { tags: next });
-    await refreshWorkspace();
+    try {
+      await api.updateNote(noteId, { tags: next });
+      await refreshWorkspace();
+    } catch (err) {
+      setTags(prev);
+      pushToast({ kind: 'error', message: `Add tag failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
   };
 
   const handleRemoveTag = async (t: string) => {
+    const prev = tags;
     const next = tags.filter((x) => x !== t);
     setTags(next);
-    await api.updateNote(noteId, { tags: next });
-    await refreshWorkspace();
+    try {
+      await api.updateNote(noteId, { tags: next });
+      await refreshWorkspace();
+      pushToast({
+        kind: 'undo',
+        message: `Removed tag #${t}`,
+        onUndo: async () => {
+          setTags(prev);
+          await api.updateNote(noteId, { tags: prev });
+          await refreshWorkspace();
+        },
+      });
+    } catch (err) {
+      setTags(prev);
+      pushToast({ kind: 'error', message: `Remove tag failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
   };
 
   const handleToggleFavorite = async () => {
     if (!note) return;
-    const next = !note.pinned;
+    const prev = note.pinned;
+    const next = !prev;
     setNote({ ...note, pinned: next });
-    await api.updateNote(noteId, { pinned: next });
-    await refreshWorkspace();
+    try {
+      await api.updateNote(noteId, { pinned: next });
+      await refreshWorkspace();
+    } catch (err) {
+      setNote({ ...note, pinned: prev });
+      pushToast({ kind: 'error', message: `Favorite update failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
   };
 
   const handleToggleHidden = async () => {
     if (!note) return;
     const nextHidden = !note.hidden_at;
-    await api.updateNote(noteId, { hidden: nextHidden });
-    await refreshWorkspace();
-    pushToast({
-      kind: 'undo',
-      message: nextHidden ? 'Moved note to Hidden Space' : 'Restored from Hidden Space',
-      onUndo: async () => {
-        await api.updateNote(noteId, { hidden: !nextHidden });
-        await refreshWorkspace();
-      },
-    });
-    if (nextHidden) navigate({ kind: 'home' });
+    try {
+      await api.updateNote(noteId, { hidden: nextHidden });
+      if (nextHidden) void window.moteDesktop?.unpinNote(noteId);
+      await refreshWorkspace();
+      pushToast({
+        kind: 'undo',
+        message: nextHidden ? 'Moved note to Hidden Space' : 'Restored from Hidden Space',
+        onUndo: async () => {
+          await api.updateNote(noteId, { hidden: !nextHidden });
+          await refreshWorkspace();
+        },
+      });
+      if (nextHidden) navigate({ kind: 'home' });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Update failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
   };
 
   const handleDeleteNote = async () => {
-    await api.deleteNote(noteId);
-    await refreshWorkspace();
-    navigate({ kind: 'home' });
-    pushToast({
-      kind: 'undo',
-      message: `Moved "${title || 'Untitled'}" to Trash`,
-      onUndo: async () => {
-        await api.restoreNote(noteId);
-        await refreshWorkspace();
-        navigate({ kind: 'note', noteId });
-      },
-    });
+    try {
+      await api.deleteNote(noteId);
+      void window.moteDesktop?.unpinNote(noteId);
+      await refreshWorkspace();
+      navigate({ kind: 'home' });
+      pushToast({
+        kind: 'undo',
+        message: `Moved "${title || 'Untitled'}" to Trash`,
+        onUndo: async () => {
+          await api.restoreNote(noteId);
+          await refreshWorkspace();
+          navigate({ kind: 'note', noteId });
+        },
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
   };
 
   const cyclePageWidth = () => {
@@ -588,6 +763,7 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
 
   const handleExportMD = async () => {
     try {
+      if (dirtyRef.current && editor) await persistNow(editor.getJSON(), titleRef.current);
       const md = await api.exportNoteMarkdown(noteId);
       if (window.moteDesktop) {
         const saved = await window.moteDesktop.saveFile({
@@ -604,11 +780,22 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
   };
 
   const handleExportPDF = async () => {
-    if (window.moteDesktop) {
-      const saved = await window.moteDesktop.exportCurrentPagePDF(`${(title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.pdf`);
-      if (saved) pushToast({ kind: 'success', message: 'Exported PDF' });
-    } else {
-      window.print();
+    try {
+      if (dirtyRef.current && editor) await persistNow(editor.getJSON(), titleRef.current);
+      if (window.moteDesktop) {
+        const bytes = await api.exportNotePdf(noteId, isDark ? 'dark' : 'light');
+        const saved = await window.moteDesktop.saveFile({
+          title: 'Export PDF',
+          defaultPath: `${(title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.pdf`,
+          content: bytes,
+          filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        });
+        if (saved) pushToast({ kind: 'success', message: 'Exported PDF' });
+      } else {
+        window.print();
+      }
+    } catch (err) {
+      pushToast({ kind: 'error', message: `PDF export failed: ${err instanceof Error ? err.message : String(err)}` });
     }
   };
 
@@ -670,7 +857,10 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
               <button
                 type="button"
                 title="Comments (⌘⇧M)"
-                onClick={() => setCommentsOpen((v) => !v)}
+                onClick={() => {
+                  setHistoryOpen(false);
+                  setCommentsOpen((v) => !v);
+                }}
                 className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${commentsOpen ? 'text-[var(--mote-amber)]' : ''}`}
               >
                 <MessageSquare className="h-4 w-4" />
@@ -678,7 +868,10 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
               <button
                 type="button"
                 title="Version History"
-                onClick={() => setHistoryOpen((v) => !v)}
+                onClick={() => {
+                  setCommentsOpen(false);
+                  setHistoryOpen((v) => !v);
+                }}
                 className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${historyOpen ? 'text-[var(--mote-accent)]' : ''}`}
               >
                 <History className="h-4 w-4" />
@@ -778,9 +971,9 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
           </div>
         )}
 
-        {/* Floating Outline TOC */}
+        {/* Floating Outline TOC (anchored inside editor pane — never overlaps docked Sidebar) */}
         {tocOpen && headings.length > 0 && (
-          <div className="mote-glass mote-no-print fixed left-4 top-20 z-30 max-h-[60vh] w-56 overflow-y-auto rounded-xl p-2.5 shadow-lg">
+          <div className="mote-glass mote-no-print sticky top-3 left-3 z-30 float-left mr-4 max-h-[60vh] w-56 overflow-y-auto rounded-xl p-2.5 shadow-lg">
             <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--mote-muted)]">
               <span>Outline</span>
               <button type="button" onClick={() => setTocOpen(false)} className="cursor-pointer">
@@ -806,6 +999,7 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
         <div className={`mx-auto ${maxWidthClass}`}>
           {/* Document Title */}
           <input
+            ref={titleInputRef}
             value={title}
             onChange={(e) => {
               const v = e.target.value;
@@ -851,7 +1045,10 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
                   autoFocus
                   value={tagInput}
                   onChange={(e) => setTagInput(e.target.value)}
-                  onBlur={() => void handleAddTag()}
+                  onBlur={() => {
+                    setTagInput('');
+                    setAddingTag(false);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -895,13 +1092,20 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
                   <div className="space-y-1.5">
                     {backlinks.map((bl, idx) => (
                       <button
-                        key={`${bl.source_note_id}-${idx}`}
+                        key={`${bl.note_id}-${idx}`}
                         type="button"
-                        onClick={() => navigate({ kind: 'note', noteId: bl.source_note_id })}
+                        onClick={(e) =>
+                          navigate(
+                            { kind: 'note', noteId: bl.note_id, heading: bl.heading || undefined },
+                            { split: e.metaKey || e.ctrlKey },
+                          )
+                        }
                         className="mote-card block w-full rounded-xl p-3 text-left transition-colors hover:border-[var(--mote-accent)] cursor-pointer"
                       >
-                        <div className="text-sm font-medium">{bl.source_title || 'Untitled'}</div>
-                        {bl.context && <p className="mt-0.5 line-clamp-2 text-xs text-[var(--mote-muted)]">{bl.context}</p>}
+                        <div className="text-sm font-medium">{bl.title || 'Untitled'}</div>
+                        {(bl.context || bl.excerpt) && (
+                          <p className="mt-0.5 line-clamp-2 text-xs text-[var(--mote-muted)]">{bl.context || bl.excerpt}</p>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -923,9 +1127,13 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.linkMention(noteId, u.source_note_id);
-                            pushToast({ kind: 'success', message: `Linked mention from "${u.source_title}"` });
-                            void loadNote();
+                            try {
+                              await api.linkMention(noteId, u.source_note_id);
+                              pushToast({ kind: 'success', message: `Linked mention from "${u.source_title}"` });
+                              void loadNote();
+                            } catch (err) {
+                              pushToast({ kind: 'error', message: `Link failed: ${err instanceof Error ? err.message : String(err)}` });
+                            }
                           }}
                           className="shrink-0 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
                         >
@@ -1012,6 +1220,7 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
               const { from, to } = editor.state.selection;
               const quote = editor.state.doc.textBetween(from, to, ' ').slice(0, 180);
               setDraftCommentAnchor({ anchorType: 'inline', quote });
+              setHistoryOpen(false);
               setCommentsOpen(true);
               setBubblePos(null);
             }}
@@ -1046,15 +1255,23 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
           <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
             Link Note
           </div>
-          {wikiCandidates.map((n) => (
+          {wikiCandidates.map((n, idx) => (
             <button
               key={n.id}
+              ref={(el) => {
+                if (idx === wikiSel && el) el.scrollIntoView({ block: 'nearest' });
+              }}
               type="button"
+              onMouseEnter={() => setWikiSel(idx)}
               onMouseDown={(e) => {
                 e.preventDefault();
                 insertWikilink(n.id, n.title || 'Untitled');
               }}
-              className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+              className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs cursor-pointer ${
+                idx === wikiSel
+                  ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
+                  : 'hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)]'
+              }`}
             >
               {n.title || 'Untitled'}
             </button>

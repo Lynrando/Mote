@@ -9,10 +9,12 @@ import type {
   FolderInfo,
   GraphData,
   NoteDetail,
+  OutlinkItem,
   PropertyDefinition,
   RevisionSummary,
   SearchHit,
   SidecarMetrics,
+  SyncActionResponse,
   SyncStatus,
   TagInfo,
   Template,
@@ -49,7 +51,7 @@ export class MoteApiClient {
   }
 
   blobUrl(sha256: string, thumb?: number): string {
-    const q = thumb ? `?w=${thumb}` : '';
+    const q = thumb ? `?thumb=w${thumb}` : '';
     return `${this.baseUrl}/api/v1/blobs/${encodeURIComponent(sha256)}${q}`;
   }
 
@@ -167,11 +169,11 @@ export class MoteApiClient {
     return this.request('POST', `/api/v1/notes/${encodeURIComponent(id)}/restore`);
   }
 
-  getBacklinks(id: string): Promise<{ backlinks: BacklinkItem[] }> {
+  getBacklinks(id: string): Promise<{ backlinks: BacklinkItem[]; outlinks?: OutlinkItem[] }> {
     return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}/backlinks`);
   }
 
-  getUnlinkedMentions(id: string): Promise<{ mentions: UnlinkedMention[] }> {
+  getUnlinkedMentions(id: string): Promise<{ note_id?: string; title?: string; unlinked_mentions: UnlinkedMention[] }> {
     return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}/unlinked-mentions`);
   }
 
@@ -185,20 +187,46 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}/revisions`);
   }
 
+  createRevision(id: string): Promise<RevisionSummary> {
+    return this.request('POST', `/api/v1/notes/${encodeURIComponent(id)}/revisions`, {});
+  }
+
   getRevision(noteId: string, revId: string): Promise<RevisionSummary> {
     return this.request('GET', `/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revId)}`);
   }
 
-  restoreRevision(noteId: string, revId: string): Promise<NoteDetail> {
-    return this.request('POST', `/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revId)}/restore`);
+  async restoreRevision(noteId: string, revId: string): Promise<{ note: NoteDetail; backupRevisionId?: string }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revId)}/restore`,
+      { method: 'POST' },
+    );
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try {
+        const j = (await res.json()) as { message?: string };
+        if (j.message) msg = j.message;
+      } catch {
+        // ignore
+      }
+      throw new MoteApiError(res.status, 'restore_failed', msg);
+    }
+    const backupRevisionId = res.headers.get('X-Mote-Backup-Revision-Id') || undefined;
+    const note = (await res.json()) as NoteDetail;
+    return { note, backupRevisionId };
   }
 
   exportNoteMarkdown(id: string): Promise<string> {
     return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}/export/md`);
   }
 
-  exportNoteHtml(id: string): Promise<string> {
-    return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}/export?format=html`);
+  exportNoteHtml(id: string, theme: 'light' | 'dark' = 'light'): Promise<string> {
+    return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}/export?format=html&theme=${theme}`);
+  }
+
+  async exportNotePdf(id: string, theme: 'light' | 'dark' = 'light'): Promise<Uint8Array> {
+    const res = await fetch(`${this.baseUrl}/api/v1/notes/${encodeURIComponent(id)}/export?format=pdf&theme=${theme}`);
+    if (!res.ok) throw new MoteApiError(res.status, 'export_pdf_failed', `PDF export failed (${res.status})`);
+    return new Uint8Array(await res.arrayBuffer());
   }
 
   // Comments
@@ -208,9 +236,20 @@ export class MoteApiClient {
 
   createComment(
     noteId: string,
-    input: { body: string; anchor_type?: 'inline' | 'block' | 'page'; block_id?: string; quote?: string; author?: string },
+    input: { body: string; scope?: 'inline' | 'block' | 'page'; block_id?: string; quote?: string; author?: string },
   ): Promise<CommentThread> {
-    return this.request('POST', `/api/v1/notes/${encodeURIComponent(noteId)}/comments`, input);
+    return this.request('POST', `/api/v1/notes/${encodeURIComponent(noteId)}/comments`, {
+      body: input.body,
+      scope: input.scope || 'page',
+      block_id: input.block_id,
+      quote: input.quote,
+      quote_text: input.quote,
+      author: input.author,
+    });
+  }
+
+  editCommentMessage(msgId: string, body: string): Promise<unknown> {
+    return this.request('PATCH', `/api/v1/comments/messages/${encodeURIComponent(msgId)}`, { body });
   }
 
   replyComment(threadId: string, body: string, author = 'You'): Promise<CommentThread> {
@@ -429,7 +468,7 @@ export class MoteApiClient {
     return this.request('GET', '/api/v1/sync/status');
   }
 
-  putSyncConfig(input: { enabled: boolean; sync_dir: string; passphrase?: string }): Promise<SyncStatus> {
+  putSyncConfig(input: { enabled: boolean; sync_dir: string; passphrase?: string; credential_kind?: 'passphrase' | 'recovery_key' }): Promise<SyncActionResponse> {
     return this.request('PUT', '/api/v1/sync/config', input);
   }
 
@@ -437,12 +476,26 @@ export class MoteApiClient {
     return this.request('POST', '/api/v1/sync/now', {});
   }
 
-  syncUnlock(passphrase: string): Promise<SyncStatus> {
-    return this.request('POST', '/api/v1/sync/unlock', { passphrase });
+  syncUnlock(credential: string, credentialKind: 'passphrase' | 'recovery_key' = 'passphrase'): Promise<SyncActionResponse> {
+    return this.request('POST', '/api/v1/sync/unlock', {
+      credential,
+      credential_kind: credentialKind,
+    });
   }
 
-  syncLock(): Promise<SyncStatus> {
+  syncLock(): Promise<SyncActionResponse> {
     return this.request('POST', '/api/v1/sync/lock', {});
+  }
+
+  ackSyncRecovery(): Promise<SyncActionResponse> {
+    return this.request('POST', '/api/v1/sync/recovery/ack', {});
+  }
+
+  changeSyncPassphrase(newPassphrase: string, rotateRecovery = false): Promise<SyncActionResponse> {
+    return this.request('POST', '/api/v1/sync/passphrase', {
+      new_passphrase: newPassphrase,
+      rotate_recovery: rotateRecovery,
+    });
   }
 
   syncGC(dryRun = false): Promise<unknown> {

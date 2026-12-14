@@ -291,6 +291,32 @@ body,
   color: var(--mote-accent);
 }
 
+/* Toggle Heading & Toggle Block open/collapse + summary typography */
+.mote-prose [data-toggle-open="false"] [data-toggle-content] {
+  display: none;
+}
+.mote-prose .mote-toggle-heading[data-toggle-level="1"] [data-toggle-summary] {
+  font-size: 1.55em;
+  font-weight: 700;
+  line-height: 1.28;
+}
+.mote-prose .mote-toggle-heading[data-toggle-level="2"] [data-toggle-summary] {
+  font-size: 1.28em;
+  font-weight: 650;
+  line-height: 1.32;
+}
+.mote-prose .mote-toggle-heading[data-toggle-level="3"] [data-toggle-summary] {
+  font-size: 1.12em;
+  font-weight: 600;
+  line-height: 1.36;
+}
+.mote-prose .mote-comment-mark {
+  background: var(--mote-amber-soft);
+  border-bottom: 1.5px solid var(--mote-amber);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
 /* Search highlight inside editor */
 .mote-find-match {
   background: rgba(250, 204, 21, 0.38);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const APP_SCHEME = 'mote-app';
+export const ASSET_SCHEME = 'mote-asset';
 export const APP_ORIGIN = `${APP_SCHEME}://local`;
 
 const MIME_MAP: Record<string, string> = {
@@ -33,7 +34,43 @@ export function registerAppSchemePrivileges(): void {
         stream: true,
       },
     },
+    {
+      scheme: ASSET_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
+      },
+    },
   ]);
+}
+
+export function mountAssetProtocol(getApiBaseUrl: () => string): void {
+  protocol.handle(ASSET_SCHEME, async (request) => {
+    const u = new URL(request.url);
+    const host = (u.hostname || '').trim();
+    const segs = decodeURIComponent(u.pathname || '')
+      .split('/')
+      .filter(Boolean);
+    const rawHash = host && host !== 'blobs' && host !== 'assets' && host !== 'local' ? host : segs[segs.length - 1] || '';
+    const hash = rawHash.replace(/[^a-fA-F0-9]/g, '');
+    if (!hash || hash.length < 16) {
+      return new Response('Not found', { status: 404 });
+    }
+    const base = getApiBaseUrl().replace(/\/+$/, '');
+    const qs = u.search || '';
+    const resp = await net.fetch(`${base}/api/v1/blobs/${encodeURIComponent(hash)}${qs}`);
+    return new Response(resp.body, {
+      status: resp.status,
+      headers: {
+        'Content-Type': resp.headers.get('content-type') || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Access-Control-Allow-Origin': '*',
+      },
+    });
+  });
 }
 
 export function mountAppStaticProtocol(distDir: string): void {

@@ -16,7 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import type { SidecarMetrics, SyncStatus } from '../types/mote';
+import type { SyncStatus } from '../types/mote';
 import { formatRelativeTime } from '../utils/format';
 
 type Tab = 'appearance' | 'workspace' | 'sync' | 'shortcuts' | 'trash' | 'data' | 'about';
@@ -42,30 +42,29 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [syncDirDraft, setSyncDirDraft] = useState('');
   const [passphraseDraft, setPassphraseDraft] = useState('');
+  const [confirmPassphraseDraft, setConfirmPassphraseDraft] = useState('');
+  const [unlockKind, setUnlockKind] = useState<'passphrase' | 'recovery_key'>('passphrase');
+  const [pendingRecoveryKey, setPendingRecoveryKey] = useState('');
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [confirmPermanentItem, setConfirmPermanentItem] = useState<{
+    kind: 'note' | 'folder' | 'collection' | 'whiteboard';
+    id: string;
+    label: string;
+  } | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
-  const [sidecarMetrics, setSidecarMetrics] = useState<SidecarMetrics | null>(null);
-  const [electronMem, setElectronMem] = useState<{ totalWorkingSetMB: number; metrics: Array<{ pid: number; type: string; workingSetMB: number }> } | null>(null);
 
   useEffect(() => {
-    void api.getSyncStatus().then((st) => {
-      setSyncStatus(st);
-      setSyncDirDraft(st.sync_dir || '');
-    }).catch(() => {});
+    void api
+      .getSyncStatus()
+      .then((st) => {
+        setSyncStatus(st);
+        setSyncDirDraft(st.sync_dir || '');
+        if (st.recovery_key) setPendingRecoveryKey(st.recovery_key);
+      })
+      .catch(() => {});
   }, [api]);
 
-  useEffect(() => {
-    if (tab !== 'about') return;
-    const poll = () => {
-      void api.getSidecarMetrics().then(setSidecarMetrics).catch(() => {});
-      void window.moteDesktop?.getPerfSnapshot().then((s) => setElectronMem({ totalWorkingSetMB: s.totalWorkingSetMB, metrics: s.metrics })).catch(() => {});
-    };
-    poll();
-    const id = setInterval(poll, 3000);
-    return () => clearInterval(id);
-  }, [api, tab]);
-
-  // Global hotkey recorder
+  // Global hotkey recorder (require at least one modifier key)
   useEffect(() => {
     if (!recordingHotkey) return;
     const onKey = (e: KeyboardEvent) => {
@@ -80,6 +79,10 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
       if (e.metaKey || e.ctrlKey) parts.push('CommandOrControl');
       if (e.altKey) parts.push('Alt');
       if (e.shiftKey) parts.push('Shift');
+      if (parts.length === 0) {
+        pushToast({ kind: 'info', message: 'Include a modifier key (⌘ / Ctrl / Alt) for global shortcuts' });
+        return;
+      }
       const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
       parts.push(key);
       const combo = parts.join('+');
@@ -88,12 +91,21 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [recordingHotkey, updateDesktopSettings]);
+  }, [pushToast, recordingHotkey, updateDesktopSettings]);
 
-  const trashedNotes = (workspace?.notes || []).filter((n) => n.deleted_at);
-  const trashedFolders = (workspace?.folders || []).filter((f) => f.deleted_at);
-  const trashedCollections = (workspace?.databases || []).filter((d) => d.deleted_at);
-  const trashedBoards = (workspace?.whiteboards || []).filter((w) => w.deleted_at);
+  const trashedNotes = (workspace?.notes || []).filter((n) => n.deleted_at && !n.effective_hidden);
+  const trashedFolders = (workspace?.folders || []).filter((f) => f.deleted_at && !f.effective_hidden);
+  const trashedCollections = (workspace?.databases || []).filter((d) => d.deleted_at && !d.hidden_at);
+  const trashedBoards = (() => {
+    const seen = new Set<string>();
+    const out = [];
+    for (const w of [...(workspace?.deleted_whiteboards || []), ...(workspace?.whiteboards || [])]) {
+      if (!w.deleted_at || w.hidden_at || seen.has(w.id)) continue;
+      seen.add(w.id);
+      out.push(w);
+    }
+    return out;
+  })();
   const trashTotal = trashedNotes.length + trashedFolders.length + trashedCollections.length + trashedBoards.length;
 
   const navItems: Array<[Tab, string, React.ComponentType<{ className?: string }>]> = [
@@ -103,7 +115,7 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
     ['shortcuts', 'Shortcuts', Keyboard],
     ['trash', `Trash (${trashTotal})`, Trash2],
     ['data', 'Backup & Import', Database],
-    ['about', 'Performance & About', Activity],
+    ['about', 'About', Activity],
   ];
 
   return (
@@ -244,6 +256,32 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
                     className="h-4 w-4 accent-[var(--mote-accent)]"
                   />
                 </label>
+
+                <label className="flex items-center justify-between text-xs cursor-pointer">
+                  <div>
+                    <div className="font-semibold">Show Hidden Space in sidebar</div>
+                    <div className="text-[var(--mote-muted)]">Always accessible via shortcut even when hidden from sidebar</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(desktopSettings.show_hidden_in_sidebar)}
+                    onChange={(e) => void updateDesktopSettings({ show_hidden_in_sidebar: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--mote-accent)]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between text-xs cursor-pointer">
+                  <div>
+                    <div className="font-semibold">Backspace at start of note focuses title</div>
+                    <div className="text-[var(--mote-muted)]">Move cursor to the title when pressing Backspace at the top of a note</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={prefs.backspace_to_title !== false}
+                    onChange={(e) => void updatePrefs({ backspace_to_title: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--mote-accent)]"
+                  />
+                </label>
               </>
             )}
 
@@ -309,6 +347,70 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
                   )}
                 </div>
 
+                {/* One-time Recovery Key Banner */}
+                {pendingRecoveryKey && (
+                  <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5">
+                    <div className="font-semibold text-amber-700 dark:text-amber-300">
+                      Save Your Recovery Key Now (Shown Once)
+                    </div>
+                    <p className="text-[11px] text-[var(--mote-muted)]">
+                      If you forget your sync passphrase, this recovery key is the only way to unlock your encrypted sync folder.
+                    </p>
+                    <div className="select-all rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 font-mono text-xs">
+                      {pendingRecoveryKey}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(pendingRecoveryKey);
+                          pushToast({ kind: 'success', message: 'Recovery key copied' });
+                        }}
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1 cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const saved = await window.moteDesktop?.saveFile({
+                            title: 'Save Mote Recovery Key',
+                            defaultPath: 'mote-recovery-key.txt',
+                            content: `Mote Sync Recovery Key\n\n${pendingRecoveryKey}\n`,
+                            filters: [{ name: 'Text File', extensions: ['txt'] }],
+                          });
+                          if (saved) pushToast({ kind: 'success', message: 'Recovery key saved' });
+                        }}
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1 cursor-pointer"
+                      >
+                        Save File…
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const resp = await api.ackSyncRecovery();
+                            setSyncStatus(resp.status);
+                            setPendingRecoveryKey('');
+                            pushToast({ kind: 'success', message: 'Recovery key acknowledged' });
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
+                        }}
+                        className="rounded-lg bg-[var(--mote-accent)] px-3 py-1 font-medium text-white cursor-pointer"
+                      >
+                        I&apos;ve Saved It
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {syncStatus?.last_error && (
+                  <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-red-600 dark:text-red-400">
+                    {syncStatus.last_error}
+                  </div>
+                )}
+
                 <div className="space-y-2.5">
                   <div className="flex gap-2">
                     <input
@@ -327,85 +429,181 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
                     >
                       Browse…
                     </button>
+                    {syncDirDraft && window.moteDesktop && (
+                      <button
+                        type="button"
+                        onClick={() => void window.moteDesktop?.showItemInFolder(syncDirDraft)}
+                        className="rounded-xl border border-[var(--mote-border)] px-3 py-2 cursor-pointer"
+                      >
+                        Reveal
+                      </button>
+                    )}
                   </div>
-                  <input
-                    type="password"
-                    value={passphraseDraft}
-                    onChange={(e) => setPassphraseDraft(e.target.value)}
-                    placeholder="Encryption passphrase"
-                    className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 outline-none"
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const st = await api.putSyncConfig({
-                            enabled: true,
-                            sync_dir: syncDirDraft,
-                            passphrase: passphraseDraft || undefined,
-                          });
-                          setSyncStatus(st);
-                          setPassphraseDraft('');
-                          pushToast({ kind: 'success', message: 'Encrypted sync enabled' });
-                        } catch (err) {
-                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                        }
-                      }}
-                      className="rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 font-medium text-white cursor-pointer"
-                    >
-                      Enable / Update Sync
-                    </button>
-                    {syncStatus?.enabled && (
-                      <>
+
+                  {syncStatus?.enabled && syncStatus.locked ? (
+                    <div className="space-y-2">
+                      <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await api.syncNow();
-                              const st = await api.getSyncStatus();
-                              setSyncStatus(st);
-                              await refreshWorkspace();
-                              pushToast({ kind: 'success', message: 'Sync completed' });
-                            } catch (err) {
-                              pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 rounded-xl border border-[var(--mote-border)] px-3 py-2 cursor-pointer"
+                          onClick={() => setUnlockKind('passphrase')}
+                          className={`rounded-lg border px-2.5 py-1 cursor-pointer ${
+                            unlockKind === 'passphrase' ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'border-[var(--mote-border)]'
+                          }`}
                         >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          Sync Now
+                          Passphrase
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setUnlockKind('recovery_key')}
+                          className={`rounded-lg border px-2.5 py-1 cursor-pointer ${
+                            unlockKind === 'recovery_key' ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'border-[var(--mote-border)]'
+                          }`}
+                        >
+                          Recovery Key
+                        </button>
+                      </div>
+                      <input
+                        type="password"
+                        value={passphraseDraft}
+                        onChange={(e) => setPassphraseDraft(e.target.value)}
+                        placeholder={unlockKind === 'recovery_key' ? 'Enter recovery key…' : 'Enter sync passphrase…'}
+                        className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="password"
+                        value={passphraseDraft}
+                        onChange={(e) => setPassphraseDraft(e.target.value)}
+                        placeholder="Encryption passphrase (min 8 chars)"
+                        className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 outline-none"
+                      />
+                      <input
+                        type="password"
+                        value={confirmPassphraseDraft}
+                        onChange={(e) => setConfirmPassphraseDraft(e.target.value)}
+                        placeholder="Confirm passphrase"
+                        className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    {!(syncStatus?.enabled && syncStatus.locked) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!syncDirDraft.trim()) {
+                            pushToast({ kind: 'error', message: 'Choose a sync folder first' });
+                            return;
+                          }
+                          if (passphraseDraft) {
+                            if (passphraseDraft.length < 8) {
+                              pushToast({ kind: 'error', message: 'Passphrase must be at least 8 characters' });
+                              return;
+                            }
+                            if (confirmPassphraseDraft && passphraseDraft !== confirmPassphraseDraft) {
+                              pushToast({ kind: 'error', message: 'Passphrases do not match' });
+                              return;
+                            }
+                          }
+                          try {
+                            const resp = await api.putSyncConfig({
+                              enabled: true,
+                              sync_dir: syncDirDraft,
+                              passphrase: passphraseDraft || undefined,
+                            });
+                            setSyncStatus(resp.status);
+                            if (resp.recovery_key) setPendingRecoveryKey(resp.recovery_key);
+                            setPassphraseDraft('');
+                            setConfirmPassphraseDraft('');
+                            pushToast({ kind: 'success', message: 'Encrypted sync enabled' });
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
+                        }}
+                        className="rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 font-medium text-white cursor-pointer"
+                      >
+                        Enable / Update Sync
+                      </button>
+                    )}
+
+                    {syncStatus?.enabled && (
+                      <>
                         {syncStatus.locked ? (
                           <button
                             type="button"
                             onClick={async () => {
                               try {
-                                const st = await api.syncUnlock(passphraseDraft);
-                                setSyncStatus(st);
+                                const resp = await api.syncUnlock(passphraseDraft, unlockKind);
+                                setSyncStatus(resp.status);
+                                if (resp.recovery_key) setPendingRecoveryKey(resp.recovery_key);
                                 setPassphraseDraft('');
+                                await refreshWorkspace();
                                 pushToast({ kind: 'success', message: 'Sync unlocked' });
                               } catch (err) {
                                 pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
                               }
                             }}
-                            className="rounded-xl border border-[var(--mote-border)] px-3 py-2 cursor-pointer"
+                            className="rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 font-medium text-white cursor-pointer"
                           >
-                            Unlock
+                            Unlock Sync
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const st = await api.syncLock();
-                              setSyncStatus(st);
-                              pushToast({ kind: 'info', message: 'Sync locked' });
-                            }}
-                            className="rounded-xl border border-[var(--mote-border)] px-3 py-2 cursor-pointer"
-                          >
-                            Lock
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.syncNow();
+                                  const st = await api.getSyncStatus();
+                                  setSyncStatus(st);
+                                  await refreshWorkspace();
+                                  pushToast({ kind: 'success', message: 'Sync completed' });
+                                } catch (err) {
+                                  pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-[var(--mote-border)] px-3 py-2 cursor-pointer"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              Sync Now
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const resp = await api.syncLock();
+                                  setSyncStatus(resp.status);
+                                  pushToast({ kind: 'info', message: 'Sync locked' });
+                                } catch (err) {
+                                  pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                                }
+                              }}
+                              className="rounded-xl border border-[var(--mote-border)] px-3 py-2 cursor-pointer"
+                            >
+                              Lock
+                            </button>
+                          </>
                         )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const resp = await api.putSyncConfig({ enabled: false, sync_dir: '' });
+                              setSyncStatus(resp.status);
+                              setSyncDirDraft('');
+                              setPendingRecoveryKey('');
+                              pushToast({ kind: 'info', message: 'Sync disconnected' });
+                            } catch (err) {
+                              pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                            }
+                          }}
+                          className="rounded-xl border border-red-500/30 px-3 py-2 text-red-600 dark:text-red-400 cursor-pointer"
+                        >
+                          Disconnect
+                        </button>
                       </>
                     )}
                   </div>
@@ -467,22 +665,62 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        autoFocus
                         onClick={() => setConfirmEmptyTrash(false)}
-                        className="rounded-lg border border-[var(--mote-border)] px-2.5 py-1 cursor-pointer"
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1 cursor-pointer"
                       >
                         Cancel
                       </button>
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.emptyTrash();
-                          setConfirmEmptyTrash(false);
-                          await refreshWorkspace();
-                          pushToast({ kind: 'success', message: 'Trash emptied' });
+                          try {
+                            await api.emptyTrash();
+                            setConfirmEmptyTrash(false);
+                            await refreshWorkspace();
+                            pushToast({ kind: 'success', message: 'Trash emptied' });
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
                         }}
                         className="rounded-lg bg-red-600 px-2.5 py-1 font-medium text-white cursor-pointer"
                       >
                         Delete Forever
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {confirmPermanentItem && (
+                  <div className="flex items-center justify-between rounded-xl border border-red-500/35 bg-red-500/10 p-3">
+                    <span>Permanently delete &ldquo;{confirmPermanentItem.label}&rdquo;? This cannot be undone.</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        autoFocus
+                        onClick={() => setConfirmPermanentItem(null)}
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            if (confirmPermanentItem.kind === 'note') await api.deleteNote(confirmPermanentItem.id, true);
+                            else if (confirmPermanentItem.kind === 'folder') await api.deleteFolder(confirmPermanentItem.id, true);
+                            else if (confirmPermanentItem.kind === 'collection') await api.deleteCollection(confirmPermanentItem.id, true);
+                            else await api.deleteWhiteboard(confirmPermanentItem.id, true);
+                            setConfirmPermanentItem(null);
+                            await refreshWorkspace();
+                            pushToast({ kind: 'success', message: 'Deleted permanently' });
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
+                        }}
+                        className="rounded-lg bg-red-600 px-2.5 py-1 font-medium text-white cursor-pointer"
+                      >
+                        Delete Permanently
                       </button>
                     </div>
                   </div>
@@ -493,76 +731,135 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
                 ) : (
                   <div className="divide-y divide-[var(--mote-border)] rounded-xl border border-[var(--mote-border)]">
                     {trashedNotes.map((n) => (
-                      <div key={n.id} className="flex items-center justify-between px-3.5 py-2.5">
-                        <div>
-                          <div className="font-medium">{n.title || 'Untitled'}</div>
+                      <div key={n.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{n.title || 'Untitled'}</div>
                           <div className="text-[11px] text-[var(--mote-muted)]">Note · deleted {formatRelativeTime(n.deleted_at)}</div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.restoreNote(n.id);
-                            await refreshWorkspace();
-                            pushToast({ kind: 'success', message: `Restored "${n.title || 'Untitled'}"` });
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-3 w-3" /> Restore
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.restoreNote(n.id);
+                                await refreshWorkspace();
+                                pushToast({ kind: 'success', message: `Restored "${n.title || 'Untitled'}"` });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Restore
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete permanently"
+                            onClick={() => setConfirmPermanentItem({ kind: 'note', id: n.id, label: n.title || 'Untitled' })}
+                            className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                     {trashedFolders.map((f) => (
-                      <div key={f.id} className="flex items-center justify-between px-3.5 py-2.5">
-                        <div>
-                          <div className="font-medium">{f.name}</div>
+                      <div key={f.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{f.name}</div>
                           <div className="text-[11px] text-[var(--mote-muted)]">Folder</div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.restoreFolder(f.id);
-                            await refreshWorkspace();
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-3 w-3" /> Restore
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.restoreFolder(f.id);
+                                await refreshWorkspace();
+                                pushToast({ kind: 'success', message: `Restored "${f.name}"` });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Restore
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete permanently"
+                            onClick={() => setConfirmPermanentItem({ kind: 'folder', id: f.id, label: f.name })}
+                            className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                     {trashedCollections.map((c) => (
-                      <div key={c.id} className="flex items-center justify-between px-3.5 py-2.5">
-                        <div>
-                          <div className="font-medium">{c.name}</div>
+                      <div key={c.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{c.name}</div>
                           <div className="text-[11px] text-[var(--mote-muted)]">Collection</div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.restoreCollection(c.id);
-                            await refreshWorkspace();
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-3 w-3" /> Restore
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.restoreCollection(c.id);
+                                await refreshWorkspace();
+                                pushToast({ kind: 'success', message: `Restored "${c.name}"` });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Restore
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete permanently"
+                            onClick={() => setConfirmPermanentItem({ kind: 'collection', id: c.id, label: c.name })}
+                            className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                     {trashedBoards.map((w) => (
-                      <div key={w.id} className="flex items-center justify-between px-3.5 py-2.5">
-                        <div>
-                          <div className="font-medium">{w.title}</div>
+                      <div key={w.id} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{w.title}</div>
                           <div className="text-[11px] text-[var(--mote-muted)]">Canvas</div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.restoreWhiteboard(w.id);
-                            await refreshWorkspace();
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-3 w-3" /> Restore
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.restoreWhiteboard(w.id);
+                                await refreshWorkspace();
+                                pushToast({ kind: 'success', message: `Restored "${w.title}"` });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Restore
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete permanently"
+                            onClick={() => setConfirmPermanentItem({ kind: 'whiteboard', id: w.id, label: w.title })}
+                            className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -636,35 +933,11 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
               <div className="space-y-4 text-xs">
                 <div>
                   <h2 className="text-base font-bold">Mote {version}</h2>
-                  <p className="mt-0.5 text-[var(--mote-muted)]">Electron + Pure-Go Sidecar · Local-first SQLite WAL + FTS5 + E2EE Sync</p>
+                  <p className="mt-0.5 text-[var(--mote-muted)]">Local-first workspace for notes, collections, and infinite canvases.</p>
                 </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3">
-                    <div className="text-[11px] text-[var(--mote-muted)]">Go Sidecar Heap / Sys</div>
-                    <div className="mt-1 font-mono text-base font-semibold">
-                      {sidecarMetrics
-                        ? `${sidecarMetrics.heap_alloc_mb.toFixed(1)} / ${sidecarMetrics.sys_mb.toFixed(1)} MiB`
-                        : '—'}
-                    </div>
-                    {sidecarMetrics && (
-                      <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">
-                        PID {sidecarMetrics.pid} · {sidecarMetrics.num_goroutines} goroutines
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3">
-                    <div className="text-[11px] text-[var(--mote-muted)]">Electron Total Working Set</div>
-                    <div className="mt-1 font-mono text-base font-semibold">
-                      {electronMem ? `${electronMem.totalWorkingSetMB.toFixed(1)} MiB` : 'Browser Mode'}
-                    </div>
-                    {electronMem && (
-                      <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">
-                        {electronMem.metrics.length} processes
-                      </div>
-                    )}
-                  </div>
+                <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3.5">
+                  <div className="font-medium">Active Vault</div>
+                  <div className="mt-1 truncate font-mono text-[11px] text-[var(--mote-muted)]">{dataDir || '~/.mote'}</div>
                 </div>
               </div>
             )}

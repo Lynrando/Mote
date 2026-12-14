@@ -113,6 +113,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [dataDir, setDataDir] = useState('');
   const [version, setVersion] = useState('0.1.0');
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
+  const workspaceRef = useRef<WorkspaceSnapshot | null>(null);
+  workspaceRef.current = workspace;
   const [prefs, setPrefs] = useState<UIPrefs>(DEFAULT_PREFS);
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>(DEFAULT_DESKTOP_SETTINGS);
   const [vaults, setVaults] = useState<VaultsInfo | null>(null);
@@ -334,9 +336,37 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
-      navigate(parsed.route, { split: parsed.split });
+      // Hidden Space anti-leak guard: refuse foreground deep-links to hidden items
+      const ws = workspaceRef.current;
+      const targetRoute = parsed.route;
+      if (targetRoute.kind === 'hidden') return;
+      if (ws) {
+        if (targetRoute.kind === 'note') {
+          const targetId = targetRoute.noteId;
+          const n = ws.notes.find((x) => x.id === targetId);
+          if (n?.effective_hidden) {
+            pushToast({ kind: 'info', message: 'Item is in Hidden Space' });
+            return;
+          }
+        } else if (targetRoute.kind === 'collection') {
+          const targetId = targetRoute.collectionId;
+          const c = ws.databases.find((x) => x.id === targetId);
+          if (c?.hidden_at) {
+            pushToast({ kind: 'info', message: 'Item is in Hidden Space' });
+            return;
+          }
+        } else if (targetRoute.kind === 'whiteboard') {
+          const targetId = targetRoute.whiteboardId;
+          const w = ws.whiteboards.find((x) => x.id === targetId);
+          if (w?.hidden_at) {
+            pushToast({ kind: 'info', message: 'Item is in Hidden Space' });
+            return;
+          }
+        }
+      }
+      navigate(targetRoute, { split: parsed.split });
     },
-    [navigate, setCommandPaletteOpen],
+    [navigate, pushToast, setCommandPaletteOpen],
   );
 
   const loadAllFromSidecar = useCallback(async () => {
@@ -394,6 +424,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (ev.entity === 'desktop' && ev.action === 'open_url' && ev.id) {
           openDeepLink(ev.id);
           return;
+        }
+        if (ev.entity === 'workspace' && typeof ev.id === 'string' && ev.id.startsWith('sync:conflict:')) {
+          const parts = ev.id.split(':');
+          const count = Number(parts[2] || '1');
+          const firstNoteId = (parts[3] || '').split(',')[0];
+          pushToast({
+            kind: 'undo',
+            message: `Sync saved ${count} conflict ${count === 1 ? 'copy' : 'copies'} in Version History`,
+            onUndo: firstNoteId ? () => navigate({ kind: 'note', noteId: firstNoteId }) : undefined,
+          });
         }
         if (ev.entity === 'ui_prefs') {
           void apiRef.current.getUIPrefs().then((p) => setPrefs((cur) => ({ ...cur, ...p }))).catch(() => {});

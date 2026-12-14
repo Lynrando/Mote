@@ -182,6 +182,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/notes/{id}/link-mention", s.handleLinkNoteMention)
 	mux.HandleFunc("GET /api/v1/notes/{id}/headings", s.handleGetNoteHeadings)
 	mux.HandleFunc("GET /api/v1/notes/{id}/revisions", s.handleListNoteRevisions)
+	mux.HandleFunc("POST /api/v1/notes/{id}/revisions", s.handleCreateNoteRevision)
 	mux.HandleFunc("GET /api/v1/notes/{id}/revisions/{revId}", s.handleGetNoteRevision)
 	mux.HandleFunc("POST /api/v1/notes/{id}/revisions/{revId}/restore", s.handleRestoreNoteRevision)
 	mux.HandleFunc("GET /api/v1/notes/{id}/blocks", s.handleListNoteBlocks)

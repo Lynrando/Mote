@@ -33,7 +33,7 @@ function RouteSurface({ r, scrollTarget = 'primary' }: { r: AppRoute; scrollTarg
   return (
     <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-[var(--mote-muted)]">Loading…</div>}>
       {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} />}
-      {r.kind === 'note' && <NoteEditor noteId={r.noteId} scrollTarget={scrollTarget} />}
+      {r.kind === 'note' && <NoteEditor noteId={r.noteId} heading={r.heading} scrollTarget={scrollTarget} />}
       {r.kind === 'collection' && <CollectionView key={r.collectionId} collectionId={r.collectionId} initialRecordId={r.recordId} />}
       {r.kind === 'whiteboard' && <WhiteboardView key={r.whiteboardId} whiteboardId={r.whiteboardId} />}
       {r.kind === 'graph' && <GraphView />}
@@ -58,6 +58,8 @@ export function AppShell() {
     goForward,
     toggleSplit,
     closeSplit,
+    commandPaletteOpen,
+    shortcutsOpen,
     setCommandPaletteOpen,
     setShortcutsOpen,
     dismissToast,
@@ -72,12 +74,24 @@ export function AppShell() {
   // Global keyboard shortcuts & Electron native menu commands
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (createMenuOpen) {
+          e.preventDefault();
+          setCreateMenuOpen(false);
+          return;
+        }
+        if (hoverSidebar) {
+          e.preventDefault();
+          setHoverSidebar(false);
+          return;
+        }
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const k = e.key.toLowerCase();
       if (k === 'k') {
         e.preventDefault();
-        setCommandPaletteOpen(true);
+        setCommandPaletteOpen(!commandPaletteOpen);
       } else if (k === '\\' && e.altKey) {
         e.preventDefault();
         toggleSplit();
@@ -92,24 +106,45 @@ export function AppShell() {
         navigate(route.kind === 'hidden' ? { kind: 'home' } : { kind: 'hidden' });
       } else if (k === ',') {
         e.preventDefault();
-        navigate({ kind: 'settings' });
+        navigate(route.kind === 'settings' ? { kind: 'home' } : { kind: 'settings' });
       } else if (k === '/') {
         e.preventDefault();
-        setShortcutsOpen(true);
+        setShortcutsOpen(!shortcutsOpen);
+      } else if (k === '[') {
+        e.preventDefault();
+        goBack();
+      } else if (k === ']') {
+        e.preventDefault();
+        goForward();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [createAndOpenNote, navigate, prefs.sidebar_collapsed, route, setCommandPaletteOpen, setShortcutsOpen, toggleSplit, updatePrefs]);
+  }, [
+    commandPaletteOpen,
+    createAndOpenNote,
+    createMenuOpen,
+    goBack,
+    goForward,
+    hoverSidebar,
+    navigate,
+    prefs.sidebar_collapsed,
+    route,
+    setCommandPaletteOpen,
+    setShortcutsOpen,
+    shortcutsOpen,
+    toggleSplit,
+    updatePrefs,
+  ]);
 
   useEffect(() => {
     return window.moteDesktop?.onWindowCommand((cmd) => {
       switch (cmd) {
         case 'new-note':
-          void createAndOpenNote();
+          void createAndOpenNote({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
           break;
         case 'command-palette':
-          setCommandPaletteOpen(true);
+          setCommandPaletteOpen(!commandPaletteOpen);
           break;
         case 'toggle-sidebar':
           void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed });
@@ -124,14 +159,30 @@ export function AppShell() {
           navigate({ kind: 'graph' });
           break;
         case 'open-settings':
-          navigate({ kind: 'settings' });
+          navigate(route.kind === 'settings' ? { kind: 'home' } : { kind: 'settings' });
           break;
         case 'open-shortcuts':
-          setShortcutsOpen(true);
+          setShortcutsOpen(!shortcutsOpen);
+          break;
+        case 'save':
+        case 'find':
+        case 'find-replace':
+          window.dispatchEvent(new CustomEvent('mote:window-command', { detail: cmd }));
           break;
       }
     });
-  }, [createAndOpenNote, navigate, prefs.sidebar_collapsed, route.kind, setCommandPaletteOpen, setShortcutsOpen, toggleSplit, updatePrefs]);
+  }, [
+    commandPaletteOpen,
+    createAndOpenNote,
+    navigate,
+    prefs.sidebar_collapsed,
+    route,
+    setCommandPaletteOpen,
+    setShortcutsOpen,
+    shortcutsOpen,
+    toggleSplit,
+    updatePrefs,
+  ]);
 
   const dockedSidebar = !prefs.sidebar_collapsed;
 
@@ -140,8 +191,13 @@ export function AppShell() {
       {/* Docked Sidebar */}
       {dockedSidebar && <Sidebar floating={false} />}
 
-      {/* Hover-revealed Floating Sidebar */}
-      {!dockedSidebar && hoverSidebar && <Sidebar floating onMouseLeave={() => setHoverSidebar(false)} />}
+      {/* Hover-revealed Floating Sidebar (click-outside + zero dead-gap dismiss) */}
+      {!dockedSidebar && hoverSidebar && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setHoverSidebar(false)} />
+          <Sidebar floating onMouseLeave={() => setHoverSidebar(false)} />
+        </>
+      )}
 
       {/* Main Content Stage */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -187,16 +243,18 @@ export function AppShell() {
           </div>
 
           <div className="mote-no-drag relative flex items-center gap-1">
-            <button
-              type="button"
-              title={`Search (${modKey('CmdOrCtrl+K')})`}
-              onClick={() => setCommandPaletteOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] cursor-pointer"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Search</span>
-              <kbd className="font-mono text-[10px] opacity-75">{modKey('CmdOrCtrl+K')}</kbd>
-            </button>
+            {!dockedSidebar && (
+              <button
+                type="button"
+                title={`Search (${modKey('CmdOrCtrl+K')})`}
+                onClick={() => setCommandPaletteOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Search</span>
+                <kbd className="font-mono text-[10px] opacity-75">{modKey('CmdOrCtrl+K')}</kbd>
+              </button>
+            )}
 
             <div className="relative">
               <button
@@ -257,14 +315,16 @@ export function AppShell() {
               <Columns2 className="h-4 w-4" />
             </button>
 
-            <button
-              type="button"
-              title={`Settings (${modKey('CmdOrCtrl+,')})`}
-              onClick={() => navigate({ kind: 'settings' })}
-              className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
+            {!dockedSidebar && (
+              <button
+                type="button"
+                title={`Settings (${modKey('CmdOrCtrl+,')})`}
+                onClick={() => navigate({ kind: 'settings' })}
+                className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </header>
 

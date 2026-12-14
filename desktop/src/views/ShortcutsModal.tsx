@@ -19,7 +19,10 @@ const SHORTCUT_ROWS: Array<[string, string]> = [
 ];
 
 export function ShortcutsModal() {
-  const { shortcutsOpen, setShortcutsOpen } = useWorkspace();
+  const { shortcutsOpen, setShortcutsOpen, desktopSettings } = useWorkspace();
+  const rows: Array<[string, string]> = SHORTCUT_ROWS.map(([combo, desc]) =>
+    desc === 'Global Quick Note' ? [desktopSettings.quicknote_hotkey || 'Disabled', desc] : [combo, desc],
+  );
 
   useEffect(() => {
     if (!shortcutsOpen) return;
@@ -52,7 +55,7 @@ export function ShortcutsModal() {
         </div>
 
         <div className="divide-y divide-[var(--mote-border)] text-xs">
-          {SHORTCUT_ROWS.map(([combo, desc]) => (
+          {rows.map(([combo, desc]) => (
             <div key={combo} className="flex items-center justify-between py-2">
               <span>{desc}</span>
               <kbd className="rounded-md border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] px-2 py-0.5 font-mono text-[11px]">

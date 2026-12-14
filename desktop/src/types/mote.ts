@@ -201,7 +201,7 @@ export interface WhiteboardArrowBinding {
 
 export interface WhiteboardElement {
   id: string;
-  type: 'rect' | 'ellipse' | 'diamond' | 'sticky' | 'text' | 'frame' | 'pen' | 'arrow' | 'line' | 'image' | 'notecard';
+  type: 'rect' | 'ellipse' | 'diamond' | 'sticky' | 'text' | 'frame' | 'pen' | 'arrow' | 'line' | 'image' | 'noteCard' | 'notecard';
   x: number;
   y: number;
   width: number;
@@ -262,6 +262,7 @@ export interface WorkspaceSnapshot {
   templates: Template[];
   note_templates?: Template[];
   whiteboards: WhiteboardSummary[];
+  deleted_whiteboards?: WhiteboardSummary[];
   tags: TagInfo[];
   backlink_counts?: Record<string, number>;
   comment_counts?: Record<string, number>;
@@ -279,9 +280,10 @@ export interface CommentMessage {
 export interface CommentThread {
   id: string;
   note_id: string;
-  anchor_type: 'inline' | 'block' | 'page';
+  scope: 'inline' | 'block' | 'page';
   block_id?: string;
-  quote?: string;
+  quote_text?: string;
+  resolved?: boolean;
   resolved_at?: number | null;
   created_at: number;
   updated_at: number;
@@ -290,21 +292,37 @@ export interface CommentThread {
 
 export interface RevisionSummary {
   id: string;
+  short_id?: string;
   note_id: string;
   title: string;
+  excerpt?: string;
   plain_text?: string;
   content_json?: JSONContent | null;
-  kind?: string;
-  label?: string;
+  markdown?: string;
+  reason?: string;
   created_at: number;
 }
 
 export interface BacklinkItem {
-  source_note_id: string;
-  source_title: string;
+  note_id: string;
+  title: string;
+  excerpt?: string;
+  folder_id?: string | null;
+  folder_path?: string;
   heading?: string;
   context?: string;
   updated_at?: number;
+  effective_hidden?: boolean;
+}
+
+export interface OutlinkItem {
+  note_id: string;
+  title: string;
+  folder_id?: string | null;
+  folder_path?: string;
+  heading?: string;
+  exists?: boolean;
+  effective_hidden?: boolean;
 }
 
 export interface UnlinkedMention {
@@ -313,6 +331,7 @@ export interface UnlinkedMention {
   matched_text: string;
   context: string;
   count: number;
+  updated_at?: number;
 }
 
 export interface SearchHit {
@@ -339,6 +358,12 @@ export interface SyncStatus {
   last_error?: string;
   pending_ops?: number;
   device_id?: string;
+}
+
+export interface SyncActionResponse {
+  status: SyncStatus;
+  report?: unknown;
+  recovery_key?: string;
 }
 
 export interface DesktopSettings {

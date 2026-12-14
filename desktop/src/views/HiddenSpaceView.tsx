@@ -40,9 +40,20 @@ export default function HiddenSpaceView() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.updateFolder(f.id, { hidden: false });
-                    await refreshWorkspace();
-                    pushToast({ kind: 'success', message: `Unhid folder "${f.name}"` });
+                    try {
+                      await api.updateFolder(f.id, { hidden: false });
+                      await refreshWorkspace();
+                      pushToast({
+                        kind: 'undo',
+                        message: `Unhid folder "${f.name}"`,
+                        onUndo: async () => {
+                          await api.updateFolder(f.id, { hidden: true });
+                          await refreshWorkspace();
+                        },
+                      });
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                    }
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-xs text-[var(--mote-accent)] cursor-pointer"
                 >
@@ -63,9 +74,20 @@ export default function HiddenSpaceView() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.updateNote(n.id, { hidden: false });
-                    await refreshWorkspace();
-                    pushToast({ kind: 'success', message: `Unhid "${n.title || 'Untitled'}"` });
+                    try {
+                      await api.updateNote(n.id, { hidden: false });
+                      await refreshWorkspace();
+                      pushToast({
+                        kind: 'undo',
+                        message: `Unhid "${n.title || 'Untitled'}"`,
+                        onUndo: async () => {
+                          await api.updateNote(n.id, { hidden: true });
+                          await refreshWorkspace();
+                        },
+                      });
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                    }
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-xs text-[var(--mote-accent)] cursor-pointer"
                 >
@@ -82,8 +104,20 @@ export default function HiddenSpaceView() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.updateCollection(c.id, { hidden: false });
-                    await refreshWorkspace();
+                    try {
+                      await api.updateCollection(c.id, { hidden: false });
+                      await refreshWorkspace();
+                      pushToast({
+                        kind: 'undo',
+                        message: `Unhid "${c.name}"`,
+                        onUndo: async () => {
+                          await api.updateCollection(c.id, { hidden: true });
+                          await refreshWorkspace();
+                        },
+                      });
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                    }
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-xs text-[var(--mote-accent)] cursor-pointer"
                 >
@@ -100,8 +134,20 @@ export default function HiddenSpaceView() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.updateWhiteboard(w.id, { hidden: false });
-                    await refreshWorkspace();
+                    try {
+                      await api.updateWhiteboard(w.id, { hidden: false });
+                      await refreshWorkspace();
+                      pushToast({
+                        kind: 'undo',
+                        message: `Unhid "${w.title}"`,
+                        onUndo: async () => {
+                          await api.updateWhiteboard(w.id, { hidden: true });
+                          await refreshWorkspace();
+                        },
+                      });
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                    }
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 text-xs text-[var(--mote-accent)] cursor-pointer"
                 >

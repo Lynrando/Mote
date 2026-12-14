@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight,
   EyeOff,
@@ -16,7 +16,7 @@ import {
   Star,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import { modKey } from '../utils/format';
+import { IS_MAC, modKey } from '../utils/format';
 
 export function Sidebar({
   floating,
@@ -28,6 +28,7 @@ export function Sidebar({
   const {
     workspace,
     prefs,
+    desktopSettings,
     route,
     vaults,
     dataDir,
@@ -43,6 +44,18 @@ export function Sidebar({
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefs.expanded_folder_ids || []));
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!vaultMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setVaultMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [vaultMenuOpen]);
 
   const folders = useMemo(
     () => (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden),
@@ -106,10 +119,10 @@ export function Sidebar({
     <aside
       onMouseLeave={onMouseLeave}
       style={{ width: prefs.sidebar_width || 224 }}
-      className={`flex flex-col select-none ${
+      className={`mote-no-print flex flex-col select-none ${
         floating
-          ? 'mote-glass fixed top-14 left-3 bottom-3 z-40 rounded-2xl shadow-2xl'
-          : 'mote-chrome h-full shrink-0 border-r border-[var(--mote-border)] pt-10'
+          ? 'mote-glass fixed top-12 left-3 bottom-3 z-40 rounded-2xl shadow-2xl'
+          : `mote-chrome h-full shrink-0 border-r border-[var(--mote-border)] ${IS_MAC ? 'pt-10' : 'pt-2'}`
       }`}
     >
       {/* Vault header & quick search */}
@@ -222,15 +235,17 @@ export function Sidebar({
           >
             <Globe className="h-3.5 w-3.5" /> Knowledge Graph
           </button>
-          <button
-            type="button"
-            onClick={() => navigate({ kind: 'hidden' })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-              route.kind === 'hidden' ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <EyeOff className="h-3.5 w-3.5" /> Hidden Space
-          </button>
+          {desktopSettings.show_hidden_in_sidebar && (
+            <button
+              type="button"
+              onClick={() => navigate({ kind: 'hidden' })}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
+                route.kind === 'hidden' ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
+              }`}
+            >
+              <EyeOff className="h-3.5 w-3.5" /> Hidden Space
+            </button>
+          )}
         </div>
 
         {/* Folders */}
@@ -300,7 +315,7 @@ export function Sidebar({
               Recent
             </div>
             {(prefs.recent_note_ids || []).slice(0, 6).map((rid) => {
-              const n = workspace?.notes.find((x) => !x.deleted_at && x.id === rid);
+              const n = workspace?.notes.find((x) => !x.deleted_at && !x.effective_hidden && x.id === rid);
               if (!n) return null;
               return (
                 <button

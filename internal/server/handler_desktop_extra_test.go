@@ -166,4 +166,68 @@ func TestDesktopExtraEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/trash status=%d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 6. Soft-deleted Canvas appears in deleted_whiteboards and is purged by DELETE /api/v1/trash
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/whiteboards/"+createdWB.ID, nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("soft-delete whiteboard status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/trash", nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/trash status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var trashRes struct {
+		DeletedWhiteboards int `json:"deleted_whiteboards"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &trashRes)
+	if trashRes.DeletedWhiteboards != 1 {
+		t.Fatalf("expected deleted_whiteboards=1, got %d (body=%s)", trashRes.DeletedWhiteboards, rec.Body.String())
+	}
+
+	// 7. Manual revision snapshot & restore returns X-Mote-Backup-Revision-Id
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notes", strings.NewReader(`{"title":"Rev Note","markdown":"v1 body"}`))
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create note status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var noteCreated struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &noteCreated)
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notes/"+noteCreated.ID+"/revisions", nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /revisions status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var revCreated struct {
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &revCreated)
+	if revCreated.ID == "" || revCreated.Reason != "manual" {
+		t.Fatalf("unexpected revision: %+v", revCreated)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notes/"+noteCreated.ID+"/revisions/"+revCreated.ID+"/restore", nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore revision status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Mote-Backup-Revision-Id") == "" {
+		t.Fatalf("expected X-Mote-Backup-Revision-Id header on restore")
+	}
 }

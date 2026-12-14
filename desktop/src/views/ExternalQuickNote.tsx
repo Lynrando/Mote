@@ -1,16 +1,41 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Folder, Hash, Send } from 'lucide-react';
 import { MoteApiClient } from '../api/client';
-import type { FolderInfo } from '../types/mote';
+import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
+import type { Database, FolderInfo } from '../types/mote';
+import { modKey } from '../utils/format';
+
+const DRAFT_STORAGE_KEY = 'mote:quicknote:draft:v1';
+
+function readDraft(): { title: string; body: string; tagsRaw: string; dest: string } {
+  try {
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return { title: '', body: '', tagsRaw: '', dest: '' };
+    const parsed = JSON.parse(raw) as Partial<{ title: string; body: string; tagsRaw: string; dest: string }>;
+    return {
+      title: parsed.title || '',
+      body: parsed.body || '',
+      tagsRaw: parsed.tagsRaw || '',
+      dest: parsed.dest || '',
+    };
+  } catch {
+    return { title: '', body: '', tagsRaw: '', dest: '' };
+  }
+}
 
 export default function QuickNoteView() {
   const [api] = useState(() => new MoteApiClient());
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [tagsRaw, setTagsRaw] = useState('');
-  const [folderId, setFolderId] = useState<string>('');
+  const [bootReady, setBootReady] = useState(false);
+  const initial = useState(readDraft)[0];
+  const [title, setTitle] = useState(initial.title);
+  const [body, setBody] = useState(initial.body);
+  const [tagsRaw, setTagsRaw] = useState(initial.tagsRaw);
+  const [dest, setDest] = useState<string>(initial.dest); // "" | "folder:<id>" | "col:<id>"
   const [folders, setFolders] = useState<FolderInfo[]>([]);
+  const [collections, setCollections] = useState<Database[]>([]);
   const [status, setStatus] = useState<string>('');
+
+  useStandaloneTheme(api, bootReady);
 
   useEffect(() => {
     (async () => {
@@ -18,14 +43,29 @@ export default function QuickNoteView() {
         const boot = await window.moteDesktop.getBootstrap();
         api.setBaseUrl(boot.apiBaseUrl);
       }
+      setBootReady(true);
       const ws = await api.getWorkspace().catch(() => null);
       if (ws) {
         setFolders(ws.folders.filter((f) => !f.deleted_at && !f.effective_hidden));
+        setCollections(ws.databases.filter((d) => !d.deleted_at && !d.hidden_at));
       }
     })();
   }, [api]);
 
-  const save = async () => {
+  // Persist draft so 15s idle window reclamation never loses unsaved thoughts
+  useEffect(() => {
+    try {
+      if (!title && !body && !tagsRaw) {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } else {
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ title, body, tagsRaw, dest }));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [body, dest, tagsRaw, title]);
+
+  const save = useCallback(async () => {
     const trimmedBody = body.trim();
     const trimmedTitle = title.trim();
     if (!trimmedBody && !trimmedTitle) {
@@ -38,21 +78,35 @@ export default function QuickNoteView() {
         .split(/[\s,]+/)
         .map((t) => t.replace(/^#/, '').trim())
         .filter(Boolean);
+      const folderId = dest.startsWith('folder:') ? dest.slice('folder:'.length) : null;
+      const databaseId = dest.startsWith('col:') ? dest.slice('col:'.length) : null;
       await api.createNote({
         title: trimmedTitle || trimmedBody.split('\n')[0].slice(0, 60),
         markdown: trimmedBody,
-        folder_id: folderId || null,
+        folder_id: folderId,
+        database_id: databaseId,
         tags,
       });
       setTitle('');
       setBody('');
       setTagsRaw('');
       setStatus('');
+      try {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
       void window.moteDesktop?.closeQuickNote();
     } catch (err) {
       setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
     }
-  };
+  }, [api, body, dest, tagsRaw, title]);
+
+  useEffect(() => {
+    return window.moteDesktop?.onWindowCommand((cmd) => {
+      if (cmd === 'save') void save();
+    });
+  }, [save]);
 
   return (
     <div
@@ -69,7 +123,7 @@ export default function QuickNoteView() {
     >
       <div className="mote-drag-region mb-2 flex items-center justify-between text-xs text-[var(--mote-muted)]">
         <span className="font-semibold text-[var(--mote-fg)]">Quick Note</span>
-        <span>{status || '⌘↵ to save · Esc to close'}</span>
+        <span>{status || `${modKey('CmdOrCtrl+↵')} to save · Esc to close`}</span>
       </div>
 
       <input
@@ -92,16 +146,29 @@ export default function QuickNoteView() {
           <div className="flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2 py-1">
             <Folder className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             <select
-              value={folderId}
-              onChange={(e) => setFolderId(e.target.value)}
+              value={dest}
+              onChange={(e) => setDest(e.target.value)}
               className="bg-transparent outline-none cursor-pointer"
             >
               <option value="">Workspace Root</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
+              {folders.length > 0 && (
+                <optgroup label="Folders">
+                  {folders.map((f) => (
+                    <option key={f.id} value={`folder:${f.id}`}>
+                      {f.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {collections.length > 0 && (
+                <optgroup label="Collections">
+                  {collections.map((c) => (
+                    <option key={c.id} value={`col:${c.id}`}>
+                      {c.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
           <div className="flex flex-1 items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2 py-1">

@@ -39,6 +39,12 @@ export interface MoteDesktopBridge {
   setNativeTheme: (mode: 'system' | 'light' | 'dark') => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   showItemInFolder: (targetPath: string) => Promise<void>;
+  openBlob: (hash: string, filename?: string) => Promise<{ ok: boolean; error?: string }>;
+  revealBlob: (hash: string) => Promise<{ ok: boolean; error?: string }>;
+  setAlwaysOnTop: (val: boolean) => Promise<boolean>;
+  openNoteInMain: (noteId: string) => Promise<void>;
+  setWindowTitle: (title: string) => Promise<void>;
+  setDocumentEdited: (edited: boolean) => Promise<void>;
   clearMemoryCache: () => void;
   getPerfSnapshot: () => Promise<{
     metrics: Array<{
@@ -82,6 +88,12 @@ const bridge: MoteDesktopBridge = {
   setNativeTheme: (mode) => ipcRenderer.invoke('mote:set-theme', mode),
   openExternalUrl: (url) => ipcRenderer.invoke('mote:open-external-url', url),
   showItemInFolder: (targetPath) => ipcRenderer.invoke('mote:show-in-folder', targetPath),
+  openBlob: (hash, filename) => ipcRenderer.invoke('mote:open-blob', hash, filename),
+  revealBlob: (hash) => ipcRenderer.invoke('mote:reveal-blob', hash),
+  setAlwaysOnTop: (val) => ipcRenderer.invoke('mote:set-always-on-top', val),
+  openNoteInMain: (noteId) => ipcRenderer.invoke('mote:open-note-in-main', noteId),
+  setWindowTitle: (title) => ipcRenderer.invoke('mote:set-window-title', title),
+  setDocumentEdited: (edited) => ipcRenderer.invoke('mote:set-document-edited', edited),
   clearMemoryCache: () => {
     try {
       webFrame.clearCache();

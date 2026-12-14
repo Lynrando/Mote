@@ -26,15 +26,86 @@ interface SelectOption {
   id: string;
   label: string;
   color?: string;
+  group?: string;
 }
+
+const OPTION_COLOR_CLASSES: Record<string, string> = {
+  blue: 'bg-blue-500/14 text-blue-700 dark:text-blue-300',
+  green: 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300',
+  amber: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  purple: 'bg-purple-500/14 text-purple-700 dark:text-purple-300',
+  rose: 'bg-rose-500/14 text-rose-700 dark:text-rose-300',
+  slate: 'bg-zinc-500/14 text-[var(--mote-fg)]',
+};
+
+const PROPERTY_TYPE_LABELS: Array<[PropertyDefinition['type'], string]> = [
+  ['text', 'Text'],
+  ['number', 'Number'],
+  ['select', 'Select'],
+  ['multi_select', 'Multi-select'],
+  ['status', 'Status'],
+  ['date', 'Date'],
+  ['checkbox', 'Checkbox'],
+  ['url', 'URL'],
+  ['email', 'Email'],
+  ['phone', 'Phone'],
+  ['created_time', 'Created time'],
+  ['updated_time', 'Last edited time'],
+];
 
 function parseOptions(configJson: string): SelectOption[] {
   try {
-    const parsed = JSON.parse(configJson || '{}') as { options?: SelectOption[] };
-    return Array.isArray(parsed.options) ? parsed.options : [];
+    const parsed = JSON.parse(configJson || '{}') as { options?: SelectOption[] | Record<string, SelectOption> };
+    if (Array.isArray(parsed.options)) return parsed.options;
+    if (parsed.options && typeof parsed.options === 'object') {
+      return Object.entries(parsed.options).map(([k, v]) => ({
+        id: v.id || k,
+        label: v.label || k,
+        color: v.color,
+        group: v.group,
+      }));
+    }
+    return [];
   } catch {
     return [];
   }
+}
+
+function resolveOption(opts: SelectOption[], raw: unknown): SelectOption | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  return opts.find((o) => o.id === s) ?? opts.find((o) => o.label === s) ?? null;
+}
+
+function formatCellBadge(p: PropertyDefinition, val: unknown): Array<{ label: string; colorClass: string }> {
+  if (val == null || val === '') return [];
+  if (p.type === 'select' || p.type === 'status') {
+    const opts = parseOptions(p.config_json);
+    const opt = resolveOption(opts, val);
+    return [
+      {
+        label: opt?.label ?? String(val),
+        colorClass: OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate,
+      },
+    ];
+  }
+  if (p.type === 'multi_select') {
+    const opts = parseOptions(p.config_json);
+    const arr = Array.isArray(val) ? val : [val];
+    return arr
+      .filter((x) => x != null && String(x).trim() !== '')
+      .map((x) => {
+        const opt = resolveOption(opts, x);
+        return {
+          label: opt?.label ?? String(x),
+          colorClass: OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate,
+        };
+      });
+  }
+  if (p.type === 'checkbox') {
+    return val ? [{ label: p.name, colorClass: OPTION_COLOR_CLASSES.green }] : [];
+  }
+  return [{ label: String(val), colorClass: OPTION_COLOR_CLASSES.slate }];
 }
 
 export default function CollectionView({
@@ -156,15 +227,23 @@ export default function CollectionView({
     if (!name) return;
     try {
       const configJson =
-        newPropType === 'select' || newPropType === 'multi_select' || newPropType === 'status'
+        newPropType === 'status'
           ? JSON.stringify({
               options: [
-                { id: 'todo', label: 'To Do', color: 'slate' },
-                { id: 'in_progress', label: 'In Progress', color: 'blue' },
-                { id: 'done', label: 'Done', color: 'emerald' },
+                { id: 'opt_not_started', label: 'Not started', color: 'slate', group: 'to_do' },
+                { id: 'opt_in_progress', label: 'In progress', color: 'blue', group: 'in_progress' },
+                { id: 'opt_done', label: 'Done', color: 'green', group: 'complete' },
               ],
             })
-          : '{}';
+          : newPropType === 'select' || newPropType === 'multi_select'
+            ? JSON.stringify({
+                options: [
+                  { id: 'opt_todo', label: 'To Do', color: 'slate' },
+                  { id: 'opt_in_progress', label: 'In Progress', color: 'blue' },
+                  { id: 'opt_done', label: 'Done', color: 'green' },
+                ],
+              })
+            : '{}';
       await api.createCollectionProperty(collectionId, { name, type: newPropType, config_json: configJson });
       setNewPropName('');
       setAddingProp(false);
@@ -191,19 +270,73 @@ export default function CollectionView({
     }
     if (p.type === 'select' || p.type === 'status') {
       const opts = parseOptions(p.config_json);
+      const matched = resolveOption(opts, val);
+      const pillCls = matched ? OPTION_COLOR_CLASSES[matched.color || 'slate'] : '';
       return (
         <select
-          value={String(val ?? '')}
+          value={matched?.id ?? ''}
           onChange={(e) => void handleCellUpdate(rec.id, p, e.target.value || null)}
-          className="w-full rounded-md bg-transparent py-0.5 text-xs outline-none cursor-pointer"
+          className={`w-full rounded-md py-0.5 px-1.5 text-xs outline-none cursor-pointer ${pillCls || 'bg-transparent'}`}
         >
           <option value="">—</option>
           {opts.map((o) => (
-            <option key={o.id} value={o.label}>
+            <option key={o.id} value={o.id}>
               {o.label}
             </option>
           ))}
         </select>
+      );
+    }
+    if (p.type === 'multi_select') {
+      const opts = parseOptions(p.config_json);
+      const currentIds = (Array.isArray(val) ? val : val ? [val] : [])
+        .map((x) => resolveOption(opts, x)?.id ?? String(x))
+        .filter(Boolean);
+      const remaining = opts.filter((o) => !currentIds.includes(o.id));
+      return (
+        <div className="flex flex-wrap items-center gap-1 overflow-hidden">
+          {currentIds.map((id) => {
+            const opt = resolveOption(opts, id);
+            return (
+              <span
+                key={id}
+                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate
+                }`}
+              >
+                {opt?.label ?? id}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = currentIds.filter((x) => x !== id);
+                    void handleCellUpdate(rec.id, p, next.length ? next : null);
+                  }}
+                  className="ml-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </span>
+            );
+          })}
+          {remaining.length > 0 && (
+            <select
+              value=""
+              onChange={(e) => {
+                if (!e.target.value) return;
+                void handleCellUpdate(rec.id, p, [...currentIds, e.target.value]);
+              }}
+              className="w-6 rounded bg-transparent text-[10px] text-[var(--mote-muted)] outline-none cursor-pointer"
+              title="Add option"
+            >
+              <option value="">+</option>
+              {remaining.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       );
     }
     if (p.type === 'date') {
@@ -219,12 +352,37 @@ export default function CollectionView({
     if (p.type === 'created_time' || p.type === 'updated_time') {
       return <span className="text-xs text-[var(--mote-muted)]">{formatRelativeTime(p.type === 'created_time' ? rec.created_at : rec.updated_at)}</span>;
     }
+    const serialized = val != null ? String(val) : '';
     return (
       <input
-        defaultValue={val != null ? String(val) : ''}
+        key={`${rec.id}:${p.id}:${serialized}`}
+        defaultValue={serialized}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            (e.currentTarget as HTMLInputElement).value = serialized;
+            e.currentTarget.blur();
+          } else if (e.key === 'Enter') {
+            e.currentTarget.blur();
+          }
+        }}
         onBlur={(e) => {
-          const next = p.type === 'number' && e.target.value !== '' ? Number(e.target.value) : e.target.value;
-          if (String(next) !== String(val ?? '')) void handleCellUpdate(rec.id, p, next);
+          const raw = e.target.value;
+          if (raw === serialized) return;
+          if (p.type === 'number') {
+            if (raw.trim() === '') {
+              void handleCellUpdate(rec.id, p, null);
+              return;
+            }
+            const parsed = Number(raw);
+            if (!Number.isFinite(parsed)) {
+              e.target.value = serialized;
+              pushToast({ kind: 'error', message: `"${p.name}" must be a valid number` });
+              return;
+            }
+            void handleCellUpdate(rec.id, p, parsed);
+            return;
+          }
+          void handleCellUpdate(rec.id, p, raw || null);
         }}
         className="w-full bg-transparent text-xs outline-none focus:rounded focus:bg-[var(--mote-accent-soft)] focus:px-1"
       />
@@ -332,6 +490,14 @@ export default function CollectionView({
               autoFocus
               value={newPropName}
               onChange={(e) => setNewPropName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleAddProperty();
+                } else if (e.key === 'Escape') {
+                  setAddingProp(false);
+                }
+              }}
               placeholder="Property name…"
               className="rounded-lg border border-[var(--mote-border)] bg-transparent px-2.5 py-1 outline-none focus:border-[var(--mote-accent)]"
             />
@@ -340,9 +506,9 @@ export default function CollectionView({
               onChange={(e) => setNewPropType(e.target.value as PropertyDefinition['type'])}
               className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1"
             >
-              {['text', 'number', 'select', 'multi_select', 'status', 'date', 'checkbox', 'url', 'email', 'phone'].map((t) => (
+              {PROPERTY_TYPE_LABELS.map(([t, label]) => (
                 <option key={t} value={t}>
-                  {t}
+                  {label}
                 </option>
               ))}
             </select>
@@ -432,16 +598,20 @@ export default function CollectionView({
                             <button
                               type="button"
                               onClick={async () => {
-                                await api.deleteNote(rec.id);
-                                await refreshWorkspace();
-                                pushToast({
-                                  kind: 'undo',
-                                  message: `Deleted "${rec.title || 'Untitled'}"`,
-                                  onUndo: async () => {
-                                    await api.restoreNote(rec.id);
-                                    await refreshWorkspace();
-                                  },
-                                });
+                                try {
+                                  await api.deleteNote(rec.id);
+                                  await refreshWorkspace();
+                                  pushToast({
+                                    kind: 'undo',
+                                    message: `Deleted "${rec.title || 'Untitled'}"`,
+                                    onUndo: async () => {
+                                      await api.restoreNote(rec.id);
+                                      await refreshWorkspace();
+                                    },
+                                  });
+                                } catch (err) {
+                                  pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+                                }
                               }}
                               className="rounded p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-red-500 cursor-pointer"
                             >
@@ -463,29 +633,31 @@ export default function CollectionView({
           <div data-mote-scroll="primary" className="min-h-0 flex-1 overflow-y-auto pb-16">
             <div className="flex gap-3.5 overflow-x-auto pb-4">
               {(() => {
-                const cols = groupProp ? parseOptions(groupProp.config_json).map((o) => o.label) : ['All'];
-                const buckets = [...cols, ...(groupProp ? ['Ungrouped'] : [])];
-                return buckets.map((colLabel) => {
+                const opts = groupProp ? parseOptions(groupProp.config_json) : [];
+                const buckets: Array<{ id: string | null; label: string }> = groupProp
+                  ? [...opts.map((o) => ({ id: o.id, label: o.label })), { id: null, label: 'Ungrouped' }]
+                  : [{ id: null, label: 'All' }];
+                return buckets.map((bucket) => {
                   const items = records.filter((r) => {
                     if (!groupProp) return true;
-                    const val = String(getCell(r.id, groupProp.id) ?? '');
-                    return colLabel === 'Ungrouped' ? !val || !cols.includes(val) : val === colLabel;
+                    const resolved = resolveOption(opts, getCell(r.id, groupProp.id));
+                    return bucket.id === null ? !resolved : resolved?.id === bucket.id;
                   });
                   return (
                     <div
-                      key={colLabel}
+                      key={bucket.id ?? '__ungrouped'}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={(e) => {
                         e.preventDefault();
                         const noteId = e.dataTransfer.getData('text/mote-record');
                         if (noteId && groupProp) {
-                          void handleCellUpdate(noteId, groupProp, colLabel === 'Ungrouped' ? null : colLabel);
+                          void handleCellUpdate(noteId, groupProp, bucket.id);
                         }
                       }}
                       className="mote-card flex w-72 shrink-0 flex-col rounded-2xl p-3"
                     >
                       <div className="mb-2.5 flex items-center justify-between text-xs font-semibold">
-                        <span>{colLabel}</span>
+                        <span>{bucket.label}</span>
                         <span className="rounded-full bg-zinc-500/12 px-2 py-0.5 text-[11px] text-[var(--mote-muted)]">
                           {items.length}
                         </span>
@@ -509,7 +681,7 @@ export default function CollectionView({
                           type="button"
                           onClick={() =>
                             void handleAddRecord(
-                              groupProp && colLabel !== 'Ungrouped' ? { [groupProp.name]: colLabel } : undefined,
+                              groupProp && bucket.id ? { [groupProp.name]: bucket.id } : undefined,
                             )
                           }
                           className="flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
@@ -545,15 +717,13 @@ export default function CollectionView({
                   <div className="p-3.5">
                     <div className="truncate text-sm font-semibold">{rec.title || 'Untitled'}</div>
                     <div className="mt-1.5 flex flex-wrap gap-1">
-                      {props.slice(0, 3).map((p) => {
-                        const v = getCell(rec.id, p.id);
-                        if (v == null || v === '') return null;
-                        return (
-                          <span key={p.id} className="rounded-md bg-zinc-500/12 px-1.5 py-0.5 text-[10px]">
-                            {String(v)}
+                      {props.slice(0, 3).flatMap((p) =>
+                        formatCellBadge(p, getCell(rec.id, p.id)).map((b, i) => (
+                          <span key={`${p.id}-${i}`} className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${b.colorClass}`}>
+                            {b.label}
                           </span>
-                        );
-                      })}
+                        )),
+                      )}
                     </div>
                   </div>
                 </div>
@@ -588,14 +758,13 @@ export default function CollectionView({
                     >
                       <span className="truncate font-medium">{rec.title || 'Untitled'}</span>
                       <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
-                        {props.slice(0, 3).map((p) => {
-                          const v = getCell(rec.id, p.id);
-                          return v ? (
-                            <span key={p.id} className="rounded bg-zinc-500/10 px-2 py-0.5">
-                              {String(v)}
+                        {props.slice(0, 3).flatMap((p) =>
+                          formatCellBadge(p, getCell(rec.id, p.id)).map((b, i) => (
+                            <span key={`${p.id}-${i}`} className={`rounded px-2 py-0.5 text-[11px] font-medium ${b.colorClass}`}>
+                              {b.label}
                             </span>
-                          ) : null;
-                        })}
+                          )),
+                        )}
                       </div>
                     </div>
                   ))}

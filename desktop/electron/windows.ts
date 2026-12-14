@@ -1,4 +1,4 @@
-import { BrowserWindow, screen, shell, nativeTheme } from 'electron';
+import { BrowserWindow, dialog, screen, shell, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP_ORIGIN } from './protocol';
@@ -19,7 +19,7 @@ export class WindowManager {
   private quickNoteWin: BrowserWindow | null = null;
   private quickNoteIdleTimer: NodeJS.Timeout | null = null;
   private pinnedWins = new Map<string, BrowserWindow>();
-  private externalWins = new Map<string, { win: BrowserWindow; watcher: fs.FSWatcher | null }>();
+  private externalWins = new Map<string, { win: BrowserWindow; watcher: fs.FSWatcher | null; dirty: boolean }>();
   private quitting = false;
 
   constructor(opts: WindowManagerOptions) {
@@ -43,6 +43,45 @@ export class WindowManager {
       }
       win.setBackgroundColor(bg);
     }
+  }
+
+  setDocumentEdited(win: BrowserWindow, edited: boolean): void {
+    if (process.platform === 'darwin') {
+      try {
+        win.setDocumentEdited(edited);
+      } catch {
+        // ignore
+      }
+    }
+    for (const entry of this.externalWins.values()) {
+      if (entry.win === win) {
+        entry.dirty = edited;
+      }
+    }
+  }
+
+  confirmCloseDirtyExternalWindows(): boolean {
+    for (const [canon, entry] of this.externalWins.entries()) {
+      if (entry.win.isDestroyed() || !entry.dirty) continue;
+      const choice = dialog.showMessageBoxSync(entry.win, {
+        type: 'warning',
+        title: 'Unsaved Changes',
+        message: `You have unsaved changes in "${path.basename(canon)}".`,
+        detail: 'Closing now will discard your edits on disk.',
+        buttons: ['Cancel', 'Discard Changes'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (choice !== 1) return false;
+      entry.dirty = false;
+    }
+    return true;
+  }
+
+  openNoteInMain(noteId: string): void {
+    const main = this.createOrFocusMain();
+    main.webContents.send('mote:deep-link', `mote://note/${encodeURIComponent(noteId)}`);
   }
 
   getMainWindow(): BrowserWindow | null {
@@ -357,10 +396,37 @@ export class WindowManager {
       watcher = null;
     }
 
-    this.externalWins.set(canon, { win, watcher });
+    this.externalWins.set(canon, { win, watcher, dirty: false });
     this.wireSecurityAndExternalLinks(win);
+    if (process.platform === 'darwin') {
+      try {
+        win.setRepresentedFilename(canon);
+      } catch {
+        // ignore
+      }
+    }
 
     win.once('ready-to-show', () => win.show());
+    win.on('close', (event) => {
+      const entry = this.externalWins.get(canon);
+      if (entry?.dirty) {
+        const choice = dialog.showMessageBoxSync(win, {
+          type: 'warning',
+          title: 'Unsaved Changes',
+          message: `You have unsaved changes in "${path.basename(canon)}".`,
+          detail: 'Closing now will discard your edits on disk.',
+          buttons: ['Cancel', 'Discard Changes'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (choice !== 1) {
+          event.preventDefault();
+          return;
+        }
+        entry.dirty = false;
+      }
+    });
     win.on('closed', () => {
       const entry = this.externalWins.get(canon);
       entry?.watcher?.close();

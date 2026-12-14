@@ -318,6 +318,7 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	includeHidden := r.URL.Query().Get("include_hidden") == "1" || r.URL.Query().Get("include_hidden") == "true"
 	ws, err := s.noteOps.GetWorkspace(ctx)
 	if err != nil {
 		writeNoteOpsError(w, err)
@@ -325,31 +326,52 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	var deletedNotes, deletedFolders, deletedCollections, deletedBoards int
 	for _, n := range ws.Notes {
-		if n.DeletedAt != nil {
-			if _, err := s.noteOps.DeleteNote(ctx, n.ID, true); err == nil {
-				deletedNotes++
-			}
+		if n.DeletedAt == nil {
+			continue
+		}
+		if !includeHidden && n.EffectiveHidden {
+			continue
+		}
+		if _, err := s.noteOps.DeleteNote(ctx, n.ID, true); err == nil {
+			deletedNotes++
 		}
 	}
-	for _, wb := range ws.Whiteboards {
-		if wb.DeletedAt != nil {
-			if _, err := s.noteOps.DeleteWhiteboard(ctx, wb.ID, true); err == nil {
-				deletedBoards++
-			}
+	seenBoards := make(map[string]struct{})
+	for _, wb := range append(ws.DeletedWhiteboards, ws.Whiteboards...) {
+		if wb.DeletedAt == nil {
+			continue
+		}
+		if _, dup := seenBoards[wb.ID]; dup {
+			continue
+		}
+		seenBoards[wb.ID] = struct{}{}
+		if !includeHidden && wb.HiddenAt != nil {
+			continue
+		}
+		if _, err := s.noteOps.DeleteWhiteboard(ctx, wb.ID, true); err == nil {
+			deletedBoards++
 		}
 	}
 	for _, dbItem := range ws.Databases {
-		if dbItem.DeletedAt != nil {
-			if _, err := s.noteOps.DeleteCollection(ctx, dbItem.ID, true); err == nil {
-				deletedCollections++
-			}
+		if dbItem.DeletedAt == nil {
+			continue
+		}
+		if !includeHidden && dbItem.HiddenAt != nil {
+			continue
+		}
+		if _, err := s.noteOps.DeleteCollection(ctx, dbItem.ID, true); err == nil {
+			deletedCollections++
 		}
 	}
 	for _, f := range ws.Folders {
-		if f.DeletedAt != nil {
-			if _, err := s.noteOps.DeleteFolder(ctx, f.ID, true); err == nil {
-				deletedFolders++
-			}
+		if f.DeletedAt == nil {
+			continue
+		}
+		if !includeHidden && f.HiddenAt != nil {
+			continue
+		}
+		if _, err := s.noteOps.DeleteFolder(ctx, f.ID, true); err == nil {
+			deletedFolders++
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
