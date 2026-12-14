@@ -26,6 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
+import { adaptSvgForDarkMode } from '../../views/whiteboard/canvasEngine';
+import { WhiteboardModal } from '../../views/whiteboard/WhiteboardModal';
 
 /* -------------------------------------------------------------------------- */
 /* Inline Comment Mark (preserves { type: "comment", attrs: { threadId } })   */
@@ -1328,40 +1330,146 @@ export const MoteCollectionExtension = Node.create({
   },
 });
 
-function MoteWhiteboardEmbedView({ node }: NodeViewProps) {
-  const { workspace, navigate } = useWorkspace();
+function MoteWhiteboardEmbedView({ node, deleteNode, editor }: NodeViewProps) {
+  const { workspace, isDark, navigate } = useWorkspace();
   const wbId = String(node.attrs.whiteboardId || '');
   const wb = workspace?.whiteboards.find((w) => !w.deleted_at && w.id === wbId);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
-  return (
-    <NodeViewWrapper className="my-3" contentEditable={false}>
-      <div className="mote-card overflow-hidden rounded-xl">
-        <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-3.5 py-2.5">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Shapes className="h-4 w-4 text-[var(--mote-accent)]" />
-            <span>{wb?.title || String(node.attrs.title || 'Canvas')}</span>
+  const adaptedSvg = wb?.thumbnail_svg ? adaptSvgForDarkMode(wb.thumbnail_svg, isDark) : '';
+
+  useEffect(() => {
+    if (!previewOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [previewOpen]);
+
+  if (!wb) {
+    return (
+      <NodeViewWrapper className="my-3" contentEditable={false}>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+            <Shapes className="h-4 w-4 shrink-0" />
+            <span>Embedded Canvas “{String(node.attrs.title || wbId || 'Unknown')}” was moved to Trash or removed.</span>
           </div>
-          {wb && (
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => navigate({ kind: 'whiteboard', whiteboardId: wb.id })}
-              className="inline-flex items-center gap-1 text-xs text-[var(--mote-accent)] hover:underline cursor-pointer"
+              onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
+              className="rounded-md border border-amber-500/35 px-2.5 py-1 font-medium hover:bg-amber-500/15 cursor-pointer"
             >
-              Edit Canvas <ExternalLink className="h-3 w-3" />
+              Open Trash
+            </button>
+            {editor.isEditable && (
+              <button
+                type="button"
+                onClick={() => deleteNode()}
+                className="rounded-md px-2 py-1 text-red-500 hover:bg-red-500/10 cursor-pointer"
+              >
+                Remove block
+              </button>
+            )}
+          </div>
+        </div>
+      </NodeViewWrapper>
+    );
+  }
+
+  return (
+    <NodeViewWrapper className="group relative my-3" contentEditable={false}>
+      <div className="mote-card relative overflow-hidden rounded-xl">
+        {/* Calm hover-revealed corner pill */}
+        <div className="mote-no-print absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface)] px-1.5 py-1 text-[11px] opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="rounded px-2 py-0.5 font-medium text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+          >
+            Edit Canvas
+          </button>
+          {adaptedSvg && (
+            <button
+              type="button"
+              title="Preview Canvas"
+              onClick={() => setPreviewOpen(true)}
+              className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <Eye className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            title="Open full page"
+            onClick={() => navigate({ kind: 'whiteboard', whiteboardId: wb.id })}
+            className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+          {editor.isEditable && (
+            <button
+              type="button"
+              title="Remove block"
+              onClick={() => deleteNode()}
+              className="rounded p-1 text-red-500 hover:bg-red-500/10 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
+
+        <div className="flex items-center gap-2 border-b border-[var(--mote-border)] px-3.5 py-2 text-xs font-semibold">
+          <Shapes className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+          <span className="truncate">{wb.title || String(node.attrs.title || 'Canvas')}</span>
+          <span className="text-[11px] font-normal text-[var(--mote-muted)]">
+            · {wb.element_count} element{wb.element_count === 1 ? '' : 's'}
+          </span>
+        </div>
+
         <div
-          onClick={() => wb && navigate({ kind: 'whiteboard', whiteboardId: wb.id })}
-          className="flex h-48 cursor-pointer items-center justify-center p-3 hover:opacity-90"
+          onClick={() => setModalOpen(true)}
+          title="Click to edit Canvas in modal"
+          className="flex h-52 cursor-pointer items-center justify-center p-3 transition-opacity hover:opacity-90"
         >
-          {wb?.thumbnail_svg ? (
-            <div className="h-full w-full [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: wb.thumbnail_svg }} />
+          {adaptedSvg ? (
+            <div className="h-full w-full [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: adaptedSvg }} />
           ) : (
             <span className="text-xs text-[var(--mote-muted)]">Click to draw on Canvas</span>
           )}
         </div>
       </div>
+
+      {/* In-place 1320×840 Canvas Modal Editor (never ejects user from Note!) */}
+      {modalOpen && <WhiteboardModal whiteboardId={wb.id} onClose={() => setModalOpen(false)} />}
+
+      {/* SVG Preview Lightbox */}
+      {previewOpen && adaptedSvg && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
+          onClick={() => setPreviewOpen(false)}
+        >
+          <button
+            type="button"
+            aria-label="Close canvas preview"
+            onClick={() => setPreviewOpen(false)}
+            className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] max-w-[92vw] overflow-auto rounded-2xl bg-[var(--mote-surface-solid)] p-6 shadow-2xl [&>svg]:max-h-[82vh] [&>svg]:w-auto"
+            dangerouslySetInnerHTML={{ __html: adaptedSvg }}
+          />
+        </div>
+      )}
     </NodeViewWrapper>
   );
 }

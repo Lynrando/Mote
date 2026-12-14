@@ -213,6 +213,7 @@ export interface WhiteboardElement {
   opacity: number;
   fontSize?: number;
   locked?: boolean;
+  groupId?: string;
   zIndex: number;
   cornerRadius?: number;
   text?: string;

@@ -555,6 +555,20 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/whiteboards/${encodeURIComponent(id)}/svg`);
   }
 
+  attachNoteToWhiteboard(
+    wbId: string,
+    input: { note_id: string; x?: number; y?: number; display_mode?: 'compact' | 'expanded' },
+  ): Promise<WhiteboardDetail> {
+    return this.request('POST', `/api/v1/whiteboards/${encodeURIComponent(wbId)}/attach-note`, input);
+  }
+
+  detachNoteFromWhiteboard(wbId: string, noteId: string): Promise<WhiteboardDetail> {
+    return this.request(
+      'DELETE',
+      `/api/v1/whiteboards/${encodeURIComponent(wbId)}/attach-note/${encodeURIComponent(noteId)}`,
+    );
+  }
+
   // Search, Tags, Graph, Trash, Demo
   search(query: string, opts?: { mode?: 'fts' | 'hybrid'; limit?: number; include_hidden?: boolean }): Promise<{ notes: SearchHit[]; results?: SearchHit[] }> {
     const q = new URLSearchParams({ q: query });
