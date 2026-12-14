@@ -153,6 +153,15 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/desktop/settings", s.handleGetDesktopSettings)
 	mux.HandleFunc("PATCH /api/v1/desktop/settings", s.handlePatchDesktopSettings)
 	mux.HandleFunc("POST /api/v1/desktop/open-url", s.handlePostDesktopOpenURL)
+	mux.HandleFunc("GET /api/v1/ui-prefs", s.handleGetUIPrefs)
+	mux.HandleFunc("PATCH /api/v1/ui-prefs", s.handlePatchUIPrefs)
+	mux.HandleFunc("GET /api/v1/vaults", s.handleGetVaults)
+	mux.HandleFunc("POST /api/v1/vaults/record", s.handleRecordVault)
+	mux.HandleFunc("POST /api/v1/markdown/parse", s.handleMarkdownParse)
+	mux.HandleFunc("POST /api/v1/markdown/stringify", s.handleMarkdownStringify)
+	mux.HandleFunc("DELETE /api/v1/trash", s.handleEmptyTrash)
+	mux.HandleFunc("GET /api/v1/graph", s.handleGetGraph)
+	mux.HandleFunc("GET /api/v1/sidecar/metrics", s.handleSidecarMetrics)
 
 	// Workspace snapshot & real-time SSE
 	mux.HandleFunc("GET /api/v1/workspace", s.handleWorkspace)
@@ -264,6 +273,8 @@ func (s *Server) buildHandler() http.Handler {
 	// Whiteboards
 	mux.HandleFunc("GET /api/v1/whiteboards", s.handleListWhiteboards)
 	mux.HandleFunc("POST /api/v1/whiteboards", s.handleCreateWhiteboard)
+	mux.HandleFunc("POST /api/v1/whiteboards/from-mermaid", s.handleWhiteboardFromMermaid)
+	mux.HandleFunc("GET /api/v1/whiteboards/{id}/mermaid", s.handleWhiteboardToMermaid)
 	mux.HandleFunc("GET /api/v1/whiteboards/{id}", s.handleGetWhiteboard)
 	mux.HandleFunc("PATCH /api/v1/whiteboards/{id}", s.handleUpdateWhiteboard)
 	mux.HandleFunc("DELETE /api/v1/whiteboards/{id}", s.handleDeleteWhiteboard)
@@ -281,6 +292,7 @@ func (s *Server) buildHandler() http.Handler {
 	// Search, tags, export, import & demo workspace seeder
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
+	mux.HandleFunc("DELETE /api/v1/tags/{tag}", s.handleDeleteTag)
 	mux.HandleFunc("GET /api/v1/export/zip", s.handleExportZip)
 	mux.HandleFunc("POST /api/v1/import/zip", s.handleImportZip)
 	mux.HandleFunc("POST /api/v1/import/markdown", s.handleImportMarkdown)

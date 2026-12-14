@@ -1,0 +1,597 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { MoteApiClient } from '../api/client';
+import type {
+  AppRoute,
+  ChangeEvent,
+  DesktopSettings,
+  UIPrefs,
+  VaultsInfo,
+  WorkspaceSnapshot,
+} from '../types/mote';
+import type { ToastItem } from '../components/ToastHost';
+
+const DEFAULT_PREFS: UIPrefs = {
+  theme_mode: 'system',
+  sidebar_width: 224,
+  sidebar_collapsed: true,
+  recent_note_ids: [],
+  language: 'zh-CN',
+  startup_open: 'home',
+  backspace_to_title: true,
+  quick_create_default: 'last',
+  last_created_kind: 'note',
+  home_view_mode: 'grid',
+  home_sort_mode: 'updated',
+  manual_order: [],
+  onboarding_completed: true,
+  opaque_window: false,
+  ui_font_scale: 'default',
+  page_width: 'standard',
+};
+
+const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+  quicknote_hotkey: 'Alt+Space',
+  hide_on_close: true,
+  auto_localize_images: true,
+  auto_check_updates: true,
+  show_hidden_in_sidebar: false,
+};
+
+interface WorkspaceContextValue {
+  api: MoteApiClient;
+  ready: boolean;
+  dataDir: string;
+  version: string;
+  workspace: WorkspaceSnapshot | null;
+  prefs: UIPrefs;
+  desktopSettings: DesktopSettings;
+  vaults: VaultsInfo | null;
+  isDark: boolean;
+  route: AppRoute;
+  splitRoute: AppRoute | null;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  commandPaletteOpen: boolean;
+  commandPaletteInitial: string;
+  shortcutsOpen: boolean;
+  toasts: ToastItem[];
+  sseTick: number;
+  lastEvent: ChangeEvent | null;
+  navigate: (next: AppRoute, opts?: { split?: boolean }) => void;
+  closeSplit: () => void;
+  toggleSplit: () => void;
+  goBack: () => void;
+  goForward: () => void;
+  refreshWorkspace: () => Promise<void>;
+  updatePrefs: (patch: Partial<UIPrefs>) => Promise<void>;
+  updateDesktopSettings: (patch: Partial<DesktopSettings>) => Promise<void>;
+  switchVault: (dir: string) => Promise<void>;
+  openDeepLink: (rawUrl: string) => void;
+  setCommandPaletteOpen: (open: boolean, initial?: string) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  pushToast: (toast: Omit<ToastItem, 'id'>) => void;
+  dismissToast: (id: string) => void;
+  createAndOpenNote: (opts?: { folderId?: string | null; title?: string; databaseId?: string | null }) => Promise<void>;
+  createAndOpenCollection: (opts?: { folderId?: string | null; name?: string }) => Promise<void>;
+  createAndOpenWhiteboard: (opts?: { folderId?: string | null; title?: string }) => Promise<void>;
+}
+
+const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boolean } | null {
+  try {
+    const trimmed = rawUrl.trim();
+    if (!/^mote:\/\//i.test(trimmed)) return null;
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    const seg = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+    const split = u.searchParams.get('split') === '1' || u.searchParams.get('split') === 'true';
+    const heading = u.searchParams.get('heading') || undefined;
+    if (host === 'note' && seg) return { route: { kind: 'note', noteId: seg, heading }, split };
+    if ((host === 'collection' || host === 'db') && seg) return { route: { kind: 'collection', collectionId: seg }, split };
+    if ((host === 'board' || host === 'canvas' || host === 'whiteboard') && seg)
+      return { route: { kind: 'whiteboard', whiteboardId: seg }, split };
+    if (host === 'graph') return { route: { kind: 'graph' }, split: false };
+    if (host === 'hidden') return { route: { kind: 'hidden' }, split: false };
+    if (host === 'settings') return { route: { kind: 'settings' }, split: false };
+    if (host === 'home') return { route: { kind: 'home' }, split: false };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
+  const apiRef = useRef<MoteApiClient>(new MoteApiClient());
+  const [ready, setReady] = useState(false);
+  const [dataDir, setDataDir] = useState('');
+  const [version, setVersion] = useState('0.1.0');
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
+  const [prefs, setPrefs] = useState<UIPrefs>(DEFAULT_PREFS);
+  const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>(DEFAULT_DESKTOP_SETTINGS);
+  const [vaults, setVaults] = useState<VaultsInfo | null>(null);
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
+
+  const [history, setHistory] = useState<AppRoute[]>([{ kind: 'home' }]);
+  const [histIdx, setHistIdx] = useState(0);
+  const [splitRoute, setSplitRoute] = useState<AppRoute | null>(null);
+  const [commandPaletteOpen, setPaletteOpenRaw] = useState(false);
+  const [commandPaletteInitial, setCommandPaletteInitial] = useState('');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [sseTick, setSseTick] = useState(0);
+  const [lastEvent, setLastEvent] = useState<ChangeEvent | null>(null);
+
+  const route = history[histIdx] ?? { kind: 'home' };
+
+  const isDark = useMemo(() => {
+    if (prefs.theme_mode === 'dark') return true;
+    if (prefs.theme_mode === 'light') return false;
+    return systemDark;
+  }, [prefs.theme_mode, systemDark]);
+
+  // Apply theme, opaque, and font scale attributes to <html>
+  useEffect(() => {
+    const el = document.documentElement;
+    el.classList.toggle('dark', isDark);
+    el.dataset.opaque = prefs.opaque_window ? 'true' : 'false';
+    el.dataset.fontScale = prefs.ui_font_scale || 'default';
+  }, [isDark, prefs.opaque_window, prefs.ui_font_scale]);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const listener = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', listener);
+    return () => mq.removeEventListener('change', listener);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (toast: Omit<ToastItem, 'id'>) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
+      const ttl = toast.kind === 'undo' ? 6000 : toast.kind === 'error' ? 5000 : 2800;
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, ttl);
+    },
+    [],
+  );
+
+  const setCommandPaletteOpen = useCallback((open: boolean, initial = '') => {
+    setCommandPaletteInitial(initial);
+    setPaletteOpenRaw(open);
+  }, []);
+
+  const refreshWorkspace = useCallback(async () => {
+    try {
+      const ws = await apiRef.current.getWorkspace();
+      setWorkspace(ws);
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Failed to sync workspace: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }, [pushToast]);
+
+  const updatePrefs = useCallback(
+    async (patch: Partial<UIPrefs>) => {
+      setPrefs((prev) => ({ ...prev, ...patch }));
+      if (patch.theme_mode) {
+        void window.moteDesktop?.setNativeTheme(patch.theme_mode);
+      }
+      if (typeof patch.opaque_window === 'boolean') {
+        void window.moteDesktop?.setOpaqueWindow(patch.opaque_window);
+      }
+      try {
+        const next = await apiRef.current.patchUIPrefs(patch);
+        setPrefs((prev) => ({ ...prev, ...next }));
+      } catch (err) {
+        pushToast({ kind: 'error', message: `Failed to save preference: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    },
+    [pushToast],
+  );
+
+  const updateDesktopSettings = useCallback(
+    async (patch: Partial<DesktopSettings>) => {
+      try {
+        if (typeof patch.quicknote_hotkey === 'string' && window.moteDesktop) {
+          const res = await window.moteDesktop.applyQuickNoteHotkey(patch.quicknote_hotkey);
+          if (!res.ok) {
+            pushToast({ kind: 'error', message: res.error || 'Could not register global shortcut' });
+            return;
+          }
+        }
+        if (typeof patch.hide_on_close === 'boolean') {
+          void window.moteDesktop?.setHideOnClose(patch.hide_on_close);
+        }
+        const updated = await apiRef.current.patchDesktopSettings(patch);
+        setDesktopSettings(updated);
+      } catch (err) {
+        pushToast({ kind: 'error', message: `Failed to save desktop setting: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    },
+    [pushToast],
+  );
+
+  const navigate = useCallback(
+    (next: AppRoute, opts?: { split?: boolean }) => {
+      if (opts?.split) {
+        setSplitRoute(next);
+        return;
+      }
+      setHistory((prev) => {
+        const sliced = prev.slice(0, histIdx + 1);
+        return [...sliced.slice(-49), next];
+      });
+      setHistIdx((prev) => Math.min(prev + 1, 49));
+
+      // Record recent notes/whiteboards
+      if (next.kind === 'note' || next.kind === 'whiteboard') {
+        const targetId = next.kind === 'note' ? next.noteId : next.whiteboardId;
+        setPrefs((cur) => {
+          const nextRecent = [targetId, ...(cur.recent_note_ids || []).filter((id) => id !== targetId)].slice(0, 8);
+          void apiRef.current.patchUIPrefs({ recent_note_ids: nextRecent }).catch(() => {});
+          return { ...cur, recent_note_ids: nextRecent };
+        });
+      }
+      // Trim cached Chromium decoded bitmaps periodically on heavy navigation
+      window.moteDesktop?.clearMemoryCache();
+    },
+    [histIdx],
+  );
+
+  const goBack = useCallback(() => {
+    setHistIdx((i) => Math.max(0, i - 1));
+  }, []);
+
+  const goForward = useCallback(() => {
+    setHistIdx((i) => Math.min(history.length - 1, i + 1));
+  }, [history.length]);
+
+  const closeSplit = useCallback(() => setSplitRoute(null), []);
+  const toggleSplit = useCallback(() => {
+    setSplitRoute((cur) => (cur ? null : route));
+  }, [route]);
+
+  const openDeepLink = useCallback(
+    (rawUrl: string) => {
+      const parsed = parseMoteDeepLink(rawUrl);
+      if (!parsed) {
+        try {
+          const u = new URL(rawUrl);
+          if (u.hostname.toLowerCase() === 'search') {
+            setCommandPaletteOpen(true, u.searchParams.get('q') || '');
+            return;
+          }
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      navigate(parsed.route, { split: parsed.split });
+    },
+    [navigate, setCommandPaletteOpen],
+  );
+
+  const loadAllFromSidecar = useCallback(async () => {
+    const api = apiRef.current;
+    const [ws, loadedPrefs, ds, vaultsRes, meta] = await Promise.all([
+      api.getWorkspace(),
+      api.getUIPrefs().catch(() => DEFAULT_PREFS),
+      api.getDesktopSettings().catch(() => DEFAULT_DESKTOP_SETTINGS),
+      api.getVaults().catch(() => null),
+      api.getMeta().catch(() => null),
+    ]);
+    setWorkspace(ws);
+    setPrefs({ ...DEFAULT_PREFS, ...loadedPrefs });
+    setDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...ds });
+    if (vaultsRes) setVaults(vaultsRes);
+    if (meta) {
+      setDataDir(meta.data_dir);
+      setVersion(meta.version);
+    }
+    setReady(true);
+  }, []);
+
+  const switchVault = useCallback(
+    async (dir: string) => {
+      try {
+        await apiRef.current.recordVault(dir, true);
+        if (window.moteDesktop) {
+          const res = await window.moteDesktop.switchVault(dir);
+          apiRef.current.setBaseUrl(res.apiBaseUrl);
+          setDataDir(res.dataDir);
+        }
+        setHistory([{ kind: 'home' }]);
+        setHistIdx(0);
+        setSplitRoute(null);
+        await loadAllFromSidecar();
+        pushToast({ kind: 'success', message: `Switched vault to ${dir}` });
+      } catch (err) {
+        pushToast({ kind: 'error', message: `Switch vault failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    },
+    [loadAllFromSidecar, pushToast],
+  );
+
+  // Bootstrap sidecar connection + SSE subscription
+  useEffect(() => {
+    let unsubSSE: (() => void) | null = null;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const connectSSE = () => {
+      unsubSSE?.();
+      unsubSSE = apiRef.current.subscribeEvents((ev) => {
+        if (cancelled) return;
+        setLastEvent(ev);
+        setSseTick((t) => t + 1);
+        if (ev.entity === 'desktop' && ev.action === 'open_url' && ev.id) {
+          openDeepLink(ev.id);
+          return;
+        }
+        if (ev.entity === 'ui_prefs') {
+          void apiRef.current.getUIPrefs().then((p) => setPrefs((cur) => ({ ...cur, ...p }))).catch(() => {});
+          return;
+        }
+        if (ev.entity === 'desktop_settings') {
+          void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
+          return;
+        }
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+          void apiRef.current.getWorkspace().then(setWorkspace).catch(() => {});
+        }, 90);
+      });
+    };
+
+    (async () => {
+      try {
+        if (window.moteDesktop) {
+          const boot = await window.moteDesktop.getBootstrap();
+          apiRef.current.setBaseUrl(boot.apiBaseUrl);
+          setDataDir(boot.dataDir);
+          setVersion(boot.version);
+        }
+        await loadAllFromSidecar();
+        if (!cancelled) {
+          connectSSE();
+          requestAnimationFrame(() => {
+            window.moteDesktop?.reportRendererReady({
+              firstPaintMs: Math.round(performance.now()),
+              route: 'main',
+            });
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setReady(true);
+          pushToast({
+            kind: 'error',
+            message: `Cannot reach Mote backend: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+    })();
+
+    const offDeepLink = window.moteDesktop?.onDeepLink((url) => openDeepLink(url));
+    const offVault = window.moteDesktop?.onVaultSwitched(({ apiBaseUrl, dataDir: nextDir }) => {
+      apiRef.current.setBaseUrl(apiBaseUrl);
+      setDataDir(nextDir);
+      connectSSE();
+      void loadAllFromSidecar();
+    });
+
+    return () => {
+      cancelled = true;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubSSE?.();
+      offDeepLink?.();
+      offVault?.();
+    };
+  }, [loadAllFromSidecar, openDeepLink, pushToast]);
+
+  const createAndOpenNote = useCallback(
+    async (opts?: { folderId?: string | null; title?: string; databaseId?: string | null }) => {
+      try {
+        const created = await apiRef.current.createNote({
+          title: opts?.title ?? '',
+          folder_id: opts?.folderId ?? null,
+          database_id: opts?.databaseId ?? null,
+        });
+        await refreshWorkspace();
+        navigate({ kind: 'note', noteId: created.id });
+      } catch (err) {
+        pushToast({ kind: 'error', message: `Create note failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    },
+    [navigate, pushToast, refreshWorkspace],
+  );
+
+  const createAndOpenCollection = useCallback(
+    async (opts?: { folderId?: string | null; name?: string }) => {
+      try {
+        const created = await apiRef.current.createCollection({
+          name: opts?.name || 'Untitled Collection',
+          folder_id: opts?.folderId ?? null,
+        });
+        await refreshWorkspace();
+        navigate({ kind: 'collection', collectionId: created.id });
+      } catch (err) {
+        pushToast({ kind: 'error', message: `Create collection failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    },
+    [navigate, pushToast, refreshWorkspace],
+  );
+
+  const createAndOpenWhiteboard = useCallback(
+    async (opts?: { folderId?: string | null; title?: string }) => {
+      try {
+        const created = await apiRef.current.createWhiteboard({
+          title: opts?.title || 'Untitled Canvas',
+          folder_id: opts?.folderId ?? null,
+        });
+        await refreshWorkspace();
+        navigate({ kind: 'whiteboard', whiteboardId: created.id });
+      } catch (err) {
+        pushToast({ kind: 'error', message: `Create canvas failed: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    },
+    [navigate, pushToast, refreshWorkspace],
+  );
+
+  // Expose lightweight benchmark hook on window for automated real-Electron perf benchmarking
+  useEffect(() => {
+    const pct = (arr: number[], p: number) => {
+      if (arr.length === 0) return 0;
+      const sorted = [...arr].sort((a, b) => a - b);
+      const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+      return Number(sorted[idx].toFixed(2));
+    };
+
+    window.__moteBench = {
+      navigate: (r) => navigate(r),
+      getState: () => ({
+        route,
+        noteCount: workspace?.notes.filter((n) => !n.deleted_at).length ?? 0,
+        collectionCount: workspace?.databases.filter((d) => !d.deleted_at).length ?? 0,
+        whiteboardCount: workspace?.whiteboards.filter((w) => !w.deleted_at && !w.is_embedded).length ?? 0,
+      }),
+      measureScroll: async (selector = '[data-mote-scroll="primary"]', steps = 120) => {
+        const el = document.querySelector<HTMLElement>(selector) || document.documentElement;
+        const maxScroll = Math.max(400, el.scrollHeight - el.clientHeight);
+        const frameDeltas: number[] = [];
+        const start = performance.now();
+        let prev = start;
+        el.scrollTop = 0;
+
+        for (let i = 1; i <= steps; i++) {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame((ts) => {
+              frameDeltas.push(ts - prev);
+              prev = ts;
+              const progress = i <= steps / 2 ? i / (steps / 2) : (steps - i) / (steps / 2);
+              el.scrollTop = Math.round(progress * maxScroll);
+              resolve();
+            });
+          });
+        }
+        const durationMs = performance.now() - start;
+        return {
+          frames: frameDeltas.length,
+          durationMs: Number(durationMs.toFixed(1)),
+          avgFps: Number(((frameDeltas.length / durationMs) * 1000).toFixed(1)),
+          p50FrameMs: pct(frameDeltas, 50),
+          p95FrameMs: pct(frameDeltas, 95),
+          p99FrameMs: pct(frameDeltas, 99),
+          droppedFramesOver16ms: frameDeltas.filter((d) => d > 16.7).length,
+          droppedFramesOver33ms: frameDeltas.filter((d) => d > 33.3).length,
+        };
+      },
+      measureNoteSwitches: async (noteIds) => {
+        const times: number[] = [];
+        for (const id of noteIds) {
+          const t0 = performance.now();
+          navigate({ kind: 'note', noteId: id });
+          await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+          // Wait briefly for note fetch
+          await apiRef.current.getNote(id);
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          times.push(performance.now() - t0);
+        }
+        const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+        return {
+          count: times.length,
+          avgMs: Number(avg.toFixed(2)),
+          p50Ms: pct(times, 50),
+          p95Ms: pct(times, 95),
+        };
+      },
+      measureTyping: async (chars = 60) => {
+        const editorEl = document.querySelector<HTMLElement>('.ProseMirror');
+        const times: number[] = [];
+        if (editorEl) {
+          editorEl.focus();
+          for (let i = 0; i < chars; i++) {
+            const t0 = performance.now();
+            document.execCommand('insertText', false, i % 10 === 9 ? ' ' : 'a');
+            await new Promise<void>((r) => requestAnimationFrame(() => r()));
+            times.push(performance.now() - t0);
+          }
+        }
+        const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+        return {
+          chars: times.length,
+          avgInputToPaintMs: Number(avg.toFixed(2)),
+          p95InputToPaintMs: pct(times, 95),
+        };
+      },
+      measureSearch: async (queries) => {
+        const times: number[] = [];
+        for (const q of queries) {
+          const t0 = performance.now();
+          await apiRef.current.search(q, { mode: 'hybrid', limit: 20 });
+          times.push(performance.now() - t0);
+        }
+        const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+        return {
+          queries: times.length,
+          avgMs: Number(avg.toFixed(2)),
+          p95Ms: pct(times, 95),
+        };
+      },
+    };
+  }, [navigate, route, workspace]);
+
+  const value: WorkspaceContextValue = {
+    api: apiRef.current,
+    ready,
+    dataDir,
+    version,
+    workspace,
+    prefs,
+    desktopSettings,
+    vaults,
+    isDark,
+    route,
+    splitRoute,
+    canGoBack: histIdx > 0,
+    canGoForward: histIdx < history.length - 1,
+    commandPaletteOpen,
+    commandPaletteInitial,
+    shortcutsOpen,
+    toasts,
+    sseTick,
+    lastEvent,
+    navigate,
+    closeSplit,
+    toggleSplit,
+    goBack,
+    goForward,
+    refreshWorkspace,
+    updatePrefs,
+    updateDesktopSettings,
+    switchVault,
+    openDeepLink,
+    setCommandPaletteOpen,
+    setShortcutsOpen,
+    pushToast,
+    dismissToast,
+    createAndOpenNote,
+    createAndOpenCollection,
+    createAndOpenWhiteboard,
+  };
+
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+}
+
+export function useWorkspace(): WorkspaceContextValue {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) throw new Error('useWorkspace must be used inside WorkspaceProvider');
+  return ctx;
+}

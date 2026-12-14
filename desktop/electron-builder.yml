@@ -1,0 +1,55 @@
+appId: io.github.lynrando.mote
+productName: Mote
+copyright: Copyright © 2026 Lynran
+asar: true
+compression: maximum
+removePackageScripts: true
+nodeGypRebuild: false
+npmRebuild: false
+afterPack: scripts/after-pack.mjs
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+  - "!**/*.map"
+  - "!**/*.d.ts"
+extraResources:
+  - from: ../bin/mote-sidecar
+    to: bin/mote-sidecar
+mac:
+  category: public.app-category.productivity
+  icon: ../build/icons/AppIcon.icns
+  identity: null
+  target:
+    - target: dir
+      arch:
+        - arm64
+  extendInfo:
+    CFBundleURLTypes:
+      - CFBundleURLName: io.github.lynrando.mote.url
+        CFBundleURLSchemes:
+          - mote
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: Markdown Document
+        CFBundleTypeRole: Editor
+        LSHandlerRank: Alternate
+        LSItemContentTypes:
+          - net.daringfireball.markdown
+          - public.plain-text
+        CFBundleTypeExtensions:
+          - md
+          - markdown
+          - mdown
+          - mkd
+linux:
+  category: Office
+  target:
+    - AppImage
+    - deb
+win:
+  target:
+    - nsis
+    - zip

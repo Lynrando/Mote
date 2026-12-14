@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"runtime"
@@ -427,23 +430,105 @@ func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktop
 }
 
 func runServe(args []string) error {
-	cfg, err := config.Load(args)
+	sidecarMode := false
+	filtered := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--sidecar" || a == "-sidecar" {
+			sidecarMode = true
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+
+	if sidecarMode {
+		// Extreme low-memory profile for embedded Electron sidecar:
+		// lean SQLite page caches + tight Go heap target + periodic OS memory scavenging.
+		_ = os.Setenv("MOTE_LOW_MEMORY", "1")
+		debug.SetGCPercent(35)
+		debug.SetMemoryLimit(36 << 20)
+	}
+
+	cfg, err := config.Load(filtered)
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	logOut := os.Stdout
+	if sidecarMode {
+		// Keep stdout strictly clean for the single JSON readiness line consumed by Electron.
+		logOut = os.Stderr
+	}
+	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if sidecarMode {
+		// Exit immediately if parent Electron process dies and closes our stdin pipe.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			stop()
+		}()
+	}
 
 	stack, err := buildLocalStack(ctx, cfg, logger)
 	if err != nil {
 		return err
 	}
 	defer stack.close()
+
+	if sidecarMode {
+		stack.server.SetDesktopOpenURLHandler(func(rawURL string) error {
+			if stack.broker != nil {
+				stack.broker.Publish(model.ChangeEvent{
+					Entity: "desktop",
+					ID:     rawURL,
+					Action: "open_url",
+				})
+			}
+			return nil
+		})
+		// Periodically return unused heap pages to OS during idle periods.
+		go func() {
+			t := time.NewTicker(45 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					debug.FreeOSMemory()
+				}
+			}
+		}()
+	}
+
 	if stack.syncMgr != nil {
 		stack.syncMgr.Start(ctx)
 	}
 
-	return stack.server.ListenAndServe(ctx)
+	if !sidecarMode {
+		return stack.server.ListenAndServe(ctx)
+	}
+
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		// Port busy (e.g. another Mote instance or dev server); fall back to an ephemeral loopback port.
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+	}
+	ver, _ := resolvedVersionInfo()
+	baseURL := config.BaseURLForAddr(ln.Addr().String())
+	readyPayload, _ := json.Marshal(map[string]any{
+		"ready":    true,
+		"url":      baseURL,
+		"addr":     ln.Addr().String(),
+		"pid":      os.Getpid(),
+		"data_dir": cfg.DataDir,
+		"version":  ver,
+	})
+	_, _ = fmt.Fprintf(os.Stdout, "%s\n", readyPayload)
+	return stack.server.ServeListener(ctx, ln)
 }

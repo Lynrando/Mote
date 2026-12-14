@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseMoteDeepLink } from './state/useWorkspace';
+import { computeLineDiff, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
+import { MoteApiClient } from './api/client';
+
+describe('Mote Electron Frontend Core', () => {
+  it('parses mote:// deep links across all surfaces and split flag', () => {
+    expect(parseMoteDeepLink('mote://note/abc123?split=1')).toEqual({
+      route: { kind: 'note', noteId: 'abc123', heading: undefined },
+      split: true,
+    });
+    expect(parseMoteDeepLink('mote://collection/col-1')).toEqual({
+      route: { kind: 'collection', collectionId: 'col-1' },
+      split: false,
+    });
+    expect(parseMoteDeepLink('mote://board/wb-9')).toEqual({
+      route: { kind: 'whiteboard', whiteboardId: 'wb-9' },
+      split: false,
+    });
+    expect(parseMoteDeepLink('mote://graph')).toEqual({
+      route: { kind: 'graph' },
+      split: false,
+    });
+    expect(parseMoteDeepLink('https://example.com')).toBeNull();
+  });
+
+  it('resolves @Today/@Time/@Weekday template tokens and computes diffs', () => {
+    const title = resolveTemplateTitle('Standup @Today (@Weekday)');
+    expect(title).toMatch(/^Standup \d{4}-\d{2}-\d{2} \([A-Za-z]+\)$/);
+
+    const diff = computeLineDiff('a\nb\nc', 'a\nx\nc\nd');
+    expect(diff.some((l) => l.kind === 'del' && l.text === 'b')).toBe(true);
+    expect(diff.some((l) => l.kind === 'add' && l.text === 'x')).toBe(true);
+    expect(diff.some((l) => l.kind === 'add' && l.text === 'd')).toBe(true);
+  });
+
+  it('produces deterministic chromatic tag classes and unwraps typed property values', () => {
+    expect(tagColorClass('architecture')).toBe(tagColorClass('architecture'));
+    expect(unwrapPropValue('{"t":"select","v":"Done"}')).toBe('Done');
+    expect(unwrapPropValue('"hello"')).toBe('hello');
+  });
+
+  it('builds blob URLs cleanly on MoteApiClient', () => {
+    const client = new MoteApiClient('http://127.0.0.1:5230/');
+    expect(client.blobUrl('deadbeef', 400)).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?w=400');
+  });
+
+  it('enforces zero sparkles icon usage across the entire desktop frontend', () => {
+    const srcRoot = path.resolve(__dirname);
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.test.tsx')) out.push(full);
+      }
+      return out;
+    };
+    for (const file of walk(srcRoot)) {
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `Forbidden sparkles icon found in ${file}`).not.toMatch(/\bSparkles\b/);
+    }
+  });
+});

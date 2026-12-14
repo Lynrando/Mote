@@ -1,8 +1,8 @@
-# Continuous Integration pipeline for Mote (PR & Push to main).
+# Continuous Integration pipeline for Mote (Electron + Pure-Go Sidecar).
 #
-# Verifies zero-CGO pure-Go compilation, static analysis, and unit tests for both
-# the full desktop application and standalone headless CLI (-tags cli) across
-# Linux, macOS, and Windows.
+# Verifies:
+#   1. Pure-Go zero-CGO compilation, static analysis, and unit tests across Linux, macOS, Windows.
+#   2. Electron + React TypeScript typechecking, Vitest tests, Vite + esbuild production bundles.
 
 name: CI
 
@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - main
+      - feat/electron-go-sidecar
   pull_request:
 
 permissions:
@@ -20,10 +21,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Build & Test (${{ matrix.os }})
+  go-sidecar-and-cli:
+    name: Go Sidecar & CLI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -37,30 +38,43 @@ jobs:
     env:
       CGO_ENABLED: "0"
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      # go.mod pins the exact Go toolchain version (e.g. go 1.27.3); setup-go fetches it automatically.
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-
-      - name: Run go vet
+      - name: Vet & Build Go Sidecar + CLI
         run: |
           set -euo pipefail
           CGO_ENABLED=0 go vet ./...
           CGO_ENABLED=0 go vet -tags cli ./cmd/mote
-
-      - name: Build desktop and standalone CLI
-        run: |
-          set -euo pipefail
           CGO_ENABLED=0 go build ./...
           CGO_ENABLED=0 go build -tags cli ./cmd/mote
-          rm -f mote mote.exe
-
-      - name: Run unit tests
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/mote-sidecar ./cmd/mote
+      - name: Run Go Unit Tests
         run: |
           set -euo pipefail
           CGO_ENABLED=0 go test -count=1 ./...
           CGO_ENABLED=0 go test -count=1 -tags cli ./cmd/mote
+
+  electron-desktop:
+    name: Electron Frontend & Shell
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - name: Install, Typecheck, Test & Build
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run test
+          pnpm run build

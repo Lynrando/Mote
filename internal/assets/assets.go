@@ -1,7 +1,7 @@
 // Package assets embeds Mote's 100% ISC-licensed Lucide SVG icon set
 // (see LICENSE-lucide) with zero third-party UI library dependencies.
 // All SVGs use a uniform 24x24 viewBox, stroke="currentColor", stroke-width="1.75",
-// round caps/joins, and parse lazily into cached *ui.SVG instances.
+// round caps/joins.
 package assets
 
 import (
@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	"github.com/egoist/mygo/ui"
 )
 
 //go:embed icons/*.svg
@@ -164,10 +162,6 @@ var aliases = map[string]string{
 const fallbackDotSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/></svg>`
 
 var (
-	svgCache     sync.Map // canonical name -> *ui.SVG
-	fallbackOnce sync.Once
-	fallbackSVG  *ui.SVG
-
 	namesOnce     sync.Once
 	canonicalList []string
 	canonicalSet  map[string]struct{}
@@ -238,38 +232,12 @@ func RawSVG(name string) ([]byte, bool) {
 	return data, true
 }
 
-// Icon returns the lazily parsed and cached *ui.SVG for name (canonical or alias),
-// or nil if unknown or invalid. Safe for concurrent calls from any goroutine.
-func Icon(name string) *ui.SVG {
-	canonical, ok := Resolve(name)
-	if !ok {
-		return nil
+// MustRawSVG returns RawSVG(name), or a neutral fallback dot SVG if name is unknown.
+func MustRawSVG(name string) []byte {
+	if raw, ok := RawSVG(name); ok {
+		return raw
 	}
-	if cached, found := svgCache.Load(canonical); found {
-		return cached.(*ui.SVG)
-	}
-	data, err := iconFS.ReadFile(path.Join("icons", canonical+".svg"))
-	if err != nil {
-		return nil
-	}
-	parsed, err := ui.ParseSVG(data)
-	if err != nil {
-		return nil
-	}
-	actual, _ := svgCache.LoadOrStore(canonical, parsed)
-	return actual.(*ui.SVG)
-}
-
-// MustIcon returns Icon(name), or a neutral fallback dot SVG if name is unknown
-// so UI views never panic on a missing icon name.
-func MustIcon(name string) *ui.SVG {
-	if s := Icon(name); s != nil {
-		return s
-	}
-	fallbackOnce.Do(func() {
-		fallbackSVG = ui.MustParseSVG([]byte(fallbackDotSVG))
-	})
-	return fallbackSVG
+	return []byte(fallbackDotSVG)
 }
 
 // Names returns a sorted copy of all canonical embedded Lucide icon names.

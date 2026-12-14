@@ -17,9 +17,44 @@ import (
 )
 
 const (
-	// WhiteboardSceneVersion is the canonical SceneJSON schema version (matches whiteboard.SceneVersion = 1).
+	// WhiteboardSceneVersion is the canonical SceneJSON schema version.
 	WhiteboardSceneVersion = 1
+	// WhiteboardRoutingOrthogonal identifies obstacle-aware right-angle connector routing.
+	WhiteboardRoutingOrthogonal = "orthogonal"
 )
+
+// WhiteboardScene is the top-level SceneJSON v1 document schema shared across backend, CLI, MCP, and Electron Canvas.
+type WhiteboardScene struct {
+	Version  int                 `json:"version"`
+	Viewport WhiteboardViewport  `json:"viewport"`
+	Elements []WhiteboardElement `json:"elements"`
+}
+
+// ParseWhiteboardScene decodes a SceneJSON v1 payload into a typed WhiteboardScene.
+func ParseWhiteboardScene(raw json.RawMessage) WhiteboardScene {
+	doc, err := parseWhiteboardSceneDoc(raw)
+	if err != nil {
+		return WhiteboardScene{
+			Version:  WhiteboardSceneVersion,
+			Viewport: WhiteboardViewport{Zoom: 1},
+		}
+	}
+	return WhiteboardScene{
+		Version:  doc.Version,
+		Viewport: doc.Viewport,
+		Elements: doc.Elements,
+	}
+}
+
+// RenderWhiteboardSceneSVG renders a WhiteboardScene into a standalone XSS-safe vector SVG.
+func RenderWhiteboardSceneSVG(scene WhiteboardScene, dark bool) string {
+	doc := parsedSceneDoc{
+		Version:  scene.Version,
+		Viewport: scene.Viewport,
+		Elements: scene.Elements,
+	}
+	return renderWhiteboardSceneSVG(doc, dark, 32, true, nil)
+}
 
 // WhiteboardPoint represents a 2D coordinate in canvas world space.
 type WhiteboardPoint struct {

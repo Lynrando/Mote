@@ -4,11 +4,11 @@
 
 # Mote
 
-**Open-source, local-first Markdown notes, live AI-authored HTML blocks, multi-view Collections, and an infinite vector Canvas — built in 100% pure Go (zero Electron, zero CGO) with a 120fps Apple Liquid Glass native GPU UI, SQLite WAL + FTS5, E2EE cloud sync, standalone CLI, and built-in MCP server for AI agents.**
+**Open-source, local-first Markdown notes, live AI-authored HTML blocks, multi-view Collections, and an infinite vector Canvas — built on an ultra-lean Electron + Pure-Go Sidecar architecture (zero CGO, extreme size & memory diet), backed by SQLite WAL + FTS5, E2EE cloud sync, standalone Go CLI, and an 84-tool MCP server for AI agents.**
 
 [![Release](https://img.shields.io/github/v/release/Lynrando/Mote?style=flat-square&color=007AFF)](https://github.com/Lynrando/Mote/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-555555?style=flat-square)](#install)
-[![Go](https://img.shields.io/badge/Go-Pure%20Go%20(Zero%20CGO)-00ADD8?style=flat-square)](go.mod)
+[![Architecture](https://img.shields.io/badge/Stack-Electron%20%2B%20Pure%20Go%20Sidecar-00ADD8?style=flat-square)](go.mod)
 [![License](https://img.shields.io/github/license/Lynrando/Mote?style=flat-square)](LICENSE)
 
 [Why Mote](#why-mote) · [Highlights](#highlights) · [Shortcuts](#keyboard-shortcuts) · [Install](#install) · [CLI Guide](#mote-cli) · [AI & MCP](#ai-agents--mcp) · [Configuration](#configuration) · [Build](#build-from-source)
@@ -27,9 +27,9 @@
 
 ## Why Mote?
 
-Mote brings together the speed and clarity of a native desktop notes app, the structure of multi-view databases, the spatial freedom of an infinite vector canvas, and first-class automation for terminals and AI agents — all without Electron or cloud lock-in:
+Mote brings together a battle-tested Chromium + Tiptap v3 block editor, first-class Live HTML Blocks, multi-view Collections, an infinite vector Canvas, and a zero-CGO pure-Go local engine for terminals and AI agents:
 
-- **100% Pure Go, Native GPU Speed** — Rendered natively on Metal / OpenGL via [`MyGo`](https://github.com/egoist/mygo) with `CGO_ENABLED=0` and backed by local **SQLite WAL + FTS5 trigram search**. Instant launch, virtualized scrolling, cached OKLab backdrop rendering, and full offline ownership.
+- **Ultra-Lean Electron + Pure-Go Sidecar** — Single-file bundled Electron main/preload (`0` runtime `node_modules`), lazy route/editor/KaTeX/Mermaid code splitting, stripped Chromium locales & SwiftShader, ULMO LZMA packaging, and a memory-tuned pure-Go sidecar (`GOMEMLIMIT=36MiB`, lean SQLite WAL + FTS5 caches, automatic stdin-EOF exit) with zero orphan processes.
 - **Plaintext Local Vault + Zero-Knowledge Cloud Sync** — Your workspace lives locally in `~/.mote` for instant full-text search, CLI, and MCP access. Turn on optional **End-to-End Encrypted Sync** (`XChaCha20-Poly1305` + `64 MiB Argon2id` + `160-bit` recovery key) to sync notes, revision history, and workspace preferences seamlessly through iCloud Drive, Google Drive, Dropbox, OneDrive, or Syncthing — without exposing plaintext to the cloud.
 - **Notes, Databases & Infinite Canvas in One Graph** — Connect rich block notes, structured Collections, and vector whiteboards through `[[wikilinks]]` with hover previews, `![[Note#Heading]]` block transclusion, unlinked-mention discovery, a native GPU Knowledge Graph, `mote://` deep links, chromatic `#tags`, reusable `@Today` / `@Weekday` templates, and lossless Markdown + HTML/PDF/`.zip` export.
 - **Desktop + CLI + MCP Parity — Built for Human–Agent Co-Creation** — Every workflow works identically from the desktop app, the standalone `mote` CLI (even when the app is closed), and AI agents over the built-in **84-tool MCP server** (with built-in prompts and live resource subscriptions). With **interactive Live HTML Blocks (`window.mote`)** and **`mote watch`**, agents go far beyond static Markdown to build stateful dashboards, live Collection widgets, custom charts, and interactive tools right inside your notes.
@@ -372,25 +372,30 @@ Precedence: `CLI Flags > MOTE_* Environment Variables > Defaults`
 
 ## Build from Source
 
-Mote is 100% pure Go (`CGO_ENABLED=0`) — no Node.js, no Rust, no C toolchain required.
+Mote pairs a zero-CGO pure-Go sidecar/CLI (`cmd/mote`) with an ultra-lean Electron + React/Tiptap frontend (`desktop/`).
 
 ```bash
-# Build & run the full native desktop app + CLI
-make build
-./bin/mote
+# Build Go sidecar + Electron frontend/main bundles
+make build-desktop
 
-# Build or install the standalone zero-GUI CLI + bundled Agent Skill
+# Launch desktop app locally
+make dev-desktop
+
+# Build or install the standalone zero-GUI Go CLI + bundled Agent Skill
 make build-cli
 make install-cli
 
 # Run the headless local REST/SSE/MCP server only
 make serve
 
-# Package macOS Mote.app and .dmg locally
+# Package extreme-minimized macOS arm64 Mote.app and ULMO .dmg
 make package-macos
 
-# Run the full test suite (desktop + standalone CLI)
+# Run the full test suite (Go + TypeScript + Vitest)
 make test
+
+# Run real-world size, memory & rendering smoothness benchmark
+make bench
 ```
 
 ## License

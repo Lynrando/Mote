@@ -1,0 +1,521 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/tiptap"
+)
+
+var uiPrefsMu sync.Mutex
+
+func uiPrefsFilePath(dataDir string) string {
+	return filepath.Join(dataDir, "ui_prefs.json")
+}
+
+func defaultUIPrefsMap() map[string]any {
+	return map[string]any{
+		"theme_mode":               "system",
+		"surface_material":         "glass",
+		"paper_width":              720,
+		"sidebar_width":            224,
+		"sidebar_collapsed":        true,
+		"sidebar_hover_default_v1": true,
+		"recent_note_ids":          []string{},
+		"language":                 "zh-CN",
+		"startup_open":             "home",
+		"backspace_to_title":       true,
+		"quick_create_default":     "last",
+		"last_created_kind":        "note",
+		"home_view_mode":           "grid",
+		"home_sort_mode":           "updated",
+		"manual_order":             []string{},
+		"onboarding_completed":     false,
+		"opaque_window":            false,
+		"ui_font_scale":            "default",
+		"page_width":               "standard",
+	}
+}
+
+func readUIPrefsMap(dataDir string) map[string]any {
+	out := defaultUIPrefsMap()
+	if strings.TrimSpace(dataDir) == "" {
+		return out
+	}
+	raw, err := os.ReadFile(uiPrefsFilePath(dataDir))
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+	var disk map[string]any
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return out
+	}
+	for k, v := range disk {
+		out[k] = v
+	}
+	return out
+}
+
+func writeUIPrefsAtomic(dataDir string, prefs map[string]any) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(dataDir, ".ui_prefs-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, uiPrefsFilePath(dataDir))
+}
+
+func (s *Server) handleGetUIPrefs(w http.ResponseWriter, _ *http.Request) {
+	uiPrefsMu.Lock()
+	defer uiPrefsMu.Unlock()
+	prefs := readUIPrefsMap(s.cfg.DataDir)
+	writeJSON(w, http.StatusOK, prefs)
+}
+
+func (s *Server) handlePatchUIPrefs(w http.ResponseWriter, r *http.Request) {
+	var patch map[string]any
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&patch); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	uiPrefsMu.Lock()
+	cur := readUIPrefsMap(s.cfg.DataDir)
+	for k, v := range patch {
+		if v == nil {
+			delete(cur, k)
+		} else {
+			cur[k] = v
+		}
+	}
+	err := writeUIPrefsAtomic(s.cfg.DataDir, cur)
+	uiPrefsMu.Unlock()
+	if err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "prefs_write_failed", err.Error())
+		return
+	}
+	if s.broker != nil {
+		s.broker.Publish(model.ChangeEvent{
+			Entity: "ui_prefs",
+			ID:     "default",
+			Action: "upsert",
+		})
+	}
+	writeJSON(w, http.StatusOK, cur)
+}
+
+func (s *Server) handleGetVaults(w http.ResponseWriter, _ *http.Request) {
+	current := ""
+	if s.cfg != nil {
+		current = config.NormalizeDataDirPath(s.cfg.DataDir)
+	}
+	recent := config.ListRecentVaults()
+	if recent == nil {
+		recent = []config.RecentVault{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current":      current,
+		"current_name": config.VaultDisplayName(current),
+		"recent":       recent,
+	})
+}
+
+func (s *Server) handleRecordVault(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path   string `json:"path"`
+		Active bool   `json:"active"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	norm, err := config.ValidateDataDirCandidate(req.Path)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_vault_path", err.Error())
+		return
+	}
+	if req.Active {
+		if _, err := config.SaveBootstrapDataDir(norm); err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "vault_save_failed", err.Error())
+			return
+		}
+	} else {
+		if err := config.RecordRecentVault(norm); err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "vault_record_failed", err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":   norm,
+		"name":   config.VaultDisplayName(norm),
+		"recent": config.ListRecentVaults(),
+	})
+}
+
+func (s *Server) handleMarkdownParse(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Markdown string `json:"markdown"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	docBytes := tiptap.MarkdownToDocBytes(req.Markdown)
+	plain, excerpt, coverHash, blobHashes := tiptap.ExtractProjection(docBytes)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"content_json":    json.RawMessage(docBytes),
+		"plain_text":      plain,
+		"excerpt":         excerpt,
+		"cover_blob_hash": coverHash,
+		"blob_hashes":     blobHashes,
+	})
+}
+
+func (s *Server) handleMarkdownStringify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ContentJSON json.RawMessage `json:"content_json"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	md := tiptap.DocToMarkdown(req.ContentJSON)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"markdown": md,
+	})
+}
+
+func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	tag := strings.TrimSpace(r.PathValue("tag"))
+	if tag == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "missing_tag", "tag name is required")
+		return
+	}
+	res, err := s.noteOps.DeleteTag(r.Context(), tag)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWhiteboardFromMermaid(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	var req struct {
+		Title         string  `json:"title"`
+		Code          string  `json:"code"`
+		FolderID      *string `json:"folder_id,omitempty"`
+		WhiteboardRef string  `json:"whiteboard_ref,omitempty"`
+		Replace       bool    `json:"replace,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Code) == "" {
+		writeErrorJSON(w, http.StatusBadRequest, "missing_code", "mermaid code is required")
+		return
+	}
+	if strings.TrimSpace(req.WhiteboardRef) != "" {
+		existing, err := s.noteOps.GetWhiteboard(r.Context(), req.WhiteboardRef)
+		if err != nil {
+			writeNoteOpsError(w, err)
+			return
+		}
+		sceneJSON, thumbSVG, _, err := noteops.MergeMermaidIntoWhiteboardScene(existing.SceneJSON, req.Code, req.Replace)
+		if err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "mermaid_parse_error", err.Error())
+			return
+		}
+		updated, err := s.noteOps.UpdateWhiteboard(r.Context(), existing.ID, noteops.UpdateWhiteboardInput{
+			SceneJSON:    &sceneJSON,
+			ThumbnailSVG: &thumbSVG,
+		})
+		if err != nil {
+			writeNoteOpsError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	}
+	sceneJSON, thumbSVG, _, err := noteops.MermaidToWhiteboardScene(req.Code)
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "mermaid_parse_error", err.Error())
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = "Mermaid Canvas"
+	}
+	created, err := s.noteOps.CreateWhiteboard(r.Context(), noteops.CreateWhiteboardInput{
+		Title:        title,
+		FolderID:     req.FolderID,
+		SceneJSON:    sceneJSON,
+		ThumbnailSVG: thumbSVG,
+	})
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleWhiteboardToMermaid(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	wb, err := s.noteOps.GetWhiteboard(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	code, count := noteops.WhiteboardSceneToMermaid(wb.SceneJSON)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"whiteboard_id": wb.ID,
+		"code":          code,
+		"element_count": count,
+	})
+}
+
+func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	ctx := r.Context()
+	ws, err := s.noteOps.GetWorkspace(ctx)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	var deletedNotes, deletedFolders, deletedCollections, deletedBoards int
+	for _, n := range ws.Notes {
+		if n.DeletedAt != nil {
+			if _, err := s.noteOps.DeleteNote(ctx, n.ID, true); err == nil {
+				deletedNotes++
+			}
+		}
+	}
+	for _, wb := range ws.Whiteboards {
+		if wb.DeletedAt != nil {
+			if _, err := s.noteOps.DeleteWhiteboard(ctx, wb.ID, true); err == nil {
+				deletedBoards++
+			}
+		}
+	}
+	for _, dbItem := range ws.Databases {
+		if dbItem.DeletedAt != nil {
+			if _, err := s.noteOps.DeleteCollection(ctx, dbItem.ID, true); err == nil {
+				deletedCollections++
+			}
+		}
+	}
+	for _, f := range ws.Folders {
+		if f.DeletedAt != nil {
+			if _, err := s.noteOps.DeleteFolder(ctx, f.ID, true); err == nil {
+				deletedFolders++
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted_notes":       deletedNotes,
+		"deleted_folders":     deletedFolders,
+		"deleted_collections": deletedCollections,
+		"deleted_whiteboards": deletedBoards,
+	})
+}
+
+type graphNode struct {
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"` // note | collection | whiteboard
+	Label    string   `json:"label"`
+	FolderID string   `json:"folder_id,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Degree   int      `json:"degree"`
+}
+
+type graphEdge struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+	Kind   string `json:"kind"` // wikilink | whiteboard_note | collection_record
+}
+
+func (s *Server) handleGetGraph(w http.ResponseWriter, r *http.Request) {
+	if s.noteOps == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
+		return
+	}
+	ctx := r.Context()
+	includeHidden := r.URL.Query().Get("include_hidden") == "1" || r.URL.Query().Get("include_hidden") == "true"
+	ws, err := s.noteOps.GetWorkspace(ctx)
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+
+	nodesByID := make(map[string]*graphNode, len(ws.Notes)+len(ws.Databases)+len(ws.Whiteboards))
+	edges := make([]graphEdge, 0, len(ws.Notes)*2)
+	edgeSeen := make(map[string]struct{})
+	addEdge := func(src, dst, kind string) {
+		if src == "" || dst == "" || src == dst {
+			return
+		}
+		if _, ok := nodesByID[src]; !ok {
+			return
+		}
+		if _, ok := nodesByID[dst]; !ok {
+			return
+		}
+		key := src + "->" + dst + ":" + kind
+		if _, dup := edgeSeen[key]; dup {
+			return
+		}
+		edgeSeen[key] = struct{}{}
+		edges = append(edges, graphEdge{Source: src, Target: dst, Kind: kind})
+		nodesByID[src].Degree++
+		nodesByID[dst].Degree++
+	}
+
+	for _, col := range ws.Databases {
+		if col.DeletedAt != nil {
+			continue
+		}
+		if !includeHidden && col.HiddenAt != nil {
+			continue
+		}
+		fid := ""
+		if col.FolderID != nil {
+			fid = *col.FolderID
+		}
+		nodesByID[col.ID] = &graphNode{
+			ID:       col.ID,
+			Kind:     "collection",
+			Label:    col.Name,
+			FolderID: fid,
+		}
+	}
+	for _, wb := range ws.Whiteboards {
+		if wb.DeletedAt != nil || wb.IsEmbedded {
+			continue
+		}
+		if !includeHidden && wb.HiddenAt != nil {
+			continue
+		}
+		fid := ""
+		if wb.FolderID != nil {
+			fid = *wb.FolderID
+		}
+		nodesByID[wb.ID] = &graphNode{
+			ID:       wb.ID,
+			Kind:     "whiteboard",
+			Label:    wb.Title,
+			FolderID: fid,
+		}
+	}
+	activeNoteIDs := make([]string, 0, len(ws.Notes))
+	for _, n := range ws.Notes {
+		if n.DeletedAt != nil {
+			continue
+		}
+		if !includeHidden && n.EffectiveHidden {
+			continue
+		}
+		title := strings.TrimSpace(n.Title)
+		if title == "" {
+			title = "Untitled"
+		}
+		fid := ""
+		if n.FolderID != nil {
+			fid = *n.FolderID
+		}
+		nodesByID[n.ID] = &graphNode{
+			ID:       n.ID,
+			Kind:     "note",
+			Label:    title,
+			FolderID: fid,
+			Tags:     n.Tags,
+		}
+		activeNoteIDs = append(activeNoteIDs, n.ID)
+		if n.DatabaseID != nil && *n.DatabaseID != "" {
+			addEdge(*n.DatabaseID, n.ID, "collection_record")
+		}
+	}
+
+	for _, wb := range ws.Whiteboards {
+		if _, ok := nodesByID[wb.ID]; !ok {
+			continue
+		}
+		for _, nid := range wb.AttachedNoteIDs {
+			addEdge(wb.ID, nid, "whiteboard_note")
+		}
+	}
+	if s.store != nil {
+		for _, nid := range activeNoteIDs {
+			links, err := s.store.ListOutlinks(ctx, nid)
+			if err != nil {
+				continue
+			}
+			for _, lnk := range links {
+				addEdge(lnk.SourceNoteID, lnk.TargetNoteID, "wikilink")
+			}
+		}
+	}
+
+	nodes := make([]graphNode, 0, len(nodesByID))
+	for _, n := range nodesByID {
+		nodes = append(nodes, *n)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodes": nodes,
+		"edges": edges,
+	})
+}
+
+func (s *Server) handleSidecarMetrics(w http.ResponseWriter, _ *http.Request) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pid":            os.Getpid(),
+		"heap_alloc_mb":  float64(m.HeapAlloc) / (1024 * 1024),
+		"heap_inuse_mb":  float64(m.HeapInuse) / (1024 * 1024),
+		"sys_mb":         float64(m.Sys) / (1024 * 1024),
+		"num_gc":         m.NumGC,
+		"num_goroutines": runtime.NumGoroutine(),
+		"go_version":     runtime.Version(),
+	})
+}

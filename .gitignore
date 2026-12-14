@@ -7,6 +7,11 @@ data/
 # Binaries & build output
 bin/
 dist/
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+bench-report.json
 /mote
 /Mote.app/
 *.dmg

@@ -16,7 +16,6 @@ import (
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 )
 
 func setupWhiteboardOpsTest(t *testing.T) (*noteops.Service, <-chan any) {
@@ -238,15 +237,15 @@ func TestWhiteboardTitleResolutionElementsConnectorsAndDesktopSceneCompat(t *tes
 	if err != nil {
 		t.Fatalf("GetWhiteboard full: %v", err)
 	}
-	var strictScene whiteboard.Scene
+	var strictScene noteops.WhiteboardScene
 	if err := json.Unmarshal(fullWB.SceneJSON, &strictScene); err != nil {
-		t.Fatalf("strict json.Unmarshal into whiteboard.Scene failed: %v\nSceneJSON: %s", err, string(fullWB.SceneJSON))
+		t.Fatalf("strict json.Unmarshal into noteops.WhiteboardScene failed: %v\nSceneJSON: %s", err, string(fullWB.SceneJSON))
 	}
-	parsedScene := whiteboard.ParseScene(fullWB.SceneJSON)
-	if parsedScene.Version != whiteboard.SceneVersion || len(parsedScene.Elements) != 6 {
+	parsedScene := noteops.ParseWhiteboardScene(fullWB.SceneJSON)
+	if parsedScene.Version != noteops.WhiteboardSceneVersion || len(parsedScene.Elements) != 6 {
 		t.Fatalf("unexpected parsedScene: version=%d elements=%d", parsedScene.Version, len(parsedScene.Elements))
 	}
-	desktopSVG := whiteboard.SceneToSVG(parsedScene, false)
+	desktopSVG := noteops.RenderWhiteboardSceneSVG(parsedScene, false)
 	exportedSVG, err := ops.ExportWhiteboardSVG(ctx, "System Architecture")
 	if err != nil {
 		t.Fatalf("ExportWhiteboardSVG: %v", err)
@@ -503,14 +502,14 @@ func TestWhiteboardOrthogonalRoutingPreservationAndRESTAPI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: GetWhiteboard: %v", step, err)
 		}
-		parsed := whiteboard.ParseScene(fullWB.SceneJSON)
-		sceneByID := make(map[string]whiteboard.Element, len(parsed.Elements))
+		parsed := noteops.ParseWhiteboardScene(fullWB.SceneJSON)
+		sceneByID := make(map[string]noteops.WhiteboardElement, len(parsed.Elements))
 		for _, el := range parsed.Elements {
 			sceneByID[el.ID] = el
 		}
 		for _, id := range wantOrthoIDs {
-			if sceneByID[id].Routing != whiteboard.RoutingOrthogonal {
-				t.Fatalf("%s: SceneJSON connector %s routing=%q, want %q", step, id, sceneByID[id].Routing, whiteboard.RoutingOrthogonal)
+			if sceneByID[id].Routing != noteops.WhiteboardRoutingOrthogonal {
+				t.Fatalf("%s: SceneJSON connector %s routing=%q, want %q", step, id, sceneByID[id].Routing, noteops.WhiteboardRoutingOrthogonal)
 			}
 		}
 	}

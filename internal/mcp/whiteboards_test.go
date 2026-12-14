@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/Lynrando/Mote/internal/mcp"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
+	"github.com/Lynrando/Mote/internal/service/noteops"
 )
 
 func callMCPTool(t *testing.T, h http.Handler, sid string, id int, name string, args map[string]any) map[string]any {
@@ -194,11 +194,11 @@ func TestMCPWhiteboardLifecycleElementsConnectorsAndResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ops.GetWhiteboard: %v", err)
 	}
-	var strictScene whiteboard.Scene
+	var strictScene noteops.WhiteboardScene
 	if err := json.Unmarshal(dbWB.SceneJSON, &strictScene); err != nil {
-		t.Fatalf("strict whiteboard.Scene decode failed: %v", err)
+		t.Fatalf("strict noteops.WhiteboardScene decode failed: %v", err)
 	}
-	parsed := whiteboard.ParseScene(dbWB.SceneJSON)
+	parsed := noteops.ParseWhiteboardScene(dbWB.SceneJSON)
 	if len(parsed.Elements) != 6 {
 		t.Fatalf("expected 6 desktop elements, got %d", len(parsed.Elements))
 	}
@@ -339,10 +339,10 @@ func TestMCPWhiteboardOrthogonalRoutingAndMermaidTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ops.GetWhiteboard: %v", err)
 	}
-	parsed := whiteboard.ParseScene(dbWB.SceneJSON)
+	parsed := noteops.ParseWhiteboardScene(dbWB.SceneJSON)
 	foundSceneOrtho := false
 	for _, el := range parsed.Elements {
-		if el.ID == orthoID && el.Routing == whiteboard.RoutingOrthogonal {
+		if el.ID == orthoID && el.Routing == noteops.WhiteboardRoutingOrthogonal {
 			foundSceneOrtho = true
 			break
 		}

@@ -16,7 +16,6 @@ import (
 	"github.com/Lynrando/Mote/internal/cli"
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
-	"github.com/Lynrando/Mote/internal/ui/whiteboard"
 	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
@@ -215,11 +214,11 @@ func TestCLIBoardAndCanvasAliasLiveHTTPAndSSE(t *testing.T) {
 	if err := json.Unmarshal([]byte(showRaw), &fullBoard); err != nil {
 		t.Fatalf("decode board show: %v", err)
 	}
-	var strictScene whiteboard.Scene
+	var strictScene noteops.WhiteboardScene
 	if err := json.Unmarshal(fullBoard.SceneJSON, &strictScene); err != nil {
-		t.Fatalf("strict whiteboard.Scene unmarshal failed: %v", err)
+		t.Fatalf("strict noteops.WhiteboardScene unmarshal failed: %v", err)
 	}
-	decoded := whiteboard.ParseScene(fullBoard.SceneJSON)
+	decoded := noteops.ParseWhiteboardScene(fullBoard.SceneJSON)
 	if len(decoded.Elements) != 6 {
 		t.Fatalf("expected 6 decoded desktop elements, got %d", len(decoded.Elements))
 	}
@@ -267,7 +266,7 @@ func TestCLICanvasDirectOfflineZeroServerWorkflow(t *testing.T) {
 	if err := json.Unmarshal([]byte(showOut), &wb); err != nil {
 		t.Fatalf("decode offline board: %v", err)
 	}
-	var scene whiteboard.Scene
+	var scene noteops.WhiteboardScene
 	if err := json.Unmarshal(wb.SceneJSON, &scene); err != nil || len(scene.Elements) != 3 {
 		t.Fatalf("expected 3 valid desktop elements in direct mode: err=%v len=%d", err, len(scene.Elements))
 	}

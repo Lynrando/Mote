@@ -1,0 +1,412 @@
+import type { JSONContent } from '@tiptap/react';
+import type { MoteDesktopBridge } from '../../electron/preload';
+
+declare global {
+  interface Window {
+    moteDesktop?: MoteDesktopBridge;
+    __moteBench?: {
+      navigate: (route: AppRoute) => void;
+      measureScroll: (selector?: string, steps?: number) => Promise<ScrollBenchResult>;
+      measureNoteSwitches: (noteIds: string[]) => Promise<SwitchBenchResult>;
+      measureTyping: (chars?: number) => Promise<TypingBenchResult>;
+      measureSearch: (queries: string[]) => Promise<SearchBenchResult>;
+      getState: () => { route: AppRoute; noteCount: number; collectionCount: number; whiteboardCount: number };
+    };
+  }
+}
+
+export interface ScrollBenchResult {
+  frames: number;
+  durationMs: number;
+  avgFps: number;
+  p50FrameMs: number;
+  p95FrameMs: number;
+  p99FrameMs: number;
+  droppedFramesOver16ms: number;
+  droppedFramesOver33ms: number;
+}
+
+export interface SwitchBenchResult {
+  count: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+}
+
+export interface TypingBenchResult {
+  chars: number;
+  avgInputToPaintMs: number;
+  p95InputToPaintMs: number;
+}
+
+export interface SearchBenchResult {
+  queries: number;
+  avgMs: number;
+  p95Ms: number;
+}
+
+export type AppRoute =
+  | { kind: 'home'; folderId?: string | null; tag?: string | null; filter?: 'all' | 'favorites' | 'tags' }
+  | { kind: 'note'; noteId: string; heading?: string }
+  | { kind: 'collection'; collectionId: string; recordId?: string }
+  | { kind: 'whiteboard'; whiteboardId: string }
+  | { kind: 'graph'; focusId?: string }
+  | { kind: 'hidden' }
+  | { kind: 'settings'; tab?: 'appearance' | 'workspace' | 'sync' | 'shortcuts' | 'trash' | 'data' | 'about' };
+
+export interface FolderInfo {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  icon: string;
+  sort_order: string;
+  created_at: number;
+  updated_at: number;
+  hidden_at?: number | null;
+  deleted_at?: number | null;
+  effective_hidden?: boolean;
+}
+
+export interface Database {
+  id: string;
+  folder_id?: string | null;
+  name: string;
+  icon: string;
+  description: string;
+  system_props_json?: string;
+  sort_order: string;
+  created_at: number;
+  updated_at: number;
+  hidden_at?: number | null;
+  deleted_at?: number | null;
+}
+
+export interface PropertyDefinition {
+  id: string;
+  database_id: string | null;
+  name: string;
+  type:
+    | 'text'
+    | 'number'
+    | 'select'
+    | 'multi_select'
+    | 'status'
+    | 'date'
+    | 'checkbox'
+    | 'url'
+    | 'email'
+    | 'phone'
+    | 'created_time'
+    | 'updated_time';
+  config_json: string;
+  sort_order: string;
+  created_at: number;
+  updated_at: number;
+  deleted_at?: number | null;
+}
+
+export interface CollectionViewDef {
+  id: string;
+  database_id: string | null;
+  name: string;
+  view_type: 'table' | 'board' | 'gallery' | 'list' | 'calendar';
+  filter_json: string;
+  sort_json: string;
+  visible_props_json: string;
+  sort_order: string;
+  created_at: number;
+  updated_at: number;
+  deleted_at?: number | null;
+}
+
+export interface NotePropertyValue {
+  note_id: string;
+  property_id: string;
+  value_type: string;
+  value_json: string;
+  updated_at: number;
+  deleted_at?: number | null;
+}
+
+export interface NoteSummary {
+  id: string;
+  folder_id: string | null;
+  database_id: string | null;
+  title: string;
+  excerpt: string;
+  cover_blob_hash: string;
+  pinned: boolean;
+  tags: string[];
+  created_at: number;
+  updated_at: number;
+  hidden_at?: number | null;
+  deleted_at?: number | null;
+  effective_hidden?: boolean;
+  backlink_count?: number;
+  open_comment_count?: number;
+}
+
+export interface NoteDetail extends NoteSummary {
+  content_json: JSONContent | null;
+  plain_text: string;
+  properties?: Record<string, NotePropertyValue>;
+}
+
+export interface Template {
+  id: string;
+  database_id?: string | null;
+  is_default?: boolean;
+  name: string;
+  icon: string;
+  description: string;
+  scope: string;
+  title_pattern: string;
+  content_json: JSONContent | null;
+  tags: string[];
+  properties?: Record<string, { value_type: string; value_json: string }>;
+  sort_order: string;
+  created_at: number;
+  updated_at: number;
+  deleted_at?: number | null;
+}
+
+export interface WhiteboardSummary {
+  id: string;
+  folder_id?: string | null;
+  title: string;
+  thumbnail_svg?: string;
+  element_count: number;
+  attached_note_ids?: string[];
+  pinned?: boolean;
+  is_embedded?: boolean;
+  created_at: number;
+  updated_at: number;
+  hidden_at?: number | null;
+  deleted_at?: number | null;
+}
+
+export interface WhiteboardPoint {
+  x: number;
+  y: number;
+}
+
+export interface WhiteboardArrowBinding {
+  elementId: string;
+  anchor: 'top' | 'right' | 'bottom' | 'left' | 'center';
+}
+
+export interface WhiteboardElement {
+  id: string;
+  type: 'rect' | 'ellipse' | 'diamond' | 'sticky' | 'text' | 'frame' | 'pen' | 'arrow' | 'line' | 'image' | 'notecard';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  strokeColor: string;
+  fillColor: string;
+  strokeWidth: number;
+  strokeStyle: 'solid' | 'dashed';
+  opacity: number;
+  fontSize?: number;
+  locked?: boolean;
+  zIndex: number;
+  cornerRadius?: number;
+  text?: string;
+  tone?: string;
+  title?: string;
+  points?: Array<[number, number] | [number, number, number]>;
+  startPoint?: WhiteboardPoint;
+  endPoint?: WhiteboardPoint;
+  startBinding?: WhiteboardArrowBinding | null;
+  endBinding?: WhiteboardArrowBinding | null;
+  routing?: 'straight' | 'curved' | 'orthogonal';
+  label?: string;
+  startArrowhead?: string;
+  endArrowhead?: string;
+  sha256?: string;
+  alt?: string;
+  noteId?: string;
+  folderPath?: string;
+  excerpt?: string;
+  displayMode?: 'compact' | 'expanded';
+}
+
+export interface WhiteboardScene {
+  version: number;
+  viewport: { x: number; y: number; zoom: number };
+  elements: WhiteboardElement[];
+}
+
+export interface WhiteboardDetail extends WhiteboardSummary {
+  scene_json: WhiteboardScene | string;
+}
+
+export interface TagInfo {
+  id: string;
+  label: string;
+  color: string;
+  count: number;
+}
+
+export interface WorkspaceSnapshot {
+  notes: NoteSummary[];
+  folders: FolderInfo[];
+  databases: Database[];
+  properties: PropertyDefinition[];
+  views: CollectionViewDef[];
+  property_values: NotePropertyValue[];
+  templates: Template[];
+  note_templates?: Template[];
+  whiteboards: WhiteboardSummary[];
+  tags: TagInfo[];
+  backlink_counts?: Record<string, number>;
+  comment_counts?: Record<string, number>;
+}
+
+export interface CommentMessage {
+  id: string;
+  thread_id: string;
+  author: string;
+  body: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CommentThread {
+  id: string;
+  note_id: string;
+  anchor_type: 'inline' | 'block' | 'page';
+  block_id?: string;
+  quote?: string;
+  resolved_at?: number | null;
+  created_at: number;
+  updated_at: number;
+  messages: CommentMessage[];
+}
+
+export interface RevisionSummary {
+  id: string;
+  note_id: string;
+  title: string;
+  plain_text?: string;
+  content_json?: JSONContent | null;
+  kind?: string;
+  label?: string;
+  created_at: number;
+}
+
+export interface BacklinkItem {
+  source_note_id: string;
+  source_title: string;
+  heading?: string;
+  context?: string;
+  updated_at?: number;
+}
+
+export interface UnlinkedMention {
+  source_note_id: string;
+  source_title: string;
+  matched_text: string;
+  context: string;
+  count: number;
+}
+
+export interface SearchHit {
+  id: string;
+  kind?: 'note' | 'collection' | 'whiteboard' | 'folder';
+  title: string;
+  excerpt?: string;
+  snippet?: string;
+  folder_id?: string | null;
+  database_id?: string | null;
+  tags?: string[];
+  updated_at?: number;
+  score?: number;
+}
+
+export interface SyncStatus {
+  enabled: boolean;
+  sync_dir: string;
+  locked: boolean;
+  has_recovery_key?: boolean;
+  recovery_acknowledged?: boolean;
+  recovery_key?: string;
+  last_sync_at?: number;
+  last_error?: string;
+  pending_ops?: number;
+  device_id?: string;
+}
+
+export interface DesktopSettings {
+  quicknote_hotkey: string;
+  hide_on_close: boolean;
+  auto_localize_images: boolean;
+  auto_check_updates: boolean;
+  show_hidden_in_sidebar: boolean;
+}
+
+export interface UIPrefs {
+  theme_mode: 'system' | 'light' | 'dark';
+  surface_material?: string;
+  paper_width?: number;
+  sidebar_width: number;
+  sidebar_collapsed: boolean;
+  recent_note_ids: string[];
+  language: string;
+  startup_open: 'home' | 'last';
+  backspace_to_title: boolean;
+  quick_create_default: 'last' | 'note' | 'whiteboard';
+  last_created_kind: 'note' | 'whiteboard';
+  home_view_mode: 'grid' | 'list';
+  home_sort_mode: 'manual' | 'updated' | 'created' | 'title';
+  manual_order: string[];
+  onboarding_completed: boolean;
+  demo_seeded?: boolean;
+  opaque_window: boolean;
+  ui_font_scale: 'small' | 'default' | 'large';
+  page_width: 'standard' | 'wide' | 'full';
+  note_page_widths?: Record<string, 'standard' | 'wide' | 'full'>;
+  last_code_language?: string;
+  expanded_folder_ids?: string[];
+  collection_details_open?: boolean;
+  home_note_id?: string;
+}
+
+export interface VaultsInfo {
+  current: string;
+  current_name: string;
+  recent: Array<{ path: string; name: string; last_opened_at: number }>;
+}
+
+export interface GraphData {
+  nodes: Array<{
+    id: string;
+    kind: 'note' | 'collection' | 'whiteboard';
+    label: string;
+    folder_id?: string;
+    tags?: string[];
+    degree: number;
+  }>;
+  edges: Array<{
+    source: string;
+    target: string;
+    kind: 'wikilink' | 'whiteboard_note' | 'collection_record';
+  }>;
+}
+
+export interface SidecarMetrics {
+  pid: number;
+  heap_alloc_mb: number;
+  heap_inuse_mb: number;
+  sys_mb: number;
+  num_gc: number;
+  num_goroutines: number;
+  go_version: string;
+}
+
+export interface ChangeEvent {
+  entity: string;
+  id: string;
+  action: string;
+  seq?: number;
+}

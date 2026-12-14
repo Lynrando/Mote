@@ -15,6 +15,11 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db"
 )
 
+func isLowMemoryMode() bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv("MOTE_LOW_MEMORY")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 // BuildWriterDSN constructs the SQLite writer pool DSN with WAL, busy_timeout, NORMAL sync, FK ON,
 // recursive_triggers ON (so INSERT/UPDATE OR REPLACE fires external-content FTS5 DELETE triggers),
 // tuned cache/mmap/temp_store/wal_autocheckpoint pragmas, and _txlock=immediate.
@@ -26,10 +31,16 @@ func BuildWriterDSN(dbPath string) string {
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "recursive_triggers(ON)")
-	q.Add("_pragma", "cache_size(-65536)")
-	q.Add("_pragma", "mmap_size(268435456)")
+	if isLowMemoryMode() {
+		q.Add("_pragma", "cache_size(-4096)")
+		q.Add("_pragma", "mmap_size(0)")
+		q.Add("_pragma", "wal_autocheckpoint(1000)")
+	} else {
+		q.Add("_pragma", "cache_size(-65536)")
+		q.Add("_pragma", "mmap_size(268435456)")
+		q.Add("_pragma", "wal_autocheckpoint(4000)")
+	}
 	q.Add("_pragma", "temp_store(MEMORY)")
-	q.Add("_pragma", "wal_autocheckpoint(4000)")
 	q.Set("_txlock", "immediate")
 	return appendQuery(base, q.Encode())
 }
@@ -41,8 +52,13 @@ func BuildReaderDSN(dbPath string) string {
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "cache_size(-16384)")
-	q.Add("_pragma", "mmap_size(268435456)")
+	if isLowMemoryMode() {
+		q.Add("_pragma", "cache_size(-2048)")
+		q.Add("_pragma", "mmap_size(0)")
+	} else {
+		q.Add("_pragma", "cache_size(-16384)")
+		q.Add("_pragma", "mmap_size(268435456)")
+	}
 	q.Add("_pragma", "temp_store(MEMORY)")
 	q.Add("_pragma", "query_only(ON)")
 	return appendQuery(base, q.Encode())
@@ -86,8 +102,12 @@ func Open(ctx context.Context, dsnPath string) (*db.SQLStore, error) {
 		_ = writer.Close()
 		return nil, fmt.Errorf("open sqlite reader: %w", err)
 	}
-	reader.SetMaxOpenConns(4)
-	reader.SetMaxIdleConns(4)
+	readerMaxConns := 4
+	if isLowMemoryMode() {
+		readerMaxConns = 2
+	}
+	reader.SetMaxOpenConns(readerMaxConns)
+	reader.SetMaxIdleConns(readerMaxConns)
 	reader.SetConnMaxLifetime(0)
 
 	if err := reader.PingContext(ctx); err != nil {
