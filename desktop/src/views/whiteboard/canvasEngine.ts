@@ -44,13 +44,28 @@ export const FILL_PALETTE: Array<{ id: string; label: string; light: string; dar
   { id: 'tint-violet', label: 'Violet', light: 'rgba(124,58,237,0.12)', dark: 'rgba(167,139,250,0.20)', swatch: '#ddd6fe' },
 ];
 
-export const STICKY_TONES: Array<{ id: string; label: string; light: string; dark: string; dot: string }> = [
-  { id: 'sun', label: 'Sun', light: '#fef08a', dark: '#713f12', dot: '#facc15' },
-  { id: 'mint', label: 'Mint', light: '#bbf7d0', dark: '#14532d', dot: '#4ade80' },
-  { id: 'sky', label: 'Sky', light: '#bae6fd', dark: '#0c4a6e', dot: '#38bdf8' },
-  { id: 'rose', label: 'Rose', light: '#fecdd3', dark: '#881337', dot: '#fb7185' },
-  { id: 'sand', label: 'Sand', light: '#fde68a', dark: '#57534e', dot: '#d6a856' },
+export const STICKY_TONES: Array<{
+  id: string;
+  label: string;
+  light: string;
+  dark: string;
+  lightBorder: string;
+  darkBorder: string;
+  darkText: string;
+  dot: string;
+}> = [
+  { id: 'sun', label: 'Sun', light: '#fef08a', dark: 'rgba(250, 204, 21, 0.16)', lightBorder: 'rgba(202, 138, 4, 0.28)', darkBorder: 'rgba(250, 204, 21, 0.42)', darkText: '#fef3c7', dot: '#facc15' },
+  { id: 'mint', label: 'Mint', light: '#bbf7d0', dark: 'rgba(52, 211, 153, 0.15)', lightBorder: 'rgba(22, 163, 74, 0.26)', darkBorder: 'rgba(52, 211, 153, 0.40)', darkText: '#d1fae5', dot: '#4ade80' },
+  { id: 'sky', label: 'Sky', light: '#bae6fd', dark: 'rgba(56, 189, 248, 0.15)', lightBorder: 'rgba(2, 132, 199, 0.26)', darkBorder: 'rgba(56, 189, 248, 0.40)', darkText: '#e0f2fe', dot: '#38bdf8' },
+  { id: 'rose', label: 'Rose', light: '#fecdd3', dark: 'rgba(251, 113, 133, 0.16)', lightBorder: 'rgba(225, 29, 72, 0.26)', darkBorder: 'rgba(251, 113, 133, 0.42)', darkText: '#ffe4e6', dot: '#fb7185' },
+  { id: 'sand', label: 'Sand', light: '#fde68a', dark: 'rgba(217, 168, 86, 0.17)', lightBorder: 'rgba(180, 125, 45, 0.28)', darkBorder: 'rgba(217, 168, 86, 0.40)', darkText: '#fef3c7', dot: '#d6a856' },
 ];
+
+export function resolveStickyStroke(tone: string | undefined, isDark: boolean): string {
+  const t = (tone || 'sun').trim().toLowerCase();
+  const hit = STICKY_TONES.find((x) => x.id === t) ?? STICKY_TONES[0];
+  return isDark ? hit.darkBorder : hit.lightBorder;
+}
 
 export function resolveCanvasStroke(raw: string | undefined, isDark: boolean): string {
   const s = (raw || '').trim();
@@ -69,9 +84,8 @@ export function resolveCanvasFill(
 ): string {
   if (isSticky) {
     const t = (tone || 'sun').trim().toLowerCase();
-    const hit = STICKY_TONES.find((x) => x.id === t);
-    if (hit) return isDark ? hit.dark : hit.light;
-    return isDark ? '#713f12' : '#fef08a';
+    const hit = STICKY_TONES.find((x) => x.id === t) ?? STICKY_TONES[0];
+    return isDark ? hit.dark : hit.light;
   }
   const s = (raw || '').trim();
   if (!s || s === 'transparent' || s === 'none') return 'transparent';
@@ -83,7 +97,9 @@ export function resolveCanvasFill(
 
 export function resolveElementTextColor(el: WhiteboardElement, isDark: boolean): string {
   if (el.type === 'sticky') {
-    return isDark ? '#fef9c3' : '#1e293b';
+    const t = (el.tone || 'sun').trim().toLowerCase();
+    const hit = STICKY_TONES.find((x) => x.id === t) ?? STICKY_TONES[0];
+    return isDark ? hit.darkText : '#1e293b';
   }
   return isDark ? '#f1f5f9' : '#111827';
 }

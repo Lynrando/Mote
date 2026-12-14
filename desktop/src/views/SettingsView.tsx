@@ -25,12 +25,19 @@ import {
   Upload,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { TopbarLeft } from '../components/TopbarSlot';
 import type { SyncStatus, UpdateStatus } from '../types/mote';
 import { formatRelativeTime } from '../utils/format';
 
 type Tab = 'appearance' | 'workspace' | 'sync' | 'shortcuts' | 'trash' | 'data' | 'about';
 
-export default function SettingsView({ initialTab = 'appearance' }: { initialTab?: Tab }) {
+export default function SettingsView({
+  initialTab = 'appearance',
+  useGlobalTopbar = false,
+}: {
+  initialTab?: Tab;
+  useGlobalTopbar?: boolean;
+}) {
   const {
     api,
     workspace,
@@ -199,6 +206,13 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
 
   return (
     <div data-mote-scroll="primary" className="h-full overflow-y-auto px-6 pb-20 pt-5 md:px-10">
+      <TopbarLeft enabled={useGlobalTopbar}>
+        <div className="flex items-center gap-1.5 text-xs text-[var(--mote-muted)]">
+          <span className="font-semibold text-[var(--mote-fg)]">Settings</span>
+          <ChevronRight className="h-3 w-3 opacity-50" />
+          <span className="capitalize">{navItems.find(([id]) => id === tab)?.[1] || tab}</span>
+        </div>
+      </TopbarLeft>
       <div className="mx-auto max-w-4xl">
         <div className="mb-6 flex items-center gap-2">
           <button
@@ -212,22 +226,22 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
           <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
         </div>
 
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-[200px_1fr]">
-          {/* Left Tab Nav */}
-          <nav className="space-y-1">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-[200px_1fr]">
+          {/* Responsive Tab Nav: compact horizontal scroll pill bar on narrow windows, sidebar nav on md+ */}
+          <nav className="flex gap-1 overflow-x-auto pb-1 md:block md:space-y-1 md:overflow-visible md:pb-0">
             {navItems.map(([id, label, Icon]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium cursor-pointer ${
+                className={`flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium cursor-pointer md:w-full ${
                   tab === id
                     ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
                     : 'text-[var(--mote-muted)] hover:bg-zinc-500/8 hover:text-[var(--mote-fg)]'
                 }`}
               >
-                <Icon className="h-4 w-4" />
-                <span>{label}</span>
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="whitespace-nowrap">{label}</span>
               </button>
             ))}
           </nav>

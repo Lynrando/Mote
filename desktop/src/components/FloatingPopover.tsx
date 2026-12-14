@@ -74,9 +74,9 @@ export function FloatingPopover({
             style={floatingStyles}
             onClick={(e) => e.stopPropagation()}
             {...getFloatingProps()}
-            className={`z-[70] outline-none ${className}`}
+            className="z-[70] outline-none"
           >
-            {children}
+            <div className={`mote-pop-in ${className}`}>{children}</div>
           </div>
         </FloatingPortal>
       )}

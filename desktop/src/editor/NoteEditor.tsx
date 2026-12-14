@@ -16,8 +16,11 @@ import {
   Folder as FolderIcon,
   Hash,
   History,
+  ImagePlus,
   Layers,
+  ListTree,
   MessageSquare,
+  MoveHorizontal,
   Pin,
   Plus,
   RotateCcw,
@@ -25,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import type { BacklinkItem, CommentThread, FolderInfo, NoteDetail, RevisionSummary, UnlinkedMention } from '../types/mote';
 import { computeLineDiff, formatRelativeTime, tagColorClass } from '../utils/format';
 import { HtmlBlockExtension } from './extensions/htmlBlock';
@@ -77,6 +81,7 @@ interface NoteEditorProps {
   heading?: string;
   compact?: boolean;
   scrollTarget?: string;
+  useGlobalTopbar?: boolean;
   onStatusChange?: (status: { title: string; savingState: 'saved' | 'saving' | 'error' }) => void;
 }
 
@@ -96,7 +101,14 @@ function looksLikeMarkdown(text: string): boolean {
   );
 }
 
-export default function NoteEditor({ noteId, heading, compact = false, scrollTarget = 'primary', onStatusChange }: NoteEditorProps) {
+export default function NoteEditor({
+  noteId,
+  heading,
+  compact = false,
+  scrollTarget = 'primary',
+  useGlobalTopbar = false,
+  onStatusChange,
+}: NoteEditorProps) {
   const {
     api,
     workspace,
@@ -121,6 +133,9 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
   const [tagSel, setTagSel] = useState(0);
   const [loading, setLoading] = useState(true);
   const [savingState, setSavingState] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [showSavedBriefly, setShowSavedBriefly] = useState(false);
+  const savedFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
 
   // Panels, modes & overlays
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -235,6 +250,9 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
         if (id === loadedNoteIdRef.current && editSeqRef.current === seqAtSave) {
           dirtyRef.current = false;
           setSavingState('saved');
+          setShowSavedBriefly(true);
+          if (savedFlashTimerRef.current) clearTimeout(savedFlashTimerRef.current);
+          savedFlashTimerRef.current = setTimeout(() => setShowSavedBriefly(false), 1500);
         }
       } catch (err) {
         if (id === loadedNoteIdRef.current) setSavingState('error');
@@ -1270,13 +1288,176 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
     }
   };
 
+  const handleUploadCover = async (file: File) => {
+    try {
+      const up = await api.uploadBlob(file, file.name);
+      const updated = await api.updateNote(noteId, { cover_blob_hash: up.sha256 });
+      setNote(updated);
+      setNoteCached(updated);
+      await refreshWorkspace();
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Cover upload failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleRemoveCover = async () => {
+    try {
+      const updated = await api.updateNote(noteId, { cover_blob_hash: '' });
+      setNote(updated);
+      setNoteCached(updated);
+      await refreshWorkspace();
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Remove cover failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const cyclePageWidth = () => {
+    const order: Array<'standard' | 'wide' | 'full'> = ['standard', 'wide', 'full'];
+    const next = order[(order.indexOf(noteWidth) + 1) % order.length];
+    void updatePrefs({ note_page_widths: { ...(prefs.note_page_widths || {}), [noteId]: next } });
+  };
+
   const previewDiffLines = useMemo(() => {
     if (!previewRev || !previewDiffMode) return [];
     return computeLineDiff(previewRev.plain_text || '', note?.plain_text || '');
   }, [note?.plain_text, previewDiffMode, previewRev]);
 
+  const statusText =
+    savingState === 'saving'
+      ? 'Saving…'
+      : savingState === 'error'
+        ? 'Save error'
+        : showSavedBriefly
+          ? 'Saved'
+          : '';
+
+  const noteHeaderLeft = (
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--mote-muted)]">
+      {folderBreadcrumbs.map((f, idx) => (
+        <React.Fragment key={f.id}>
+          {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />}
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home', folderId: f.id })}
+            className="inline-flex max-w-[130px] items-center gap-1 truncate rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <FolderIcon className="h-3 w-3 shrink-0" />
+            <span className="truncate">{f.name}</span>
+          </button>
+        </React.Fragment>
+      ))}
+      {folderBreadcrumbs.length > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />}
+      {useGlobalTopbar && (
+        <span className="truncate font-medium text-[var(--mote-fg)]/85">{title || 'Untitled'}</span>
+      )}
+      {statusText && (
+        <span
+          className={`shrink-0 text-[11px] transition-opacity ${
+            savingState === 'error' ? 'font-medium text-red-500' : 'text-[var(--mote-muted)]/75'
+          }`}
+        >
+          {useGlobalTopbar || folderBreadcrumbs.length > 0 ? `· ${statusText}` : statusText}
+        </span>
+      )}
+      {focusMode && (
+        <button
+          type="button"
+          onClick={toggleFocusMode}
+          className="ml-1 shrink-0 rounded-md border border-[var(--mote-border)] px-2 py-0.5 text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+        >
+          Exit Focus (⌘.)
+        </button>
+      )}
+    </div>
+  );
+
+  const noteHeaderActions = (
+    <div className="flex items-center gap-0.5 text-[var(--mote-muted)]">
+      <button
+        type="button"
+        title={note?.pinned ? 'Remove from Favorites' : 'Add to Favorites'}
+        onClick={() => void handleToggleFavorite()}
+        className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${note?.pinned ? 'text-amber-500' : ''}`}
+      >
+        <Star className="h-4 w-4" fill={note?.pinned ? 'currentColor' : 'none'} />
+      </button>
+      <button
+        type="button"
+        title="Comments (⌘⇧M)"
+        onClick={() => {
+          setHistoryOpen(false);
+          setCommentsOpen((v) => !v);
+        }}
+        className={`relative inline-flex items-center gap-1 rounded-lg px-1.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${
+          commentsOpen ? 'text-[var(--mote-amber)]' : ''
+        }`}
+      >
+        <MessageSquare className="h-4 w-4" />
+        {openCommentCount > 0 && (
+          <span className="rounded-full bg-[var(--mote-amber-soft)] px-1.5 text-[10px] font-semibold text-[var(--mote-amber)]">
+            {openCommentCount}
+          </span>
+        )}
+      </button>
+      <button
+        type="button"
+        title="Pin to desktop floating window"
+        onClick={() => void window.moteDesktop?.pinNote(noteId)}
+        className="rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+      >
+        <Pin className="h-4 w-4" />
+      </button>
+
+      <NoteDocumentMenu
+        note={note}
+        noteWidth={noteWidth}
+        isHomeNote={prefs.home_note_id === noteId}
+        focusMode={focusMode}
+        tocOpen={tocOpen}
+        folders={activeFolders}
+        onSetPageWidth={(w) =>
+          void updatePrefs({ note_page_widths: { ...(prefs.note_page_widths || {}), [noteId]: w } })
+        }
+        onToggleFocusMode={toggleFocusMode}
+        onToggleToc={() => setTocOpen((v) => !v)}
+        onOpenFind={() => {
+          setFindOpen(true);
+          setShowReplace(false);
+        }}
+        onOpenHistory={() => {
+          setCommentsOpen(false);
+          setHistoryOpen(true);
+        }}
+        onDuplicate={() => void handleDuplicateNote()}
+        onMoveToFolder={(fid) => void handleMoveToFolder(fid)}
+        onSaveAsTemplate={() => void handleSaveAsTemplate()}
+        onToggleHomeNote={handleToggleHomeNote}
+        onCopyDeepLink={() => {
+          void navigator.clipboard.writeText(`mote://note/${noteId}`);
+          pushToast({ kind: 'success', message: 'Link copied' });
+        }}
+        onCopyMarkdown={() => void handleCopyMarkdown()}
+        onExportMD={() => void handleExportMD()}
+        onExportHTML={() => void handleExportHTML()}
+        onExportPDF={() => void handleExportPDF()}
+        onOpenInfo={() => setDocInfoOpen(true)}
+        onToggleHidden={() => void handleToggleHidden()}
+        onDelete={() => void handleDeleteNote()}
+      />
+    </div>
+  );
+
   return (
     <div data-active-note-id={note?.id || ''} className="relative flex h-full min-h-0 flex-1 overflow-hidden">
+      {/* Unified Single-Row Topbar Integration for Primary Non-Split Note */}
+      <TopbarLeft enabled={useGlobalTopbar && !compact}>{noteHeaderLeft}</TopbarLeft>
+      <TopbarRight enabled={useGlobalTopbar && !compact}>
+        <div className={`flex items-center transition-opacity ${focusMode ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
+          {noteHeaderActions}
+        </div>
+        <div className="mx-1 h-4 w-px bg-[var(--mote-border)]" />
+      </TopbarRight>
+
       {/* Main document scroll area */}
       <div
         ref={scrollContainerRef}
@@ -1322,115 +1503,15 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
           </div>
         )}
 
-        {/* Calm Note Topbar: Folder Breadcrumbs + [Star] [Comments] [Pin] [⋯] */}
-        {!compact && (
+        {/* Local Pane Header (only shown in Split View when Topbar isn't unified) */}
+        {!compact && !useGlobalTopbar && (
           <div
             className={`mote-no-print mx-auto mb-3 flex items-center justify-between gap-2 transition-opacity ${maxWidthClass} ${
               focusMode ? 'opacity-25 hover:opacity-100' : 'opacity-100'
             }`}
           >
-            <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--mote-muted)]">
-              {folderBreadcrumbs.map((f, idx) => (
-                <React.Fragment key={f.id}>
-                  {idx > 0 && <ChevronRight className="h-3 w-3 opacity-50" />}
-                  <button
-                    type="button"
-                    onClick={() => navigate({ kind: 'home', folderId: f.id })}
-                    className="inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
-                  >
-                    <FolderIcon className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{f.name}</span>
-                  </button>
-                </React.Fragment>
-              ))}
-              {folderBreadcrumbs.length > 0 && <span className="opacity-40">·</span>}
-              <span className={savingState === 'error' ? 'text-red-500' : ''}>
-                {savingState === 'saving' ? 'Saving…' : savingState === 'error' ? 'Save error' : 'Saved'}
-              </span>
-              {focusMode && (
-                <button
-                  type="button"
-                  onClick={toggleFocusMode}
-                  className="ml-2 rounded-md border border-[var(--mote-border)] px-2 py-0.5 text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  Exit Focus (⌘.)
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-0.5 text-[var(--mote-muted)]">
-              <button
-                type="button"
-                title={note?.pinned ? 'Remove from Favorites' : 'Add to Favorites'}
-                onClick={() => void handleToggleFavorite()}
-                className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${note?.pinned ? 'text-amber-500' : ''}`}
-              >
-                <Star className="h-4 w-4" fill={note?.pinned ? 'currentColor' : 'none'} />
-              </button>
-              <button
-                type="button"
-                title="Comments (⌘⇧M)"
-                onClick={() => {
-                  setHistoryOpen(false);
-                  setCommentsOpen((v) => !v);
-                }}
-                className={`relative inline-flex items-center gap-1 rounded-lg px-1.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${
-                  commentsOpen ? 'text-[var(--mote-amber)]' : ''
-                }`}
-              >
-                <MessageSquare className="h-4 w-4" />
-                {openCommentCount > 0 && (
-                  <span className="rounded-full bg-[var(--mote-amber-soft)] px-1.5 text-[10px] font-semibold text-[var(--mote-amber)]">
-                    {openCommentCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                title="Pin to desktop floating window"
-                onClick={() => void window.moteDesktop?.pinNote(noteId)}
-                className="rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <Pin className="h-4 w-4" />
-              </button>
-
-              <NoteDocumentMenu
-                note={note}
-                noteWidth={noteWidth}
-                isHomeNote={prefs.home_note_id === noteId}
-                focusMode={focusMode}
-                tocOpen={tocOpen}
-                folders={activeFolders}
-                onSetPageWidth={(w) =>
-                  void updatePrefs({ note_page_widths: { ...(prefs.note_page_widths || {}), [noteId]: w } })
-                }
-                onToggleFocusMode={toggleFocusMode}
-                onToggleToc={() => setTocOpen((v) => !v)}
-                onOpenFind={() => {
-                  setFindOpen(true);
-                  setShowReplace(false);
-                }}
-                onOpenHistory={() => {
-                  setCommentsOpen(false);
-                  setHistoryOpen(true);
-                }}
-                onDuplicate={() => void handleDuplicateNote()}
-                onMoveToFolder={(fid) => void handleMoveToFolder(fid)}
-                onSaveAsTemplate={() => void handleSaveAsTemplate()}
-                onToggleHomeNote={handleToggleHomeNote}
-                onCopyDeepLink={() => {
-                  void navigator.clipboard.writeText(`mote://note/${noteId}`);
-                  pushToast({ kind: 'success', message: 'Link copied' });
-                }}
-                onCopyMarkdown={() => void handleCopyMarkdown()}
-                onExportMD={() => void handleExportMD()}
-                onExportHTML={() => void handleExportHTML()}
-                onExportPDF={() => void handleExportPDF()}
-                onOpenInfo={() => setDocInfoOpen(true)}
-                onToggleHidden={() => void handleToggleHidden()}
-                onDelete={() => void handleDeleteNote()}
-              />
-            </div>
+            {noteHeaderLeft}
+            {noteHeaderActions}
           </div>
         )}
 
@@ -1496,6 +1577,81 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
         )}
 
         <div className={`mx-auto ${maxWidthClass}`}>
+          {/* Optional Cover Banner */}
+          {!compact && note?.cover_blob_hash && (
+            <div className="group/cover relative mb-5 h-44 w-full overflow-hidden rounded-2xl border border-[var(--mote-border)]">
+              <img
+                src={api.blobUrl(note.cover_blob_hash)}
+                alt=""
+                className="h-full w-full object-cover"
+              />
+              {!previewRev && (
+                <div className="mote-no-print absolute right-3 bottom-3 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/cover:opacity-100">
+                  <button
+                    type="button"
+                    onClick={() => coverInputRef.current?.click()}
+                    className="mote-glass rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--mote-surface-solid)] cursor-pointer"
+                  >
+                    Change cover
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveCover()}
+                    className="mote-glass rounded-lg px-2.5 py-1 text-[11px] font-medium text-red-500 hover:bg-[var(--mote-surface-solid)] cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Calm Hover-Only Page Controls Strip above Title (reserved 24px height -> 0pt layout jitter) */}
+          {!compact && !previewRev && (
+            <div className="group/titlemeta mote-no-print mb-1 flex h-6 items-center gap-2 text-[11px] text-[var(--mote-muted)]">
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void handleUploadCover(f);
+                }}
+              />
+              <div className="flex items-center gap-1.5 opacity-0 transition-opacity group-hover/titlemeta:opacity-100 focus-within:opacity-100">
+                {!note?.cover_blob_hash && (
+                  <button
+                    type="button"
+                    onClick={() => coverInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    <ImagePlus className="h-3 w-3" /> Add cover
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={cyclePageWidth}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 capitalize hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <MoveHorizontal className="h-3 w-3" /> {noteWidth} width
+                </button>
+                {headings.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTocOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer ${
+                      tocOpen ? 'text-[var(--mote-accent)]' : ''
+                    }`}
+                  >
+                    <ListTree className="h-3 w-3" /> Outline
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Document Title */}
           <input
             ref={titleInputRef}

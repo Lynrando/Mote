@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { DayPicker } from 'react-day-picker';
 import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Hash, Plus, Search, X } from 'lucide-react';
 import type { NoteSummary, PropertyDefinition } from '../../types/mote';
-import { formatRelativeTime, tagColorClass } from '../../utils/format';
+import { formatHumanDate, formatRelativeTime, tagColorClass } from '../../utils/format';
 import {
-  OPTION_COLOR_CLASSES,
   SEMANTIC_COLORS,
   parsePropertyConfig,
   resolveOption,
+  resolveOptionColorClass,
   type SelectOption,
 } from './collectionQuery';
 import { useWorkspace } from '../../state/useWorkspace';
@@ -47,12 +47,13 @@ export function DatePickerCell({
   }, [open, selectedDate]);
 
   const todayIso = toIsoDate(new Date());
-  const displayLabel =
-    value === '@Today' || value === '{{date}}'
-      ? '@Today'
-      : value
-        ? value.slice(0, 10)
-        : '';
+  const formatted = useMemo(() => formatHumanDate(value), [value]);
+  const toneCls =
+    formatted.tone === 'today'
+      ? 'rounded-md bg-[var(--mote-accent-soft)] px-1.5 py-0.5 font-medium text-[var(--mote-accent)]'
+      : formatted.tone === 'soon'
+        ? 'text-amber-600 dark:text-amber-400 font-medium'
+        : 'text-[var(--mote-fg)]';
 
   return (
     <FloatingPopover
@@ -64,6 +65,7 @@ export function DatePickerCell({
         <button
           ref={ref}
           type="button"
+          title={value ? value.slice(0, 10) : 'Pick date'}
           {...getReferenceProps({
             onClick: (e) => {
               e.stopPropagation();
@@ -72,16 +74,10 @@ export function DatePickerCell({
           })}
           className="flex w-full items-center gap-1.5 truncate rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/10 cursor-pointer"
         >
-          {displayLabel ? (
-            <span
-              className={`inline-flex items-center gap-1 ${
-                displayLabel === '@Today'
-                  ? 'rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 font-medium text-[var(--mote-accent)]'
-                  : ''
-              }`}
-            >
-              <CalendarIcon className="h-3 w-3 opacity-60" />
-              {displayLabel}
+          {formatted.label ? (
+            <span className={`inline-flex items-center gap-1 ${toneCls}`}>
+              <CalendarIcon className="h-3 w-3 shrink-0 opacity-65" />
+              <span className="truncate">{formatted.label}</span>
             </span>
           ) : (
             <span className="text-[var(--mote-muted)]/45">—</span>
@@ -263,7 +259,8 @@ export function OptionPickerCell({
           ) : (
             selectedIds.map((id) => {
               const opt = resolveOption(options, id);
-              const cls = OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate;
+              const label = opt?.label ?? id;
+              const cls = resolveOptionColorClass(opt?.color, label);
               return (
                 <span key={id} className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>
                   {prop.type === 'status' && (
@@ -273,7 +270,7 @@ export function OptionPickerCell({
                       }`}
                     />
                   )}
-                  <span className="truncate">{opt?.label ?? id}</span>
+                  <span className="truncate">{label}</span>
                 </span>
               );
             })
@@ -312,7 +309,7 @@ export function OptionPickerCell({
       <div className="max-h-48 space-y-0.5 overflow-y-auto">
         {filtered.map((opt, idx) => {
           const active = selectedIds.includes(opt.id);
-          const cls = OPTION_COLOR_CLASSES[opt.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate;
+          const cls = resolveOptionColorClass(opt.color, opt.label);
           return (
             <button
               key={opt.id}

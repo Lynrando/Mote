@@ -17,6 +17,7 @@ import {
   resolveCanvasFill,
   resolveCanvasStroke,
   resolveElementTextColor,
+  resolveStickyStroke,
   syncBoundConnectors,
   wrapSvgText,
   type AnchorSide,
@@ -44,10 +45,12 @@ interface SnapGuide {
 export default function WhiteboardView({
   whiteboardId,
   inModal = false,
+  useGlobalTopbar = false,
   onCloseModal,
 }: {
   whiteboardId: string;
   inModal?: boolean;
+  useGlobalTopbar?: boolean;
   onCloseModal?: () => void;
 }) {
   const { api, workspace, isDark, pushToast, navigate, refreshWorkspace } = useWorkspace();
@@ -1545,6 +1548,7 @@ export default function WhiteboardView({
             pinned={pinned}
             hidden={Boolean(hiddenAt)}
             inModal={inModal}
+            useGlobalTopbar={useGlobalTopbar}
             folders={activeFolders}
             frameCount={frames.length}
             canUndo={undoStack.length > 0}
@@ -1777,8 +1781,8 @@ export default function WhiteboardView({
                     height={Math.max(el.height, 80)}
                     rx={12}
                     fill={fill}
-                    stroke={isSelected ? '#007aff' : 'rgba(0,0,0,0.12)'}
-                    strokeWidth={isSelected ? 2 : 1}
+                    stroke={isSelected ? '#007aff' : resolveStickyStroke(el.tone, isDark)}
+                    strokeWidth={isSelected ? 2 : 1.25}
                   />
                 )}
 

@@ -27,8 +27,6 @@ import { MoveToFolderModal } from './MoveToFolderModal';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
 import { IS_MAC, modKey } from '../utils/format';
 
-type SidebarFilter = 'all' | 'notes' | 'collections' | 'canvases';
-
 export function Sidebar({
   floating,
   onMouseLeave,
@@ -58,7 +56,6 @@ export function Sidebar({
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefs.expanded_folder_ids || []));
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
-  const [typeFilter, setTypeFilter] = useState<SidebarFilter>('all');
   const [draggingItem, setDraggingItem] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
   const dndSensors = useMoteDndSensors();
   const [rowMenu, setRowMenu] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
@@ -67,6 +64,7 @@ export function Sidebar({
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const sidebarWidth = liveWidth ?? prefs.sidebar_width ?? 232;
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const treeRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -110,6 +108,71 @@ export function Sidebar({
     const favBoards = boards.filter((b) => b.pinned).map((b) => ({ kind: 'whiteboard' as const, id: b.id, label: b.title || 'Untitled Canvas' }));
     return [...favNotes, ...favBoards].slice(0, 10);
   }, [boards, notes]);
+
+  // Resolve recent items cleanly across notes & canvases so empty RECENT headers never render
+  const recentItems = useMemo(() => {
+    const out: Array<{ kind: 'note' | 'whiteboard'; id: string; label: string }> = [];
+    for (const rid of (prefs.recent_note_ids || []).slice(0, 8)) {
+      const n = notes.find((x) => x.id === rid);
+      if (n) {
+        out.push({ kind: 'note', id: n.id, label: n.title || 'Untitled' });
+        continue;
+      }
+      const b = boards.find((x) => x.id === rid);
+      if (b) {
+        out.push({ kind: 'whiteboard', id: b.id, label: b.title || 'Untitled Canvas' });
+      }
+    }
+    return out.slice(0, 6);
+  }, [boards, notes, prefs.recent_note_ids]);
+
+  const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (renaming) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+    const container = treeRef.current;
+    if (!container) return;
+    const items = Array.from(container.querySelectorAll<HTMLElement>('[data-sidebar-item="true"]'));
+    if (items.length === 0) return;
+    const curEl = target?.closest<HTMLElement>('[data-sidebar-item="true"]');
+    const idx = curEl ? items.indexOf(curEl) : -1;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = items[(idx + 1) % items.length];
+      next?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = items[(idx - 1 + items.length) % items.length];
+      prev?.focus();
+    } else if (e.key === 'ArrowRight' && curEl) {
+      const fid = curEl.dataset.folderId;
+      if (fid && curEl.dataset.folderHasKids === 'true') {
+        e.preventDefault();
+        if (curEl.dataset.folderOpen !== 'true') {
+          toggleExpand(fid);
+        } else if (idx >= 0 && idx + 1 < items.length) {
+          items[idx + 1].focus();
+        }
+      }
+    } else if (e.key === 'ArrowLeft' && curEl) {
+      const fid = curEl.dataset.folderId;
+      if (fid && curEl.dataset.folderOpen === 'true') {
+        e.preventDefault();
+        toggleExpand(fid);
+      } else {
+        const parentId = curEl.dataset.parentFolderId;
+        if (parentId) {
+          e.preventDefault();
+          const parentEl = container.querySelector<HTMLElement>(`[data-sidebar-item="true"][data-folder-id="${CSS.escape(parentId)}"]`);
+          parentEl?.focus();
+        }
+      }
+    } else if (e.key === 'Enter' && curEl && curEl.tagName !== 'BUTTON') {
+      e.preventDefault();
+      curEl.click();
+    }
+  };
 
   const toggleExpand = (id: string) => {
     setExpanded((prev) => {
@@ -217,15 +280,9 @@ export function Sidebar({
 
   const renderFolderTree = (parentId: string | null, depth: number) => {
     const subFolders = folders.filter((f) => (f.parent_id ?? null) === parentId);
-    const childNotes = parentId && (typeFilter === 'all' || typeFilter === 'notes')
-      ? notes.filter((n) => n.folder_id === parentId)
-      : [];
-    const childCols = parentId && (typeFilter === 'all' || typeFilter === 'collections')
-      ? collections.filter((c) => c.folder_id === parentId)
-      : [];
-    const childBoards = parentId && (typeFilter === 'all' || typeFilter === 'canvases')
-      ? boards.filter((b) => b.folder_id === parentId)
-      : [];
+    const childNotes = parentId ? notes.filter((n) => n.folder_id === parentId) : [];
+    const childCols = parentId ? collections.filter((c) => c.folder_id === parentId) : [];
+    const childBoards = parentId ? boards.filter((b) => b.folder_id === parentId) : [];
 
     return (
       <>
@@ -247,6 +304,11 @@ export function Sidebar({
               <DraggableSurface
                 id={`drag-folder:${f.id}`}
                 data={{ kind: 'folder', id: f.id, label: f.name }}
+                data-sidebar-item="true"
+                data-folder-id={f.id}
+                data-folder-open={isOpen ? 'true' : 'false'}
+                data-folder-has-kids={hasKids ? 'true' : 'false'}
+                data-parent-folder-id={parentId || undefined}
                 style={{ paddingLeft: `${depth * 12 + 6}px` }}
                 onClick={() => navigate({ kind: 'home', folderId: f.id })}
                 className={`group relative flex cursor-pointer items-center gap-1 rounded-lg py-1 pr-1.5 text-xs ${
@@ -322,6 +384,8 @@ export function Sidebar({
             key={c.id}
             id={`drag-tree-col:${c.id}`}
             data={{ kind: 'collection', id: c.id, label: c.name }}
+            data-sidebar-item="true"
+            data-parent-folder-id={parentId || undefined}
             style={{ paddingLeft: `${depth * 12 + 22}px` }}
             onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
             className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
@@ -351,6 +415,8 @@ export function Sidebar({
             key={b.id}
             id={`drag-tree-wb:${b.id}`}
             data={{ kind: 'whiteboard', id: b.id, label: b.title }}
+            data-sidebar-item="true"
+            data-parent-folder-id={parentId || undefined}
             style={{ paddingLeft: `${depth * 12 + 22}px` }}
             onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
             className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
@@ -380,6 +446,8 @@ export function Sidebar({
             key={n.id}
             id={`drag-tree-note:${n.id}`}
             data={{ kind: 'note', id: n.id, label: n.title || 'Untitled' }}
+            data-sidebar-item="true"
+            data-parent-folder-id={parentId || undefined}
             onMouseEnter={() => void prefetchNote(n.id)}
             style={{ paddingLeft: `${depth * 12 + 22}px` }}
             onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
@@ -507,7 +575,7 @@ export function Sidebar({
         onDragCancel={() => setDraggingItem(null)}
         onDragEnd={handleSidebarDragEnd}
       >
-      <div className="flex-1 space-y-4 overflow-y-auto px-2 py-1">
+      <div ref={treeRef} onKeyDown={handleTreeKeyDown} className="flex-1 space-y-4 overflow-y-auto px-2 py-1">
         <div className="space-y-0.5 text-xs">
           <DroppableZone
             id="drop-folder:__root"
@@ -515,6 +583,7 @@ export function Sidebar({
           >
           <button
             type="button"
+            data-sidebar-item="true"
             onClick={() => navigate({ kind: 'home' })}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
               route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all')
@@ -527,6 +596,7 @@ export function Sidebar({
           </DroppableZone>
           <button
             type="button"
+            data-sidebar-item="true"
             onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
               route.kind === 'home' && route.filter === 'favorites'
@@ -538,6 +608,7 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            data-sidebar-item="true"
             onClick={() => navigate({ kind: 'home', filter: 'tags' })}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
               route.kind === 'home' && route.filter === 'tags'
@@ -549,6 +620,7 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            data-sidebar-item="true"
             onClick={() => navigate({ kind: 'graph' })}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
               route.kind === 'graph' ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
@@ -559,6 +631,7 @@ export function Sidebar({
           {desktopSettings.show_hidden_in_sidebar && (
             <button
               type="button"
+              data-sidebar-item="true"
               onClick={() => navigate({ kind: 'hidden' })}
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
                 route.kind === 'hidden' ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
@@ -579,6 +652,7 @@ export function Sidebar({
               <button
                 key={`${it.kind}-${it.id}`}
                 type="button"
+                data-sidebar-item="true"
                 onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
                 onClick={(e) =>
                   it.kind === 'note'
@@ -594,7 +668,7 @@ export function Sidebar({
           </div>
         )}
 
-        {/* Folders Tree (with child Notes/Collections/Canvases, Type Filter & Collapse All) */}
+        {/* Folders Tree (clean hierarchy with keyboard ↑/↓/←/→ navigation) */}
         <div>
           <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
             <span>Folders</span>
@@ -619,126 +693,114 @@ export function Sidebar({
             </div>
           </div>
 
-          {/* Type Filter Micro-Pills */}
-          <div className="mb-1.5 flex items-center gap-0.5 px-1 text-[10px]">
-            {(['all', 'notes', 'collections', 'canvases'] as const).map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTypeFilter(tf)}
-                className={`rounded px-1.5 py-0.5 capitalize cursor-pointer ${
-                  typeFilter === tf
-                    ? 'bg-[var(--mote-accent-soft)] font-semibold text-[var(--mote-accent)]'
-                    : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
-
           {renderFolderTree(null, 0)}
         </div>
 
         {/* Collections */}
-        {(typeFilter === 'all' || typeFilter === 'collections') && (
-          <div>
-            <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              <span>Collections</span>
-              <button type="button" onClick={() => void createAndOpenCollection()} className="hover:text-[var(--mote-fg)] cursor-pointer">
-                <Plus className="h-3 w-3" />
-              </button>
-            </div>
-            {collections.map((c) => (
-              <DraggableSurface
-                key={c.id}
-                id={`drag-col:${c.id}`}
-                data={{ kind: 'collection', id: c.id, label: c.name }}
-                onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
-                className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                  route.kind === 'collection' && route.collectionId === c.id
-                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                    : 'hover:bg-zinc-500/8'
-                }`}
-              >
-                <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRowMenu({ kind: 'collection', id: c.id, label: c.name });
-                  }}
-                  className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
-                >
-                  <MoreHorizontal className="h-3 w-3" />
-                </button>
-              </DraggableSurface>
-            ))}
+        <div>
+          <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+            <span>Collections</span>
+            <button type="button" title="New collection" onClick={() => void createAndOpenCollection()} className="hover:text-[var(--mote-fg)] cursor-pointer">
+              <Plus className="h-3 w-3" />
+            </button>
           </div>
-        )}
+          {collections.map((c) => (
+            <DraggableSurface
+              key={c.id}
+              id={`drag-col:${c.id}`}
+              data={{ kind: 'collection', id: c.id, label: c.name }}
+              data-sidebar-item="true"
+              onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
+              className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                route.kind === 'collection' && route.collectionId === c.id
+                  ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                  : 'hover:bg-zinc-500/8'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+              <span className="min-w-0 flex-1 truncate">{c.name}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRowMenu({ kind: 'collection', id: c.id, label: c.name });
+                }}
+                className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <MoreHorizontal className="h-3 w-3" />
+              </button>
+            </DraggableSurface>
+          ))}
+        </div>
 
         {/* Canvases */}
-        {(typeFilter === 'all' || typeFilter === 'canvases') && (
-          <div>
-            <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              <span>Canvases</span>
-              <button type="button" onClick={() => void createAndOpenWhiteboard()} className="hover:text-[var(--mote-fg)] cursor-pointer">
-                <Plus className="h-3 w-3" />
-              </button>
-            </div>
-            {boards.map((b) => (
-              <DraggableSurface
-                key={b.id}
-                id={`drag-wb:${b.id}`}
-                data={{ kind: 'whiteboard', id: b.id, label: b.title }}
-                onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
-                className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                  route.kind === 'whiteboard' && route.whiteboardId === b.id
-                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                    : 'hover:bg-zinc-500/8'
-                }`}
-              >
-                <Shapes className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                <span className="min-w-0 flex-1 truncate">{b.title}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRowMenu({ kind: 'whiteboard', id: b.id, label: b.title });
-                  }}
-                  className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
-                >
-                  <MoreHorizontal className="h-3 w-3" />
-                </button>
-              </DraggableSurface>
-            ))}
+        <div>
+          <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+            <span>Canvases</span>
+            <button type="button" title="New canvas" onClick={() => void createAndOpenWhiteboard()} className="hover:text-[var(--mote-fg)] cursor-pointer">
+              <Plus className="h-3 w-3" />
+            </button>
           </div>
-        )}
+          {boards.map((b) => (
+            <DraggableSurface
+              key={b.id}
+              id={`drag-wb:${b.id}`}
+              data={{ kind: 'whiteboard', id: b.id, label: b.title }}
+              data-sidebar-item="true"
+              onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
+              className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                route.kind === 'whiteboard' && route.whiteboardId === b.id
+                  ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                  : 'hover:bg-zinc-500/8'
+              }`}
+            >
+              <Shapes className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <span className="min-w-0 flex-1 truncate">{b.title}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRowMenu({ kind: 'whiteboard', id: b.id, label: b.title });
+                }}
+                className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <MoreHorizontal className="h-3 w-3" />
+              </button>
+            </DraggableSurface>
+          ))}
+        </div>
 
-        {/* Recent Notes */}
-        {(typeFilter === 'all' || typeFilter === 'notes') && (prefs.recent_note_ids || []).length > 0 && (
+        {/* Recent (only rendered when at least one active note/canvas resolves) */}
+        {recentItems.length > 0 && (
           <div>
             <div className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               Recent
             </div>
-            {(prefs.recent_note_ids || []).slice(0, 6).map((rid) => {
-              const n = notes.find((x) => x.id === rid);
-              if (!n) return null;
+            {recentItems.map((it) => {
+              const isActive =
+                (it.kind === 'note' && route.kind === 'note' && route.noteId === it.id) ||
+                (it.kind === 'whiteboard' && route.kind === 'whiteboard' && route.whiteboardId === it.id);
               return (
                 <button
-                  key={n.id}
+                  key={`${it.kind}-${it.id}`}
                   type="button"
-                  onMouseEnter={() => void prefetchNote(n.id)}
-                  onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
+                  data-sidebar-item="true"
+                  onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
+                  onClick={(e) =>
+                    it.kind === 'note'
+                      ? navigate({ kind: 'note', noteId: it.id }, { split: e.metaKey || e.ctrlKey })
+                      : navigate({ kind: 'whiteboard', whiteboardId: it.id }, { split: e.metaKey || e.ctrlKey })
+                  }
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs cursor-pointer ${
-                    route.kind === 'note' && route.noteId === n.id
-                      ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                      : 'hover:bg-zinc-500/8'
+                    isActive ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
                   }`}
                 >
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
-                  <span className="truncate">{n.title || 'Untitled'}</span>
+                  {it.kind === 'whiteboard' ? (
+                    <Shapes className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+                  )}
+                  <span className="truncate">{it.label}</span>
                 </button>
               );
             })}
@@ -754,20 +816,26 @@ export function Sidebar({
       </DragOverlay>
       </DndContext>
 
-      {/* Footer: New Note + Settings */}
-      <div className="flex items-center justify-between border-t border-[var(--mote-border)] p-2.5 text-xs">
+      {/* Calm Footer: Subtle Quick Note Action + Settings (zero competing bright primary CTA) */}
+      <div className="flex items-center justify-between border-t border-[var(--mote-border)] px-2.5 py-2 text-xs">
         <button
           type="button"
+          title={`New Note (${modKey('CmdOrCtrl+N')})`}
           onClick={() => void createAndOpenNote()}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--mote-accent)] px-2.5 py-1.5 font-medium text-white hover:opacity-90 cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
         >
-          <Plus className="h-3.5 w-3.5" /> New Note
+          <Plus className="h-3.5 w-3.5" />
+          <span>New Note</span>
         </button>
         <button
           type="button"
           title={`Settings (${modKey('CmdOrCtrl+,')})`}
           onClick={() => navigate({ kind: 'settings' })}
-          className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+          className={`rounded-lg p-1.5 cursor-pointer ${
+            route.kind === 'settings'
+              ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+              : 'text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)]'
+          }`}
         >
           <Settings className="h-4 w-4" />
         </button>

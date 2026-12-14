@@ -63,6 +63,7 @@ import {
 } from './collections/CollectionPopovers';
 import { CollectionTemplateEditorDrawer, SplitNewRecordButton } from './collections/CollectionTemplates';
 import { RecordSidePeekDrawer } from './collections/RecordPropertiesPanel';
+import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 
 const TABLE_ROW_HEIGHT = 40;
 const LIST_ROW_HEIGHT = 44;
@@ -86,14 +87,32 @@ export default function CollectionView({
   collectionId,
   initialRecordId,
   embedded = false,
+  useGlobalTopbar = false,
 }: {
   collectionId: string;
   initialRecordId?: string;
   embedded?: boolean;
+  useGlobalTopbar?: boolean;
 }) {
   const { api, workspace, refreshWorkspace, pushToast, navigate, prefetchNote } = useWorkspace();
   const dndSensors = useMoteDndSensors();
   const [draggingBoardRecId, setDraggingBoardRecId] = useState<string | null>(null);
+  const tableHScrollRef = useRef<HTMLDivElement | null>(null);
+  const [hScrollShadow, setHScrollShadow] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+
+  const syncTableHScroll = useCallback(() => {
+    const el = tableHScrollRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setHScrollShadow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    syncTableHScroll();
+    window.addEventListener('resize', syncTableHScroll);
+    return () => window.removeEventListener('resize', syncTableHScroll);
+  }, [syncTableHScroll]);
 
   const collection = workspace?.databases.find((d) => d.id === collectionId && !d.deleted_at) ?? null;
   const props = useMemo(
@@ -574,7 +593,7 @@ export default function CollectionView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {embedded ? (
+            {embedded && (
               <button
                 type="button"
                 onClick={() => navigate({ kind: 'collection', collectionId })}
@@ -582,7 +601,8 @@ export default function CollectionView({
               >
                 Open full <ExternalLink className="h-3 w-3" />
               </button>
-            ) : (
+            )}
+            {!embedded && !useGlobalTopbar && (
               <div ref={colMenuRef} className="relative">
                 <button
                   type="button"
@@ -694,6 +714,125 @@ export default function CollectionView({
             )}
           </div>
         </div>
+
+        {/* Unified Single-Row Topbar Context for Primary Non-Split Collection */}
+        <TopbarLeft enabled={useGlobalTopbar && !embedded}>
+          <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--mote-muted)]">
+            <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+            <span className="truncate font-semibold text-[var(--mote-fg)]">{collection.name}</span>
+            <span className="shrink-0 opacity-60">· {records.length}</span>
+          </div>
+        </TopbarLeft>
+        <TopbarRight enabled={useGlobalTopbar && !embedded}>
+          <div ref={colMenuRef} className="relative">
+            <button
+              type="button"
+              aria-label="Collection actions"
+              onClick={() => setColMenuOpen((v) => !v)}
+              className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {colMenuOpen && (
+              <div className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-xl p-1 text-xs shadow-2xl">
+                <button
+                  type="button"
+                  onClick={() => setColMoveOpen((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
+                  </span>
+                  <span className="text-[10px]">{colMoveOpen ? '▾' : '▸'}</span>
+                </button>
+                {colMoveOpen && (
+                  <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.updateCollection(collectionId, { folder_id: null });
+                        await refreshWorkspace();
+                        setColMenuOpen(false);
+                      }}
+                      className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      Workspace Root
+                    </button>
+                    {activeFolders.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={async () => {
+                          await api.updateCollection(collectionId, { folder_id: f.id });
+                          await refreshWorkspace();
+                          setColMenuOpen(false);
+                        }}
+                        className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                      >
+                        {f.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(`mote://collection/${collectionId}`);
+                    pushToast({ kind: 'success', message: 'Link copied' });
+                    setColMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextHidden = !collection.hidden_at;
+                    await api.updateCollection(collectionId, { hidden: nextHidden });
+                    await refreshWorkspace();
+                    setColMenuOpen(false);
+                    if (nextHidden) navigate({ kind: 'home' });
+                    pushToast({
+                      kind: 'undo',
+                      message: nextHidden ? 'Moved Collection to Hidden Space' : 'Restored Collection from Hidden Space',
+                      onUndo: async () => {
+                        await api.updateCollection(collectionId, { hidden: !nextHidden });
+                        await refreshWorkspace();
+                      },
+                    });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                  {collection.hidden_at ? 'Unhide Collection' : 'Move to Hidden Space'}
+                </button>
+                <div className="my-1 border-t border-[var(--mote-border)]" />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setColMenuOpen(false);
+                    await api.deleteCollection(collectionId);
+                    await refreshWorkspace();
+                    navigate({ kind: 'home' });
+                    pushToast({
+                      kind: 'undo',
+                      message: `Moved "${collection.name}" to Trash`,
+                      onUndo: async () => {
+                        await api.restoreCollection(collectionId);
+                        await refreshWorkspace();
+                        navigate({ kind: 'collection', collectionId });
+                      },
+                    });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+                </button>
+              </div>
+            )}
+          </div>
+        </TopbarRight>
 
         {/* Saved Views Tab Strip + Action Toolbar */}
         <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--mote-border)] pb-2">
@@ -1062,15 +1201,29 @@ export default function CollectionView({
         {/* TABLE VIEW (Virtualized, Column Resize, Multi-Select, Inline Edit) */}
         {/* ================================================================ */}
         {activeViewType === 'table' && (
-          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
-            <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
+          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
+            {/* Subtle Right-Edge Horizontal Overflow Fade Shadow */}
+            {hScrollShadow.right && (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute top-0 right-0 bottom-0 z-20 w-7 bg-gradient-to-l from-[var(--mote-surface-solid)] to-transparent"
+              />
+            )}
+            <div
+              ref={(el) => {
+                tableHScrollRef.current = el;
+                if (el) requestAnimationFrame(syncTableHScroll);
+              }}
+              onScroll={syncTableHScroll}
+              className="flex min-h-0 flex-1 flex-col overflow-x-auto"
+            >
               <div className="flex min-h-0 flex-1 flex-col" style={{ minWidth: tableMinWidth }}>
-                {/* Pinned Header Row */}
+                {/* Pinned Header Row (Sticky Checkbox + Title on Left) */}
                 <div
                   style={{ gridTemplateColumns: tableGridCols }}
                   className="grid shrink-0 items-center border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)] text-left text-xs"
                 >
-                  <div className="flex items-center justify-center py-2.5">
+                  <div className="sticky left-0 z-10 flex items-center justify-center bg-[var(--mote-surface-solid)] py-2.5">
                     <input
                       type="checkbox"
                       aria-label="Select all records"
@@ -1083,8 +1236,12 @@ export default function CollectionView({
                     />
                   </div>
 
-                  {/* Title Column Header + Resize Handle */}
-                  <div className="relative flex items-center">
+                  {/* Sticky Title Column Header + Resize Handle */}
+                  <div
+                    className={`sticky left-[36px] z-10 flex items-center bg-[var(--mote-surface-solid)] ${
+                      hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] shadow-[4px_0_8px_-4px_rgba(0,0,0,0.18)]' : ''
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -1233,7 +1390,7 @@ export default function CollectionView({
                                 isChecked ? 'bg-[var(--mote-accent-soft)]/50' : 'hover:bg-[var(--mote-accent-soft)]/30'
                               }`}
                             >
-                              <div className="flex items-center justify-center">
+                              <div className="sticky left-0 z-10 flex h-full items-center justify-center bg-[var(--mote-surface-solid)]">
                                 <input
                                   type="checkbox"
                                   checked={isChecked}
@@ -1245,8 +1402,12 @@ export default function CollectionView({
                                 />
                               </div>
 
-                              {/* Title cell: double-click inline rename + hover Open pill */}
-                              <div className="flex min-w-0 items-center justify-between gap-1 px-3 font-medium">
+                              {/* Sticky Title cell: double-click inline rename + hover Open pill */}
+                              <div
+                                className={`sticky left-[36px] z-10 flex h-full min-w-0 items-center justify-between gap-1 bg-[var(--mote-surface-solid)] px-3 font-medium ${
+                                  hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] shadow-[4px_0_8px_-4px_rgba(0,0,0,0.18)]' : ''
+                                }`}
+                              >
                                 {isEditingRow ? (
                                   <input
                                     autoFocus
@@ -1341,6 +1502,17 @@ export default function CollectionView({
                         })}
                       </div>
                     </div>
+                  )}
+                  {/* Inline 1-Click Ghost Row below records */}
+                  {records.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateRecord()}
+                      className="flex h-10 w-full items-center gap-2 border-b border-[var(--mote-border)]/60 px-4 text-left text-xs text-[var(--mote-muted)]/75 transition-colors hover:bg-[var(--mote-accent-soft)]/30 hover:text-[var(--mote-fg)] cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>New record</span>
+                    </button>
                   )}
                 </div>
               </div>

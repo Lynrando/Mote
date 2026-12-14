@@ -588,7 +588,7 @@ function NoteLinkView({ node }: NodeViewProps) {
   return (
     <NodeViewWrapper
       as="span"
-      className="relative inline-block"
+      className="relative inline"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -600,20 +600,20 @@ function NoteLinkView({ node }: NodeViewProps) {
             navigate({ kind: 'note', noteId: resolved.id, heading: heading || undefined }, { split: e.metaKey || e.ctrlKey });
           }
         }}
-        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.92em] font-medium transition-colors cursor-pointer ${
+        className={`inline-flex items-center gap-1 rounded px-1 py-0 align-baseline text-[0.94em] leading-snug font-medium transition-colors cursor-pointer ${
           resolved
-            ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] hover:opacity-85'
-            : 'bg-zinc-500/12 text-[var(--mote-muted)] underline decoration-dashed'
+            ? 'bg-[var(--mote-accent-soft)]/75 text-[var(--mote-accent)] underline decoration-[var(--mote-accent)]/35 underline-offset-2 hover:bg-[var(--mote-accent-soft)]'
+            : 'bg-zinc-500/10 text-[var(--mote-muted)] underline decoration-dashed underline-offset-2'
         }`}
       >
-        <FileText className="h-3 w-3 shrink-0" />
+        <FileText className="h-3 w-3 shrink-0 opacity-80" />
         <span>{heading ? `${label}#${heading}` : label}</span>
       </button>
 
       {hovered && resolved && (
         <div
           contentEditable={false}
-          className="mote-glass pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl p-3 text-left shadow-xl"
+          className="mote-glass mote-pop-in pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl p-3 text-left shadow-xl"
         >
           <div className="truncate text-xs font-semibold text-[var(--mote-fg)]">{resolved.title || 'Untitled'}</div>
           {resolved.excerpt && (

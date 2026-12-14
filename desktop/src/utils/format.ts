@@ -27,6 +27,33 @@ export function formatRelativeTime(ms?: number | null): string {
   return new Date(ms).toLocaleDateString();
 }
 
+export function formatHumanDate(raw: string): { label: string; tone: 'neutral' | 'today' | 'soon' | 'overdue' } {
+  const s = (raw || '').trim();
+  if (!s) return { label: '', tone: 'neutral' };
+  if (s === '@Today' || s === '{{date}}') return { label: '@Today', tone: 'today' };
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (!m) return { label: s, tone: 'neutral' };
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  const target = new Date(y, mo, d);
+  if (Number.isNaN(target.getTime())) return { label: s.slice(0, 10), tone: 'neutral' };
+
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((target.getTime() - todayStart) / 86_400_000);
+
+  if (diffDays === 0) return { label: 'Today', tone: 'today' };
+  if (diffDays === 1) return { label: 'Tomorrow', tone: 'soon' };
+  if (diffDays === -1) return { label: 'Yesterday', tone: 'overdue' };
+
+  const monthShort = target.toLocaleDateString('en-US', { month: 'short' });
+  const label = y === now.getFullYear() ? `${monthShort} ${d}` : `${monthShort} ${d}, ${y}`;
+  if (diffDays < 0) return { label, tone: 'overdue' };
+  if (diffDays <= 3) return { label, tone: 'soon' };
+  return { label, tone: 'neutral' };
+}
+
 export function resolveTemplateTitle(pattern: string): string {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');

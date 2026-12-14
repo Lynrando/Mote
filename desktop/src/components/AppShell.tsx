@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Columns2,
   FilePlus,
+  FolderPlus,
   Layers,
   Maximize2,
   PanelLeft,
@@ -18,6 +19,7 @@ import { useWorkspace } from '../state/useWorkspace';
 import type { AppRoute } from '../types/mote';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
+import { TopbarProvider, useTopbarTargets } from './TopbarSlot';
 import { IS_MAC, modKey } from '../utils/format';
 
 // Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
@@ -33,22 +35,49 @@ const CommandPalette = lazy(() => import('../views/CommandPalette').then((m) => 
 const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
 
-function RouteSurface({ r, scrollTarget = 'primary' }: { r: AppRoute; scrollTarget?: string }) {
+function RouteSurface({
+  r,
+  scrollTarget = 'primary',
+  useGlobalTopbar = false,
+}: {
+  r: AppRoute;
+  scrollTarget?: string;
+  useGlobalTopbar?: boolean;
+}) {
   return (
     <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-[var(--mote-muted)]">Loading…</div>}>
-      {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} />}
-      {r.kind === 'note' && <NoteEditor noteId={r.noteId} heading={r.heading} scrollTarget={scrollTarget} />}
-      {r.kind === 'collection' && <CollectionView key={r.collectionId} collectionId={r.collectionId} initialRecordId={r.recordId} />}
-      {r.kind === 'whiteboard' && <WhiteboardView key={r.whiteboardId} whiteboardId={r.whiteboardId} />}
+      {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} useGlobalTopbar={useGlobalTopbar} />}
+      {r.kind === 'note' && <NoteEditor noteId={r.noteId} heading={r.heading} scrollTarget={scrollTarget} useGlobalTopbar={useGlobalTopbar} />}
+      {r.kind === 'collection' && (
+        <CollectionView
+          key={r.collectionId}
+          collectionId={r.collectionId}
+          initialRecordId={r.recordId}
+          useGlobalTopbar={useGlobalTopbar}
+        />
+      )}
+      {r.kind === 'whiteboard' && (
+        <WhiteboardView key={r.whiteboardId} whiteboardId={r.whiteboardId} useGlobalTopbar={useGlobalTopbar} />
+      )}
       {r.kind === 'graph' && <GraphView focusId={r.focusId} />}
       {r.kind === 'hidden' && <HiddenSpaceView />}
-      {r.kind === 'settings' && <SettingsView initialTab={r.tab} />}
+      {r.kind === 'settings' && <SettingsView initialTab={r.tab} useGlobalTopbar={useGlobalTopbar} />}
     </Suspense>
   );
 }
 
 export function AppShell() {
+  return (
+    <TopbarProvider>
+      <AppShellInner />
+    </TopbarProvider>
+  );
+}
+
+function AppShellInner() {
+  const { setLeftEl, setRightEl } = useTopbarTargets();
   const {
+    api,
     ready,
     workspace,
     prefs,
@@ -58,6 +87,8 @@ export function AppShell() {
     canGoForward,
     toasts,
     updatePrefs,
+    refreshWorkspace,
+    pushToast,
     navigate,
     goBack,
     goForward,
@@ -258,48 +289,56 @@ export function AppShell() {
 
       {/* Main Content Stage */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Streamlined Single-Row Glass Topbar */}
+        {/* Unified Single-Row Contextual macOS Topbar (44px) */}
         <header
-          className={`mote-drag-region mote-no-print flex h-12 shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 ${
+          className={`mote-drag-region mote-no-print flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--mote-border)] px-3 ${
             IS_MAC && !dockedSidebar ? 'pl-20' : ''
           }`}
         >
-          <div className="mote-no-drag flex items-center gap-1">
-            {!dockedSidebar && (
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <div className="mote-no-drag flex shrink-0 items-center gap-0.5">
+              {!dockedSidebar && (
+                <button
+                  type="button"
+                  title={`Sidebar (${modKey('CmdOrCtrl+\\')})`}
+                  onMouseEnter={() => setHoverSidebar(true)}
+                  onClick={() => {
+                    setHoverSidebar(false);
+                    void updatePrefs({ sidebar_collapsed: false });
+                  }}
+                  className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <PanelLeft className="h-4 w-4" />
+                </button>
+              )}
               <button
                 type="button"
-                title={`Sidebar (${modKey('CmdOrCtrl+\\')})`}
-                onMouseEnter={() => setHoverSidebar(true)}
-                onClick={() => {
-                  setHoverSidebar(false);
-                  void updatePrefs({ sidebar_collapsed: false });
-                }}
-                className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+                disabled={!canGoBack}
+                onClick={goBack}
+                title="Back"
+                className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 disabled:opacity-30 cursor-pointer"
               >
-                <PanelLeft className="h-4 w-4" />
+                <ChevronLeft className="h-4 w-4" />
               </button>
-            )}
-            <button
-              type="button"
-              disabled={!canGoBack}
-              onClick={goBack}
-              title="Back"
-              className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 disabled:opacity-30 cursor-pointer"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={!canGoForward}
-              onClick={goForward}
-              title="Forward"
-              className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 disabled:opacity-30 cursor-pointer"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
+              <button
+                type="button"
+                disabled={!canGoForward}
+                onClick={goForward}
+                title="Forward"
+                className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-zinc-500/10 disabled:opacity-30 cursor-pointer"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Contextual Left Slot (Breadcrumbs / Document Title / Saving Status) */}
+            <div ref={setLeftEl} className="mote-no-drag flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-1" />
           </div>
 
-          <div className="mote-no-drag relative flex items-center gap-1">
+          <div className="mote-no-drag relative flex shrink-0 items-center gap-1">
+            {/* Contextual Right Slot (Page Actions: Favorite, Comments, Pin, ⋯, Canvas Undo/Auto-Layout) */}
+            <div ref={setRightEl} className="flex items-center gap-0.5" />
+
             {!dockedSidebar && (
               <button
                 type="button"
@@ -317,6 +356,7 @@ export function AppShell() {
               <button
                 type="button"
                 title="Create"
+                aria-label="Create new item"
                 onClick={() => setCreateMenuOpen((v) => !v)}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--mote-accent)] text-white hover:opacity-90 cursor-pointer"
               >
@@ -325,23 +365,26 @@ export function AppShell() {
               {createMenuOpen && (
                 <div
                   onMouseLeave={() => setCreateMenuOpen(false)}
-                  className="mote-glass absolute right-0 top-full z-50 mt-1.5 w-44 rounded-xl p-1 text-xs shadow-xl"
+                  className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-48 rounded-xl p-1 text-xs shadow-xl"
                 >
                   <button
                     type="button"
                     onClick={() => {
                       setCreateMenuOpen(false);
-                      void createAndOpenNote();
+                      void createAndOpenNote({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
                   >
-                    <FilePlus className="h-3.5 w-3.5 text-[var(--mote-accent)]" /> New Note
+                    <span className="inline-flex items-center gap-2">
+                      <FilePlus className="h-3.5 w-3.5 text-[var(--mote-accent)]" /> New Note
+                    </span>
+                    <kbd className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+N')}</kbd>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setCreateMenuOpen(false);
-                      void createAndOpenCollection();
+                      void createAndOpenCollection({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
                   >
@@ -351,11 +394,32 @@ export function AppShell() {
                     type="button"
                     onClick={() => {
                       setCreateMenuOpen(false);
-                      void createAndOpenWhiteboard();
+                      void createAndOpenWhiteboard({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
                   >
                     <Shapes className="h-3.5 w-3.5 text-emerald-500" /> New Canvas
+                  </button>
+                  <div className="my-1 border-t border-[var(--mote-border)]" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCreateMenuOpen(false);
+                      if (route.kind === 'home') {
+                        window.dispatchEvent(new CustomEvent('mote:new-folder-draft'));
+                      } else {
+                        try {
+                          const created = await api.createFolder({ name: 'New Folder' });
+                          await refreshWorkspace();
+                          navigate({ kind: 'home', folderId: created.id });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Create folder failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> New Folder
                   </button>
                 </div>
               )}
@@ -399,7 +463,7 @@ export function AppShell() {
                 splitRoute && activePane === 'primary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
               }`}
             >
-              <RouteSurface r={route} scrollTarget="primary" />
+              <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} />
             </div>
 
             {splitRoute && (

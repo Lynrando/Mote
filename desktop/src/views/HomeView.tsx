@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   Copy,
   EyeOff,
   FileText,
@@ -26,10 +27,12 @@ import {
 import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { useWorkspace } from '../state/useWorkspace';
-import { formatRelativeTime, tagColorClass } from '../utils/format';
+import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
 import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { SortableSurface, useMoteDndSensors } from '../components/DndPrimitives';
+import { TopbarLeft } from '../components/TopbarSlot';
+import { SEMANTIC_COLORS, parsePropertyConfig, resolveOption } from './collections/collectionQuery';
 
 type BatchItemKey = `note:${string}` | `board:${string}` | `col:${string}` | `folder:${string}`;
 
@@ -37,10 +40,12 @@ export default function HomeView({
   folderId = null,
   tag = null,
   filter = 'all',
+  useGlobalTopbar = false,
 }: {
   folderId?: string | null;
   tag?: string | null;
   filter?: 'all' | 'favorites' | 'tags';
+  useGlobalTopbar?: boolean;
 }) {
   const {
     api,
@@ -52,7 +57,6 @@ export default function HomeView({
     refreshWorkspace,
     pushToast,
     createAndOpenNote,
-    createAndOpenCollection,
     createAndOpenWhiteboard,
     prefetchNote,
   } = useWorkspace();
@@ -69,6 +73,12 @@ export default function HomeView({
 
   const viewMode = prefs.home_view_mode || 'grid';
   const sortMode = prefs.home_sort_mode || 'updated';
+
+  useEffect(() => {
+    const onNewFolderDraft = () => setCreatingFolder(true);
+    window.addEventListener('mote:new-folder-draft', onNewFolderDraft);
+    return () => window.removeEventListener('mote:new-folder-draft', onNewFolderDraft);
+  }, []);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -287,10 +297,57 @@ export default function HomeView({
           ? currentFolder.name
           : 'Workspace';
 
+  const folderChain = useMemo(() => {
+    if (!currentFolder || !workspace) return [];
+    const chain: typeof workspace.folders = [];
+    let cur: (typeof workspace.folders)[number] | undefined = currentFolder;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parent_id ? workspace.folders.find((f) => f.id === cur!.parent_id && !f.deleted_at) : undefined;
+    }
+    return chain;
+  }, [currentFolder, workspace]);
+
   return (
     <div data-mote-scroll="primary" className="h-full overflow-y-auto px-6 pb-24 pt-5 md:px-10">
+      <TopbarLeft enabled={useGlobalTopbar && Boolean(currentFolder || tag || filter !== 'all')}>
+        <div className="flex min-w-0 items-center gap-1 text-xs text-[var(--mote-muted)]">
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home' })}
+            className="shrink-0 rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Workspace
+          </button>
+          {folderChain.map((f, idx) => (
+            <React.Fragment key={f.id}>
+              <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
+              <button
+                type="button"
+                onClick={() => navigate({ kind: 'home', folderId: f.id })}
+                className={`truncate rounded px-1.5 py-0.5 cursor-pointer ${
+                  idx === folderChain.length - 1
+                    ? 'font-medium text-[var(--mote-fg)]'
+                    : 'hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)]'
+                }`}
+              >
+                {f.name}
+              </button>
+            </React.Fragment>
+          ))}
+          {!currentFolder && (tag || filter !== 'all') && (
+            <>
+              <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
+              <span className="truncate font-medium text-[var(--mote-fg)]">{headingTitle}</span>
+            </>
+          )}
+        </div>
+      </TopbarLeft>
+
       <div className="mx-auto max-w-6xl">
-        {/* Header bar */}
+        {/* Calm Header Bar (Zero Duplicate Primary CTAs — Creation Lives in Topbar +) */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {currentFolder && (
@@ -303,27 +360,14 @@ export default function HomeView({
               </button>
             )}
             <h1 className="text-2xl font-bold tracking-tight">{headingTitle}</h1>
-            {!folderId && !tag && filter !== 'tags' && (
-              <div className="ml-2 inline-flex rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => navigate({ kind: 'home', filter: 'all' })}
-                  className={`rounded-lg px-2.5 py-0.5 cursor-pointer ${
-                    filter === 'all' ? 'bg-[var(--mote-accent-soft)] font-semibold text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'
-                  }`}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
-                  className={`rounded-lg px-2.5 py-0.5 cursor-pointer ${
-                    filter === 'favorites' ? 'bg-[var(--mote-accent-soft)] font-semibold text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'
-                  }`}
-                >
-                  Favorites
-                </button>
-              </div>
+            {prefs.sidebar_collapsed && (filter !== 'all' || tag) && (
+              <button
+                type="button"
+                onClick={() => navigate({ kind: 'home' })}
+                className="rounded-lg border border-[var(--mote-border)] px-2 py-0.5 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                ← Workspace
+              </button>
             )}
           </div>
 
@@ -374,81 +418,43 @@ export default function HomeView({
               Select
             </button>
 
-            <button
-              type="button"
-              onClick={() => setCreatingFolder(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs hover:border-[var(--mote-border-strong)] cursor-pointer"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-              Folder
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void createAndOpenCollection({ folderId })}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs hover:border-[var(--mote-border-strong)] cursor-pointer"
-            >
-              <Layers className="h-3.5 w-3.5" />
-              Collection
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void createAndOpenWhiteboard({ folderId })}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs hover:border-[var(--mote-border-strong)] cursor-pointer"
-            >
-              <Shapes className="h-3.5 w-3.5" />
-              Canvas
-            </button>
-
-            {/* Split New Note + Templates Quick-Create */}
-            <div className="relative inline-flex items-stretch">
-              <button
-                type="button"
-                onClick={() => void createAndOpenNote({ folderId })}
-                className={`inline-flex items-center gap-1 bg-[var(--mote-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 cursor-pointer ${
-                  noteTemplates.length > 0 ? 'rounded-l-lg' : 'rounded-lg'
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New Note
-              </button>
-              {noteTemplates.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="New note from template"
-                    onClick={() => setTemplateMenuOpen((v) => !v)}
-                    className="inline-flex items-center rounded-r-lg border-l border-white/20 bg-[var(--mote-accent)] px-1.5 text-white hover:opacity-90 cursor-pointer"
-                  >
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </button>
-                  {templateMenuOpen && (
-                    <div className="mote-glass absolute right-0 top-full z-40 mt-1.5 w-56 rounded-xl p-1 text-xs shadow-xl">
-                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-                        Note Templates
-                      </div>
-                      {noteTemplates.map((tpl) => (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={async () => {
-                            setTemplateMenuOpen(false);
-                            const created = await api.instantiateTemplate(tpl.id, { folder_id: folderId });
-                            await refreshWorkspace();
-                            navigate({ kind: 'note', noteId: created.id });
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                        >
-                          <Files className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
-                          <span className="truncate">{tpl.name}</span>
-                        </button>
-                      ))}
+            {noteTemplates.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="New note from template"
+                  onClick={() => setTemplateMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <Files className="h-3.5 w-3.5" />
+                  Templates
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </button>
+                {templateMenuOpen && (
+                  <div className="mote-glass mote-pop-in absolute right-0 top-full z-40 mt-1.5 w-56 rounded-xl p-1 text-xs shadow-xl">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+                      Note Templates
                     </div>
-                  )}
-                </>
-              )}
-            </div>
+                    {noteTemplates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={async () => {
+                          setTemplateMenuOpen(false);
+                          const created = await api.instantiateTemplate(tpl.id, { folder_id: folderId });
+                          await refreshWorkspace();
+                          navigate({ kind: 'note', noteId: created.id });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                      >
+                        <Files className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                        <span className="truncate">{tpl.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -641,8 +647,14 @@ export default function HomeView({
             </div>
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {collections.map((c) => {
-                const rowCount = (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === c.id).length;
-                const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id).slice(0, 4);
+                const colRecords = (workspace?.notes || [])
+                  .filter((n) => !n.deleted_at && n.database_id === c.id)
+                  .sort((a, b) => b.updated_at - a.updated_at);
+                const rowCount = colRecords.length;
+                const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id);
+                const statusProp = colProps.find((p) => p.type === 'status') ?? colProps.find((p) => p.type === 'select');
+                const statusOpts = statusProp ? parsePropertyConfig(statusProp.config_json).options : [];
+                const previewRows = colRecords.slice(0, 3);
                 const bKey: BatchItemKey = `col:${c.id}`;
                 const checked = selectedKeys.has(bKey);
                 return (
@@ -653,18 +665,53 @@ export default function HomeView({
                         ? toggleSelectKey(bKey)
                         : navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })
                     }
-                    className={`mote-card group cursor-pointer rounded-2xl p-4 transition-transform hover:-translate-y-0.5 ${
+                    className={`mote-card group flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 ${
                       checked ? 'ring-2 ring-[var(--mote-accent)]' : 'hover:border-[var(--mote-accent)]'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-500">
-                          <Layers className="h-4.5 w-4.5" />
+                    {/* Miniature Record Preview Surface (mirrors Canvas thumbnail balance) */}
+                    <div className="flex h-24 flex-col justify-center gap-1 border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-2">
+                      {previewRows.length > 0 ? (
+                        previewRows.map((rec) => {
+                          let dotCls = 'bg-indigo-400/70';
+                          if (statusProp) {
+                            const pv = (workspace?.property_values || []).find(
+                              (v) => !v.deleted_at && v.note_id === rec.id && v.property_id === statusProp.id,
+                            );
+                            const rawVal = unwrapPropValue(pv?.value_json);
+                            const opt = resolveOption(statusOpts, rawVal);
+                            const sem = SEMANTIC_COLORS.find((sc) => sc.id === opt?.color);
+                            if (sem) dotCls = sem.dot;
+                          }
+                          return (
+                            <div key={rec.id} className="flex items-center gap-2 text-[11px]">
+                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
+                              <span className="min-w-0 flex-1 truncate text-[var(--mote-fg)]/85">{rec.title || 'Untitled'}</span>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {colProps.slice(0, 4).map((p) => (
+                            <span key={p.id} className="rounded-md border border-[var(--mote-border)] px-1.5 py-0.5 text-[10px] text-[var(--mote-muted)]">
+                              {p.name}
+                            </span>
+                          ))}
+                          {colProps.length === 0 && <span className="text-[11px] text-[var(--mote-muted)]">Empty collection</span>}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-500">
+                          <Layers className="h-3.5 w-3.5" />
                         </div>
                         <div className="min-w-0">
                           <div className="truncate text-sm font-semibold">{c.name}</div>
-                          <div className="text-xs text-[var(--mote-muted)]">{rowCount} records</div>
+                          <div className="text-[11px] text-[var(--mote-muted)]">
+                            {rowCount} {rowCount === 1 ? 'record' : 'records'}
+                          </div>
                         </div>
                       </div>
                       <button
@@ -673,20 +720,11 @@ export default function HomeView({
                           e.stopPropagation();
                           setCardMenu({ kind: 'col', id: c.id, label: c.name });
                         }}
-                        className="rounded-md p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
+                        className="rounded-md p-1 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                     </div>
-                    {colProps.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1">
-                        {colProps.map((p) => (
-                          <span key={p.id} className="rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/60 px-1.5 py-0.5 text-[10px] text-[var(--mote-muted)]">
-                            {p.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -747,17 +785,67 @@ export default function HomeView({
           </div>
 
           {notes.length === 0 ? (
-            <div className="mote-card flex flex-col items-center justify-center rounded-2xl py-16 text-center">
-              <FileText className="h-9 w-9 text-[var(--mote-muted)]/40" />
-              <p className="mt-3 text-sm text-[var(--mote-muted)]">No notes here yet.</p>
-              <button
-                type="button"
-                onClick={() => void createAndOpenNote({ folderId })}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-4 py-2 text-xs font-medium text-white cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Create your first note
-              </button>
+            <div className="mote-card flex flex-col items-center justify-center rounded-2xl py-14 text-center">
+              {filter === 'favorites' ? (
+                <>
+                  <Star className="h-8 w-8 text-amber-500/45" />
+                  <p className="mt-3 text-sm font-medium">No favorites yet</p>
+                  <p className="mt-1 text-xs text-[var(--mote-muted)]">Star any note or canvas to keep it pinned here.</p>
+                  <button
+                    type="button"
+                    onClick={() => navigate({ kind: 'home' })}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                  >
+                    Browse Workspace
+                  </button>
+                </>
+              ) : filter === 'tags' || tag ? (
+                <>
+                  <Hash className="h-8 w-8 text-[var(--mote-muted)]/40" />
+                  <p className="mt-3 text-sm font-medium">{tag ? `No notes tagged #${tag}` : 'No tagged notes yet'}</p>
+                  <p className="mt-1 text-xs text-[var(--mote-muted)]">Add tags inside any note to group related ideas.</p>
+                  <button
+                    type="button"
+                    onClick={() => void createAndOpenNote({ folderId })}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Note
+                  </button>
+                </>
+              ) : (
+                <>
+                  <FileText className="h-8 w-8 text-[var(--mote-muted)]/40" />
+                  <p className="mt-3 text-sm font-medium">
+                    {currentFolder ? `"${currentFolder.name}" is empty` : 'No notes here yet'}
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void createAndOpenNote({ folderId })}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> New Note
+                    </button>
+                    {currentFolder ? (
+                      <button
+                        type="button"
+                        onClick={() => setCreatingFolder(true)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" /> New Subfolder
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void createAndOpenWhiteboard({ folderId })}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                      >
+                        <Shapes className="h-3.5 w-3.5 text-emerald-500" /> New Canvas
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           ) : viewMode === 'list' ? (
             <div className="mote-card overflow-hidden rounded-2xl">

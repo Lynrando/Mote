@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseMoteDeepLink } from './state/useWorkspace';
-import { computeLineDiff, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
+import { computeLineDiff, formatHumanDate, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
+import { resolveOptionColorClass } from './views/collections/collectionQuery';
 import { MoteApiClient } from './api/client';
 
 describe('Mote Electron Frontend Core', () => {
@@ -40,10 +41,15 @@ describe('Mote Electron Frontend Core', () => {
     expect(diff.some((l) => l.kind === 'add' && l.text === 'd')).toBe(true);
   });
 
-  it('produces deterministic chromatic tag classes and unwraps typed property values', () => {
+  it('produces deterministic chromatic tag classes, human dates, semantic priority pills, and unwraps values', () => {
     expect(tagColorClass('architecture')).toBe(tagColorClass('architecture'));
     expect(unwrapPropValue('{"t":"select","v":"Done"}')).toBe('Done');
     expect(unwrapPropValue('"hello"')).toBe('hello');
+    expect(formatHumanDate('@Today')).toEqual({ label: '@Today', tone: 'today' });
+    expect(formatHumanDate('2099-12-18').label).toBe('Dec 18, 2099');
+    expect(resolveOptionColorClass('slate', 'P0')).toContain('rose');
+    expect(resolveOptionColorClass('slate', 'P1')).toContain('amber');
+    expect(resolveOptionColorClass('red', 'Urgent')).toContain('rose');
   });
 
   it('builds blob URLs cleanly on MoteApiClient and propagates session token', () => {

@@ -55,9 +55,45 @@ export const SEMANTIC_COLORS: Array<{ id: string; label: string; dot: string; ba
   { id: 'slate', label: 'Slate', dot: 'bg-slate-400', badge: 'bg-zinc-500/14 text-[var(--mote-fg)]' },
 ];
 
-export const OPTION_COLOR_CLASSES: Record<string, string> = Object.fromEntries(
-  SEMANTIC_COLORS.map((c) => [c.id, c.badge]),
-);
+export const OPTION_COLOR_CLASSES: Record<string, string> = {
+  ...Object.fromEntries(SEMANTIC_COLORS.map((c) => [c.id, c.badge])),
+  red: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+  pink: 'bg-rose-500/14 text-rose-700 dark:text-rose-300',
+  orange: 'bg-orange-500/15 text-orange-700 dark:text-orange-300',
+  yellow: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  emerald: 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300',
+  teal: 'bg-teal-500/14 text-teal-700 dark:text-teal-300',
+  cyan: 'bg-cyan-500/14 text-cyan-700 dark:text-cyan-300',
+  sky: 'bg-sky-500/14 text-sky-700 dark:text-sky-300',
+  indigo: 'bg-indigo-500/14 text-indigo-700 dark:text-indigo-300',
+  violet: 'bg-purple-500/14 text-purple-700 dark:text-purple-300',
+  gray: 'bg-zinc-500/14 text-[var(--mote-fg)]',
+  grey: 'bg-zinc-500/14 text-[var(--mote-fg)]',
+};
+
+/**
+ * Resolves a semantic badge class from an option's configured color, with a smart fallback
+ * for common priority labels (P0/Urgent/Critical -> rose, P1/High -> amber, P2/Medium -> blue)
+ * when options were saved with generic default/slate color.
+ */
+export function resolveOptionColorClass(color?: string, label?: string): string {
+  const norm = (color || '').trim().toLowerCase();
+  if (norm && norm !== 'slate' && norm !== 'gray' && norm !== 'grey' && norm !== 'default') {
+    const hit = OPTION_COLOR_CLASSES[norm];
+    if (hit) return hit;
+  }
+  const l = (label || '').trim().toLowerCase();
+  if (l === 'p0' || l === 'urgent' || l === 'critical' || l === 'blocker') {
+    return OPTION_COLOR_CLASSES.rose;
+  }
+  if (l === 'p1' || l === 'high') {
+    return OPTION_COLOR_CLASSES.amber;
+  }
+  if (l === 'p2' || l === 'medium') {
+    return OPTION_COLOR_CLASSES.blue;
+  }
+  return OPTION_COLOR_CLASSES[norm] ?? OPTION_COLOR_CLASSES.slate;
+}
 
 export const PROPERTY_TYPES: Array<{ type: PropertyDefinition['type']; label: string }> = [
   { type: 'text', label: 'Text' },
@@ -565,10 +601,11 @@ export function formatCellBadges(p: PropertyDefinition, val: unknown): Array<{ l
   if (p.type === 'select' || p.type === 'status') {
     const opts = parsePropertyConfig(p.config_json).options;
     const opt = resolveOption(opts, val);
+    const label = opt?.label ?? String(val);
     return [
       {
-        label: opt?.label ?? String(val),
-        colorClass: OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate,
+        label,
+        colorClass: resolveOptionColorClass(opt?.color, label),
       },
     ];
   }
@@ -579,9 +616,10 @@ export function formatCellBadges(p: PropertyDefinition, val: unknown): Array<{ l
       .filter((x) => x != null && String(x).trim() !== '')
       .map((x) => {
         const opt = resolveOption(opts, x);
+        const label = opt?.label ?? String(x);
         return {
-          label: opt?.label ?? String(x),
-          colorClass: OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate,
+          label,
+          colorClass: resolveOptionColorClass(opt?.color, label),
         };
       });
   }

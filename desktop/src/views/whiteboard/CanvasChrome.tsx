@@ -44,6 +44,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { FolderInfo, WhiteboardElement } from '../../types/mote';
+import { TopbarLeft, TopbarRight } from '../../components/TopbarSlot';
 import {
   FILL_PALETTE,
   STICKY_TONES,
@@ -59,6 +60,7 @@ export function CanvasTopChrome({
   pinned,
   hidden,
   inModal,
+  useGlobalTopbar = false,
   folders,
   frameCount,
   canUndo,
@@ -84,6 +86,7 @@ export function CanvasTopChrome({
   pinned: boolean;
   hidden: boolean;
   inModal?: boolean;
+  useGlobalTopbar?: boolean;
   folders: FolderInfo[];
   frameCount: number;
   canUndo: boolean;
@@ -139,191 +142,210 @@ export function CanvasTopChrome({
     fn();
   };
 
-  return (
-    <>
-      {/* Top-Left Title + ⋯ Menu */}
-      <div className="mote-chrome absolute top-3 left-3 z-20 flex items-center gap-1 rounded-2xl border px-2 py-1 shadow-md">
-        <input
-          value={title}
-          onChange={(e) => onChangeTitle(e.target.value)}
-          placeholder="Untitled Canvas"
-          className="w-40 bg-transparent px-1.5 py-0.5 text-xs font-semibold outline-none focus:rounded focus:bg-[var(--mote-accent-soft)]/50"
-        />
-        {!inModal && (
-          <button
-            type="button"
-            title={pinned ? 'Remove from Favorites' : 'Add to Favorites'}
-            onClick={onToggleFavorite}
-            className={`rounded-lg p-1 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${pinned ? 'text-amber-500' : 'text-[var(--mote-muted)]'}`}
-          >
-            <Star className="h-3.5 w-3.5" fill={pinned ? 'currentColor' : 'none'} />
-          </button>
-        )}
-        <div ref={menuRef} className="relative">
-          <button
-            type="button"
-            aria-label="Canvas options"
-            onClick={() => setMenuOpen((v) => !v)}
-            className="rounded-lg p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </button>
-          {menuOpen && (
-            <div className="mote-glass absolute left-0 top-full z-50 mt-1.5 w-56 rounded-xl p-1 text-xs shadow-2xl">
-              <button
-                type="button"
-                onClick={() => act(onOpenImportMermaid)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                <Code className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Import Mermaid…
-              </button>
-              <button
-                type="button"
-                onClick={() => act(onCopyMermaid)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                <Copy className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Mermaid (.mmd)
-              </button>
-              <button
-                type="button"
-                onClick={() => act(onExportSVG)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Export SVG
-              </button>
-              <button
-                type="button"
-                onClick={() => act(onExportPNG)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                <FileImage className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Export PNG (2× Retina)
-              </button>
+  const portalToTopbar = Boolean(useGlobalTopbar && !inModal);
 
-              {!inModal && (
-                <>
-                  <div className="my-1 border-t border-[var(--mote-border)]" />
-                  <button
-                    type="button"
-                    onClick={() => act(onDuplicateCanvas)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <Copy className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Duplicate Canvas
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMoveOpen((v) => !v)}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
-                    </span>
-                    <span className="text-[10px]">{moveOpen ? '▾' : '▸'}</span>
-                  </button>
-                  {moveOpen && (
-                    <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
-                      <button
-                        type="button"
-                        onClick={() => act(() => onMoveToFolder(null))}
-                        className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                      >
-                        Workspace Root
-                      </button>
-                      {folders.map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => act(() => onMoveToFolder(f.id))}
-                          className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                        >
-                          {f.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => act(onCopyDeepLink)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
-                  </button>
-                  <div className="my-1 border-t border-[var(--mote-border)]" />
-                  <button
-                    type="button"
-                    onClick={() => act(onToggleHidden)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                    {hidden ? 'Unhide Canvas' : 'Move to Hidden Space'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => act(onDeleteCanvas)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> Move to Trash
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Top-Right Pill: Undo / Redo, Auto-Layout (⇧⌘A), Present, Modal Done */}
-      <div className="mote-chrome absolute top-3 right-3 z-20 flex items-center gap-1 rounded-2xl border px-2 py-1 text-xs shadow-md">
+  const leftControls = (
+    <div className="flex items-center gap-1">
+      <input
+        value={title}
+        onChange={(e) => onChangeTitle(e.target.value)}
+        placeholder="Untitled Canvas"
+        className="w-40 bg-transparent px-1.5 py-0.5 text-xs font-semibold outline-none focus:rounded focus:bg-[var(--mote-accent-soft)]/50"
+      />
+      {!inModal && (
         <button
           type="button"
-          title="Undo (⌘Z)"
-          disabled={!canUndo}
-          onClick={onUndo}
-          className="rounded-xl p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
+          title={pinned ? 'Remove from Favorites' : 'Add to Favorites'}
+          onClick={onToggleFavorite}
+          className={`rounded-lg p-1 hover:bg-[var(--mote-accent-soft)] cursor-pointer ${pinned ? 'text-amber-500' : 'text-[var(--mote-muted)]'}`}
         >
-          <Undo2 className="h-3.5 w-3.5" />
+          <Star className="h-3.5 w-3.5" fill={pinned ? 'currentColor' : 'none'} />
         </button>
+      )}
+      <div ref={menuRef} className="relative">
         <button
           type="button"
-          title="Redo (⇧⌘Z)"
-          disabled={!canRedo}
-          onClick={onRedo}
-          className="rounded-xl p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
+          aria-label="Canvas options"
+          onClick={() => setMenuOpen((v) => !v)}
+          className="rounded-lg p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
-          <Redo2 className="h-3.5 w-3.5" />
+          <MoreHorizontal className="h-4 w-4" />
         </button>
-        <div className="h-4 w-px bg-[var(--mote-border)]" />
-        <button
-          type="button"
-          title="Auto-Layout Diagram (⇧⌘A)"
-          onClick={onAutoLayout}
-          className="inline-flex items-center gap-1 rounded-xl px-2 py-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
-        >
-          <Network className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Auto-Layout</span>
-        </button>
-        {frameCount > 0 && (
-          <button
-            type="button"
-            title="Present Frames"
-            onClick={onStartPresent}
-            className="inline-flex items-center gap-1 rounded-xl bg-[var(--mote-accent-soft)] px-2.5 py-1 font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
-          >
-            <Play className="h-3.5 w-3.5" />
-            Present
-          </button>
-        )}
-        {inModal && onCloseModal && (
-          <>
-            <div className="h-4 w-px bg-[var(--mote-border)]" />
+        {menuOpen && (
+          <div className="mote-glass mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-56 rounded-xl p-1 text-xs shadow-2xl">
             <button
               type="button"
-              onClick={onCloseModal}
-              className="rounded-xl bg-[var(--mote-accent)] px-3 py-1 font-medium text-white hover:opacity-95 cursor-pointer"
+              onClick={() => act(onOpenImportMermaid)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
             >
-              Done
+              <Code className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Import Mermaid…
             </button>
-          </>
+            <button
+              type="button"
+              onClick={() => act(onCopyMermaid)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <Copy className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Mermaid (.mmd)
+            </button>
+            <button
+              type="button"
+              onClick={() => act(onExportSVG)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Export SVG
+            </button>
+            <button
+              type="button"
+              onClick={() => act(onExportPNG)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <FileImage className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Export PNG (2× Retina)
+            </button>
+
+            {!inModal && (
+              <>
+                <div className="my-1 border-t border-[var(--mote-border)]" />
+                <button
+                  type="button"
+                  onClick={() => act(onDuplicateCanvas)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <Copy className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Duplicate Canvas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
+                  </span>
+                  <span className="text-[10px]">{moveOpen ? '▾' : '▸'}</span>
+                </button>
+                {moveOpen && (
+                  <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
+                    <button
+                      type="button"
+                      onClick={() => act(() => onMoveToFolder(null))}
+                      className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      Workspace Root
+                    </button>
+                    {folders.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => act(() => onMoveToFolder(f.id))}
+                        className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                      >
+                        {f.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => act(onCopyDeepLink)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
+                </button>
+                <div className="my-1 border-t border-[var(--mote-border)]" />
+                <button
+                  type="button"
+                  onClick={() => act(onToggleHidden)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                  {hidden ? 'Unhide Canvas' : 'Move to Hidden Space'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => act(onDeleteCanvas)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+                </button>
+              </>
+            )}
+          </div>
         )}
       </div>
+    </div>
+  );
+
+  const rightControls = (
+    <div className="flex items-center gap-1 text-xs">
+      <button
+        type="button"
+        title="Undo (⌘Z)"
+        disabled={!canUndo}
+        onClick={onUndo}
+        className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
+      >
+        <Undo2 className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        title="Redo (⇧⌘Z)"
+        disabled={!canRedo}
+        onClick={onRedo}
+        className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
+      >
+        <Redo2 className="h-3.5 w-3.5" />
+      </button>
+      <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
+      <button
+        type="button"
+        title="Auto-Layout Diagram (⇧⌘A)"
+        onClick={onAutoLayout}
+        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+      >
+        <Network className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">Auto-Layout</span>
+      </button>
+      {frameCount > 0 && (
+        <button
+          type="button"
+          title="Present Frames"
+          onClick={onStartPresent}
+          className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
+        >
+          <Play className="h-3.5 w-3.5" />
+          Present
+        </button>
+      )}
+      {inModal && onCloseModal && (
+        <>
+          <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
+          <button
+            type="button"
+            onClick={onCloseModal}
+            className="rounded-lg bg-[var(--mote-accent)] px-3 py-1 font-medium text-white hover:opacity-95 cursor-pointer"
+          >
+            Done
+          </button>
+        </>
+      )}
+    </div>
+  );
+
+  if (portalToTopbar) {
+    return (
+      <>
+        <TopbarLeft enabled>{leftControls}</TopbarLeft>
+        <TopbarRight enabled>
+          {rightControls}
+          <div className="mx-1 h-4 w-px bg-[var(--mote-border)]" />
+        </TopbarRight>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="mote-chrome absolute top-3 left-3 z-20 rounded-2xl border px-2 py-1 shadow-md">{leftControls}</div>
+      <div className="mote-chrome absolute top-3 right-3 z-20 rounded-2xl border px-2 py-1 shadow-md">{rightControls}</div>
     </>
   );
 }
@@ -357,24 +379,37 @@ export function CanvasBottomDock({
   }, [shapesOpen]);
 
   const btnCls = (active: boolean) =>
-    `rounded-xl p-2 transition-colors cursor-pointer ${
+    `group/tool relative rounded-xl p-2 transition-colors cursor-pointer ${
       active
         ? 'bg-[var(--mote-accent)] text-white shadow-sm'
         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)]'
     }`;
 
+  const keyHint = (k: string, active: boolean) => (
+    <span
+      className={`pointer-events-none absolute right-0.5 bottom-0.5 font-mono text-[8px] leading-none transition-opacity ${
+        active ? 'text-white/80 opacity-100' : 'text-[var(--mote-muted)]/75 opacity-0 group-hover/tool:opacity-100'
+      }`}
+    >
+      {k}
+    </span>
+  );
+
   return (
     <div className="mote-chrome absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-2xl border px-2 py-1.5 shadow-xl">
+      {/* Group 1: Navigation */}
       <button type="button" title="Select (V)" onClick={() => onSelectTool('select')} className={btnCls(tool === 'select')}>
         <MousePointer2 className="h-4 w-4" />
+        {keyHint('V', tool === 'select')}
       </button>
       <button type="button" title="Pan (H / Space)" onClick={() => onSelectTool('pan')} className={btnCls(tool === 'pan')}>
         <Hand className="h-4 w-4" />
+        {keyHint('H', tool === 'pan')}
       </button>
 
-      <div className="mx-0.5 h-5 w-px bg-[var(--mote-border)]" />
+      <div className="mx-1 h-5 w-px bg-[var(--mote-border-strong)]" />
 
-      {/* Shapes Popover (Rectangle R, Ellipse O, Diamond D) */}
+      {/* Group 2: Shapes & Connectors */}
       <div ref={shapeRef} className="relative">
         <button
           type="button"
@@ -386,16 +421,17 @@ export function CanvasBottomDock({
           className={btnCls(isShapeActive)}
         >
           <ActiveShapeIcon className="h-4 w-4" />
+          {keyHint(tool === 'ellipse' ? 'O' : tool === 'diamond' ? 'D' : 'R', isShapeActive)}
         </button>
         {shapesOpen && (
-          <div className="mote-glass absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1 rounded-xl p-1.5 shadow-2xl">
+          <div className="mote-glass mote-fade-in absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1 rounded-xl p-1.5 shadow-2xl">
             {(
               [
-                ['rect', 'Rectangle (R)', Square],
-                ['ellipse', 'Ellipse (O)', Circle],
-                ['diamond', 'Diamond (D)', Diamond],
+                ['rect', 'Rectangle (R)', Square, 'R'],
+                ['ellipse', 'Ellipse (O)', Circle, 'O'],
+                ['diamond', 'Diamond (D)', Diamond, 'D'],
               ] as const
-            ).map(([t, label, Icon]) => (
+            ).map(([t, label, Icon, k]) => (
               <button
                 key={t}
                 type="button"
@@ -407,6 +443,7 @@ export function CanvasBottomDock({
                 className={btnCls(tool === t)}
               >
                 <Icon className="h-4 w-4" />
+                {keyHint(k, tool === t)}
               </button>
             ))}
           </div>
@@ -415,33 +452,47 @@ export function CanvasBottomDock({
 
       <button type="button" title="Arrow Connector (A)" onClick={() => onSelectTool('arrow')} className={btnCls(tool === 'arrow')}>
         <ArrowUpRight className="h-4 w-4" />
+        {keyHint('A', tool === 'arrow')}
       </button>
       <button type="button" title="Line (L)" onClick={() => onSelectTool('line')} className={btnCls(tool === 'line')}>
         <Minus className="h-4 w-4 -rotate-45" />
+        {keyHint('L', tool === 'line')}
       </button>
+
+      <div className="mx-1 h-5 w-px bg-[var(--mote-border-strong)]" />
+
+      {/* Group 3: Draw & Annotate */}
       <button type="button" title="Freehand Pen (P)" onClick={() => onSelectTool('pen')} className={btnCls(tool === 'pen')}>
         <PenTool className="h-4 w-4" />
+        {keyHint('P', tool === 'pen')}
       </button>
       <button type="button" title="Eraser (E)" onClick={() => onSelectTool('eraser')} className={btnCls(tool === 'eraser')}>
         <Eraser className="h-4 w-4" />
+        {keyHint('E', tool === 'eraser')}
       </button>
-
-      <div className="mx-0.5 h-5 w-px bg-[var(--mote-border)]" />
-
       <button type="button" title="Sticky Note (S)" onClick={() => onSelectTool('sticky')} className={btnCls(tool === 'sticky')}>
         <StickyNote className="h-4 w-4" />
+        {keyHint('S', tool === 'sticky')}
       </button>
       <button type="button" title="Text (T)" onClick={() => onSelectTool('text')} className={btnCls(tool === 'text')}>
         <Type className="h-4 w-4" />
+        {keyHint('T', tool === 'text')}
       </button>
       <button type="button" title="Frame / Slide (F)" onClick={() => onSelectTool('frame')} className={btnCls(tool === 'frame')}>
         <Frame className="h-4 w-4" />
+        {keyHint('F', tool === 'frame')}
       </button>
+
+      <div className="mx-1 h-5 w-px bg-[var(--mote-border-strong)]" />
+
+      {/* Group 4: Insert Media & Notes */}
       <button type="button" title="Insert Image (I)" onClick={onPickImage} className={btnCls(tool === 'image')}>
         <ImageIcon className="h-4 w-4" />
+        {keyHint('I', tool === 'image')}
       </button>
       <button type="button" title="Attach NoteCard (N)" onClick={onOpenNoteCardPicker} className={btnCls(tool === 'noteCard')}>
         <FileText className="h-4 w-4" />
+        {keyHint('N', tool === 'noteCard')}
       </button>
     </div>
   );

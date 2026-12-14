@@ -892,7 +892,7 @@ func (s *Service) ensureDemoArchitectureWhiteboard(ctx context.Context) (int, er
 			Y:           demoFloatPtr(110),
 			Width:       demoFloatPtr(182),
 			Height:      demoFloatPtr(80),
-			Text:        demoStrPtr("Desktop GPU UI (MyGo)"),
+			Text:        demoStrPtr("Mote Desktop App"),
 			StrokeColor: "blue",
 			FillColor:   "tint-blue",
 		},
@@ -948,7 +948,7 @@ func (s *Service) ensureDemoArchitectureWhiteboard(ctx context.Context) (int, er
 			Width:      demoFloatPtr(202),
 			Height:     demoFloatPtr(112),
 			StickyTone: "sun",
-			Text:       demoStrPtr("Zero WebView overhead — 120fps native Metal/OpenGL vector rendering."),
+			Text:       demoStrPtr("Local-first workspace with instant search, rich blocks, and smooth vector diagrams."),
 		},
 		{
 			ID:          "el_demo_notecard",
@@ -1023,7 +1023,7 @@ func (s *Service) ensureDemoWelcomeNote(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	mermaidDiagram := "flowchart LR\n  UI[\"Native GPU Shell\"] --> Ops[\"NoteOps Core\"]\n  CLI[\"mote CLI / MCP\"] --> Ops\n  Ops --> DB[(\"SQLite WAL\")]"
+	mermaidDiagram := "flowchart LR\n  UI[\"Mote Desktop\"] --> Ops[\"NoteOps Core\"]\n  CLI[\"CLI & MCP\"] --> Ops\n  Ops --> DB[(\"SQLite WAL\")]"
 
 	_, err = s.InsertNoteBlocks(ctx, DemoNoteWelcomeID, InsertBlocksInput{
 		Position: "start",
@@ -1032,7 +1032,7 @@ func (s *Service) ensureDemoWelcomeNote(ctx context.Context) (bool, error) {
 				Type:     "callout",
 				Variant:  "tip",
 				Emoji:    "💡",
-				Markdown: "**Local-first, instant, and agent-ready.** Mote pairs a native 120fps GPU block editor with multi-view Collections, an infinite vector Canvas, E2EE cloud sync, and full CLI + MCP parity.",
+				Markdown: "**Local-first, instant, and private.** Mote brings together a fluid block editor, multi-view Collections, an infinite vector Canvas, and encrypted cloud folder sync in one calm workspace.",
 			},
 			{
 				Type:    "columnList",

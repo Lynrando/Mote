@@ -603,7 +603,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-start justify-center bg-black/35 pt-[12vh] backdrop-blur-[2px]"
+      className="mote-fade-in fixed inset-0 z-[65] flex items-start justify-center bg-black/35 pt-[12vh] backdrop-blur-[2px]"
       onClick={() => setCommandPaletteOpen(false)}
     >
       <Command
@@ -618,7 +618,7 @@ export function CommandPalette() {
             setCommandPaletteOpen(false);
           }
         }}
-        className="mote-glass w-[92vw] max-w-xl overflow-hidden rounded-2xl shadow-2xl"
+        className="mote-glass mote-pop-in w-[92vw] max-w-xl overflow-hidden rounded-2xl shadow-2xl"
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--mote-border)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--mote-muted)]" />

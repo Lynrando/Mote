@@ -46,7 +46,9 @@ export function DraggableSurface({
   style,
   onClick,
   onMouseEnter,
+  onKeyDown,
   children,
+  ...rest
 }: {
   id: string;
   data?: Record<string, unknown>;
@@ -54,8 +56,9 @@ export function DraggableSurface({
   style?: React.CSSProperties;
   onClick?: React.MouseEventHandler<HTMLDivElement>;
   onMouseEnter?: React.MouseEventHandler<HTMLDivElement>;
+  onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
   children: React.ReactNode;
-}) {
+} & Record<string, unknown>) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id, data });
   const mergedStyle: React.CSSProperties = {
     ...style,
@@ -68,8 +71,10 @@ export function DraggableSurface({
       style={mergedStyle}
       onClick={onClick}
       onMouseEnter={onMouseEnter}
+      onKeyDown={onKeyDown}
       {...listeners}
       {...attributes}
+      {...rest}
       className={className}
     >
       {children}
