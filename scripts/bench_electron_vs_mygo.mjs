@@ -289,6 +289,12 @@ async function benchElectronApp(vaultDir) {
           const mb = readMacFootprintMB(p.pid) ?? 0;
           byType[p.type] = Number(((byType[p.type] ?? 0) + mb).toFixed(2));
           eTotal += mb;
+          if (process.env.MOTE_BENCH_GPU_DUMP === '1' && p.type === 'GPU') {
+            try {
+              const raw = execFileSync('/usr/bin/footprint', ['-p', String(p.pid)], { encoding: 'utf8', timeout: 5000 });
+              console.log(`\n--- GPU FOOTPRINT [${msg.label}] (pid ${p.pid}) ---\n${raw.split('\n').slice(0, 24).join('\n')}\n`);
+            } catch {}
+          }
         }
         const sMb = msg.sidecarPid ? (readMacFootprintMB(msg.sidecarPid) ?? 0) : 0;
         const reply = {

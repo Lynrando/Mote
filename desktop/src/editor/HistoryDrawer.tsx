@@ -61,7 +61,7 @@ export function HistoryDrawer({
   }, [selected, currentPlainText]);
 
   return (
-    <aside className="mote-glass flex h-full w-84 shrink-0 flex-col border-l border-[var(--mote-border)]">
+    <aside className="mote-chrome flex h-full w-84 shrink-0 flex-col border-l border-[var(--mote-border)]">
       <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <History className="h-4 w-4 text-[var(--mote-accent)]" />

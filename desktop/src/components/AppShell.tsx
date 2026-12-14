@@ -33,7 +33,7 @@ function RouteSurface({ r, scrollTarget = 'primary' }: { r: AppRoute; scrollTarg
   return (
     <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-[var(--mote-muted)]">Loading…</div>}>
       {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} />}
-      {r.kind === 'note' && <NoteEditor key={r.noteId} noteId={r.noteId} scrollTarget={scrollTarget} />}
+      {r.kind === 'note' && <NoteEditor noteId={r.noteId} scrollTarget={scrollTarget} />}
       {r.kind === 'collection' && <CollectionView key={r.collectionId} collectionId={r.collectionId} initialRecordId={r.recordId} />}
       {r.kind === 'whiteboard' && <WhiteboardView key={r.whiteboardId} whiteboardId={r.whiteboardId} />}
       {r.kind === 'graph' && <GraphView />}

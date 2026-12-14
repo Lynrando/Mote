@@ -75,6 +75,8 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     refreshWorkspace,
     sseTick,
     lastEvent,
+    getNoteCached,
+    setNoteCached,
   } = useWorkspace();
 
   const [note, setNote] = useState<NoteDetail | null>(null);
@@ -111,7 +113,10 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
   const composingRef = useRef(false);
   const dirtyRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const headingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedNoteIdRef = useRef<string>('');
+  const loadSeqRef = useRef(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef(title);
   titleRef.current = title;
 
@@ -120,23 +125,27 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     compact ? 'max-w-none' : noteWidth === 'full' ? 'max-w-none' : noteWidth === 'wide' ? 'max-w-5xl' : 'max-w-3xl';
 
   const persistNow = useCallback(
-    async (edContent?: JSONContent, nextTitle?: string, saveSnapshot = false) => {
-      if (!loadedNoteIdRef.current) return;
+    async (edContent?: JSONContent, nextTitle?: string, saveSnapshot = false, targetId?: string) => {
+      const id = targetId || loadedNoteIdRef.current;
+      if (!id) return;
       setSavingState('saving');
       try {
-        await api.updateNote(loadedNoteIdRef.current, {
+        const updated = await api.updateNote(id, {
           title: nextTitle ?? titleRef.current,
           content_json: edContent,
           save_snapshot: saveSnapshot || undefined,
         });
-        dirtyRef.current = false;
-        setSavingState('saved');
+        setNoteCached(updated);
+        if (id === loadedNoteIdRef.current) {
+          dirtyRef.current = false;
+          setSavingState('saved');
+        }
       } catch (err) {
-        setSavingState('error');
+        if (id === loadedNoteIdRef.current) setSavingState('error');
         pushToast({ kind: 'error', message: `Save failed: ${err instanceof Error ? err.message : String(err)}` });
       }
     },
-    [api, pushToast],
+    [api, pushToast, setNoteCached],
   );
 
   const editor = useEditor({
@@ -239,15 +248,18 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
       if (!loadedNoteIdRef.current) return;
       dirtyRef.current = true;
 
-      // Update outline headings
-      const found: Array<{ text: string; level: number; pos: number }> = [];
-      ed.state.doc.descendants((node, pos) => {
-        if (node.type.name === 'heading') {
-          const text = node.textContent.trim();
-          if (text) found.push({ text, level: Number(node.attrs.level || 1), pos });
-        }
-      });
-      setHeadings(found);
+      // Debounce TOC heading walk so rapid typing in 300-block docs stays O(1) per keystroke!
+      if (headingTimerRef.current) clearTimeout(headingTimerRef.current);
+      headingTimerRef.current = setTimeout(() => {
+        const found: Array<{ text: string; level: number; pos: number }> = [];
+        ed.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'heading') {
+            const text = node.textContent.trim();
+            if (text) found.push({ text, level: Number(node.attrs.level || 1), pos });
+          }
+        });
+        setHeadings(found);
+      }, 240);
 
       // Detect `/` or `／` slash command or `[[` wikilink trigger
       const { from } = ed.state.selection;
@@ -316,18 +328,19 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
     }
   }, [editor]);
 
-  // Load note content when noteId changes
-  const loadNote = useCallback(async () => {
-    setLoading(true);
-    try {
-      const detail = await api.getNote(noteId);
+  // Apply a NoteDetail synchronously onto the live persistent Tiptap editor (zero remount!)
+  const applyDetailToEditor = useCallback(
+    (detail: NoteDetail) => {
       loadedNoteIdRef.current = detail.id;
       dirtyRef.current = false;
       setNote(detail);
       setTitle(detail.title || '');
       setTags(detail.tags || []);
+      setSavingState('saved');
       if (editor) {
-        editor.commands.setContent(detail.content_json || { type: 'doc', content: [{ type: 'paragraph' }] }, { emitUpdate: false });
+        editor.commands.setContent(detail.content_json || { type: 'doc', content: [{ type: 'paragraph' }] }, {
+          emitUpdate: false,
+        });
         const found: Array<{ text: string; level: number; pos: number }> = [];
         editor.state.doc.descendants((n, pos) => {
           if (n.type.name === 'heading' && n.textContent.trim()) {
@@ -336,23 +349,57 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
         });
         setHeadings(found);
       }
-      if (!compact) {
-        void Promise.all([
-          api.getBacklinks(noteId).then((r) => setBacklinks(r.backlinks || [])).catch(() => {}),
-          api.getUnlinkedMentions(noteId).then((r) => setUnlinked(r.mentions || [])).catch(() => {}),
-        ]);
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
       }
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Failed to load note: ${err instanceof Error ? err.message : String(err)}` });
-    } finally {
       setLoading(false);
+    },
+    [editor],
+  );
+
+  // Load note content when noteId changes (instant from LRU cache; flush previous dirty note first)
+  const loadNote = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    if (dirtyRef.current && loadedNoteIdRef.current && loadedNoteIdRef.current !== noteId && editor) {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      const prevId = loadedNoteIdRef.current;
+      const prevTitle = titleRef.current;
+      const prevJSON = editor.getJSON();
+      dirtyRef.current = false;
+      void persistNow(prevJSON, prevTitle, false, prevId);
     }
-  }, [api, compact, editor, noteId, pushToast]);
+
+    const cached = getNoteCached(noteId);
+    if (cached) {
+      applyDetailToEditor(cached);
+    } else {
+      if (!loadedNoteIdRef.current) setLoading(true);
+      try {
+        const detail = await api.getNote(noteId);
+        if (seq !== loadSeqRef.current) return;
+        setNoteCached(detail);
+        applyDetailToEditor(detail);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        pushToast({ kind: 'error', message: `Failed to load note: ${err instanceof Error ? err.message : String(err)}` });
+        setLoading(false);
+        return;
+      }
+    }
+
+    if (!compact) {
+      void Promise.all([
+        api.getBacklinks(noteId).then((r) => setBacklinks(r.backlinks || [])).catch(() => {}),
+        api.getUnlinkedMentions(noteId).then((r) => setUnlinked(r.mentions || [])).catch(() => {}),
+      ]);
+    }
+  }, [api, applyDetailToEditor, compact, editor, getNoteCached, noteId, persistNow, pushToast, setNoteCached]);
 
   useEffect(() => {
     void loadNote();
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (headingTimerRef.current) clearTimeout(headingTimerRef.current);
     };
   }, [loadNote]);
 
@@ -566,9 +613,10 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
   };
 
   return (
-    <div className="relative flex h-full min-h-0 flex-1 overflow-hidden">
+    <div data-active-note-id={note?.id || ''} className="relative flex h-full min-h-0 flex-1 overflow-hidden">
       {/* Main document scroll area */}
       <div
+        ref={scrollContainerRef}
         data-mote-scroll={scrollTarget}
         className="relative flex-1 overflow-y-auto px-6 pb-28 pt-5 md:px-10"
       >
@@ -829,8 +877,8 @@ export default function NoteEditor({ noteId, compact = false, scrollTarget = 'pr
             </div>
           )}
 
-          {/* Block Editor Canvas */}
-          {loading ? (
+          {/* Block Editor Canvas (keep EditorContent persistently mounted for zero-flicker note switches) */}
+          {loading && !note ? (
             <div className="py-12 text-sm text-[var(--mote-muted)]">Loading document…</div>
           ) : (
             <EditorContent editor={editor} />

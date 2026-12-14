@@ -90,7 +90,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
   return (
     <div className="mote-app-bg flex h-full flex-col">
-      <header className="mote-glass mote-drag-region flex h-12 items-center justify-between border-b border-[var(--mote-border)] pl-20 pr-4 text-xs">
+      <header className="mote-chrome mote-drag-region flex h-12 items-center justify-between border-b border-[var(--mote-border)] pl-20 pr-4 text-xs">
         <div className="flex items-center gap-2 truncate">
           <span className="font-semibold">{filename}</span>
           <span className="text-[var(--mote-muted)]">{dirty ? '• Unsaved' : status}</span>

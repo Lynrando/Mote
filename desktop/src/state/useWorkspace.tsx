@@ -4,6 +4,7 @@ import type {
   AppRoute,
   ChangeEvent,
   DesktopSettings,
+  NoteDetail,
   UIPrefs,
   VaultsInfo,
   WorkspaceSnapshot,
@@ -74,6 +75,9 @@ interface WorkspaceContextValue {
   createAndOpenNote: (opts?: { folderId?: string | null; title?: string; databaseId?: string | null }) => Promise<void>;
   createAndOpenCollection: (opts?: { folderId?: string | null; name?: string }) => Promise<void>;
   createAndOpenWhiteboard: (opts?: { folderId?: string | null; title?: string }) => Promise<void>;
+  getNoteCached: (id: string) => NoteDetail | undefined;
+  setNoteCached: (detail: NoteDetail) => void;
+  prefetchNote: (id: string) => Promise<NoteDetail | null>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -103,6 +107,8 @@ export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boo
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const apiRef = useRef<MoteApiClient>(new MoteApiClient());
+  const noteCacheRef = useRef<Map<string, NoteDetail>>(new Map());
+  const inflightNoteRef = useRef<Map<string, Promise<NoteDetail | null>>>(new Map());
   const [ready, setReady] = useState(false);
   const [dataDir, setDataDir] = useState('');
   const [version, setVersion] = useState('0.1.0');
@@ -114,8 +120,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
 
-  const [history, setHistory] = useState<AppRoute[]>([{ kind: 'home' }]);
-  const [histIdx, setHistIdx] = useState(0);
+  const [nav, setNav] = useState<{ history: AppRoute[]; idx: number }>({
+    history: [{ kind: 'home' }],
+    idx: 0,
+  });
+  const recentSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [splitRoute, setSplitRoute] = useState<AppRoute | null>(null);
   const [commandPaletteOpen, setPaletteOpenRaw] = useState(false);
   const [commandPaletteInitial, setCommandPaletteInitial] = useState('');
@@ -124,7 +133,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [sseTick, setSseTick] = useState(0);
   const [lastEvent, setLastEvent] = useState<ChangeEvent | null>(null);
 
-  const route = history[histIdx] ?? { kind: 'home' };
+  const route = nav.history[nav.idx] ?? { kind: 'home' };
 
   const isDark = useMemo(() => {
     if (prefs.theme_mode === 'dark') return true;
@@ -146,6 +155,49 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     mq.addEventListener('change', listener);
     return () => mq.removeEventListener('change', listener);
   }, []);
+
+  const setNoteCached = useCallback((detail: NoteDetail) => {
+    const cache = noteCacheRef.current;
+    cache.delete(detail.id);
+    cache.set(detail.id, detail);
+    if (cache.size > 32) {
+      const oldest = cache.keys().next().value;
+      if (oldest) cache.delete(oldest);
+    }
+  }, []);
+
+  const getNoteCached = useCallback((id: string): NoteDetail | undefined => {
+    const cache = noteCacheRef.current;
+    const hit = cache.get(id);
+    if (hit) {
+      cache.delete(id);
+      cache.set(id, hit);
+    }
+    return hit;
+  }, []);
+
+  const prefetchNote = useCallback(
+    async (id: string): Promise<NoteDetail | null> => {
+      if (!id) return null;
+      const hit = noteCacheRef.current.get(id);
+      if (hit) return hit;
+      const pending = inflightNoteRef.current.get(id);
+      if (pending) return pending;
+      const p = apiRef.current
+        .getNote(id)
+        .then((detail) => {
+          setNoteCached(detail);
+          return detail;
+        })
+        .catch(() => null)
+        .finally(() => {
+          inflightNoteRef.current.delete(id);
+        });
+      inflightNoteRef.current.set(id, p);
+      return p;
+    },
+    [setNoteCached],
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -218,40 +270,49 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [pushToast],
   );
 
-  const navigate = useCallback(
-    (next: AppRoute, opts?: { split?: boolean }) => {
-      if (opts?.split) {
-        setSplitRoute(next);
-        return;
-      }
-      setHistory((prev) => {
-        const sliced = prev.slice(0, histIdx + 1);
-        return [...sliced.slice(-49), next];
-      });
-      setHistIdx((prev) => Math.min(prev + 1, 49));
+  const navigate = useCallback((next: AppRoute, opts?: { split?: boolean }) => {
+    if (opts?.split) {
+      setSplitRoute(next);
+      return;
+    }
+    let switchedKind = false;
+    setNav((prev) => {
+      const cur = prev.history[prev.idx];
+      switchedKind = cur?.kind !== next.kind;
+      const sliced = prev.history.slice(0, prev.idx + 1);
+      const nextHistory = [...sliced.slice(-49), next];
+      return { history: nextHistory, idx: nextHistory.length - 1 };
+    });
 
-      // Record recent notes/whiteboards
-      if (next.kind === 'note' || next.kind === 'whiteboard') {
-        const targetId = next.kind === 'note' ? next.noteId : next.whiteboardId;
-        setPrefs((cur) => {
-          const nextRecent = [targetId, ...(cur.recent_note_ids || []).filter((id) => id !== targetId)].slice(0, 8);
-          void apiRef.current.patchUIPrefs({ recent_note_ids: nextRecent }).catch(() => {});
-          return { ...cur, recent_note_ids: nextRecent };
-        });
-      }
-      // Trim cached Chromium decoded bitmaps periodically on heavy navigation
+    // Record recent notes/whiteboards (debounced persistence so rapid browsing triggers zero SQLite/SSE churn)
+    if (next.kind === 'note' || next.kind === 'whiteboard') {
+      const targetId = next.kind === 'note' ? next.noteId : next.whiteboardId;
+      let updatedRecent: string[] | null = null;
+      setPrefs((cur) => {
+        if (cur.recent_note_ids?.[0] === targetId) return cur;
+        updatedRecent = [targetId, ...(cur.recent_note_ids || []).filter((id) => id !== targetId)].slice(0, 8);
+        return { ...cur, recent_note_ids: updatedRecent };
+      });
+      if (recentSyncTimerRef.current) clearTimeout(recentSyncTimerRef.current);
+      recentSyncTimerRef.current = setTimeout(() => {
+        if (updatedRecent) {
+          void apiRef.current.patchUIPrefs({ recent_note_ids: updatedRecent }).catch(() => {});
+        }
+      }, 600);
+    }
+    // Trim cached decoded bitmaps only when leaving a surface type (keeps note-to-note switching instant)
+    if (switchedKind) {
       window.moteDesktop?.clearMemoryCache();
-    },
-    [histIdx],
-  );
+    }
+  }, []);
 
   const goBack = useCallback(() => {
-    setHistIdx((i) => Math.max(0, i - 1));
+    setNav((prev) => ({ ...prev, idx: Math.max(0, prev.idx - 1) }));
   }, []);
 
   const goForward = useCallback(() => {
-    setHistIdx((i) => Math.min(history.length - 1, i + 1));
-  }, [history.length]);
+    setNav((prev) => ({ ...prev, idx: Math.min(prev.history.length - 1, prev.idx + 1) }));
+  }, []);
 
   const closeSplit = useCallback(() => setSplitRoute(null), []);
   const toggleSplit = useCallback(() => {
@@ -307,8 +368,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           apiRef.current.setBaseUrl(res.apiBaseUrl);
           setDataDir(res.dataDir);
         }
-        setHistory([{ kind: 'home' }]);
-        setHistIdx(0);
+        setNav({ history: [{ kind: 'home' }], idx: 0 });
         setSplitRoute(null);
         await loadAllFromSidecar();
         pushToast({ kind: 'success', message: `Switched vault to ${dir}` });
@@ -342,6 +402,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (ev.entity === 'desktop_settings') {
           void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
           return;
+        }
+        if (ev.entity === 'note' && ev.id) {
+          noteCacheRef.current.delete(ev.id);
         }
         if (refreshTimer) clearTimeout(refreshTimer);
         refreshTimer = setTimeout(() => {
@@ -493,23 +556,78 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           droppedFramesOver33ms: frameDeltas.filter((d) => d > 33.3).length,
         };
       },
-      measureNoteSwitches: async (noteIds) => {
-        const times: number[] = [];
-        for (const id of noteIds) {
-          const t0 = performance.now();
-          navigate({ kind: 'note', noteId: id });
-          await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-          // Wait briefly for note fetch
-          await apiRef.current.getNote(id);
-          await new Promise<void>((r) => requestAnimationFrame(() => r()));
-          times.push(performance.now() - t0);
+      measureCanvasPan: async (steps = 90) => {
+        const svg = document.querySelector<SVGSVGElement>('svg');
+        const frameDeltas: number[] = [];
+        let last = performance.now();
+        const start = last;
+        for (let i = 0; i < steps; i++) {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame((now) => {
+              frameDeltas.push(now - last);
+              last = now;
+              if (svg) {
+                const zoomStep = i % 15 === 0;
+                svg.dispatchEvent(
+                  new WheelEvent('wheel', {
+                    deltaX: zoomStep ? 0 : 14,
+                    deltaY: zoomStep ? -18 : 8,
+                    ctrlKey: zoomStep,
+                    clientX: 480,
+                    clientY: 360,
+                    cancelable: true,
+                    bubbles: true,
+                  }),
+                );
+              }
+              resolve();
+            });
+          });
         }
-        const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+        const durationMs = performance.now() - start;
         return {
-          count: times.length,
-          avgMs: Number(avg.toFixed(2)),
-          p50Ms: pct(times, 50),
-          p95Ms: pct(times, 95),
+          frames: frameDeltas.length,
+          durationMs: Number(durationMs.toFixed(1)),
+          avgFps: Number(((frameDeltas.length / durationMs) * 1000).toFixed(1)),
+          p50FrameMs: pct(frameDeltas, 50),
+          p95FrameMs: pct(frameDeltas, 95),
+          p99FrameMs: pct(frameDeltas, 99),
+          droppedFramesOver16ms: frameDeltas.filter((d) => d > 16.7).length,
+          droppedFramesOver33ms: frameDeltas.filter((d) => d > 33.3).length,
+        };
+      },
+      measureNoteSwitches: async (noteIds) => {
+        const runPass = async (ids: string[]) => {
+          const times: number[] = [];
+          for (const id of ids) {
+            const t0 = performance.now();
+            navigate({ kind: 'note', noteId: id });
+            for (let frame = 0; frame < 60; frame++) {
+              await new Promise<void>((r) => requestAnimationFrame(() => r()));
+              const activeEl = document.querySelector<HTMLElement>('[data-active-note-id]');
+              if (activeEl?.dataset.activeNoteId === id) break;
+            }
+            times.push(performance.now() - t0);
+          }
+          const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
+          return {
+            count: times.length,
+            avgMs: Number(avg.toFixed(2)),
+            p50Ms: pct(times, 50),
+            p95Ms: pct(times, 95),
+          };
+        };
+
+        // Pass 1: Cold uncached switches (clear LRU so every switch fetches over loopback HTTP)
+        noteCacheRef.current.clear();
+        const cold = await runPass(noteIds);
+        // Pass 2: Warm switches (LRU / hover-prefetched hit — zero HTTP wait)
+        const warm = await runPass([...noteIds].reverse());
+        return {
+          ...cold,
+          warmAvgMs: warm.avgMs,
+          warmP50Ms: warm.p50Ms,
+          warmP95Ms: warm.p95Ms,
         };
       },
       measureTyping: async (chars = 60) => {
@@ -560,8 +678,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     isDark,
     route,
     splitRoute,
-    canGoBack: histIdx > 0,
-    canGoForward: histIdx < history.length - 1,
+    canGoBack: nav.idx > 0,
+    canGoForward: nav.idx < nav.history.length - 1,
     commandPaletteOpen,
     commandPaletteInitial,
     shortcutsOpen,
@@ -585,6 +703,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     createAndOpenNote,
     createAndOpenCollection,
     createAndOpenWhiteboard,
+    getNoteCached,
+    setNoteCached,
+    prefetchNote,
   };
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

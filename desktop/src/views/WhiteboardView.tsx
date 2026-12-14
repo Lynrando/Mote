@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getStroke } from 'perfect-freehand';
 import {
   ArrowUpRight,
@@ -30,6 +30,19 @@ const EMPTY_SCENE: WhiteboardScene = {
   viewport: { x: 0, y: 0, zoom: 1 },
   elements: [],
 };
+
+// WeakMap cache so perfect-freehand outlines are computed once per immutable element object
+const penPathCache = new WeakMap<WhiteboardElement, string>();
+
+function getCachedPenPath(el: WhiteboardElement): string {
+  const cached = penPathCache.get(el);
+  if (cached !== undefined) return cached;
+  if (!el.points?.length) return '';
+  const outline = getStroke(el.points, { size: (el.strokeWidth || 2) * 2.5, thinning: 0.5, smoothing: 0.5 });
+  const d = strokeToSvgPath(outline);
+  penPathCache.set(el, d);
+  return d;
+}
 
 function parseScene(raw: WhiteboardScene | string | undefined): WhiteboardScene {
   if (!raw) return EMPTY_SCENE;
@@ -74,8 +87,15 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
   const [undoStack, setUndoStack] = useState<WhiteboardScene[]>([]);
   const [redoStack, setRedoStack] = useState<WhiteboardScene[]>([]);
   const [presentIdx, setPresentIdx] = useState<number | null>(null);
+  const [canvasSize, setCanvasSize] = useState({ w: 1280, h: 800 });
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const viewportGRef = useRef<SVGGElement | null>(null);
+  const gridPatternRef = useRef<SVGPatternElement | null>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
+  const viewportRef = useRef(scene.viewport);
+  const panRafRef = useRef<number | null>(null);
+  const wheelCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<{
     mode: 'pan' | 'move' | 'draw' | 'pen' | 'arrow';
     startX: number;
@@ -85,6 +105,96 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
     targetId?: string;
   } | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Sync imperative viewport ref whenever React scene state changes (load, undo/redo, button zoom, frame jump)
+  useEffect(() => {
+    viewportRef.current = scene.viewport;
+  }, [scene.viewport]);
+
+  // Measure SVG viewport size for accurate culling
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) setCanvasSize({ w: r.width, h: r.height });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Direct rAF DOM update for 120fps pan/zoom with ZERO React re-renders during gesture
+  const scheduleViewportDomSync = useCallback(() => {
+    if (panRafRef.current !== null) return;
+    panRafRef.current = requestAnimationFrame(() => {
+      panRafRef.current = null;
+      const vp = viewportRef.current;
+      if (viewportGRef.current) {
+        viewportGRef.current.setAttribute('transform', `translate(${vp.x}, ${vp.y}) scale(${vp.zoom})`);
+      }
+      if (gridPatternRef.current) {
+        const step = 24 * vp.zoom;
+        gridPatternRef.current.setAttribute('width', String(step));
+        gridPatternRef.current.setAttribute('height', String(step));
+        gridPatternRef.current.setAttribute('x', String(vp.x % step));
+        gridPatternRef.current.setAttribute('y', String(vp.y % step));
+      }
+      if (zoomLabelRef.current) {
+        zoomLabelRef.current.textContent = `${Math.round(vp.zoom * 100)}%`;
+      }
+    });
+  }, []);
+
+  const commitViewportToReact = useCallback(() => {
+    const vp = { ...viewportRef.current };
+    setScene((prev) => {
+      if (prev.viewport.x === vp.x && prev.viewport.y === vp.y && prev.viewport.zoom === vp.zoom) return prev;
+      return { ...prev, viewport: vp };
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current);
+      if (wheelCommitTimerRef.current) clearTimeout(wheelCommitTimerRef.current);
+    };
+  }, []);
+
+  // Non-passive native wheel listener for smooth trackpad pan & cursor-centered pinch/zoom
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const cur = viewportRef.current;
+      if (e.ctrlKey || e.metaKey) {
+        const factor = Math.exp(-e.deltaY * 0.004);
+        const nextZoom = Math.max(0.2, Math.min(4, cur.zoom * factor));
+        const rect = el.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const ratio = nextZoom / cur.zoom;
+        viewportRef.current = {
+          zoom: nextZoom,
+          x: sx - (sx - cur.x) * ratio,
+          y: sy - (sy - cur.y) * ratio,
+        };
+      } else {
+        viewportRef.current = {
+          ...cur,
+          x: cur.x - e.deltaX,
+          y: cur.y - e.deltaY,
+        };
+      }
+      scheduleViewportDomSync();
+      if (wheelCommitTimerRef.current) clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = setTimeout(commitViewportToReact, 120);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [commitViewportToReact, scheduleViewportDomSync]);
 
   useEffect(() => {
     let active = true;
@@ -151,20 +261,22 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
     const rect = svgRef.current?.getBoundingClientRect();
     const sx = clientX - (rect?.left ?? 0);
     const sy = clientY - (rect?.top ?? 0);
+    const vp = viewportRef.current;
     return {
-      x: (sx - scene.viewport.x) / scene.viewport.zoom,
-      y: (sy - scene.viewport.y) / scene.viewport.zoom,
+      x: (sx - vp.x) / vp.zoom,
+      y: (sy - vp.y) / vp.zoom,
     };
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button === 1 || tool === 'pan') {
+      const vp = viewportRef.current;
       dragRef.current = {
         mode: 'pan',
         startX: e.clientX,
         startY: e.clientY,
-        origX: scene.viewport.x,
-        origY: scene.viewport.y,
+        origX: vp.x,
+        origY: vp.y,
       };
       return;
     }
@@ -232,7 +344,8 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
     if (drag.mode === 'pan') {
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      setScene((prev) => ({ ...prev, viewport: { ...prev.viewport, x: drag.origX + dx, y: drag.origY + dy } }));
+      viewportRef.current = { ...viewportRef.current, x: drag.origX + dx, y: drag.origY + dy };
+      scheduleViewportDomSync();
       return;
     }
     const pt = clientToWorld(e.clientX, e.clientY);
@@ -275,31 +388,43 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
 
   const handlePointerUp = () => {
     if (!dragRef.current) return;
-    const wasDraw = dragRef.current.mode !== 'pan';
+    const mode = dragRef.current.mode;
     dragRef.current = null;
-    if (wasDraw) {
-      scheduleSave(scene);
-      if (tool !== 'pen') setTool('select');
+    if (mode === 'pan') {
+      commitViewportToReact();
+      return;
     }
+    scheduleSave(scene);
+    if (tool !== 'pen') setTool('select');
   };
 
-  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      const factor = e.deltaY < 0 ? 1.08 : 0.92;
-      setScene((prev) => ({
-        ...prev,
-        viewport: { ...prev.viewport, zoom: Math.max(0.2, Math.min(4, prev.viewport.zoom * factor)) },
-      }));
-    } else {
-      setScene((prev) => ({
-        ...prev,
-        viewport: { ...prev.viewport, x: prev.viewport.x - e.deltaX, y: prev.viewport.y - e.deltaY },
-      }));
-    }
-  };
+  const frames = useMemo(() => scene.elements.filter((e) => e.type === 'frame'), [scene.elements]);
 
-  const frames = scene.elements.filter((e) => e.type === 'frame');
+  // Viewport culling: only mount SVG nodes intersecting the visible world rect + generous overscan
+  const visibleElements = useMemo(() => {
+    const vp = scene.viewport;
+    const zoom = Math.max(0.2, vp.zoom);
+    const pad = 360 / zoom;
+    const minX = -vp.x / zoom - pad;
+    const minY = -vp.y / zoom - pad;
+    const maxX = (canvasSize.w - vp.x) / zoom + pad;
+    const maxY = (canvasSize.h - vp.y) / zoom + pad;
+    return scene.elements.filter((el) => {
+      if (el.id === selectedId || el.id === editingId || el.type === 'frame') return true;
+      if (el.type === 'arrow' || el.type === 'line') {
+        const s = el.startPoint || { x: el.x, y: el.y };
+        const t = el.endPoint || { x: el.x + el.width, y: el.y + el.height };
+        const x0 = Math.min(s.x, t.x);
+        const y0 = Math.min(s.y, t.y);
+        const x1 = Math.max(s.x, t.x);
+        const y1 = Math.max(s.y, t.y);
+        return x1 >= minX && x0 <= maxX && y1 >= minY && y0 <= maxY;
+      }
+      const w = Math.max(el.width || 260, 40);
+      const h = Math.max(el.height || 140, 40);
+      return el.x + w >= minX && el.x <= maxX && el.y + h >= minY && el.y <= maxY;
+    });
+  }, [canvasSize.h, canvasSize.w, editingId, scene.elements, scene.viewport, selectedId]);
 
   const jumpToFrame = (idx: number) => {
     const f = frames[idx];
@@ -359,8 +484,8 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden select-none">
-      {/* Top Floating Toolbar */}
-      <div className="mote-glass absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-2xl px-2 py-1.5 shadow-lg">
+      {/* Top Floating Toolbar (mote-chrome avoids full-viewport SVG backdrop-filter GPU readback) */}
+      <div className="mote-chrome absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-2xl border px-2 py-1.5 shadow-lg">
         <input
           value={title}
           onChange={(e) => {
@@ -424,7 +549,7 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
       </div>
 
       {/* Zoom pill */}
-      <div className="mote-glass absolute bottom-4 right-4 z-20 flex items-center gap-1 rounded-xl px-2 py-1 text-xs">
+      <div className="mote-chrome absolute bottom-4 right-4 z-20 flex items-center gap-1 rounded-xl border px-2 py-1 text-xs shadow-md">
         <button
           type="button"
           onClick={() => setScene((p) => ({ ...p, viewport: { ...p.viewport, zoom: Math.max(0.2, p.viewport.zoom * 0.85) } }))}
@@ -432,7 +557,9 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
         >
           <ZoomOut className="h-3.5 w-3.5" />
         </button>
-        <span className="w-11 text-center font-mono">{Math.round(scene.viewport.zoom * 100)}%</span>
+        <span ref={zoomLabelRef} className="w-11 text-center font-mono">
+          {Math.round(scene.viewport.zoom * 100)}%
+        </span>
         <button
           type="button"
           onClick={() => setScene((p) => ({ ...p, viewport: { ...p.viewport, zoom: Math.min(4, p.viewport.zoom * 1.15) } }))}
@@ -448,11 +575,12 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
+        style={{ contain: 'strict' }}
         className={`h-full w-full ${tool === 'pan' ? 'cursor-grab' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'}`}
       >
         <defs>
           <pattern
+            ref={gridPatternRef}
             id="mote-canvas-grid"
             width={24 * scene.viewport.zoom}
             height={24 * scene.viewport.zoom}
@@ -469,8 +597,8 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
 
         <rect width="100%" height="100%" fill="url(#mote-canvas-grid)" />
 
-        <g transform={`translate(${scene.viewport.x}, ${scene.viewport.y}) scale(${scene.viewport.zoom})`}>
-          {scene.elements.map((el) => {
+        <g ref={viewportGRef} transform={`translate(${scene.viewport.x}, ${scene.viewport.y}) scale(${scene.viewport.zoom})`}>
+          {visibleElements.map((el) => {
             const isSel = selectedId === el.id;
             const onElDown = (ev: React.PointerEvent) => {
               if (tool !== 'select') return;
@@ -518,10 +646,9 @@ export default function WhiteboardView({ whiteboardId }: { whiteboardId: string 
             }
 
             if (el.type === 'pen' && el.points?.length) {
-              const outline = getStroke(el.points, { size: (el.strokeWidth || 2) * 2.5, thinning: 0.5, smoothing: 0.5 });
               return (
                 <g key={el.id} transform={`translate(${el.x}, ${el.y})`} onPointerDown={onElDown}>
-                  <path d={strokeToSvgPath(outline)} fill={el.strokeColor || (isDark ? '#f1f5f9' : '#0f172a')} />
+                  <path d={getCachedPenPath(el)} fill={el.strokeColor || (isDark ? '#f1f5f9' : '#0f172a')} />
                 </g>
               );
             }

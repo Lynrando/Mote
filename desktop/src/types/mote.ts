@@ -7,6 +7,7 @@ declare global {
     __moteBench?: {
       navigate: (route: AppRoute) => void;
       measureScroll: (selector?: string, steps?: number) => Promise<ScrollBenchResult>;
+      measureCanvasPan: (steps?: number) => Promise<ScrollBenchResult>;
       measureNoteSwitches: (noteIds: string[]) => Promise<SwitchBenchResult>;
       measureTyping: (chars?: number) => Promise<TypingBenchResult>;
       measureSearch: (queries: string[]) => Promise<SearchBenchResult>;
@@ -31,6 +32,9 @@ export interface SwitchBenchResult {
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
+  warmAvgMs?: number;
+  warmP50Ms?: number;
+  warmP95Ms?: number;
 }
 
 export interface TypingBenchResult {

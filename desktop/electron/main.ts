@@ -18,10 +18,10 @@ import { WindowManager } from './windows';
 const appStartEpochMs = Date.now();
 
 // ---------------------------------------------------------------------------
-// EXTREME MEMORY & PROCESS FOOTPRINT OPTIMIZATION FLAGS
-// Must be applied synchronously before app.whenReady().
+// BALANCED PEAK-FLUIDITY & LOW-OVERHEAD CHROMIUM FLAGS
+// Full V8 TurboFan JIT (no --optimize-for-size throttling) + zero background bloat.
 // ---------------------------------------------------------------------------
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=192 --optimize-for-size');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
 app.commandLine.appendSwitch(
   'disable-features',
   [
@@ -33,14 +33,11 @@ app.commandLine.appendSwitch(
     'CalculateNativeWinOcclusion',
     'AutofillServerCommunication',
     'CertificateTransparencyComponentUpdater',
-    'PaintHolding',
     'PreloadMediaEngagementData',
   ].join(','),
 );
 app.commandLine.appendSwitch('renderer-process-limit', '2');
-app.commandLine.appendSwitch('force-gpu-mem-available-mb', '96');
 app.commandLine.appendSwitch('disable-http-cache');
-app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.commandLine.appendSwitch('disable-software-rasterizer');
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
@@ -681,7 +678,7 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
   });
 
   await sleep(1500);
-  const idleHomeMem = await sampleProcessMemory(apiUrl);
+  const idleHomeMem = await sampleProcessMemory(apiUrl, 'idleHome');
 
   // Discover seeded benchmark items from sidecar
   const wsRes = await fetch(`${apiUrl}/api/v1/workspace`);
@@ -707,7 +704,7 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
     await sleep(1000);
     longDocScroll = await exec(`window.__moteBench.measureScroll('[data-mote-scroll="primary"]', 120)`);
     typingBench = await exec(`window.__moteBench.measureTyping(60)`);
-    longDocMem = await sampleProcessMemory(apiUrl);
+    longDocMem = await sampleProcessMemory(apiUrl, 'longDoc300Blocks');
   }
 
   // 2. 6-Live-HTML-Blocks document open + continuous scroll
@@ -717,23 +714,27 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
     await exec(`window.__moteBench.navigate({ kind: 'note', noteId: ${JSON.stringify(htmlNote.id)} })`);
     await sleep(1400);
     htmlDocScroll = await exec(`window.__moteBench.measureScroll('[data-mote-scroll="primary"]', 120)`);
-    htmlDocMem = await sampleProcessMemory(apiUrl);
+    htmlDocMem = await sampleProcessMemory(apiUrl, 'htmlBlocks6Live');
   }
 
-  // 3. Collection (80 records)
+  // 3. Collection (80 records) + virtualized scroll FPS
+  let collectionScroll = null;
   let collectionMem = null;
   if (benchCol) {
     await exec(`window.__moteBench.navigate({ kind: 'collection', collectionId: ${JSON.stringify(benchCol.id)} })`);
     await sleep(900);
-    collectionMem = await sampleProcessMemory(apiUrl);
+    collectionScroll = await exec(`window.__moteBench.measureScroll('[data-mote-scroll="primary"]', 90)`);
+    collectionMem = await sampleProcessMemory(apiUrl, 'collection80Rows');
   }
 
-  // 4. Infinite Canvas
+  // 4. Infinite Canvas + rAF direct-DOM pan/zoom FPS
+  let canvasPan = null;
   let canvasMem = null;
   if (benchBoard) {
     await exec(`window.__moteBench.navigate({ kind: 'whiteboard', whiteboardId: ${JSON.stringify(benchBoard.id)} })`);
     await sleep(900);
-    canvasMem = await sampleProcessMemory(apiUrl);
+    canvasPan = await exec(`window.__moteBench.measureCanvasPan(90)`);
+    canvasMem = await sampleProcessMemory(apiUrl, 'infiniteCanvas');
   }
 
   // 5. 25x Note Switch Latency
@@ -749,12 +750,14 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
   ];
   const searchBench = await exec(`window.__moteBench.measureSearch(${JSON.stringify(queries)})`);
 
-  // 7. Quick Note open -> measure delta -> hide
+  // 7. Quick Note open -> measure delta -> hide -> settle on Home to verify zero leaks & GPU purge
   winMgr?.toggleQuickNote();
   await sleep(900);
-  const quickNoteOpenMem = await sampleProcessMemory(apiUrl);
+  const quickNoteOpenMem = await sampleProcessMemory(apiUrl, 'withQuickNoteOpen');
   winMgr?.hideQuickNote();
-  await sleep(400);
+  await exec(`window.__moteBench.navigate({ kind: 'home' })`);
+  await sleep(2200);
+  const settledAfterWorkloadMem = await sampleProcessMemory(apiUrl, 'settledAfterWorkload');
 
   const report = {
     timestamp: new Date().toISOString(),
@@ -772,10 +775,13 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
       collection80Rows: collectionMem,
       infiniteCanvas: canvasMem,
       withQuickNoteOpen: quickNoteOpenMem,
+      settledAfterWorkload: settledAfterWorkloadMem,
     },
     rendering: {
       longDoc300BlocksScroll: longDocScroll,
       htmlBlocks6LiveScroll: htmlDocScroll,
+      collection80RowsScroll: collectionScroll,
+      infiniteCanvasPanZoom: canvasPan,
       typing60Chars: typingBench,
       noteSwitch25x: noteSwitchBench,
       hybridSearch20x: searchBench,

@@ -38,6 +38,7 @@ export function Sidebar({
     createAndOpenCollection,
     createAndOpenWhiteboard,
     switchVault,
+    prefetchNote,
   } = useWorkspace();
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefs.expanded_folder_ids || []));
@@ -105,10 +106,10 @@ export function Sidebar({
     <aside
       onMouseLeave={onMouseLeave}
       style={{ width: prefs.sidebar_width || 224 }}
-      className={`mote-glass flex flex-col select-none ${
+      className={`flex flex-col select-none ${
         floating
-          ? 'fixed top-14 left-3 bottom-3 z-40 rounded-2xl shadow-2xl'
-          : 'h-full shrink-0 border-r border-[var(--mote-border)] pt-10'
+          ? 'mote-glass fixed top-14 left-3 bottom-3 z-40 rounded-2xl shadow-2xl'
+          : 'mote-chrome h-full shrink-0 border-r border-[var(--mote-border)] pt-10'
       }`}
     >
       {/* Vault header & quick search */}
@@ -305,6 +306,7 @@ export function Sidebar({
                 <button
                   key={n.id}
                   type="button"
+                  onMouseEnter={() => void prefetchNote(n.id)}
                   onClick={() => navigate({ kind: 'note', noteId: n.id })}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs cursor-pointer ${
                     route.kind === 'note' && route.noteId === n.id

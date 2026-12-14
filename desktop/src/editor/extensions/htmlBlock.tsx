@@ -199,7 +199,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
               type="button"
               title="Comment on HTML block"
               onClick={() => onComment(blockId || 'htmlBlock')}
-              className="mote-glass flex h-7 w-7 items-center justify-center rounded-lg text-[var(--mote-muted)] hover:text-[var(--mote-amber)] cursor-pointer"
+              className="mote-chrome flex h-7 w-7 items-center justify-center rounded-lg border text-[var(--mote-muted)] shadow-sm hover:text-[var(--mote-amber)] cursor-pointer"
             >
               <MessageSquare className="h-3.5 w-3.5" />
             </button>
@@ -208,7 +208,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
             type="button"
             title="Expand preview"
             onClick={() => setLightbox(true)}
-            className="mote-glass flex h-7 w-7 items-center justify-center rounded-lg text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="mote-chrome flex h-7 w-7 items-center justify-center rounded-lg border text-[var(--mote-muted)] shadow-sm hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>

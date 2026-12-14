@@ -77,15 +77,15 @@ export class WindowManager {
     return `${APP_ORIGIN}/index.html${clean}`;
   }
 
-  private sharedWebPreferences(): Electron.WebPreferences {
+  private sharedWebPreferences(isPrimary = false): Electron.WebPreferences {
     return {
       preload: this.opts.preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: false, // saves Hunspell dictionary RAM (~15-25 MB)
-      backgroundThrottling: true,
-      v8CacheOptions: 'bypassHeatCheck',
+      spellcheck: false,
+      backgroundThrottling: !isPrimary,
+      v8CacheOptions: 'code',
     };
   }
 
@@ -136,7 +136,7 @@ export class WindowManager {
             visualEffectState: 'active' as const,
           }
         : {}),
-      webPreferences: this.sharedWebPreferences(),
+      webPreferences: this.sharedWebPreferences(true),
     });
 
     this.mainWin = win;

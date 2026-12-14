@@ -37,6 +37,7 @@ export default function HomeView({
     createAndOpenNote,
     createAndOpenCollection,
     createAndOpenWhiteboard,
+    prefetchNote,
   } = useWorkspace();
 
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -493,6 +494,7 @@ export default function HomeView({
               {notes.map((n) => (
                 <div
                   key={n.id}
+                  onMouseEnter={() => void prefetchNote(n.id)}
                   onClick={(e) => {
                     if (batchMode) {
                       toggleSelect(n.id);
@@ -500,6 +502,7 @@ export default function HomeView({
                       navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
                     }
                   }}
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 56px' }}
                   className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 hover:bg-[var(--mote-accent-soft)]/50"
                 >
                   <div className="flex min-w-0 items-center gap-3">
@@ -531,6 +534,7 @@ export default function HomeView({
               {notes.map((n) => (
                 <div
                   key={n.id}
+                  onMouseEnter={() => void prefetchNote(n.id)}
                   onClick={(e) => {
                     if (batchMode) {
                       toggleSelect(n.id);
@@ -538,6 +542,7 @@ export default function HomeView({
                       navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
                     }
                   }}
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 176px' }}
                   className={`mote-card group flex h-44 cursor-pointer flex-col justify-between rounded-2xl p-4 transition-transform hover:-translate-y-0.5 ${
                     selectedIds.has(n.id) ? 'ring-2 ring-[var(--mote-accent)]' : 'hover:border-[var(--mote-accent)]'
                   }`}

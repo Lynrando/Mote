@@ -147,7 +147,7 @@ export default function GraphView() {
 
   return (
     <div className="relative h-full w-full overflow-hidden">
-      <div className="mote-glass absolute top-4 left-4 z-10 flex items-center gap-3 rounded-xl px-3.5 py-2 text-xs">
+      <div className="mote-chrome absolute top-4 left-4 z-10 flex items-center gap-3 rounded-xl border px-3.5 py-2 text-xs shadow-md">
         <span className="font-semibold">Knowledge Graph</span>
         <span className="text-[var(--mote-muted)]">
           {data?.nodes.length ?? 0} nodes · {data?.edges.length ?? 0} links

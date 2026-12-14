@@ -43,7 +43,7 @@ run(
     `-ldflags=-s -w -X main.version=${version} -X main.commit=${commit}`,
     '-o',
     sidecarPath,
-    './cmd/mote',
+    './cmd/mote-sidecar',
   ],
   repoRoot,
   { ...process.env, CGO_ENABLED: '0' },

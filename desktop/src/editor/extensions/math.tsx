@@ -2,18 +2,52 @@ import React, { useEffect, useState } from 'react';
 import { Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 
 let katexLoader: Promise<typeof import('katex')> | null = null;
+let katexModule: (typeof import('katex')) | null = null;
+const katexHtmlCache = new Map<string, string>();
+const MAX_KATEX_CACHE = 256;
+
 function loadKatex(): Promise<typeof import('katex')> {
   if (!katexLoader) {
     katexLoader = Promise.all([
       import('katex'),
       import('katex/dist/katex.min.css'),
-    ]).then(([mod]) => mod);
+    ]).then(([mod]) => {
+      katexModule = mod;
+      return mod;
+    });
   }
   return katexLoader;
 }
 
+function renderLatexSync(latex: string, displayMode: boolean): string | null {
+  const key = `${displayMode ? 'D' : 'I'}:${latex}`;
+  const cached = katexHtmlCache.get(key);
+  if (cached !== undefined) return cached;
+  if (!katexModule) return null;
+  const katex = katexModule.default ?? katexModule;
+  const html = katex.renderToString(latex, {
+    displayMode,
+    throwOnError: false,
+    strict: false,
+  });
+  if (katexHtmlCache.size >= MAX_KATEX_CACHE) {
+    const firstKey = katexHtmlCache.keys().next().value;
+    if (firstKey !== undefined) katexHtmlCache.delete(firstKey);
+  }
+  katexHtmlCache.set(key, html);
+  return html;
+}
+
 function useRenderedLatex(latex: string, displayMode: boolean): { html: string; err: string | null } {
-  const [state, setState] = useState<{ html: string; err: string | null }>({ html: '', err: null });
+  const [state, setState] = useState<{ html: string; err: string | null }>(() => {
+    if (!latex.trim()) return { html: '', err: null };
+    try {
+      const syncHtml = renderLatexSync(latex, displayMode);
+      return { html: syncHtml ?? '', err: null };
+    } catch (e) {
+      return { html: '', err: e instanceof Error ? e.message : String(e) };
+    }
+  });
 
   useEffect(() => {
     let active = true;
@@ -21,15 +55,20 @@ function useRenderedLatex(latex: string, displayMode: boolean): { html: string; 
       setState({ html: '', err: null });
       return;
     }
-    void loadKatex().then((mod) => {
+    try {
+      const syncHtml = renderLatexSync(latex, displayMode);
+      if (syncHtml !== null) {
+        setState({ html: syncHtml, err: null });
+        return;
+      }
+    } catch (e) {
+      setState({ html: '', err: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    void loadKatex().then(() => {
       if (!active) return;
       try {
-        const katex = mod.default ?? mod;
-        const html = katex.renderToString(latex, {
-          displayMode,
-          throwOnError: false,
-          strict: false,
-        });
+        const html = renderLatexSync(latex, displayMode) ?? '';
         setState({ html, err: null });
       } catch (e) {
         setState({ html: '', err: e instanceof Error ? e.message : String(e) });

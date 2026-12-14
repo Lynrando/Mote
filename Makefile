@@ -8,7 +8,7 @@ LDFLAGS        := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
 build-sidecar:
 	mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(SIDECAR_BINARY) ./cmd/mote
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(SIDECAR_BINARY) ./cmd/mote-sidecar
 
 build-cli:
 	mkdir -p bin
