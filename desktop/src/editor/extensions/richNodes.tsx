@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   Mark,
   Node,
@@ -1261,48 +1261,51 @@ export const MoteEmbedExtension = Node.create({
   },
 });
 
-function MoteCollectionEmbedView({ node }: NodeViewProps) {
+const LazyCollectionView = lazy(() => import('../../views/CollectionView'));
+
+function MoteCollectionEmbedView({ node, deleteNode, editor }: NodeViewProps) {
   const { workspace, navigate } = useWorkspace();
   const colId = String(node.attrs.collectionId || node.attrs.databaseId || '');
   const col = workspace?.databases.find((d) => !d.deleted_at && d.id === colId);
-  const rows = (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === colId).slice(0, 6);
+
+  if (!col) {
+    return (
+      <NodeViewWrapper className="my-3" contentEditable={false}>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+            <Layers className="h-4 w-4 shrink-0" />
+            <span>
+              Embedded Collection “{String(node.attrs.title || colId || 'Unknown')}” was moved to Trash or removed.
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
+              className="rounded-md border border-amber-500/35 px-2.5 py-1 font-medium hover:bg-amber-500/15 cursor-pointer"
+            >
+              Open Trash
+            </button>
+            {editor.isEditable && (
+              <button
+                type="button"
+                onClick={() => deleteNode()}
+                className="rounded-md px-2 py-1 text-red-500 hover:bg-red-500/10 cursor-pointer"
+              >
+                Remove block
+              </button>
+            )}
+          </div>
+        </div>
+      </NodeViewWrapper>
+    );
+  }
 
   return (
     <NodeViewWrapper className="my-3" contentEditable={false}>
-      <div className="mote-card overflow-hidden rounded-xl">
-        <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-3.5 py-2.5">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Layers className="h-4 w-4 text-[var(--mote-accent)]" />
-            <span>{col?.name || String(node.attrs.title || 'Collection')}</span>
-          </div>
-          {col && (
-            <button
-              type="button"
-              onClick={() => navigate({ kind: 'collection', collectionId: col.id })}
-              className="inline-flex items-center gap-1 text-xs text-[var(--mote-accent)] hover:underline cursor-pointer"
-            >
-              Open Collection <ExternalLink className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-        <div className="divide-y divide-[var(--mote-border)]">
-          {rows.length === 0 ? (
-            <div className="px-3.5 py-4 text-xs text-[var(--mote-muted)]">No records yet</div>
-          ) : (
-            rows.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => navigate({ kind: 'note', noteId: r.id })}
-                className="flex w-full items-center justify-between px-3.5 py-2 text-left text-sm hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                <span className="truncate font-medium">{r.title || 'Untitled'}</span>
-                <span className="text-xs text-[var(--mote-muted)]">{r.tags.slice(0, 2).map((t) => `#${t}`).join(' ')}</span>
-              </button>
-            ))
-          )}
-        </div>
-      </div>
+      <Suspense fallback={<div className="mote-card rounded-2xl p-4 text-xs text-[var(--mote-muted)]">Loading Collection…</div>}>
+        <LazyCollectionView collectionId={col.id} embedded />
+      </Suspense>
     </NodeViewWrapper>
   );
 }

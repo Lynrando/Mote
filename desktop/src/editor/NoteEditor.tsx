@@ -16,6 +16,7 @@ import {
   Folder as FolderIcon,
   Hash,
   History,
+  Layers,
   MessageSquare,
   Pin,
   Plus,
@@ -69,6 +70,7 @@ import {
   NoteDocumentMenu,
   type DateMentionOption,
 } from './EditorPopovers';
+import { RecordPropertiesSection } from '../views/collections/RecordPropertiesPanel';
 
 interface NoteEditorProps {
   noteId: string;
@@ -130,6 +132,9 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
   const [tocOpen, setTocOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [docInfoOpen, setDocInfoOpen] = useState(false);
+  const [collectionPickerOpen, setCollectionPickerOpen] = useState(false);
+  const [newEmbedColName, setNewEmbedColName] = useState('');
+  const [newEmbedColTpl, setNewEmbedColTpl] = useState<'tasks' | 'reading' | 'meetings' | 'blank'>('tasks');
 
   // Find & Replace (backed by FindReplaceExtension decorations)
   const [findOpen, setFindOpen] = useState(false);
@@ -835,25 +840,9 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
             pushToast({ kind: 'error', message: `Create canvas failed: ${err instanceof Error ? err.message : String(err)}` });
           }
         },
-        onInsertCollection: async () => {
-          if (!editor) return;
-          try {
-            let target = workspace?.databases.find((d) => !d.deleted_at && !d.hidden_at);
-            if (!target) {
-              target = await api.createCollection({ name: `${titleRef.current || 'Note'} Table`, template: 'tasks' });
-              await refreshWorkspace();
-            }
-            editor
-              .chain()
-              .focus()
-              .insertContent({
-                type: 'moteCollection',
-                attrs: { collectionId: target.id, databaseId: target.id, title: target.name },
-              })
-              .run();
-          } catch (err) {
-            pushToast({ kind: 'error', message: `Embed collection failed: ${err instanceof Error ? err.message : String(err)}` });
-          }
+        onInsertCollection: () => {
+          setNewEmbedColName(`${titleRef.current || 'Note'} Table`);
+          setCollectionPickerOpen(true);
         },
         onEmbedNote: () => {
           if (!editor) return;
@@ -1619,6 +1608,22 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
             </div>
           )}
 
+          {/* Collection Record Properties (when this Note belongs to a Collection) */}
+          {!compact && !previewRev && note?.database_id && (() => {
+            const parentCol = workspace?.databases.find((d) => !d.deleted_at && d.id === note.database_id);
+            if (!parentCol) return null;
+            const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === parentCol.id);
+            return (
+              <RecordPropertiesSection
+                collection={parentCol}
+                record={note}
+                props={colProps}
+                layout="top"
+                onOpenCollection={() => navigate({ kind: 'collection', collectionId: parentCol.id })}
+              />
+            );
+          })()}
+
           {/* Block Editor Canvas (keep EditorContent persistently mounted for 1-frame note switches) */}
           {previewRev && previewDiffMode ? (
             <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-4 font-mono text-xs leading-relaxed">
@@ -1808,6 +1813,130 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
           onSelect={handleSelectDateMention}
           onClose={() => setDateMentionState(null)}
         />
+      )}
+
+      {/* Collection Picker Modal (for /collection slash command) */}
+      {collectionPickerOpen && (
+        <div
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setCollectionPickerOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mote-glass w-full max-w-md rounded-2xl p-5 text-xs shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Layers className="h-4 w-4 text-[var(--mote-accent)]" />
+                Embed Collection
+              </div>
+              <button
+                type="button"
+                onClick={() => setCollectionPickerOpen(false)}
+                className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const existingCols = (workspace?.databases || []).filter((d) => !d.deleted_at && !d.hidden_at);
+              return existingCols.length > 0 ? (
+                <div className="mb-4">
+                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+                    Existing Collections
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto">
+                    {existingCols.map((col) => (
+                      <button
+                        key={col.id}
+                        type="button"
+                        onClick={() => {
+                          editor
+                            ?.chain()
+                            .focus()
+                            .insertContent({
+                              type: 'moteCollection',
+                              attrs: { collectionId: col.id, databaseId: col.id, title: col.name },
+                            })
+                            .run();
+                          setCollectionPickerOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg border border-[var(--mote-border)] px-3 py-2 text-left hover:border-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                      >
+                        <Layers className="h-3.5 w-3.5 text-indigo-500" />
+                        <span className="truncate font-medium">{col.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })()}
+
+            <div className="border-t border-[var(--mote-border)] pt-3">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+                Or Create New Collection
+              </div>
+              <input
+                value={newEmbedColName}
+                onChange={(e) => setNewEmbedColName(e.target.value)}
+                placeholder="Collection name…"
+                className="mb-2 w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+              />
+              <div className="mb-3 grid grid-cols-4 gap-1">
+                {(['tasks', 'reading', 'meetings', 'blank'] as const).map((tpl) => (
+                  <button
+                    key={tpl}
+                    type="button"
+                    onClick={() => setNewEmbedColTpl(tpl)}
+                    className={`rounded-lg border py-1.5 capitalize cursor-pointer ${
+                      newEmbedColTpl === tpl
+                        ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                        : 'border-[var(--mote-border)] hover:bg-zinc-500/8'
+                    }`}
+                  >
+                    {tpl}
+                  </button>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCollectionPickerOpen(false)}
+                  className="rounded-lg px-3 py-1.5 text-[var(--mote-muted)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const created = await api.createCollection({
+                        name: newEmbedColName.trim() || 'Untitled Collection',
+                        template: newEmbedColTpl === 'blank' ? undefined : newEmbedColTpl,
+                      });
+                      await refreshWorkspace();
+                      editor
+                        ?.chain()
+                        .focus()
+                        .insertContent({
+                          type: 'moteCollection',
+                          attrs: { collectionId: created.id, databaseId: created.id, title: created.name },
+                        })
+                        .run();
+                      setCollectionPickerOpen(false);
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: `Create collection failed: ${err instanceof Error ? err.message : String(err)}` });
+                    }
+                  }}
+                  className="rounded-lg bg-[var(--mote-accent)] px-3.5 py-1.5 font-medium text-white cursor-pointer"
+                >
+                  Create &amp; Embed
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Document Info Modal */}

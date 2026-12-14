@@ -311,9 +311,17 @@ export class MoteApiClient {
   updateCollectionProperty(
     colId: string,
     propId: string,
-    patch: { name?: string; type?: string; config_json?: string },
+    patch: { name?: string; type?: string; config_json?: string | Record<string, unknown>; visibility?: string; sort_order?: string },
   ): Promise<PropertyDefinition> {
-    return this.request('PATCH', `/api/v1/collections/${encodeURIComponent(colId)}/properties/${encodeURIComponent(propId)}`, patch);
+    const body: Record<string, unknown> = { ...patch };
+    if (typeof patch.config_json === 'string') {
+      try {
+        body.config_json = JSON.parse(patch.config_json);
+      } catch {
+        // leave string
+      }
+    }
+    return this.request('PATCH', `/api/v1/collections/${encodeURIComponent(colId)}/properties/${encodeURIComponent(propId)}`, body);
   }
 
   deleteCollectionProperty(colId: string, propId: string): Promise<unknown> {
@@ -322,17 +330,65 @@ export class MoteApiClient {
 
   createCollectionView(
     colId: string,
-    input: { name: string; view_type: CollectionViewDef['view_type']; filter_json?: string; sort_json?: string },
+    input: {
+      name: string;
+      view_type: CollectionViewDef['view_type'];
+      group_by?: string;
+      filter_json?: string | Record<string, unknown>;
+      sort_json?: string | unknown[];
+      visible_props_json?: string | Record<string, unknown> | string[];
+    },
   ): Promise<CollectionViewDef> {
-    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/views`, input);
+    const body: Record<string, unknown> = { name: input.name, view_type: input.view_type };
+    if (input.group_by) body.group_by = input.group_by;
+    if (input.filter_json !== undefined) {
+      body.filter_json = typeof input.filter_json === 'string' ? JSON.parse(input.filter_json) : input.filter_json;
+    }
+    if (input.sort_json !== undefined) {
+      body.sort_json = typeof input.sort_json === 'string' ? JSON.parse(input.sort_json) : input.sort_json;
+    }
+    if (input.visible_props_json !== undefined) {
+      body.visible_props_json =
+        typeof input.visible_props_json === 'string' ? JSON.parse(input.visible_props_json) : input.visible_props_json;
+    }
+    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/views`, body);
   }
 
   updateCollectionView(
     colId: string,
     viewId: string,
-    patch: { name?: string; view_type?: string; filter_json?: string; sort_json?: string; visible_props_json?: string },
+    patch: {
+      name?: string;
+      view_type?: string;
+      group_by?: string;
+      filter_json?: string | Record<string, unknown>;
+      sort_json?: string | unknown[];
+      visible_props_json?: string | Record<string, unknown> | string[];
+    },
   ): Promise<CollectionViewDef> {
-    return this.request('PATCH', `/api/v1/collections/${encodeURIComponent(colId)}/views/${encodeURIComponent(viewId)}`, patch);
+    const body: Record<string, unknown> = {};
+    if (patch.name !== undefined) body.name = patch.name;
+    if (patch.view_type !== undefined) body.view_type = patch.view_type;
+    if (patch.group_by !== undefined) body.group_by = patch.group_by;
+    if (patch.filter_json !== undefined) {
+      body.filter_json = typeof patch.filter_json === 'string' ? JSON.parse(patch.filter_json) : patch.filter_json;
+    }
+    if (patch.sort_json !== undefined) {
+      body.sort_json = typeof patch.sort_json === 'string' ? JSON.parse(patch.sort_json) : patch.sort_json;
+    }
+    if (patch.visible_props_json !== undefined) {
+      body.visible_props_json =
+        typeof patch.visible_props_json === 'string' ? JSON.parse(patch.visible_props_json) : patch.visible_props_json;
+    }
+    return this.request('PATCH', `/api/v1/collections/${encodeURIComponent(colId)}/views/${encodeURIComponent(viewId)}`, body);
+  }
+
+  duplicateCollectionView(colId: string, viewId: string, name?: string): Promise<CollectionViewDef> {
+    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/views/${encodeURIComponent(viewId)}/duplicate`, name ? { name } : {});
+  }
+
+  reorderCollectionViews(colId: string, viewIds: string[]): Promise<{ views: CollectionViewDef[] }> {
+    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/views/reorder`, { view_ids: viewIds });
   }
 
   deleteCollectionView(colId: string, viewId: string): Promise<unknown> {
@@ -347,7 +403,7 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/collections/${encodeURIComponent(colId)}/records${qs}`);
   }
 
-  createCollectionRecord(colId: string, input: { title?: string; properties?: Record<string, unknown> }): Promise<NoteDetail> {
+  createCollectionRecord(colId: string, input: { title?: string; properties?: Record<string, unknown>; tags?: string[]; content_json?: JSONContent }): Promise<NoteDetail> {
     return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/records`, input);
   }
 
@@ -362,11 +418,85 @@ export class MoteApiClient {
     return this.request('DELETE', `/api/v1/notes/${encodeURIComponent(noteId)}/properties/${encodeURIComponent(propId)}`);
   }
 
-  instantiateCollectionTemplate(colId: string, tplId?: string): Promise<NoteDetail> {
+  // Collection Templates (full CRUD + default + duplicate + instantiate with overrides)
+  listCollectionTemplates(colId: string): Promise<{ templates: Template[] }> {
+    return this.request('GET', `/api/v1/collections/${encodeURIComponent(colId)}/templates`);
+  }
+
+  getCollectionTemplate(colId: string, tplId: string): Promise<Template> {
+    return this.request('GET', `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}`);
+  }
+
+  createCollectionTemplate(
+    colId: string,
+    input: {
+      name: string;
+      from_note_id?: string;
+      icon?: string;
+      description?: string;
+      title_pattern?: string;
+      content_json?: JSONContent | null;
+      content?: string;
+      tags?: string[];
+      properties?: Record<string, unknown>;
+      is_default?: boolean;
+    },
+  ): Promise<Template> {
+    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/templates`, input);
+  }
+
+  updateCollectionTemplate(
+    colId: string,
+    tplId: string,
+    patch: {
+      name?: string;
+      icon?: string;
+      description?: string;
+      title_pattern?: string;
+      content_json?: JSONContent | null;
+      content?: string;
+      tags?: string[];
+      properties?: Record<string, unknown>;
+      unset_properties?: string[];
+      is_default?: boolean;
+    },
+  ): Promise<Template> {
+    return this.request('PATCH', `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}`, patch);
+  }
+
+  deleteCollectionTemplate(colId: string, tplId: string): Promise<unknown> {
+    return this.request('DELETE', `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}`);
+  }
+
+  duplicateCollectionTemplate(colId: string, tplId: string): Promise<Template> {
+    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}/duplicate`, {});
+  }
+
+  setDefaultCollectionTemplate(colId: string, tplId: string): Promise<Template> {
+    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}/default`, {});
+  }
+
+  clearDefaultCollectionTemplate(colId: string): Promise<unknown> {
+    return this.request('DELETE', `/api/v1/collections/${encodeURIComponent(colId)}/templates/default`);
+  }
+
+  instantiateCollectionTemplate(
+    colId: string,
+    tplId?: string,
+    overrides?: { title?: string; extra_tags?: string[]; properties?: Record<string, unknown> },
+  ): Promise<NoteDetail> {
     if (tplId) {
-      return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}/instantiate`, {});
+      return this.request(
+        'POST',
+        `/api/v1/collections/${encodeURIComponent(colId)}/templates/${encodeURIComponent(tplId)}/instantiate`,
+        overrides ?? {},
+      );
     }
-    return this.request('POST', `/api/v1/collections/${encodeURIComponent(colId)}/templates/instantiate`, {});
+    return this.request(
+      'POST',
+      `/api/v1/collections/${encodeURIComponent(colId)}/templates/instantiate`,
+      overrides ?? {},
+    );
   }
 
   // Templates

@@ -33,11 +33,15 @@ export function resolveTemplateTitle(pattern: string): string {
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const weekday = now.toLocaleDateString('en-US', { weekday: 'long' });
+  const tomorrowDate = new Date(now);
+  tomorrowDate.setDate(now.getDate() + 1);
+  const tomorrow = `${tomorrowDate.getFullYear()}-${pad(tomorrowDate.getMonth() + 1)}-${pad(tomorrowDate.getDate())}`;
   return pattern
     .replace(/@Today/gi, today)
     .replace(/@Now/gi, `${today} ${time}`)
     .replace(/@Time/gi, time)
-    .replace(/@Weekday/gi, weekday);
+    .replace(/@Weekday/gi, weekday)
+    .replace(/@Tomorrow/gi, tomorrow);
 }
 
 const TAG_PALETTES = [

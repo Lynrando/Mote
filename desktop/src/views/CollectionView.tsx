@@ -1,119 +1,93 @@
-import React, { lazy, Suspense, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   Calendar as CalendarIcon,
+  ChevronDown,
   Columns3,
+  ExternalLink,
+  EyeOff,
+  Filter,
+  FolderInput,
   Layers,
   LayoutGrid,
+  Link2,
   List,
+  MoreHorizontal,
   Plus,
   Search,
+  SlidersHorizontal,
   Table2,
   Trash2,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { useVirtualRows } from '../hooks/useVirtualRows';
-import type { CollectionViewDef, NoteSummary, PropertyDefinition } from '../types/mote';
-import { formatRelativeTime, unwrapPropValue } from '../utils/format';
+import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } from '../types/mote';
+import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
+import {
+  OPTION_COLOR_CLASSES,
+  PROPERTY_TYPES,
+  SEMANTIC_COLORS,
+  SYS_PROP_CREATED,
+  SYS_PROP_EDITED,
+  SYS_PROP_TAGS,
+  SYS_PROP_TITLE,
+  applyViewFilters,
+  applyViewSorts,
+  buildPropertyConfigObject,
+  defaultConfigForType,
+  deriveInitialPropsFromFilters,
+  formatCellBadges,
+  parsePropertyConfig,
+  parseViewFilterConfig,
+  parseViewSortRules,
+  parseVisiblePropsConfig,
+  resolveOption,
+  type PropertyVisibility,
+  type SelectOption,
+  type ViewFilterConfig,
+  type ViewSortRule,
+  type VisiblePropsConfig,
+} from './collections/collectionQuery';
+import { PropertyCellEditor, RecordTagsCell } from './collections/CollectionCells';
+import {
+  AddViewPopover,
+  BatchActionBar,
+  EditPropertyModal,
+  FilterPopover,
+  PropertiesPopover,
+  SortPopover,
+  ViewOptionsPopover,
+} from './collections/CollectionPopovers';
+import { CollectionTemplateEditorDrawer, SplitNewRecordButton } from './collections/CollectionTemplates';
+import { RecordSidePeekDrawer } from './collections/RecordPropertiesPanel';
 
 const TABLE_ROW_HEIGHT = 40;
 const LIST_ROW_HEIGHT = 44;
 
-const NoteEditor = lazy(() => import('../editor/NoteEditor'));
-
-interface SelectOption {
-  id: string;
-  label: string;
-  color?: string;
-  group?: string;
-}
-
-const OPTION_COLOR_CLASSES: Record<string, string> = {
-  blue: 'bg-blue-500/14 text-blue-700 dark:text-blue-300',
-  green: 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300',
-  amber: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
-  purple: 'bg-purple-500/14 text-purple-700 dark:text-purple-300',
-  rose: 'bg-rose-500/14 text-rose-700 dark:text-rose-300',
-  slate: 'bg-zinc-500/14 text-[var(--mote-fg)]',
-};
-
-const PROPERTY_TYPE_LABELS: Array<[PropertyDefinition['type'], string]> = [
-  ['text', 'Text'],
-  ['number', 'Number'],
-  ['select', 'Select'],
-  ['multi_select', 'Multi-select'],
-  ['status', 'Status'],
-  ['date', 'Date'],
-  ['checkbox', 'Checkbox'],
-  ['url', 'URL'],
-  ['email', 'Email'],
-  ['phone', 'Phone'],
-  ['created_time', 'Created time'],
-  ['updated_time', 'Last edited time'],
-];
-
-function parseOptions(configJson: string): SelectOption[] {
-  try {
-    const parsed = JSON.parse(configJson || '{}') as { options?: SelectOption[] | Record<string, SelectOption> };
-    if (Array.isArray(parsed.options)) return parsed.options;
-    if (parsed.options && typeof parsed.options === 'object') {
-      return Object.entries(parsed.options).map(([k, v]) => ({
-        id: v.id || k,
-        label: v.label || k,
-        color: v.color,
-        group: v.group,
-      }));
-    }
-    return [];
-  } catch {
-    return [];
+function viewIcon(type: CollectionViewDef['view_type']) {
+  switch (type) {
+    case 'board':
+      return Columns3;
+    case 'gallery':
+      return LayoutGrid;
+    case 'list':
+      return List;
+    case 'calendar':
+      return CalendarIcon;
+    default:
+      return Table2;
   }
-}
-
-function resolveOption(opts: SelectOption[], raw: unknown): SelectOption | null {
-  const s = String(raw ?? '').trim();
-  if (!s) return null;
-  return opts.find((o) => o.id === s) ?? opts.find((o) => o.label === s) ?? null;
-}
-
-function formatCellBadge(p: PropertyDefinition, val: unknown): Array<{ label: string; colorClass: string }> {
-  if (val == null || val === '') return [];
-  if (p.type === 'select' || p.type === 'status') {
-    const opts = parseOptions(p.config_json);
-    const opt = resolveOption(opts, val);
-    return [
-      {
-        label: opt?.label ?? String(val),
-        colorClass: OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate,
-      },
-    ];
-  }
-  if (p.type === 'multi_select') {
-    const opts = parseOptions(p.config_json);
-    const arr = Array.isArray(val) ? val : [val];
-    return arr
-      .filter((x) => x != null && String(x).trim() !== '')
-      .map((x) => {
-        const opt = resolveOption(opts, x);
-        return {
-          label: opt?.label ?? String(x),
-          colorClass: OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate,
-        };
-      });
-  }
-  if (p.type === 'checkbox') {
-    return val ? [{ label: p.name, colorClass: OPTION_COLOR_CLASSES.green }] : [];
-  }
-  return [{ label: String(val), colorClass: OPTION_COLOR_CLASSES.slate }];
 }
 
 export default function CollectionView({
   collectionId,
   initialRecordId,
+  embedded = false,
 }: {
   collectionId: string;
   initialRecordId?: string;
+  embedded?: boolean;
 }) {
   const { api, workspace, refreshWorkspace, pushToast, navigate, prefetchNote } = useWorkspace();
 
@@ -123,13 +97,36 @@ export default function CollectionView({
     [collectionId, workspace?.properties],
   );
   const views = useMemo(
-    () => (workspace?.views || []).filter((v) => !v.deleted_at && v.database_id === collectionId),
+    () =>
+      (workspace?.views || [])
+        .filter((v) => !v.deleted_at && v.database_id === collectionId)
+        .sort((a, b) => (a.sort_order || '').localeCompare(b.sort_order || '') || a.created_at - b.created_at),
     [collectionId, workspace?.views],
   );
   const rawRecords = useMemo(
     () => (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === collectionId),
     [collectionId, workspace?.notes],
   );
+  const activeFolders = useMemo(
+    () => (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden),
+    [workspace?.folders],
+  );
+
+  // Collection Templates (fetched fresh so full default properties & is_default are accurate)
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const reloadTemplates = useCallback(async () => {
+    try {
+      const res = await api.listCollectionTemplates(collectionId);
+      setTemplates(res.templates || []);
+    } catch {
+      const fallback = (workspace?.templates || []).filter((t) => !t.deleted_at && t.database_id === collectionId);
+      setTemplates(fallback);
+    }
+  }, [api, collectionId, workspace?.templates]);
+
+  useEffect(() => {
+    void reloadTemplates();
+  }, [reloadTemplates]);
 
   const propValueMap = useMemo(() => {
     const m = new Map<string, Map<string, unknown>>();
@@ -145,70 +142,188 @@ export default function CollectionView({
     return m;
   }, [workspace?.property_values]);
 
-  const [activeViewType, setActiveViewType] = useState<CollectionViewDef['view_type']>(views[0]?.view_type || 'table');
+  // Active Saved View selection
+  const [activeViewId, setActiveViewId] = useState<string>(() => views[0]?.id || '');
+  useEffect(() => {
+    if (views.length > 0 && !views.some((v) => v.id === activeViewId)) {
+      setActiveViewId(views[0].id);
+    }
+  }, [activeViewId, views]);
+
+  const activeView = views.find((v) => v.id === activeViewId) ?? views[0] ?? null;
+  const activeViewType: CollectionViewDef['view_type'] = activeView?.view_type || 'table';
+
+  const filterConfig = useMemo(() => parseViewFilterConfig(activeView), [activeView]);
+  const sortRules = useMemo(() => parseViewSortRules(activeView), [activeView]);
+  const visConfig = useMemo(() => parseVisiblePropsConfig(activeView, props), [activeView, props]);
+
+  // Ordered visible properties in current view
+  const orderedVisibleProps = useMemo(() => {
+    const hiddenSet = new Set(visConfig.hidden);
+    const byId = new Map(props.map((p) => [p.id, p]));
+    const list: PropertyDefinition[] = [];
+    for (const id of visConfig.order) {
+      if (!hiddenSet.has(id) && byId.has(id)) list.push(byId.get(id)!);
+    }
+    for (const p of props) {
+      if (!hiddenSet.has(p.id) && !list.some((x) => x.id === p.id)) list.push(p);
+    }
+    return list;
+  }, [props, visConfig]);
+
+  // Local UI state
   const [search, setSearch] = useState('');
-  const [sortKey, setSortKey] = useState<{ field: string; dir: 'asc' | 'desc' } | null>(null);
   const [sidePeekNoteId, setSidePeekNoteId] = useState<string | null>(initialRecordId ?? null);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [colNameDraft, setColNameDraft] = useState(collection?.name || '');
+  const [colMenuOpen, setColMenuOpen] = useState(false);
+  const [colMoveOpen, setColMoveOpen] = useState(false);
+  const [addViewOpen, setAddViewOpen] = useState(false);
+  const [viewOptsOpenId, setViewOptsOpenId] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
+  const [propsPopOpen, setPropsPopOpen] = useState(false);
   const [addingProp, setAddingProp] = useState(false);
   const [newPropName, setNewPropName] = useState('');
   const [newPropType, setNewPropType] = useState<PropertyDefinition['type']>('select');
+  const [editingProp, setEditingProp] = useState<PropertyDefinition | null>(null);
+  const [headerMenuPropId, setHeaderMenuPropId] = useState<string | null>(null);
+  const [editingRowTitleId, setEditingRowTitleId] = useState<string | null>(null);
+  const [editingRowTitleDraft, setEditingRowTitleDraft] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const lastCheckedIdxRef = useRef<number | null>(null);
+  const [templateEditor, setTemplateEditor] = useState<{ open: boolean; tpl: Template | null }>({ open: false, tpl: null });
+  const [addingGroupName, setAddingGroupName] = useState('');
+  const [addingGroupOpen, setAddingGroupOpen] = useState(false);
+  const [boardColMenuId, setBoardColMenuId] = useState<string | null>(null);
+  const [renamingGroupOpt, setRenamingGroupOpt] = useState<{ id: string; label: string } | null>(null);
   const [calMonthOffset, setCalMonthOffset] = useState(0);
+  const colMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const getCell = (noteId: string, propId: string): unknown => propValueMap.get(noteId)?.get(propId) ?? null;
+  useEffect(() => {
+    setColNameDraft(collection?.name || '');
+  }, [collection?.name]);
 
-  const records = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    let list = rawRecords.filter((r) => {
-      if (!q) return true;
-      if ((r.title || '').toLowerCase().includes(q)) return true;
-      for (const p of props) {
-        const v = getCell(r.id, p.id);
-        if (v != null && String(v).toLowerCase().includes(q)) return true;
+  // Dismiss collection overflow menu & clear selection on Esc
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (colMenuOpen && colMenuRef.current && !colMenuRef.current.contains(e.target as Node)) {
+        setColMenuOpen(false);
+        setColMoveOpen(false);
       }
-      return false;
-    });
-    if (sortKey) {
-      list = [...list].sort((a, b) => {
-        const va = sortKey.field === 'title' ? a.title || '' : String(getCell(a.id, sortKey.field) ?? '');
-        const vb = sortKey.field === 'title' ? b.title || '' : String(getCell(b.id, sortKey.field) ?? '');
-        const cmp = va.localeCompare(vb, undefined, { numeric: true });
-        return sortKey.dir === 'asc' ? cmp : -cmp;
-      });
-    }
-    return list;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawRecords, search, sortKey, props, propValueMap]);
+      if (headerMenuPropId) setHeaderMenuPropId(null);
+      if (boardColMenuId) setBoardColMenuId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (colMenuOpen) {
+          setColMenuOpen(false);
+          setColMoveOpen(false);
+        } else if (selectedIds.size > 0 && !sidePeekNoteId) {
+          setSelectedIds(new Set());
+        }
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [boardColMenuId, colMenuOpen, headerMenuPropId, selectedIds.size, sidePeekNoteId]);
+
+  const getCell = useCallback(
+    (noteId: string, propId: string): unknown => propValueMap.get(noteId)?.get(propId) ?? null,
+    [propValueMap],
+  );
+
+  // Filtered & sorted records
+  const records = useMemo(() => {
+    const filtered = applyViewFilters(rawRecords, filterConfig, props, getCell, search);
+    return applyViewSorts(filtered, sortRules, props, getCell);
+  }, [filterConfig, getCell, props, rawRecords, search, sortRules]);
 
   const tableVirtual = useVirtualRows(records.length, TABLE_ROW_HEIGHT, 8);
   const listVirtual = useVirtualRows(records.length, LIST_ROW_HEIGHT, 8);
 
-  const tableGridCols = useMemo(
-    () => `minmax(220px, 2fr) ${props.map(() => 'minmax(140px, 1fr)').join(' ')} 44px`,
-    [props],
-  );
-  const tableMinWidth = 220 + props.length * 140 + 44;
+  // Dynamic column widths (persisted in visible_props_json.columnWidths)
+  const [draftColWidths, setDraftColWidths] = useState<Record<string, number>>({});
+  const getColWidth = (key: string, fallback: number) => draftColWidths[key] ?? visConfig.columnWidths[key] ?? fallback;
+
+  const tableGridCols = useMemo(() => {
+    const titleW = getColWidth(SYS_PROP_TITLE, 230);
+    const propCols = orderedVisibleProps.map((p) => `${getColWidth(p.id, 150)}px`).join(' ');
+    const tagsW = getColWidth(SYS_PROP_TAGS, 130);
+    return `34px ${titleW}px ${propCols}${propCols ? ' ' : ''}${tagsW}px 44px`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftColWidths, orderedVisibleProps, visConfig.columnWidths]);
+
+  const tableMinWidth = useMemo(() => {
+    let w = 34 + getColWidth(SYS_PROP_TITLE, 230) + getColWidth(SYS_PROP_TAGS, 130) + 44;
+    for (const p of orderedVisibleProps) w += getColWidth(p.id, 150);
+    return w;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftColWidths, orderedVisibleProps, visConfig.columnWidths]);
+
+  // View persistence helpers
+  const persistViewPatch = async (
+    patch: {
+      name?: string;
+      view_type?: CollectionViewDef['view_type'];
+      filter_json?: ViewFilterConfig;
+      sort_json?: ViewSortRule[];
+      visible_props_json?: VisiblePropsConfig;
+    },
+    targetViewId = activeView?.id,
+  ) => {
+    if (!targetViewId) return;
+    try {
+      await api.updateCollectionView(collectionId, targetViewId, {
+        name: patch.name,
+        view_type: patch.view_type,
+        filter_json: patch.filter_json as unknown as Record<string, unknown> | undefined,
+        sort_json: patch.sort_json as unknown[] | undefined,
+        visible_props_json: patch.visible_props_json as unknown as Record<string, unknown> | undefined,
+      });
+      await refreshWorkspace();
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Update view failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const startColumnResize = (e: React.MouseEvent, colKey: string, initialWidth: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    let finalWidth = initialWidth;
+    const onMove = (ev: MouseEvent) => {
+      finalWidth = Math.max(88, Math.min(520, Math.round(initialWidth + (ev.clientX - startX))));
+      setDraftColWidths((prev) => ({ ...prev, [colKey]: finalWidth }));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      const nextWidths = { ...visConfig.columnWidths, [colKey]: finalWidth };
+      setDraftColWidths((prev) => {
+        const copy = { ...prev };
+        delete copy[colKey];
+        return copy;
+      });
+      void persistViewPatch({ visible_props_json: { ...visConfig, columnWidths: nextWidths } });
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   if (!collection) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--mote-muted)]">
+      <div className="flex h-full items-center justify-center p-6 text-sm text-[var(--mote-muted)]">
         Collection not found.
       </div>
     );
   }
 
-  const handleAddRecord = async (initialProps?: Record<string, unknown>) => {
-    try {
-      const created = await api.createCollectionRecord(collectionId, {
-        title: 'Untitled',
-        properties: initialProps,
-      });
-      await refreshWorkspace();
-      setSidePeekNoteId(created.id);
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Create record failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
-  };
-
+  // Record & property mutations
   const handleCellUpdate = async (noteId: string, prop: PropertyDefinition, val: unknown) => {
     try {
       if (val === null || val === '') {
@@ -222,174 +337,165 @@ export default function CollectionView({
     }
   };
 
-  const handleAddProperty = async () => {
-    const name = newPropName.trim();
-    if (!name) return;
+  const handleCreateOptionInline = async (prop: PropertyDefinition, label: string): Promise<SelectOption | null> => {
     try {
-      const configJson =
-        newPropType === 'status'
-          ? JSON.stringify({
-              options: [
-                { id: 'opt_not_started', label: 'Not started', color: 'slate', group: 'to_do' },
-                { id: 'opt_in_progress', label: 'In progress', color: 'blue', group: 'in_progress' },
-                { id: 'opt_done', label: 'Done', color: 'green', group: 'complete' },
-              ],
-            })
-          : newPropType === 'select' || newPropType === 'multi_select'
-            ? JSON.stringify({
-                options: [
-                  { id: 'opt_todo', label: 'To Do', color: 'slate' },
-                  { id: 'opt_in_progress', label: 'In Progress', color: 'blue' },
-                  { id: 'opt_done', label: 'Done', color: 'green' },
-                ],
-              })
-            : '{}';
-      await api.createCollectionProperty(collectionId, { name, type: newPropType, config_json: configJson });
+      const cfg = parsePropertyConfig(prop.config_json);
+      const created: SelectOption = {
+        id: `opt_${Date.now().toString(36)}_${label.toLowerCase().replace(/\W+/g, '_').slice(0, 14)}`,
+        label,
+        color: SEMANTIC_COLORS[cfg.options.length % SEMANTIC_COLORS.length].id,
+        group: prop.type === 'status' ? 'in_progress' : undefined,
+      };
+      const nextCfg = buildPropertyConfigObject(cfg.raw, { options: [...cfg.options, created] });
+      await api.updateCollectionProperty(collectionId, prop.id, { config_json: nextCfg });
+      await refreshWorkspace();
+      return created;
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Create option failed: ${err instanceof Error ? err.message : String(err)}` });
+      return null;
+    }
+  };
+
+  const handleCreateRecord = async (extraProps?: Record<string, unknown>, tpl?: Template | null) => {
+    try {
+      const inherited = deriveInitialPropsFromFilters(filterConfig, props);
+      const mergedProps = { ...inherited, ...(extraProps || {}) };
+      const defaultTpl = tpl !== undefined ? tpl : templates.find((t) => t.is_default) ?? null;
+
+      let created;
+      if (defaultTpl) {
+        created = await api.instantiateCollectionTemplate(collectionId, defaultTpl.id, {
+          properties: Object.keys(mergedProps).length ? mergedProps : undefined,
+        });
+      } else {
+        created = await api.createCollectionRecord(collectionId, {
+          title: 'Untitled',
+          properties: Object.keys(mergedProps).length ? mergedProps : undefined,
+        });
+      }
+      await refreshWorkspace();
+      setSidePeekNoteId(created.id);
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Create record failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleDeleteRecords = async (recs: NoteSummary[]) => {
+    if (recs.length === 0) return;
+    try {
+      await Promise.all(recs.map((r) => api.deleteNote(r.id)));
+      setSelectedIds(new Set());
+      if (sidePeekNoteId && recs.some((r) => r.id === sidePeekNoteId)) setSidePeekNoteId(null);
+      await refreshWorkspace();
+      pushToast({
+        kind: 'undo',
+        message: recs.length === 1 ? `Moved "${recs[0].title || 'Untitled'}" to Trash` : `Moved ${recs.length} records to Trash`,
+        onUndo: async () => {
+          await Promise.all(recs.map((r) => api.restoreNote(r.id)));
+          await refreshWorkspace();
+        },
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleBatchDuplicate = async () => {
+    const targets = records.filter((r) => selectedIds.has(r.id));
+    if (targets.length === 0) return;
+    try {
+      for (const r of targets) {
+        const propsObj: Record<string, unknown> = {};
+        for (const p of props) {
+          if (p.type === 'created_time' || p.type === 'updated_time') continue;
+          const v = getCell(r.id, p.id);
+          if (v !== null && v !== '') propsObj[p.name] = v;
+        }
+        await api.createCollectionRecord(collectionId, {
+          title: `${r.title || 'Untitled'} (Copy)`,
+          properties: propsObj,
+          tags: r.tags,
+        });
+      }
+      setSelectedIds(new Set());
+      await refreshWorkspace();
+      pushToast({ kind: 'success', message: `Duplicated ${targets.length} record${targets.length === 1 ? '' : 's'}` });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Duplicate failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleAddProperty = async (customName?: string, customType?: PropertyDefinition['type']) => {
+    const name = (customName ?? newPropName).trim();
+    const type = customType ?? newPropType;
+    if (!name) return null;
+    try {
+      const cfg = defaultConfigForType(type);
+      const created = await api.createCollectionProperty(collectionId, {
+        name,
+        type,
+        config_json: JSON.stringify(cfg),
+      });
       setNewPropName('');
       setAddingProp(false);
       await refreshWorkspace();
+      return created;
     } catch (err) {
       pushToast({ kind: 'error', message: `Add property failed: ${err instanceof Error ? err.message : String(err)}` });
+      return null;
     }
   };
 
-  const groupProp = props.find((p) => p.type === 'status' || p.type === 'select') ?? null;
-  const dateProp = props.find((p) => p.type === 'date') ?? null;
-
-  const renderCellEditor = (rec: NoteSummary, p: PropertyDefinition) => {
-    const val = getCell(rec.id, p.id);
-    if (p.type === 'checkbox') {
-      return (
-        <input
-          type="checkbox"
-          checked={Boolean(val)}
-          onChange={(e) => void handleCellUpdate(rec.id, p, e.target.checked)}
-          className="h-4 w-4 accent-[var(--mote-accent)] cursor-pointer"
-        />
-      );
+  const handleSaveCollectionName = async () => {
+    setEditingTitle(false);
+    const trimmed = colNameDraft.trim();
+    if (!trimmed || trimmed === collection.name) {
+      setColNameDraft(collection.name);
+      return;
     }
-    if (p.type === 'select' || p.type === 'status') {
-      const opts = parseOptions(p.config_json);
-      const matched = resolveOption(opts, val);
-      const pillCls = matched ? OPTION_COLOR_CLASSES[matched.color || 'slate'] : '';
-      return (
-        <select
-          value={matched?.id ?? ''}
-          onChange={(e) => void handleCellUpdate(rec.id, p, e.target.value || null)}
-          className={`w-full rounded-md py-0.5 px-1.5 text-xs outline-none cursor-pointer ${pillCls || 'bg-transparent'}`}
-        >
-          <option value="">—</option>
-          {opts.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      );
+    try {
+      await api.updateCollection(collectionId, { name: trimmed });
+      await refreshWorkspace();
+    } catch (err) {
+      setColNameDraft(collection.name);
+      pushToast({ kind: 'error', message: `Rename failed: ${err instanceof Error ? err.message : String(err)}` });
     }
-    if (p.type === 'multi_select') {
-      const opts = parseOptions(p.config_json);
-      const currentIds = (Array.isArray(val) ? val : val ? [val] : [])
-        .map((x) => resolveOption(opts, x)?.id ?? String(x))
-        .filter(Boolean);
-      const remaining = opts.filter((o) => !currentIds.includes(o.id));
-      return (
-        <div className="flex flex-wrap items-center gap-1 overflow-hidden">
-          {currentIds.map((id) => {
-            const opt = resolveOption(opts, id);
-            return (
-              <span
-                key={id}
-                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                  OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate
-                }`}
-              >
-                {opt?.label ?? id}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = currentIds.filter((x) => x !== id);
-                    void handleCellUpdate(rec.id, p, next.length ? next : null);
-                  }}
-                  className="ml-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-                >
-                  ×
-                </button>
-              </span>
-            );
-          })}
-          {remaining.length > 0 && (
-            <select
-              value=""
-              onChange={(e) => {
-                if (!e.target.value) return;
-                void handleCellUpdate(rec.id, p, [...currentIds, e.target.value]);
-              }}
-              className="w-6 rounded bg-transparent text-[10px] text-[var(--mote-muted)] outline-none cursor-pointer"
-              title="Add option"
-            >
-              <option value="">+</option>
-              {remaining.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      );
-    }
-    if (p.type === 'date') {
-      return (
-        <input
-          type="date"
-          value={String(val ?? '').slice(0, 10)}
-          onChange={(e) => void handleCellUpdate(rec.id, p, e.target.value || null)}
-          className="w-full bg-transparent text-xs outline-none"
-        />
-      );
-    }
-    if (p.type === 'created_time' || p.type === 'updated_time') {
-      return <span className="text-xs text-[var(--mote-muted)]">{formatRelativeTime(p.type === 'created_time' ? rec.created_at : rec.updated_at)}</span>;
-    }
-    const serialized = val != null ? String(val) : '';
-    return (
-      <input
-        key={`${rec.id}:${p.id}:${serialized}`}
-        defaultValue={serialized}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            (e.currentTarget as HTMLInputElement).value = serialized;
-            e.currentTarget.blur();
-          } else if (e.key === 'Enter') {
-            e.currentTarget.blur();
-          }
-        }}
-        onBlur={(e) => {
-          const raw = e.target.value;
-          if (raw === serialized) return;
-          if (p.type === 'number') {
-            if (raw.trim() === '') {
-              void handleCellUpdate(rec.id, p, null);
-              return;
-            }
-            const parsed = Number(raw);
-            if (!Number.isFinite(parsed)) {
-              e.target.value = serialized;
-              pushToast({ kind: 'error', message: `"${p.name}" must be a valid number` });
-              return;
-            }
-            void handleCellUpdate(rec.id, p, parsed);
-            return;
-          }
-          void handleCellUpdate(rec.id, p, raw || null);
-        }}
-        className="w-full bg-transparent text-xs outline-none focus:rounded focus:bg-[var(--mote-accent-soft)] focus:px-1"
-      />
-    );
   };
 
-  // Calendar math
+  const toggleRowCheck = (idx: number, recId: string, shiftKey: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastCheckedIdxRef.current !== null) {
+        const start = Math.min(lastCheckedIdxRef.current, idx);
+        const end = Math.max(lastCheckedIdxRef.current, idx);
+        for (let i = start; i <= end; i++) {
+          if (records[i]) next.add(records[i].id);
+        }
+      } else if (next.has(recId)) {
+        next.delete(recId);
+      } else {
+        next.add(recId);
+      }
+      lastCheckedIdxRef.current = idx;
+      return next;
+    });
+  };
+
+  // Board grouping property (persisted in filter_json.groupBy)
+  const groupableProps = props.filter((p) => p.type === 'status' || p.type === 'select');
+  const groupProp =
+    (filterConfig.groupBy ? groupableProps.find((p) => p.id === filterConfig.groupBy) : null) ??
+    groupableProps[0] ??
+    null;
+
+  // Calendar date property (persisted in filter_json.dateProp)
+  const dateProps = props.filter((p) => p.type === 'date');
+  const dateProp =
+    (filterConfig.dateProp ? dateProps.find((p) => p.id === filterConfig.dateProp) : null) ??
+    dateProps[0] ??
+    null;
+
+  // Calendar month grid (including adjacent-month leading/trailing days)
   const calBase = new Date();
   calBase.setDate(1);
   calBase.setMonth(calBase.getMonth() + calMonthOffset);
@@ -397,95 +503,505 @@ export default function CollectionView({
   const calMonth = calBase.getMonth();
   const firstDow = new Date(calYear, calMonth, 1).getDay();
   const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-  const calCells = Array.from({ length: firstDow + daysInMonth }, (_, i) => (i < firstDow ? null : i - firstDow + 1));
+  const totalSlots = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const todayObj = new Date();
+  const todayIso = `${todayObj.getFullYear()}-${pad(todayObj.getMonth() + 1)}-${pad(todayObj.getDate())}`;
+
+  const calGridDays = Array.from({ length: totalSlots }, (_, idx) => {
+    const d = new Date(calYear, calMonth, idx - firstDow + 1);
+    const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return {
+      day: d.getDate(),
+      iso,
+      inCurrentMonth: d.getMonth() === calMonth,
+      isToday: iso === todayIso,
+    };
+  });
+
+  const fieldLabel = (fieldId: string) => {
+    if (fieldId === SYS_PROP_TITLE) return 'Title';
+    if (fieldId === SYS_PROP_TAGS) return '#Tags';
+    if (fieldId === SYS_PROP_CREATED) return 'Created';
+    if (fieldId === SYS_PROP_EDITED) return 'Last edited';
+    return props.find((p) => p.id === fieldId)?.name || fieldId;
+  };
 
   return (
-    <div className="relative flex h-full min-h-0 flex-1 overflow-hidden">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-6 pt-5 md:px-8">
-        {/* Header */}
-        <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/14 text-indigo-500">
-              <Layers className="h-5 w-5" />
+    <div className={`relative flex min-h-0 flex-1 overflow-hidden ${embedded ? 'rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-card)]' : 'h-full'}`}>
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : 'px-6 pt-5 md:px-8'}`}>
+        {/* Collection Header (Inline Rename + Collection ⋯ Menu) */}
+        <div className={`flex shrink-0 items-center justify-between gap-3 ${embedded ? 'mb-2' : 'mb-3'}`}>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className={`flex shrink-0 items-center justify-center rounded-xl bg-indigo-500/14 text-indigo-500 ${embedded ? 'h-7 w-7' : 'h-9 w-9'}`}>
+              <Layers className={embedded ? 'h-4 w-4' : 'h-5 w-5'} />
             </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">{collection.name}</h1>
-              {collection.description && <p className="text-xs text-[var(--mote-muted)]">{collection.description}</p>}
+            <div className="min-w-0">
+              {editingTitle && !embedded ? (
+                <input
+                  autoFocus
+                  value={colNameDraft}
+                  onChange={(e) => setColNameDraft(e.target.value)}
+                  onBlur={() => void handleSaveCollectionName()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveCollectionName();
+                    } else if (e.key === 'Escape') {
+                      setColNameDraft(collection.name);
+                      setEditingTitle(false);
+                    }
+                  }}
+                  className="rounded-lg border border-[var(--mote-accent)] bg-transparent px-1.5 text-xl font-bold tracking-tight outline-none"
+                />
+              ) : (
+                <h1
+                  onClick={() => !embedded && setEditingTitle(true)}
+                  title={embedded ? collection.name : 'Click to rename Collection'}
+                  className={`truncate font-bold tracking-tight ${embedded ? 'text-sm' : 'cursor-text text-xl hover:opacity-85'}`}
+                >
+                  {collection.name}
+                </h1>
+              )}
+              {!embedded && collection.description && (
+                <p className="truncate text-xs text-[var(--mote-muted)]">{collection.description}</p>
+              )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* View Switcher */}
-            <div className="flex items-center rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-0.5 text-xs">
-              {(
-                [
-                  ['table', 'Table', Table2],
-                  ['board', 'Board', Columns3],
-                  ['gallery', 'Gallery', LayoutGrid],
-                  ['list', 'List', List],
-                  ['calendar', 'Calendar', CalendarIcon],
-                ] as const
-              ).map(([vt, label, Icon]) => (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {embedded ? (
+              <button
+                type="button"
+                onClick={() => navigate({ kind: 'collection', collectionId })}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              >
+                Open full <ExternalLink className="h-3 w-3" />
+              </button>
+            ) : (
+              <div ref={colMenuRef} className="relative">
                 <button
-                  key={vt}
                   type="button"
-                  onClick={() => setActiveViewType(vt)}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 cursor-pointer ${
-                    activeViewType === vt ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
-                  }`}
+                  aria-label="Collection actions"
+                  onClick={() => setColMenuOpen((v) => !v)}
+                  className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
+                  <MoreHorizontal className="h-4 w-4" />
                 </button>
-              ))}
+                {colMenuOpen && (
+                  <div className="mote-glass absolute right-0 top-full z-50 mt-1 w-52 rounded-xl p-1 text-xs shadow-2xl">
+                    <button
+                      type="button"
+                      onClick={() => setColMoveOpen((v) => !v)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
+                      </span>
+                      <span className="text-[10px]">{colMoveOpen ? '▾' : '▸'}</span>
+                    </button>
+                    {colMoveOpen && (
+                      <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.updateCollection(collectionId, { folder_id: null });
+                            await refreshWorkspace();
+                            setColMenuOpen(false);
+                          }}
+                          className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                        >
+                          Workspace Root
+                        </button>
+                        {activeFolders.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={async () => {
+                              await api.updateCollection(collectionId, { folder_id: f.id });
+                              await refreshWorkspace();
+                              setColMenuOpen(false);
+                            }}
+                            className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                          >
+                            {f.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(`mote://collection/${collectionId}`);
+                        pushToast({ kind: 'success', message: 'Link copied' });
+                        setColMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextHidden = !collection.hidden_at;
+                        await api.updateCollection(collectionId, { hidden: nextHidden });
+                        await refreshWorkspace();
+                        setColMenuOpen(false);
+                        if (nextHidden) navigate({ kind: 'home' });
+                        pushToast({
+                          kind: 'undo',
+                          message: nextHidden ? 'Moved Collection to Hidden Space' : 'Restored Collection from Hidden Space',
+                          onUndo: async () => {
+                            await api.updateCollection(collectionId, { hidden: !nextHidden });
+                            await refreshWorkspace();
+                          },
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                      {collection.hidden_at ? 'Unhide Collection' : 'Move to Hidden Space'}
+                    </button>
+                    <div className="my-1 border-t border-[var(--mote-border)]" />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setColMenuOpen(false);
+                        await api.deleteCollection(collectionId);
+                        await refreshWorkspace();
+                        navigate({ kind: 'home' });
+                        pushToast({
+                          kind: 'undo',
+                          message: `Moved "${collection.name}" to Trash`,
+                          onUndo: async () => {
+                            await api.restoreCollection(collectionId);
+                            await refreshWorkspace();
+                            navigate({ kind: 'collection', collectionId });
+                          },
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Saved Views Tab Strip + Action Toolbar */}
+        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--mote-border)] pb-2">
+          {/* Saved Views Tabs */}
+          <div className="flex flex-wrap items-center gap-1">
+            {views.map((v, vIdx) => {
+              const Icon = viewIcon(v.view_type);
+              const isActive = activeView?.id === v.id;
+              return (
+                <div key={v.id} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isActive) {
+                        setViewOptsOpenId((cur) => (cur === v.id ? null : v.id));
+                      } else {
+                        setActiveViewId(v.id);
+                        setViewOptsOpenId(null);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[var(--mote-accent-soft)] font-semibold text-[var(--mote-accent)]'
+                        : 'text-[var(--mote-muted)] hover:bg-zinc-500/8 hover:text-[var(--mote-fg)]'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{v.name}</span>
+                    {/* Reserved chevron geometry for 0pt hover jitter */}
+                    <ChevronDown className={`h-3 w-3 transition-opacity ${isActive ? 'opacity-75' : 'opacity-0'}`} />
+                  </button>
+
+                  {viewOptsOpenId === v.id && (
+                    <ViewOptionsPopover
+                      view={v}
+                      viewIndex={vIdx}
+                      viewCount={views.length}
+                      groupableProps={groupableProps}
+                      filterConfig={filterConfig}
+                      onRename={(name) => void persistViewPatch({ name }, v.id)}
+                      onChangeLayout={(vt) => void persistViewPatch({ view_type: vt }, v.id)}
+                      onChangeGroupBy={(propId) => void persistViewPatch({ filter_json: { ...filterConfig, groupBy: propId } }, v.id)}
+                      onToggleHideEmpty={() =>
+                        void persistViewPatch({ filter_json: { ...filterConfig, hideEmptyGroups: !filterConfig.hideEmptyGroups } }, v.id)
+                      }
+                      onDuplicate={async () => {
+                        try {
+                          const dup = await api.duplicateCollectionView(collectionId, v.id);
+                          await refreshWorkspace();
+                          setActiveViewId(dup.id);
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Duplicate view failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
+                      }}
+                      onMove={async (delta) => {
+                        const target = vIdx + delta;
+                        if (target < 0 || target >= views.length) return;
+                        const ids = views.map((x) => x.id);
+                        const [m] = ids.splice(vIdx, 1);
+                        ids.splice(target, 0, m);
+                        await api.reorderCollectionViews(collectionId, ids);
+                        await refreshWorkspace();
+                      }}
+                      onDelete={async () => {
+                        const snap = { ...v };
+                        try {
+                          await api.deleteCollectionView(collectionId, v.id);
+                          await refreshWorkspace();
+                          pushToast({
+                            kind: 'undo',
+                            message: `Deleted view "${snap.name}"`,
+                            onUndo: async () => {
+                              const recreated = await api.createCollectionView(collectionId, {
+                                name: snap.name,
+                                view_type: snap.view_type,
+                                filter_json: snap.filter_json || '{}',
+                                sort_json: snap.sort_json || '[]',
+                                visible_props_json: snap.visible_props_json || '{}',
+                              });
+                              await refreshWorkspace();
+                              setActiveViewId(recreated.id);
+                            },
+                          });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Delete view failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
+                      }}
+                      onClose={() => setViewOptsOpenId(null)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+
+            {/* + Add View button */}
+            <div className="relative">
+              <button
+                type="button"
+                title="Add saved view"
+                onClick={() => setAddViewOpen((o) => !o)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--mote-muted)] hover:bg-zinc-500/8 hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {!embedded && <span>View</span>}
+              </button>
+              {addViewOpen && (
+                <AddViewPopover
+                  onCreate={async (name, type) => {
+                    try {
+                      const created = await api.createCollectionView(collectionId, { name, view_type: type });
+                      await refreshWorkspace();
+                      setActiveViewId(created.id);
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: `Create view failed: ${err instanceof Error ? err.message : String(err)}` });
+                    }
+                  }}
+                  onClose={() => setAddViewOpen(false)}
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Right Toolbar Controls: Filter, Sort, Properties, Search, Split +New ▾ */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Filter */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterOpen((v) => !v);
+                  setSortOpen(false);
+                  setPropsPopOpen(false);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs cursor-pointer ${
+                  filterConfig.rules.length > 0
+                    ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
+                    : 'border-[var(--mote-border)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                }`}
+              >
+                <Filter className="h-3.5 w-3.5" />
+                <span>Filter{filterConfig.rules.length > 0 ? ` (${filterConfig.rules.length})` : ''}</span>
+              </button>
+              {filterOpen && (
+                <FilterPopover
+                  props={props}
+                  config={filterConfig}
+                  onChange={(next) => void persistViewPatch({ filter_json: next })}
+                  onClose={() => setFilterOpen(false)}
+                />
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5">
+            {/* Sort */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setSortOpen((v) => !v);
+                  setFilterOpen(false);
+                  setPropsPopOpen(false);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs cursor-pointer ${
+                  sortRules.length > 0
+                    ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
+                    : 'border-[var(--mote-border)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                }`}
+              >
+                <ArrowDownUp className="h-3.5 w-3.5" />
+                <span>Sort{sortRules.length > 0 ? ` (${sortRules.length})` : ''}</span>
+              </button>
+              {sortOpen && (
+                <SortPopover
+                  props={props}
+                  sorts={sortRules}
+                  onChange={(next) => void persistViewPatch({ sort_json: next })}
+                  onClose={() => setSortOpen(false)}
+                />
+              )}
+            </div>
+
+            {/* Properties Visibility & Reorder */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setPropsPopOpen((v) => !v);
+                  setFilterOpen(false);
+                  setSortOpen(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {!embedded && <span>Properties</span>}
+              </button>
+              {propsPopOpen && (
+                <PropertiesPopover
+                  props={props}
+                  config={visConfig}
+                  onChange={(next) => void persistViewPatch({ visible_props_json: next })}
+                  onEditProperty={(p) => setEditingProp(p)}
+                  onAddProperty={() => setAddingProp(true)}
+                  onClose={() => setPropsPopOpen(false)}
+                />
+              )}
+            </div>
+
+            {/* Quick Search */}
+            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/60 px-2 py-1">
               <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter records…"
-                className="w-36 bg-transparent text-xs outline-none"
+                placeholder="Search…"
+                className="w-24 bg-transparent text-xs outline-none focus:w-36 transition-all"
               />
+              {search && (
+                <button type="button" onClick={() => setSearch('')} className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <X className="h-3 w-3" />
+                </button>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setAddingProp(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Property
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleAddRecord()}
-              className="inline-flex items-center gap-1 rounded-xl bg-[var(--mote-accent)] px-3 py-1.5 text-xs font-medium text-white cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New
-            </button>
+            {/* Split "+ New ▾" Button with Templates Dropdown */}
+            <SplitNewRecordButton
+              templates={templates}
+              onNewDefault={() => void handleCreateRecord()}
+              onInstantiateTemplate={(tpl) => void handleCreateRecord(undefined, tpl)}
+              onCreateTemplate={() => setTemplateEditor({ open: true, tpl: null })}
+              onEditTemplate={(tpl) => setTemplateEditor({ open: true, tpl })}
+              onSetDefault={async (tpl) => {
+                await api.setDefaultCollectionTemplate(collectionId, tpl.id);
+                await reloadTemplates();
+                pushToast({ kind: 'success', message: `Set "${tpl.name}" as default template` });
+              }}
+              onClearDefault={async () => {
+                await api.clearDefaultCollectionTemplate(collectionId);
+                await reloadTemplates();
+                pushToast({ kind: 'success', message: 'Cleared default template' });
+              }}
+              onDuplicateTemplate={async (tpl) => {
+                await api.duplicateCollectionTemplate(collectionId, tpl.id);
+                await reloadTemplates();
+                pushToast({ kind: 'success', message: `Duplicated "${tpl.name}"` });
+              }}
+              onDeleteTemplate={async (tpl) => {
+                await api.deleteCollectionTemplate(collectionId, tpl.id);
+                await reloadTemplates();
+                pushToast({
+                  kind: 'undo',
+                  message: `Deleted template "${tpl.name}"`,
+                  onUndo: async () => {
+                    await api.createCollectionTemplate(collectionId, {
+                      name: tpl.name,
+                      title_pattern: tpl.title_pattern,
+                      content_json: tpl.content_json,
+                      tags: tpl.tags,
+                      is_default: tpl.is_default,
+                    });
+                    await reloadTemplates();
+                  },
+                });
+              }}
+            />
           </div>
         </div>
 
-        {/* Removable Sort Chip */}
-        {sortKey && (
-          <div className="mb-3 flex shrink-0 items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--mote-accent-soft)] px-2.5 py-0.5 text-xs text-[var(--mote-accent)]">
-              <ArrowDownUp className="h-3 w-3" />
-              Sorted by {sortKey.field === 'title' ? 'Title' : props.find((p) => p.id === sortKey.field)?.name} ({sortKey.dir})
-              <button type="button" onClick={() => setSortKey(null)} className="cursor-pointer">
-                <X className="h-3 w-3" />
-              </button>
-            </span>
+        {/* Removable Filter & Sort Summary Chips */}
+        {(filterConfig.rules.length > 0 || sortRules.length > 0) && (
+          <div className="mb-2.5 flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
+            {filterConfig.rules.map((r) => (
+              <span
+                key={r.id}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--mote-accent)]/25 bg-[var(--mote-accent-soft)] px-2.5 py-0.5 text-[var(--mote-accent)]"
+              >
+                <span className="font-medium">{fieldLabel(r.prop)}</span>
+                <span className="opacity-75">{r.op.replace(/_/g, ' ')}</span>
+                {r.value && <span className="font-semibold">“{r.value}”</span>}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void persistViewPatch({
+                      filter_json: { ...filterConfig, rules: filterConfig.rules.filter((x) => x.id !== r.id) },
+                    })
+                  }
+                  className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            {sortRules.map((s, idx) => (
+              <span
+                key={`${s.prop}-${idx}`}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--mote-border-strong)] bg-[var(--mote-card)] px-2.5 py-0.5 text-[var(--mote-muted)]"
+              >
+                <ArrowDownUp className="h-3 w-3" />
+                <span>{fieldLabel(s.prop)} ({s.dir})</span>
+                <button
+                  type="button"
+                  onClick={() => void persistViewPatch({ sort_json: sortRules.filter((_, i) => i !== idx) })}
+                  className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
           </div>
         )}
 
         {/* Inline Add Property Bar */}
         {addingProp && (
-          <div className="mote-card mb-4 flex shrink-0 flex-wrap items-center gap-2 rounded-xl p-3 text-xs">
+          <div className="mote-card mb-3 flex shrink-0 flex-wrap items-center gap-2 rounded-xl p-2.5 text-xs">
             <input
               autoFocus
               value={newPropName}
@@ -506,10 +1022,8 @@ export default function CollectionView({
               onChange={(e) => setNewPropType(e.target.value as PropertyDefinition['type'])}
               className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1"
             >
-              {PROPERTY_TYPE_LABELS.map(([t, label]) => (
-                <option key={t} value={t}>
-                  {label}
-                </option>
+              {PROPERTY_TYPES.map((pt) => (
+                <option key={pt.type} value={pt.type}>{pt.label}</option>
               ))}
             </select>
             <button type="button" onClick={() => void handleAddProperty()} className="rounded-lg bg-[var(--mote-accent)] px-3 py-1 text-white cursor-pointer">
@@ -521,9 +1035,30 @@ export default function CollectionView({
           </div>
         )}
 
-        {/* TABLE VIEW (Virtualized: O(viewport) DOM nodes, pinned header without sticky IOSurface bloat) */}
+        {/* Filtered-to-Empty Banner */}
+        {rawRecords.length > 0 && records.length === 0 && (
+          <div className="mb-3 flex shrink-0 items-center justify-between rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] px-4 py-3 text-xs">
+            <span className="text-[var(--mote-muted)]">No records match the current filter.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                if (filterConfig.rules.length > 0) {
+                  void persistViewPatch({ filter_json: { ...filterConfig, rules: [] } });
+                }
+              }}
+              className="rounded-lg bg-[var(--mote-accent-soft)] px-2.5 py-1 font-medium text-[var(--mote-accent)] cursor-pointer"
+            >
+              Clear filter
+            </button>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* TABLE VIEW (Virtualized, Column Resize, Multi-Select, Inline Edit) */}
+        {/* ================================================================ */}
         {activeViewType === 'table' && (
-          <div className="mote-card mb-5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
             <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
               <div className="flex min-h-0 flex-1 flex-col" style={{ minWidth: tableMinWidth }}>
                 {/* Pinned Header Row */}
@@ -531,214 +1066,586 @@ export default function CollectionView({
                   style={{ gridTemplateColumns: tableGridCols }}
                   className="grid shrink-0 items-center border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)] text-left text-xs"
                 >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSortKey((prev) =>
-                        prev?.field === 'title' ? { field: 'title', dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { field: 'title', dir: 'asc' },
-                      )
-                    }
-                    className="cursor-pointer truncate px-4 py-2.5 text-left font-semibold text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
-                  >
-                    Title
-                  </button>
-                  {props.map((p) => (
+                  <div className="flex items-center justify-center py-2.5">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all records"
+                      checked={records.length > 0 && selectedIds.size === records.length}
+                      onChange={(e) => {
+                        if (e.target.checked) setSelectedIds(new Set(records.map((r) => r.id)));
+                        else setSelectedIds(new Set());
+                      }}
+                      className="h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Title Column Header + Resize Handle */}
+                  <div className="relative flex items-center">
                     <button
-                      key={p.id}
                       type="button"
-                      onClick={() =>
-                        setSortKey((prev) =>
-                          prev?.field === p.id ? { field: p.id, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { field: p.id, dir: 'asc' },
-                        )
-                      }
-                      className="cursor-pointer truncate px-3 py-2.5 text-left font-semibold text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                      onClick={() => {
+                        const cur = sortRules.find((s) => s.prop === SYS_PROP_TITLE);
+                        const next: ViewSortRule[] =
+                          cur?.dir === 'asc'
+                            ? [{ prop: SYS_PROP_TITLE, dir: 'desc' }]
+                            : [{ prop: SYS_PROP_TITLE, dir: 'asc' }];
+                        void persistViewPatch({ sort_json: next });
+                      }}
+                      className="flex-1 cursor-pointer truncate px-3 py-2.5 text-left font-semibold text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
                     >
-                      {p.name}
+                      Title
                     </button>
+                    <div
+                      onMouseDown={(e) => startColumnResize(e, SYS_PROP_TITLE, getColWidth(SYS_PROP_TITLE, 230))}
+                      className="absolute top-1 right-0 bottom-1 w-1.5 cursor-col-resize hover:bg-[var(--mote-accent)]/60"
+                    />
+                  </div>
+
+                  {/* Dynamic Property Column Headers */}
+                  {orderedVisibleProps.map((p) => (
+                    <div key={p.id} className="relative flex items-center">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setHeaderMenuPropId((cur) => (cur === p.id ? null : p.id));
+                        }}
+                        className="flex-1 cursor-pointer truncate px-3 py-2.5 text-left font-semibold text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                      >
+                        {p.name}
+                      </button>
+                      <div
+                        onMouseDown={(e) => startColumnResize(e, p.id, getColWidth(p.id, 150))}
+                        className="absolute top-1 right-0 bottom-1 w-1.5 cursor-col-resize hover:bg-[var(--mote-accent)]/60"
+                      />
+                      {headerMenuPropId === p.id && (
+                        <div
+                          onMouseDown={(e) => e.stopPropagation()}
+                          className="mote-glass absolute left-0 top-full z-50 mt-0.5 w-44 rounded-xl p-1 text-xs shadow-xl"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHeaderMenuPropId(null);
+                              void persistViewPatch({ sort_json: [{ prop: p.id, dir: 'asc' }] });
+                            }}
+                            className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                          >
+                            Sort ascending
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHeaderMenuPropId(null);
+                              void persistViewPatch({ sort_json: [{ prop: p.id, dir: 'desc' }] });
+                            }}
+                            className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                          >
+                            Sort descending
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHeaderMenuPropId(null);
+                              setEditingProp(p);
+                            }}
+                            className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                          >
+                            Edit property…
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHeaderMenuPropId(null);
+                              void persistViewPatch({
+                                visible_props_json: { ...visConfig, hidden: [...visConfig.hidden, p.id] },
+                              });
+                            }}
+                            className="block w-full rounded-lg px-2.5 py-1.5 text-left text-[var(--mote-muted)] hover:bg-zinc-500/10 cursor-pointer"
+                          >
+                            Hide in view
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   ))}
-                  <div className="px-2 py-2.5" />
+
+                  {/* Global #Tags Header */}
+                  <div className="px-3 py-2.5 font-semibold text-[var(--mote-muted)]">#Tags</div>
+
+                  {/* + Add Property Quick Column */}
+                  <div className="flex items-center justify-center py-2">
+                    <button
+                      type="button"
+                      title="Add property"
+                      onClick={() => setAddingProp(true)}
+                      className="rounded p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Virtualized Scrollable Body */}
+                {/* Virtualized Table Body */}
                 <div
                   ref={tableVirtual.containerRef}
                   onScroll={tableVirtual.onScroll}
-                  data-mote-scroll="primary"
+                  data-mote-scroll={embedded ? undefined : 'primary'}
                   className="min-h-0 flex-1 overflow-y-auto"
                 >
-                  <div style={{ height: tableVirtual.virtual.totalHeight, position: 'relative' }}>
-                    <div
-                      style={{
-                        transform: `translate3d(0, ${tableVirtual.virtual.offsetY}px, 0)`,
-                        willChange: 'transform',
-                      }}
-                    >
-                      {records.slice(tableVirtual.virtual.startIndex, tableVirtual.virtual.endIndex).map((rec) => (
-                        <div
-                          key={rec.id}
-                          style={{ gridTemplateColumns: tableGridCols, height: TABLE_ROW_HEIGHT }}
-                          onMouseEnter={() => void prefetchNote(rec.id)}
-                          className="group grid items-center border-b border-[var(--mote-border)] text-xs hover:bg-[var(--mote-accent-soft)]/35"
-                        >
-                          <div className="truncate px-4 font-medium">
-                            <button
-                              type="button"
-                              onClick={() => setSidePeekNoteId(rec.id)}
-                              className="w-full truncate text-left hover:text-[var(--mote-accent)] cursor-pointer"
-                            >
-                              {rec.title || 'Untitled'}
-                            </button>
-                          </div>
-                          {props.map((p) => (
-                            <div key={p.id} className="min-w-0 px-3">
-                              {renderCellEditor(rec, p)}
-                            </div>
-                          ))}
-                          <div className="px-2 text-right">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await api.deleteNote(rec.id);
-                                  await refreshWorkspace();
-                                  pushToast({
-                                    kind: 'undo',
-                                    message: `Deleted "${rec.title || 'Untitled'}"`,
-                                    onUndo: async () => {
-                                      await api.restoreNote(rec.id);
-                                      await refreshWorkspace();
-                                    },
-                                  });
-                                } catch (err) {
-                                  pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-                                }
-                              }}
-                              className="rounded p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-red-500 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                  {records.length === 0 && rawRecords.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--mote-muted)]">
+                      <span>No records yet</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCreateRecord()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-3 py-1.5 font-medium text-[var(--mote-accent)] cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> New record
+                      </button>
                     </div>
-                  </div>
+                  ) : (
+                    <div style={{ height: tableVirtual.virtual.totalHeight, position: 'relative' }}>
+                      <div
+                        style={{
+                          transform: `translate3d(0, ${tableVirtual.virtual.offsetY}px, 0)`,
+                          willChange: 'transform',
+                        }}
+                      >
+                        {records.slice(tableVirtual.virtual.startIndex, tableVirtual.virtual.endIndex).map((rec, relIdx) => {
+                          const absIdx = tableVirtual.virtual.startIndex + relIdx;
+                          const isChecked = selectedIds.has(rec.id);
+                          const isEditingRow = editingRowTitleId === rec.id;
+                          return (
+                            <div
+                              key={rec.id}
+                              style={{ gridTemplateColumns: tableGridCols, height: TABLE_ROW_HEIGHT }}
+                              onMouseEnter={() => void prefetchNote(rec.id)}
+                              className={`group grid items-center border-b border-[var(--mote-border)] text-xs ${
+                                isChecked ? 'bg-[var(--mote-accent-soft)]/50' : 'hover:bg-[var(--mote-accent-soft)]/30'
+                              }`}
+                            >
+                              <div className="flex items-center justify-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
+                                  className={`h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer transition-opacity ${
+                                    isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                  }`}
+                                />
+                              </div>
+
+                              {/* Title cell: double-click inline rename + hover Open pill */}
+                              <div className="flex min-w-0 items-center justify-between gap-1 px-3 font-medium">
+                                {isEditingRow ? (
+                                  <input
+                                    autoFocus
+                                    value={editingRowTitleDraft}
+                                    onChange={(e) => setEditingRowTitleDraft(e.target.value)}
+                                    onBlur={async () => {
+                                      setEditingRowTitleId(null);
+                                      if (editingRowTitleDraft !== rec.title) {
+                                        await api.updateNote(rec.id, { title: editingRowTitleDraft });
+                                        await refreshWorkspace();
+                                      }
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') e.currentTarget.blur();
+                                      else if (e.key === 'Escape') {
+                                        setEditingRowTitleId(null);
+                                      }
+                                    }}
+                                    className="w-full rounded border border-[var(--mote-accent)] bg-transparent px-1 py-0.5 text-xs outline-none"
+                                  />
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onDoubleClick={() => {
+                                        setEditingRowTitleId(rec.id);
+                                        setEditingRowTitleDraft(rec.title || '');
+                                      }}
+                                      onClick={(e) => {
+                                        if (e.metaKey || e.ctrlKey) {
+                                          navigate({ kind: 'note', noteId: rec.id });
+                                        } else {
+                                          setSidePeekNoteId(rec.id);
+                                        }
+                                      }}
+                                      className="min-w-0 flex-1 truncate text-left hover:text-[var(--mote-accent)] cursor-pointer"
+                                    >
+                                      {rec.title || 'Untitled'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Open in Side-Peek (⌘Click for full page)"
+                                      onClick={(e) => {
+                                        if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                                        else setSidePeekNoteId(rec.id);
+                                      }}
+                                      className="shrink-0 rounded border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
+                                    >
+                                      Open
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+
+                              {/* Dynamic Property Cells */}
+                              {orderedVisibleProps.map((p) => (
+                                <div key={p.id} className="min-w-0 px-3">
+                                  <PropertyCellEditor
+                                    record={rec}
+                                    prop={p}
+                                    value={getCell(rec.id, p.id)}
+                                    onChange={(next) => void handleCellUpdate(rec.id, p, next)}
+                                    onCreateOption={handleCreateOptionInline}
+                                  />
+                                </div>
+                              ))}
+
+                              {/* Global #Tags Cell */}
+                              <div className="min-w-0 px-3">
+                                <RecordTagsCell
+                                  tags={rec.tags || []}
+                                  onChangeTags={async (nextTags) => {
+                                    await api.updateNote(rec.id, { tags: nextTags });
+                                    await refreshWorkspace();
+                                  }}
+                                />
+                              </div>
+
+                              {/* Delete Row */}
+                              <div className="px-2 text-right">
+                                <button
+                                  type="button"
+                                  title="Move to Trash"
+                                  onClick={() => void handleDeleteRecords([rec])}
+                                  className="rounded p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-red-500 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* BOARD VIEW */}
+        {/* ================================================================ */}
+        {/* BOARD VIEW (Group By, +Add Group, Column ⋯ Menu, Hide Empty)     */}
+        {/* ================================================================ */}
         {activeViewType === 'board' && (
-          <div data-mote-scroll="primary" className="min-h-0 flex-1 overflow-y-auto pb-16">
+          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
             <div className="flex gap-3.5 overflow-x-auto pb-4">
               {(() => {
-                const opts = groupProp ? parseOptions(groupProp.config_json) : [];
-                const buckets: Array<{ id: string | null; label: string }> = groupProp
-                  ? [...opts.map((o) => ({ id: o.id, label: o.label })), { id: null, label: 'Ungrouped' }]
+                const cfg = groupProp ? parsePropertyConfig(groupProp.config_json) : null;
+                const opts = cfg?.options || [];
+                const buckets: Array<{ id: string | null; label: string; color?: string }> = groupProp
+                  ? [...opts.map((o) => ({ id: o.id, label: o.label, color: o.color })), { id: null, label: 'Ungrouped' }]
                   : [{ id: null, label: 'All' }];
-                return buckets.map((bucket) => {
-                  const items = records.filter((r) => {
-                    if (!groupProp) return true;
-                    const resolved = resolveOption(opts, getCell(r.id, groupProp.id));
-                    return bucket.id === null ? !resolved : resolved?.id === bucket.id;
-                  });
-                  return (
-                    <div
-                      key={bucket.id ?? '__ungrouped'}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const noteId = e.dataTransfer.getData('text/mote-record');
-                        if (noteId && groupProp) {
-                          void handleCellUpdate(noteId, groupProp, bucket.id);
-                        }
-                      }}
-                      className="mote-card flex w-72 shrink-0 flex-col rounded-2xl p-3"
-                    >
-                      <div className="mb-2.5 flex items-center justify-between text-xs font-semibold">
-                        <span>{bucket.label}</span>
-                        <span className="rounded-full bg-zinc-500/12 px-2 py-0.5 text-[11px] text-[var(--mote-muted)]">
-                          {items.length}
-                        </span>
-                      </div>
-                      <div className="space-y-2">
-                        {items.map((rec) => (
-                          <div
-                            key={rec.id}
-                            draggable
-                            onDragStart={(e) => e.dataTransfer.setData('text/mote-record', rec.id)}
-                            onMouseEnter={() => void prefetchNote(rec.id)}
-                            onClick={() => setSidePeekNoteId(rec.id)}
-                            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 68px' }}
-                            className="cursor-pointer rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3 text-xs hover:border-[var(--mote-accent)]"
-                          >
-                            <div className="font-semibold">{rec.title || 'Untitled'}</div>
-                            {rec.excerpt && <p className="mt-1 line-clamp-2 text-[11px] text-[var(--mote-muted)]">{rec.excerpt}</p>}
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleAddRecord(
-                              groupProp && bucket.id ? { [groupProp.name]: bucket.id } : undefined,
-                            )
-                          }
-                          className="flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+
+                return (
+                  <>
+                    {buckets.map((bucket) => {
+                      const items = records.filter((r) => {
+                        if (!groupProp) return true;
+                        const resolved = resolveOption(opts, getCell(r.id, groupProp.id));
+                        return bucket.id === null ? !resolved : resolved?.id === bucket.id;
+                      });
+                      if (filterConfig.hideEmptyGroups && items.length === 0) return null;
+
+                      const dotCls = SEMANTIC_COLORS.find((c) => c.id === bucket.color)?.dot || 'bg-slate-400';
+
+                      return (
+                        <div
+                          key={bucket.id ?? '__ungrouped'}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const droppedId = e.dataTransfer.getData('text/mote-record');
+                            if (droppedId && groupProp) {
+                              void handleCellUpdate(droppedId, groupProp, bucket.id);
+                            }
+                          }}
+                          className="mote-card flex w-72 shrink-0 flex-col rounded-2xl p-3"
                         >
-                          <Plus className="h-3.5 w-3.5" /> Add card
-                        </button>
+                          <div className="relative mb-2.5 flex items-center justify-between gap-2 text-xs font-semibold">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {bucket.id && <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />}
+                              {renamingGroupOpt?.id === bucket.id ? (
+                                <input
+                                  autoFocus
+                                  value={renamingGroupOpt.label}
+                                  onChange={(e) => setRenamingGroupOpt({ id: bucket.id!, label: e.target.value })}
+                                  onBlur={async () => {
+                                    const nextLbl = renamingGroupOpt.label.trim();
+                                    setRenamingGroupOpt(null);
+                                    if (!groupProp || !cfg || !nextLbl || nextLbl === bucket.label) return;
+                                    const nextOpts = opts.map((o) => (o.id === bucket.id ? { ...o, label: nextLbl } : o));
+                                    await api.updateCollectionProperty(collectionId, groupProp.id, {
+                                      config_json: buildPropertyConfigObject(cfg.raw, { options: nextOpts }),
+                                    });
+                                    await refreshWorkspace();
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') e.currentTarget.blur();
+                                    else if (e.key === 'Escape') setRenamingGroupOpt(null);
+                                  }}
+                                  className="w-36 rounded border border-[var(--mote-accent)] bg-transparent px-1 outline-none"
+                                />
+                              ) : (
+                                <span className="truncate">{bucket.label}</span>
+                              )}
+                              <span className="rounded-full bg-zinc-500/12 px-2 py-0.5 text-[11px] font-normal text-[var(--mote-muted)]">
+                                {items.length}
+                              </span>
+                            </div>
+
+                            {bucket.id && groupProp && cfg && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setBoardColMenuId((cur) => (cur === bucket.id ? null : bucket.id));
+                                }}
+                                className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+                              >
+                                <MoreHorizontal className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+
+                            {boardColMenuId && boardColMenuId === bucket.id && groupProp && cfg && (
+                              <div
+                                onMouseDown={(e) => e.stopPropagation()}
+                                className="mote-glass absolute right-0 top-full z-40 mt-1 w-44 rounded-xl p-1.5 text-xs font-normal shadow-xl"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBoardColMenuId(null);
+                                    setRenamingGroupOpt({ id: bucket.id!, label: bucket.label });
+                                  }}
+                                  className="block w-full rounded-lg px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                                >
+                                  Rename group
+                                </button>
+                                <div className="my-1.5 flex items-center gap-1.5 px-2">
+                                  {SEMANTIC_COLORS.map((c) => (
+                                    <button
+                                      key={c.id}
+                                      type="button"
+                                      title={c.label}
+                                      onClick={async () => {
+                                        setBoardColMenuId(null);
+                                        const nextOpts = opts.map((o) => (o.id === bucket.id ? { ...o, color: c.id } : o));
+                                        await api.updateCollectionProperty(collectionId, groupProp.id, {
+                                          config_json: buildPropertyConfigObject(cfg.raw, { options: nextOpts }),
+                                        });
+                                        await refreshWorkspace();
+                                      }}
+                                      className={`h-3.5 w-3.5 rounded-full ${c.dot} cursor-pointer ${
+                                        bucket.color === c.id ? 'ring-1 ring-[var(--mote-fg)] ring-offset-1' : ''
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setBoardColMenuId(null);
+                                    const nextOpts = opts.filter((o) => o.id !== bucket.id);
+                                    await api.updateCollectionProperty(collectionId, groupProp.id, {
+                                      config_json: buildPropertyConfigObject(cfg.raw, { options: nextOpts }),
+                                    });
+                                    await refreshWorkspace();
+                                  }}
+                                  className="block w-full rounded-lg px-2 py-1 text-left text-red-500 hover:bg-red-500/10 cursor-pointer"
+                                >
+                                  Delete group
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="space-y-2">
+                            {items.map((rec) => (
+                              <div
+                                key={rec.id}
+                                draggable
+                                onDragStart={(e) => e.dataTransfer.setData('text/mote-record', rec.id)}
+                                onMouseEnter={() => void prefetchNote(rec.id)}
+                                onClick={(e) => {
+                                  if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                                  else setSidePeekNoteId(rec.id);
+                                }}
+                                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 68px' }}
+                                className="cursor-pointer rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3 text-xs hover:border-[var(--mote-accent)]"
+                              >
+                                <div className="font-semibold">{rec.title || 'Untitled'}</div>
+                                {rec.excerpt && <p className="mt-1 line-clamp-2 text-[11px] text-[var(--mote-muted)]">{rec.excerpt}</p>}
+                                <div className="mt-1.5 flex flex-wrap gap-1">
+                                  {orderedVisibleProps
+                                    .filter((p) => p.id !== groupProp?.id)
+                                    .slice(0, 3)
+                                    .flatMap((p) =>
+                                      formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
+                                        <span key={`${p.id}-${i}`} className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${b.colorClass}`}>
+                                          {b.label}
+                                        </span>
+                                      )),
+                                    )}
+                                </div>
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCreateRecord(groupProp && bucket.id ? { [groupProp.name]: bucket.id } : undefined)
+                              }
+                              className="flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Add card
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* + Add Group inline column creator */}
+                    {groupProp && (
+                      <div className="w-64 shrink-0">
+                        {addingGroupOpen ? (
+                          <div className="mote-card rounded-2xl p-3 text-xs">
+                            <input
+                              autoFocus
+                              value={addingGroupName}
+                              onChange={(e) => setAddingGroupName(e.target.value)}
+                              onKeyDown={async (e) => {
+                                if (e.key === 'Enter' && addingGroupName.trim()) {
+                                  e.preventDefault();
+                                  await handleCreateOptionInline(groupProp, addingGroupName.trim());
+                                  setAddingGroupName('');
+                                  setAddingGroupOpen(false);
+                                } else if (e.key === 'Escape') {
+                                  setAddingGroupName('');
+                                  setAddingGroupOpen(false);
+                                }
+                              }}
+                              placeholder="Group name…"
+                              className="mb-2 w-full rounded-lg border border-[var(--mote-accent)] bg-transparent px-2 py-1 outline-none"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button type="button" onClick={() => setAddingGroupOpen(false)} className="px-2 py-1 text-[var(--mote-muted)] cursor-pointer">
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!addingGroupName.trim()) return;
+                                  await handleCreateOptionInline(groupProp, addingGroupName.trim());
+                                  setAddingGroupName('');
+                                  setAddingGroupOpen(false);
+                                }}
+                                className="rounded-lg bg-[var(--mote-accent)] px-2.5 py-1 text-white cursor-pointer"
+                              >
+                                Add
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setAddingGroupOpen(true)}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--mote-border-strong)] py-3 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Add group
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  );
-                });
+                    )}
+                  </>
+                );
               })()}
             </div>
           </div>
         )}
 
-        {/* GALLERY VIEW */}
+        {/* ================================================================ */}
+        {/* GALLERY VIEW (+New Card, Cover, Excerpt, Badges)                 */}
+        {/* ================================================================ */}
         {activeViewType === 'gallery' && (
-          <div data-mote-scroll="primary" className="min-h-0 flex-1 overflow-y-auto pb-16">
+          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {records.map((rec) => (
                 <div
                   key={rec.id}
                   onMouseEnter={() => void prefetchNote(rec.id)}
-                  onClick={() => setSidePeekNoteId(rec.id)}
-                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' }}
-                  className="mote-card cursor-pointer overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 hover:border-[var(--mote-accent)]"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                    else setSidePeekNoteId(rec.id);
+                  }}
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 200px' }}
+                  className="mote-card flex cursor-pointer flex-col overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 hover:border-[var(--mote-accent)]"
                 >
                   <div className="h-28 bg-gradient-to-br from-blue-500/12 to-indigo-500/12">
-                    {rec.cover_blob_hash && (
+                    {rec.cover_blob_hash ? (
                       <img src={api.blobUrl(rec.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                    )}
+                    ) : rec.excerpt ? (
+                      <div className="p-3 text-[11px] leading-relaxed text-[var(--mote-muted)] line-clamp-4">{rec.excerpt}</div>
+                    ) : null}
                   </div>
-                  <div className="p-3.5">
-                    <div className="truncate text-sm font-semibold">{rec.title || 'Untitled'}</div>
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {props.slice(0, 3).flatMap((p) =>
-                        formatCellBadge(p, getCell(rec.id, p.id)).map((b, i) => (
-                          <span key={`${p.id}-${i}`} className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${b.colorClass}`}>
-                            {b.label}
-                          </span>
-                        )),
-                      )}
+                  <div className="flex flex-1 flex-col justify-between p-3.5">
+                    <div>
+                      <div className="truncate text-sm font-semibold">{rec.title || 'Untitled'}</div>
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {orderedVisibleProps.slice(0, 3).flatMap((p) =>
+                          formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
+                            <span key={`${p.id}-${i}`} className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${b.colorClass}`}>
+                              {b.label}
+                            </span>
+                          )),
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between text-[10px] text-[var(--mote-muted)]">
+                      <span className="truncate">{rec.tags.slice(0, 2).map((t) => `#${t}`).join(' ')}</span>
+                      <span>{formatRelativeTime(rec.updated_at)}</span>
                     </div>
                   </div>
                 </div>
               ))}
+
+              {/* + New Card */}
+              <button
+                type="button"
+                onClick={() => void handleCreateRecord()}
+                className="flex min-h-[168px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--mote-border-strong)] text-xs text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
+              >
+                <Plus className="h-5 w-5" />
+                <span>New record</span>
+              </button>
             </div>
           </div>
         )}
 
-        {/* LIST VIEW (Virtualized) */}
+        {/* ================================================================ */}
+        {/* LIST VIEW (Virtualized, Multi-Select, #Tags, Timestamps)         */}
+        {/* ================================================================ */}
         {activeViewType === 'list' && (
-          <div className="mote-card mb-5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
             <div
               ref={listVirtual.containerRef}
               onScroll={listVirtual.onScroll}
-              data-mote-scroll="primary"
+              data-mote-scroll={embedded ? undefined : 'primary'}
               className="min-h-0 flex-1 overflow-y-auto"
             >
               <div style={{ height: listVirtual.virtual.totalHeight, position: 'relative' }}>
@@ -748,118 +1655,278 @@ export default function CollectionView({
                     willChange: 'transform',
                   }}
                 >
-                  {records.slice(listVirtual.virtual.startIndex, listVirtual.virtual.endIndex).map((rec) => (
-                    <div
-                      key={rec.id}
-                      style={{ height: LIST_ROW_HEIGHT }}
-                      onMouseEnter={() => void prefetchNote(rec.id)}
-                      onClick={() => setSidePeekNoteId(rec.id)}
-                      className="flex cursor-pointer items-center justify-between border-b border-[var(--mote-border)] px-4 text-sm hover:bg-[var(--mote-accent-soft)]/40"
-                    >
-                      <span className="truncate font-medium">{rec.title || 'Untitled'}</span>
-                      <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
-                        {props.slice(0, 3).flatMap((p) =>
-                          formatCellBadge(p, getCell(rec.id, p.id)).map((b, i) => (
-                            <span key={`${p.id}-${i}`} className={`rounded px-2 py-0.5 text-[11px] font-medium ${b.colorClass}`}>
-                              {b.label}
+                  {records.slice(listVirtual.virtual.startIndex, listVirtual.virtual.endIndex).map((rec, relIdx) => {
+                    const absIdx = listVirtual.virtual.startIndex + relIdx;
+                    const isChecked = selectedIds.has(rec.id);
+                    return (
+                      <div
+                        key={rec.id}
+                        style={{ height: LIST_ROW_HEIGHT }}
+                        onMouseEnter={() => void prefetchNote(rec.id)}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                          else setSidePeekNoteId(rec.id);
+                        }}
+                        className={`group flex cursor-pointer items-center justify-between gap-3 border-b border-[var(--mote-border)] px-4 text-sm ${
+                          isChecked ? 'bg-[var(--mote-accent-soft)]/50' : 'hover:bg-[var(--mote-accent-soft)]/35'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
+                            className={`h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer transition-opacity ${
+                              isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            }`}
+                          />
+                          <span className="truncate font-medium">{rec.title || 'Untitled'}</span>
+                          {rec.tags.slice(0, 2).map((t) => (
+                            <span key={t} className={`hidden sm:inline-flex rounded-full border px-2 py-0.2 text-[10px] ${tagColorClass(t)}`}>
+                              #{t}
                             </span>
-                          )),
-                        )}
+                          ))}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
+                          {orderedVisibleProps.slice(0, 3).flatMap((p) =>
+                            formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
+                              <span key={`${p.id}-${i}`} className={`rounded px-2 py-0.5 text-[11px] font-medium ${b.colorClass}`}>
+                                {b.label}
+                              </span>
+                            )),
+                          )}
+                          <span className="hidden text-[11px] md:inline">{formatRelativeTime(rec.updated_at)}</span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* CALENDAR VIEW */}
+        {/* ================================================================ */}
+        {/* CALENDAR VIEW (Date Prop Switcher, Empty Date CTA, Hover + Day)  */}
+        {/* ================================================================ */}
         {activeViewType === 'calendar' && (
-          <div data-mote-scroll="primary" className="min-h-0 flex-1 overflow-y-auto pb-16">
-            <div className="mote-card rounded-2xl p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="text-sm font-semibold">
-                  {calBase.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
-                </div>
-                <div className="flex items-center gap-1 text-xs">
-                  <button type="button" onClick={() => setCalMonthOffset((m) => m - 1)} className="rounded-lg border border-[var(--mote-border)] px-2 py-1 cursor-pointer">
-                    ←
-                  </button>
-                  <button type="button" onClick={() => setCalMonthOffset(0)} className="rounded-lg border border-[var(--mote-border)] px-2 py-1 cursor-pointer">
-                    Today
-                  </button>
-                  <button type="button" onClick={() => setCalMonthOffset((m) => m + 1)} className="rounded-lg border border-[var(--mote-border)] px-2 py-1 cursor-pointer">
-                    →
-                  </button>
-                </div>
+          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
+            {!dateProp ? (
+              <div className="mote-card flex flex-col items-center justify-center gap-3 rounded-2xl py-16 text-center text-xs">
+                <CalendarIcon className="h-8 w-8 text-[var(--mote-muted)]/60" />
+                <div className="text-sm font-semibold">Add a Date property to use Calendar view</div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const created = await handleAddProperty('Due Date', 'date');
+                    if (created) {
+                      void persistViewPatch({ filter_json: { ...filterConfig, dateProp: created.id } });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 text-xs font-medium text-white cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Create Date property
+                </button>
               </div>
-              <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[var(--mote-muted)]">
-                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-                  <div key={d} className="py-1">
-                    {d}
-                  </div>
-                ))}
-              </div>
-              <div className="grid grid-cols-7 gap-1">
-                {calCells.map((day, idx) => {
-                  const iso = day ? `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}` : '';
-                  const dayRecs = day
-                    ? records.filter((r) => {
-                        const dv = dateProp ? String(getCell(r.id, dateProp.id) ?? '') : new Date(r.created_at).toISOString();
-                        return dv.startsWith(iso);
-                      })
-                    : [];
-                  return (
-                    <div key={idx} className="min-h-24 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-1.5 text-left">
-                      {day && <div className="text-[11px] font-medium text-[var(--mote-muted)]">{day}</div>}
-                      <div className="mt-1 space-y-1">
-                        {dayRecs.map((r) => (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onMouseEnter={() => void prefetchNote(r.id)}
-                            onClick={() => setSidePeekNoteId(r.id)}
-                            className="block w-full truncate rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 text-left text-[11px] text-[var(--mote-accent)] cursor-pointer"
-                          >
-                            {r.title || 'Untitled'}
-                          </button>
+            ) : (
+              <div className="mote-card rounded-2xl p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-sm font-semibold">
+                      {calBase.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+                    </span>
+                    {dateProps.length > 1 && (
+                      <select
+                        value={dateProp.id}
+                        onChange={(e) => void persistViewPatch({ filter_json: { ...filterConfig, dateProp: e.target.value } })}
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-0.5 text-xs"
+                      >
+                        {dateProps.map((dp) => (
+                          <option key={dp.id} value={dp.id}>By {dp.name}</option>
                         ))}
+                      </select>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setCalMonthOffset((m) => m - 1)}
+                      className="rounded-lg border border-[var(--mote-border)] px-2 py-1 hover:bg-zinc-500/8 cursor-pointer"
+                    >
+                      ←
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCalMonthOffset(0)}
+                      className="rounded-lg border border-[var(--mote-border)] px-2.5 py-1 hover:bg-zinc-500/8 cursor-pointer"
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCalMonthOffset((m) => m + 1)}
+                      className="rounded-lg border border-[var(--mote-border)] px-2 py-1 hover:bg-zinc-500/8 cursor-pointer"
+                    >
+                      →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[var(--mote-muted)]">
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                    <div key={d} className="py-1">{d}</div>
+                  ))}
+                </div>
+                <div className="mt-1 grid grid-cols-7 gap-1">
+                  {calGridDays.map((cell) => {
+                    const dayItems = records.filter((r) => String(getCell(r.id, dateProp.id) ?? '').slice(0, 10) === cell.iso);
+                    return (
+                      <div
+                        key={cell.iso}
+                        className={`group/day min-h-[86px] rounded-xl border border-[var(--mote-border)] p-1.5 text-xs ${
+                          cell.inCurrentMonth ? 'bg-[var(--mote-surface-solid)]/65' : 'bg-zinc-500/4 opacity-55'
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between">
+                          <span
+                            className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] ${
+                              cell.isToday ? 'bg-[var(--mote-accent)] font-bold text-white' : 'text-[var(--mote-muted)]'
+                            }`}
+                          >
+                            {cell.day}
+                          </span>
+                          <button
+                            type="button"
+                            title={`Add record on ${cell.iso}`}
+                            onClick={() => void handleCreateRecord({ [dateProp.name]: cell.iso })}
+                            className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover/day:opacity-100 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <div className="space-y-1">
+                          {dayItems.map((rec) => (
+                            <button
+                              key={rec.id}
+                              type="button"
+                              onMouseEnter={() => void prefetchNote(rec.id)}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                                else setSidePeekNoteId(rec.id);
+                              }}
+                              className="block w-full truncate rounded-md bg-[var(--mote-accent-soft)] px-1.5 py-0.5 text-left text-[11px] font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
+                            >
+                              {rec.title || 'Untitled'}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Resizable In-Place Side-Peek Drawer */}
+      {/* Floating Glass Batch Action Bar */}
+      <BatchActionBar
+        selectedCount={selectedIds.size}
+        props={props}
+        onBatchSetProp={async (prop, val) => {
+          const ids = Array.from(selectedIds);
+          await Promise.all(ids.map((id) => api.setNotePropertyValue(id, prop.id, prop.type, val)));
+          await refreshWorkspace();
+          pushToast({ kind: 'success', message: `Updated "${prop.name}" on ${ids.length} records` });
+        }}
+        onDuplicate={handleBatchDuplicate}
+        onDelete={() => handleDeleteRecords(records.filter((r) => selectedIds.has(r.id)))}
+        onClear={() => setSelectedIds(new Set())}
+      />
+
+      {/* Edit Property Modal */}
+      {editingProp && (
+        <EditPropertyModal
+          prop={editingProp}
+          onSave={async ({ name, type, configObj, visibility }) => {
+            await api.updateCollectionProperty(collectionId, editingProp.id, {
+              name,
+              type,
+              visibility,
+              config_json: configObj,
+            });
+            await refreshWorkspace();
+            pushToast({ kind: 'success', message: `Updated property "${name}"` });
+          }}
+          onDelete={async () => {
+            const snap = { ...editingProp };
+            await api.deleteCollectionProperty(collectionId, editingProp.id);
+            await refreshWorkspace();
+            pushToast({
+              kind: 'undo',
+              message: `Deleted property "${snap.name}"`,
+              onUndo: async () => {
+                await api.createCollectionProperty(collectionId, {
+                  name: snap.name,
+                  type: snap.type,
+                  config_json: snap.config_json,
+                });
+                await refreshWorkspace();
+              },
+            });
+          }}
+          onClose={() => setEditingProp(null)}
+        />
+      )}
+
+      {/* Template Editor Side-Peek Drawer */}
+      {templateEditor.open && (
+        <CollectionTemplateEditorDrawer
+          collectionId={collectionId}
+          template={templateEditor.tpl}
+          props={props}
+          onCreateOption={handleCreateOptionInline}
+          onSaved={async () => {
+            await reloadTemplates();
+            await refreshWorkspace();
+          }}
+          onClose={() => setTemplateEditor({ open: false, tpl: null })}
+        />
+      )}
+
+      {/* Floating Side-Peek Drawer (zero horizontal squeeze, works in-place inside embedded notes too!) */}
       {sidePeekNoteId && (
-        <aside className="mote-chrome flex h-full w-[480px] max-w-[55vw] shrink-0 flex-col border-l border-[var(--mote-border)] shadow-2xl">
-          <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-3.5 py-2 text-xs">
-            <button
-              type="button"
-              onClick={() => navigate({ kind: 'note', noteId: sidePeekNoteId })}
-              className="font-medium text-[var(--mote-accent)] hover:underline cursor-pointer"
-            >
-              Open full page →
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidePeekNoteId(null)}
-              className="rounded-md p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <Suspense fallback={<div className="p-6 text-xs text-[var(--mote-muted)]">Loading…</div>}>
-              <NoteEditor noteId={sidePeekNoteId} compact />
-            </Suspense>
-          </div>
-        </aside>
+        <RecordSidePeekDrawer
+          collection={collection}
+          records={records}
+          recordId={sidePeekNoteId}
+          props={props}
+          onSelectRecord={(id) => setSidePeekNoteId(id)}
+          onOpenFullPage={(id) => {
+            setSidePeekNoteId(null);
+            navigate({ kind: 'note', noteId: id });
+          }}
+          onSaveAsTemplate={async (rec) => {
+            try {
+              const created = await api.createCollectionTemplate(collectionId, {
+                name: `${rec.title || 'Untitled'} Template`,
+                from_note_id: rec.id,
+              });
+              await reloadTemplates();
+              pushToast({ kind: 'success', message: `Saved template "${created.name}"` });
+            } catch (err) {
+              pushToast({ kind: 'error', message: `Save template failed: ${err instanceof Error ? err.message : String(err)}` });
+            }
+          }}
+          onDeleteRecord={(rec) => void handleDeleteRecords([rec])}
+          onAddProperty={() => {
+            setSidePeekNoteId(null);
+            setAddingProp(true);
+          }}
+          onClose={() => setSidePeekNoteId(null)}
+        />
       )}
     </div>
   );
