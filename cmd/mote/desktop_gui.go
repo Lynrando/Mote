@@ -202,9 +202,11 @@ func wireMainHTMLBlockPool(pool *desktop.HTMLBlockPool, app *shell.App, st *stat
 	}
 	if pool == nil {
 		app.SetMainHTMLStateRenderer(nil)
+		app.SetMainHTMLSnapshotLookup(nil)
 		return nil
 	}
 	app.SetMainHTMLStateRenderer(pool.RenderBlockWithState)
+	app.SetMainHTMLSnapshotLookup(pool.LookupSnapshotBitmap)
 	pool.SetBridgeCallbacks(desktop.HTMLBridgeCallbacks{
 		Navigate:        app.NavigateFromHTMLBridge,
 		QueryCollection: app.QueryCollectionForHTMLBridge,
@@ -220,6 +222,7 @@ func wireMainHTMLBlockPool(pool *desktop.HTMLBlockPool, app *shell.App, st *stat
 			unsub()
 		}
 		app.SetMainHTMLStateRenderer(nil)
+		app.SetMainHTMLSnapshotLookup(nil)
 	}
 }
 

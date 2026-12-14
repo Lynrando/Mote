@@ -1341,7 +1341,7 @@ func (cv *Canvas) renderTopSelectionHandles(c *ui.Context, pal BoardPalette, rea
 		singleEl = selectedExpanded[0]
 	}
 
-	ui.Box(c).Key("wb-top-sel-visual").
+	ui.Box(c.Key("wb-top-sel-visual")).
 		Absolute().Left(0).Top(0).Right(0).Bottom(0).
 		PassThrough().
 		ZIndex(15).
@@ -1413,7 +1413,7 @@ func (cv *Canvas) renderTopSelectionHandles(c *ui.Context, pal BoardPalette, rea
 		scr := WorldToScreen(ResizeHandlePos(eb, handle), vp)
 		boxLeft := float32(scr.X) - hitSize/2
 		boxTop := float32(scr.Y) - hitSize/2
-		ui.Box(c).Key("wb-top-resize-"+singleEl.ID+"-"+string(handle)).
+		ui.Box(c.Key("wb-top-resize-"+singleEl.ID+"-"+string(handle))).
 			Absolute().
 			Left(boxLeft).
 			Top(boxTop).
@@ -1436,7 +1436,7 @@ func (cv *Canvas) renderTopSelectionHandles(c *ui.Context, pal BoardPalette, rea
 		scr := WorldToScreen(port.PortPt, vp)
 		boxLeft := float32(scr.X) - hitSize/2
 		boxTop := float32(scr.Y) - hitSize/2
-		ui.Box(c).Key("wb-top-port-"+singleEl.ID+"-"+string(port.Anchor)).
+		ui.Box(c.Key("wb-top-port-"+singleEl.ID+"-"+string(port.Anchor))).
 			Absolute().
 			Left(boxLeft).
 			Top(boxTop).

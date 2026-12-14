@@ -16,7 +16,7 @@ import (
 // --- Horizontal Rule (design.Separator) ---
 
 func (e *BlockEditor) renderHorizontalRule(c *ui.Context, blk *BlockNode, props contracts.BlockEditorProps) {
-	hr := ui.Box(c).Key("hr-" + blk.ID).PaddingY(10)
+	hr := ui.Box(c.Key("hr-" + blk.ID)).PaddingY(10)
 	if !props.ReadOnly {
 		hr.Cursor(ui.CursorPointer)
 	}
@@ -61,8 +61,7 @@ func renderBlockStateCard(c *ui.Context, o blockStateCardOpts) ui.Element {
 	if o.justify == 0 {
 		o.justify = ui.Center
 	}
-	el := ui.Row(c).
-		Key(o.key).
+	el := ui.Row(c.Key(o.key)).
 		Background(o.bg).
 		Border(1, o.border).
 		Radius(o.radius).
@@ -103,8 +102,7 @@ func renderBlockCornerPillAt(c *ui.Context, key string, visible, alignLeft bool,
 	if visible {
 		op = 1
 	}
-	bar := ui.Row(c).
-		Key(key).
+	bar := ui.Row(c.Key(key)).
 		Absolute().
 		Top(8)
 	if alignLeft {
@@ -164,7 +162,7 @@ func (e *BlockEditor) renderBlockLightbox(c *ui.Context, o blockLightboxOpts) {
 				o.onClose()
 				return
 			}
-			card := ui.Column(c).Key(o.prefix + "-lightbox-card").Clip()
+			card := ui.Column(c.Key(o.prefix + "-lightbox-card")).Clip()
 			if o.width > 0 {
 				card.Width(o.width)
 			}
@@ -175,8 +173,7 @@ func (e *BlockEditor) renderBlockLightbox(c *ui.Context, o blockLightboxOpts) {
 			card.OnClick(func() {})
 			card.Children(func() {
 				design.InRaised(func() {
-					ui.Row(c).
-						Key(o.prefix+"-lightbox-header").
+					ui.Row(c.Key(o.prefix+"-lightbox-header")).
 						FillWidth().
 						Height(44).
 						Padding(0, 14).
@@ -259,7 +256,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 	blockMenuOpen := e.blockMenuID == blk.ID
 	imgRad := design.SurfaceRadiusBlock()
 
-	imgCol := ui.Column(c).Key("img-blk-col-"+blk.ID).Gap(4).AlignItems(ui.Center).Padding(4, 0, 2, 0)
+	imgCol := ui.Column(c.Key("img-blk-col-"+blk.ID)).Gap(4).AlignItems(ui.Center).Padding(4, 0, 2, 0)
 	imgHovered := imgCol.Hovered() || imgCol.FocusWithin()
 	parentListLen := 0
 	if e.renderingParent != nil {
@@ -341,7 +338,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 					e.lightboxImageCaption = caption
 				}
 			} else {
-				imgWrap := ui.Box(c).Key("img-btn-"+blk.ID).
+				imgWrap := ui.Box(c.Key("img-btn-"+blk.ID)).
 					Radius(imgRad).
 					Border(1, design.ColorSurfaceRim()).
 					Clip().
@@ -442,7 +439,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				}
 			} else {
 				showCaption := strings.TrimSpace(caption) != "" || imgHovered || isSelected || e.focusedCaptionBlockID == blk.ID
-				capSlot := ui.Box(c).Key("img-cap-slot-" + blk.ID).Height(20).Center()
+				capSlot := ui.Box(c.Key("img-cap-slot-" + blk.ID)).Height(20).Center()
 				if maxW > 0 {
 					capSlot.Width(maxW)
 				} else {
@@ -717,7 +714,7 @@ func (e *BlockEditor) renderImageBlock(c *ui.Context, blk *BlockNode, props cont
 				e.setTopBlockKnownHeight(blk.ID, phOuterH+6+visualBreathingPadV(blk.Type, 0, props.Compact))
 			}
 		} else {
-			capSlot := ui.Box(c).Key("img-cap-slot-" + blk.ID).Height(20)
+			capSlot := ui.Box(c.Key("img-cap-slot-" + blk.ID)).Height(20)
 			if maxW > 0 {
 				capSlot.Width(maxW)
 			} else {
@@ -770,7 +767,7 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 				if bmp != nil {
 					ui.Image(c, bmp).Fit(ui.Contain).MaxWidth(max(280, ww-120)).MaxHeight(max(220, wh-168))
 				} else if blobFailed {
-					ui.Column(c).Key("img-lightbox-error").
+					ui.Column(c.Key("img-lightbox-error")).
 						Width(min(float32(420), max(260, ww-160))).
 						Height(200).
 						Center().
@@ -797,7 +794,7 @@ func (e *BlockEditor) renderImageLightboxOverlay(c *ui.Context) {
 								Render(c)
 						})
 				} else {
-					ui.Row(c).Key("img-lightbox-loading").
+					ui.Row(c.Key("img-lightbox-loading")).
 						Width(min(float32(420), max(260, ww-160))).
 						Height(200).
 						Center().
@@ -1033,8 +1030,7 @@ func (e *BlockEditor) renderPDFLightboxOverlay(c *ui.Context) {
 		},
 		body: func(c *ui.Context, _, wh float32) {
 			pdfH := max(360, min(780, wh-132))
-			ui.Box(c).
-				Key("pdf-lightbox-body").
+			ui.Box(c.Key("pdf-lightbox-body")).
 				FillWidth().
 				Height(pdfH).
 				Background(design.ColorBackground()).
@@ -1042,7 +1038,7 @@ func (e *BlockEditor) renderPDFLightboxOverlay(c *ui.Context) {
 				Children(func() {
 					rendered := e.deps.RenderPDFView != nil && e.deps.RenderPDFView(c, sha)
 					if !rendered {
-						ui.Column(c).Key("pdf-lightbox-fallback").Fill().Center().Gap(10).Children(func() {
+						ui.Column(c.Key("pdf-lightbox-fallback")).Fill().Center().Gap(10).Children(func() {
 							design.Icon(c, "file-text", 22, design.ColorMutedForeground())
 							ui.Text(c, "PDF preview unavailable").
 								SingleLine().
@@ -1141,7 +1137,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 		cardBg = design.Alpha(design.ColorBrandAccent(), 0.055)
 		cardBorder = design.Alpha(design.ColorBrandAccent(), 0.34)
 	}
-	card := ui.Row(c).Key("att-card-"+blk.ID).
+	card := ui.Row(c.Key("att-card-"+blk.ID)).
 		FillWidth().
 		Background(cardBg).
 		Border(1, cardBorder).
@@ -1163,7 +1159,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 
 	iconBadgeRad := design.InnerRadius(attRad, 10)
 	card.Children(func() {
-		mainArea := ui.Row(c).Key("att-open-area-" + blk.ID).
+		mainArea := ui.Row(c.Key("att-open-area-" + blk.ID)).
 			Grow(1).MinWidth(0).
 			AlignItems(ui.Center).
 			Gap(10)
@@ -1223,7 +1219,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 				if audState.Playing {
 					playLabel = "Pause audio"
 				}
-				playBtn := ui.ButtonBase(c.Key("att-play-" + blk.ID)).
+				playBtn := ui.ButtonBase(c.Key("att-play-"+blk.ID)).
 					Size(34, 34).
 					Radius(iconBadgeRad).
 					Background(design.ColorSurfaceCard()).
@@ -1292,7 +1288,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 							TextColor(design.ColorForeground()).
 							SingleLine()
 						if timeText != "" {
-							ui.Row(c).Key("att-dur-" + blk.ID).
+							ui.Row(c.Key("att-dur-"+blk.ID)).
 								AlignItems(ui.Center).
 								Shrink(0).
 								Background(design.ColorSurfaceCard()).
@@ -1320,7 +1316,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 							SingleLine()
 					})
 
-					waveBox := ui.Box(c).Key("att-wave-" + blk.ID).
+					waveBox := ui.Box(c.Key("att-wave-" + blk.ID)).
 						FillWidth().
 						Height(20)
 					waveWidth := waveBox.Bounds().W
@@ -1539,8 +1535,7 @@ func (e *BlockEditor) renderAttachmentBlock(c *ui.Context, blk *BlockNode, props
 		if showActions {
 			actionOp = 1
 		}
-		actionsRow := ui.Row(c).
-			Key("att-actions-" + blk.ID).
+		actionsRow := ui.Row(c.Key("att-actions-" + blk.ID)).
 			Gap(2).
 			AlignItems(ui.Center).
 			Shrink(0).
@@ -1659,11 +1654,16 @@ func (e *BlockEditor) isHeavyEmbedNearViewport(blk *BlockNode, props contracts.B
 		return true
 	}
 	if e.selectedBlockID == blk.ID || e.focusedBlockID == blk.ID || e.selectedBlockIDs[blk.ID] ||
-		e.scrollTargetBlockID == blk.ID || e.scrollNearestBlockID == blk.ID ||
+		e.scrollTargetBlockID == blk.ID || e.scrollTargetSettleID == blk.ID || e.scrollNearestBlockID == blk.ID ||
 		e.blockMenuID == blk.ID {
 		return true
 	}
 	wasMounted := e.heavyEmbedMounted[blk.ID]
+	if e.programmaticScrollActive && !wasMounted {
+		// Defer spawning brand-new heavy embeds (WKWebView, embedded Collection, Whiteboard)
+		// until programmatic jump glides settle at the destination viewport.
+		return false
+	}
 	var topMargin, botMargin float32
 	if wasMounted {
 		// Generous unmount hysteresis deadband prevents flapping on micro-scrolls or height settles.
@@ -1703,7 +1703,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 		phH := e.embedOffscreenInnerHeight(blk, depth, props, height)
 		if !e.isHeavyEmbedNearViewport(blk, props, phH) {
 			e.curBlockGatedOffscreen = true
-			ui.Box(c).Key("wb-blk-offscreen-" + blk.ID).FillWidth().Height(phH).Radius(design.SurfaceRadiusCard())
+			ui.Box(c.Key("wb-blk-offscreen-" + blk.ID)).FillWidth().Height(phH).Radius(design.SurfaceRadiusCard())
 			return
 		}
 	}
@@ -1727,7 +1727,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 	}
 
 	isSelected := e.selectedBlockID == blk.ID
-	frame := ui.Box(c).Key("wb-blk-" + blk.ID).
+	frame := ui.Box(c.Key("wb-blk-" + blk.ID)).
 		FillWidth().
 		Height(height).
 		Radius(cardRad).
@@ -1745,7 +1745,7 @@ func (e *BlockEditor) renderWhiteboardBlock(c *ui.Context, blk *BlockNode, props
 	canCreateCanvas := !props.ReadOnly && wbID == "" && e.deps.OnCreateWhiteboard != nil
 
 	frame.Children(func() {
-		body := ui.Box(c).Key("wb-blk-body-" + blk.ID).Fill().Justify(ui.Center).AlignItems(ui.Center)
+		body := ui.Box(c.Key("wb-blk-body-" + blk.ID)).Fill().Justify(ui.Center).AlignItems(ui.Center)
 		if canCreateCanvas || (canEditCanvas && isEmptyCanvas) || (props.ReadOnly && wbID != "" && !isEmptyCanvas && !previewUnavailable) {
 			body.Cursor(ui.CursorPointer)
 		}
@@ -1967,7 +1967,7 @@ func (e *BlockEditor) renderCollectionBlock(c *ui.Context, blk *BlockNode, props
 		estH := e.embedOffscreenInnerHeight(blk, depth, props, 320)
 		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
 			e.curBlockGatedOffscreen = true
-			ui.Box(c).Key("col-blk-offscreen-" + blk.ID).FillWidth().Height(estH).Radius(design.SurfaceRadiusCard())
+			ui.Box(c.Key("col-blk-offscreen-" + blk.ID)).FillWidth().Height(estH).Radius(design.SurfaceRadiusCard())
 			return
 		}
 		e.deps.RenderEmbeddedCollection(c, blk.ID, dbID, props.ReadOnly, props.Compact)
@@ -2343,7 +2343,7 @@ func (e *BlockEditor) renderEmbedBlock(c *ui.Context, blk *BlockNode, props cont
 	innerBtnRad := design.InnerRadius(rad, 10)
 	noteID := strings.TrimSpace(prev.NoteID)
 	noteExists := prev.NoteExists || noteID != ""
-	card := ui.Column(c).Key("embed-card-" + blk.ID).
+	card := ui.Column(c.Key("embed-card-"+blk.ID)).
 		FillWidth().
 		Background(design.ColorSurfaceSubtle()).
 		Border(1, design.ColorSurfaceRim()).
@@ -2372,7 +2372,7 @@ func (e *BlockEditor) renderEmbedBlock(c *ui.Context, blk *BlockNode, props cont
 
 	card.Children(func() {
 		canOpenTarget := (prev.Found || noteExists) && (e.deps.OnOpenNoteLink != nil || e.deps.OnOpenNoteLinkSplit != nil)
-		hdr := ui.ButtonBase(c.Key("embed-hdr-" + blk.ID)).
+		hdr := ui.ButtonBase(c.Key("embed-hdr-"+blk.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
@@ -2442,7 +2442,7 @@ func (e *BlockEditor) renderEmbedBlock(c *ui.Context, blk *BlockNode, props cont
 				if !canOpenExisting {
 					missingMsg = "Section not found in " + dispTitle
 				}
-				missBtn := ui.ButtonBase(c.Key("embed-missing-" + blk.ID)).
+				missBtn := ui.ButtonBase(c.Key("embed-missing-"+blk.ID)).
 					FillWidth().
 					AlignItems(ui.Center).
 					Justify(ui.Start).
@@ -2492,7 +2492,7 @@ func (e *BlockEditor) renderEmbedBlock(c *ui.Context, blk *BlockNode, props cont
 			if !canCreate {
 				missingMsg = "Referenced note not found"
 			}
-			missBtn := ui.ButtonBase(c.Key("embed-missing-" + blk.ID)).
+			missBtn := ui.ButtonBase(c.Key("embed-missing-"+blk.ID)).
 				FillWidth().
 				AlignItems(ui.Center).
 				Justify(ui.Start).

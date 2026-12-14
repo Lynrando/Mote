@@ -14,8 +14,7 @@ func drawOnboardingAtmosphere(p *ui.Painter, r ui.Rect) {
 
 // renderOnboardingBackdropLayer mounts the full-bleed vector atmospheric canvas behind the Onboarding stage.
 func renderOnboardingBackdropLayer(c *ui.Context) {
-	ui.Box(c).
-		Key("onboarding-backdrop-scrim").
+	ui.Box(c.Key("onboarding-backdrop-scrim")).
 		Absolute().
 		Top(0).
 		Left(0).

@@ -641,7 +641,7 @@ func (a *App) renderBacklinksCard(
 		return
 	}
 
-	outer := ui.Column(c).Key("note-backlinks-sec-"+noteID).
+	outer := ui.Column(c.Key("note-backlinks-sec-"+noteID)).
 		FillWidth().
 		Background(ui.Transparent).
 		AlignItems(ui.Center).
@@ -649,7 +649,7 @@ func (a *App) renderBacklinksCard(
 		Shrink(0)
 
 	outer.Children(func() {
-		col := ui.Column(c).Key("note-links-col-"+noteID).
+		col := ui.Column(c.Key("note-links-col-"+noteID)).
 			FillWidth().
 			Background(ui.Transparent).
 			Padding(0, editor.EditorTopHandleGutterWidth).
@@ -660,7 +660,7 @@ func (a *App) renderBacklinksCard(
 
 		col.Children(func() {
 			expanded := !collapsed
-			sec := ui.Column(c).Key("note-links-inner-"+noteID).
+			sec := ui.Column(c.Key("note-links-inner-"+noteID)).
 				FillWidth().
 				Background(ui.Transparent).
 				BorderWidth(0.5, 0, 0, 0).
@@ -669,7 +669,7 @@ func (a *App) renderBacklinksCard(
 
 			sec.Children(func() {
 				// Calm 40pt transparent header bar aligned 0.0pt flush with the reading column (UI_UX_SPEC.md §2.3 & §5).
-				hdr := ui.Row(c).Key("links-tab-bar").
+				hdr := ui.Row(c.Key("links-tab-bar")).
 					FillWidth().
 					Height(40).
 					Background(ui.Transparent).
@@ -719,7 +719,7 @@ func (a *App) renderBacklinksCard(
 								TextColor(fg)
 							ui.Box(c).FillWidth().Height(1.5).Children(func() {
 								if active {
-									ui.Box(c).Key("links-active-bar-" + noteID).
+									ui.Box(c.Key("links-active-bar-" + noteID)).
 										Fill().
 										Radius(1).
 										PassThrough().
@@ -828,7 +828,7 @@ func (a *App) renderBacklinksCard(
 						return
 					}
 
-					ui.Column(c).Key("links-list-items").FillWidth().Background(ui.Transparent).Padding(4, 0, 4, 0).Gap(2).Children(func() {
+					ui.Column(c.Key("links-list-items")).FillWidth().Background(ui.Transparent).Padding(4, 0, 4, 0).Gap(2).Children(func() {
 						for idx, ref := range activeList {
 							item := ref
 							rowKey := fmt.Sprintf("links-row-%d-%d-%s", activeTab, idx, item.TargetID)
@@ -979,13 +979,13 @@ func (a *App) renderUnlinkedMentionsTabBody(
 		return
 	}
 
-	ui.Column(c).Key("links-unlinked-items").FillWidth().Background(ui.Transparent).Padding(4, 0, 4, 0).Gap(3).Children(func() {
+	ui.Column(c.Key("links-unlinked-items")).FillWidth().Background(ui.Transparent).Padding(4, 0, 4, 0).Gap(3).Children(func() {
 		for idx, mention := range unlinked {
 			m := mention
 			srcTitle := noteDisplayTitle(m.SourceTitle, m.Context)
 			rowKey := fmt.Sprintf("links-unlinked-row-%d-%s", idx, m.SourceNoteID)
 
-			rowWrap := ui.Row(c).Key(rowKey).
+			rowWrap := ui.Row(c.Key(rowKey)).
 				FillWidth().
 				Padding(4, 6, 4, 8).
 				Radius(design.SurfaceRadiusControl()).

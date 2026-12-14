@@ -431,7 +431,46 @@ type htmlHeightCaptureKey struct {
 var (
 	htmlHeightCaptureMu sync.Mutex
 	htmlHeightCaptures  = make(map[htmlHeightCaptureKey]*float32)
+
+	htmlSnapshotOnlyMu   sync.Mutex
+	htmlSnapshotOnlyKeys = make(map[htmlHeightCaptureKey]int)
 )
+
+// WithHTMLBlockSnapshotOnly executes fn while marking (c, slotKey) as snapshot-only so
+// host HTML pools paint their cached Retina snapshot at exact layout height without
+// mounting a native OS WebView (OpHole) beneath an active full-size modal lightbox.
+func WithHTMLBlockSnapshotOnly(c *ui.Context, slotKey string, fn func() bool) bool {
+	if c == nil || slotKey == "" {
+		return fn()
+	}
+	key := htmlHeightCaptureKey{ctx: c, slotKey: slotKey}
+	htmlSnapshotOnlyMu.Lock()
+	htmlSnapshotOnlyKeys[key]++
+	htmlSnapshotOnlyMu.Unlock()
+	defer func() {
+		htmlSnapshotOnlyMu.Lock()
+		if n := htmlSnapshotOnlyKeys[key]; n <= 1 {
+			delete(htmlSnapshotOnlyKeys, key)
+		} else {
+			htmlSnapshotOnlyKeys[key] = n - 1
+		}
+		htmlSnapshotOnlyMu.Unlock()
+	}()
+	return fn()
+}
+
+// IsHTMLBlockSnapshotOnly reports whether (c, slotKey) is currently executing inside
+// WithHTMLBlockSnapshotOnly.
+func IsHTMLBlockSnapshotOnly(c *ui.Context, slotKey string) bool {
+	if c == nil || slotKey == "" {
+		return false
+	}
+	key := htmlHeightCaptureKey{ctx: c, slotKey: slotKey}
+	htmlSnapshotOnlyMu.Lock()
+	active := htmlSnapshotOnlyKeys[key] > 0
+	htmlSnapshotOnlyMu.Unlock()
+	return active
+}
 
 // CaptureHTMLBlockHeight executes fn while capturing the synchronous DIP height reported via
 // ReportHTMLBlockHeight for the same (ui.Context, slotKey) pair so BlockEditor can anchor scroll

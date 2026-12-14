@@ -4,12 +4,15 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
+	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -907,5 +910,175 @@ func TestHTMLBlockPoolSnapshotClearsTimerOnEarlySkip(t *testing.T) {
 	pool.mu.Unlock()
 	if timerAfterStale != newer {
 		t.Fatal("stale captureSnapshotAsync invocation must not clear a newer captureTimer")
+	}
+}
+
+func TestHTMLBlockPoolSnapshotOnlyYieldsWebViewAndLightboxSkipsOverlayMask(t *testing.T) {
+	pool := NewHTMLBlockPool(nil, nil, HTMLPoolConfig{
+		IsGlassOverlayActive: func() bool { return true },
+	})
+	defer pool.Close()
+
+	rawHTML := `<div class="diagram">Workflow Architecture</div>`
+	slotKey := "ed1:note1:blk1"
+	const width float32 = 740
+
+	// Build a vivid teal 2x snapshot bitmap and seed it in memory for (slotKey, width, light).
+	rgba := image.NewRGBA(image.Rect(0, 0, 120, 80))
+	teal := color.RGBA{R: 16, G: 185, B: 129, A: 255}
+	for y := 0; y < 80; y++ {
+		for x := 0; x < 120; x++ {
+			rgba.SetRGBA(x, y, teal)
+		}
+	}
+	bmp := ui.NewBitmap(rgba)
+
+	hash := sha256.Sum256([]byte(htmlHashSource(rawHTML, canonicalHTMLState(""))))
+	wBucket := widthToBucket(width)
+	curSurface := theme.Surface()
+	tok := CurrentHTMLThemeTokens(false)
+
+	pool.mu.Lock()
+	themeSig := pool.themeSignatureLocked(tok)
+	scalePct := normalizeScalePct(0)
+	sKey := htmlSnapshotKey{
+		htmlHash:    hash,
+		widthBucket: wBucket,
+		dark:        false,
+		surface:     curSurface,
+		themeSig:    themeSig,
+		scalePct:    scalePct,
+	}
+	hKey := htmlHeightKey{htmlHash: hash, widthBucket: wBucket}
+	pool.setHeightLocked(hKey, 210)
+	pool.storeSnapshotLocked(sKey, bmp, bitmapByteSize(bmp), 210)
+	pool.mu.Unlock()
+
+	var rendered bool
+	var reportedH float32
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		pool.BeginFrame()
+		defer pool.EndFrame()
+		rendered, reportedH = contracts.CaptureHTMLBlockHeight(c, slotKey, func() bool {
+			return contracts.WithHTMLBlockSnapshotOnly(c, slotKey, func() bool {
+				return pool.RenderBlockWithState(c, slotKey, rawHTML, "", width, false, nil)
+			})
+		})
+	}, 800, 300, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+
+	if !rendered {
+		t.Fatal("expected snapshot-only RenderBlockWithState to succeed without mounting a native WebView")
+	}
+	if math.Abs(float64(reportedH-210)) > 0.5 {
+		t.Fatalf("expected reported snapshot height 210, got %.1f", reportedH)
+	}
+	if stats := pool.Stats(); stats.TotalCreated != 0 || stats.LiveWebViews != 0 {
+		t.Fatalf("expected snapshot-only mode to allocate 0 WebViews, got %+v", stats)
+	}
+
+	// Verify the rendered frame actually painted the teal snapshot pixels (not a blank/fallback box).
+	img := tt.Image()
+	cAtCenter := color.RGBAModel.Convert(img.At(400, 100)).(color.RGBA)
+	if cAtCenter.G < 140 || cAtCenter.R > 60 {
+		t.Fatalf("expected teal cached snapshot pixels at (400,100), got %+v", cAtCenter)
+	}
+
+	// Also verify nearest-width snapshot lookup works when width shifts slightly during resize.
+	var renderedNear bool
+	var nearH float32
+	tt2 := ui.NewTesterWith(func(c *ui.Context) {
+		pool.BeginFrame()
+		defer pool.EndFrame()
+		renderedNear, nearH = contracts.CaptureHTMLBlockHeight(c, slotKey, func() bool {
+			return contracts.WithHTMLBlockSnapshotOnly(c, slotKey, func() bool {
+				return pool.RenderBlockWithState(c, slotKey, rawHTML, "", width+96, false, nil)
+			})
+		})
+	}, 900, 300, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt2.Frame()
+	if !renderedNear {
+		t.Fatal("expected nearest-width snapshot fallback to render cleanly")
+	}
+	if math.Abs(float64(nearH-210)) > 0.5 {
+		t.Fatalf("expected nearest-width snapshot height 210, got %.1f", nearH)
+	}
+	cNear := color.RGBAModel.Convert(tt2.Image().At(450, 100)).(color.RGBA)
+	if cNear.G < 140 || cNear.R > 60 {
+		t.Fatalf("expected nearest-width teal snapshot pixels at (450,100), got %+v", cNear)
+	}
+}
+
+func TestHTMLBlockPoolLookupSnapshotBitmapMemoryAndDiskDecode(t *testing.T) {
+	rawHTML := `<div class="flow">Workflow Pipeline</div>`
+	stateJSON := `{"step":2}`
+	wantHash := sha256.Sum256([]byte(htmlHashSource(rawHTML, canonicalHTMLState(stateJSON))))
+	if got := tiptap.HTMLBlockContentHash(rawHTML, stateJSON); got != wantHash {
+		t.Fatalf("tiptap.HTMLBlockContentHash mismatch: got %x, want %x", got, wantHash)
+	}
+	if got := tiptap.HTMLBlockContentHash(rawHTML, ""); got != sha256.Sum256([]byte(rawHTML)) {
+		t.Fatalf("stateless HTMLBlockContentHash mismatch: got %x", got)
+	}
+
+	dir := t.TempDir()
+	invalidated := make(chan struct{}, 4)
+	pool := NewHTMLBlockPool(nil, func() {
+		select {
+		case invalidated <- struct{}{}:
+		default:
+		}
+	})
+	defer pool.Close()
+
+	// Seed a persisted PNG directly in the on-disk store (simulating cold launch before note open).
+	store := newHTMLSnapshotDiskStore(dir)
+	tok := CurrentHTMLThemeTokens(false)
+	pool.mu.Lock()
+	themeSig := pool.themeSignatureLocked(tok)
+	pool.mu.Unlock()
+	dKey := htmlSnapshotDiskKey{
+		HTMLHash:    wantHash,
+		WidthBucket: widthToBucket(740),
+		Dark:        false,
+		Surface:     theme.Surface(),
+		ThemeSig:    themeSig,
+		ScalePct:    200,
+	}
+	pngData := makeValidTestPNG(t, 64, 48, color.RGBA{R: 16, G: 185, B: 129, A: 255})
+	if err := store.Put(dKey, pngData, 160, [4]float32{8, 8, 8, 8}, "note-1", time.Now()); err != nil {
+		t.Fatalf("store.Put: %v", err)
+	}
+	pool.mu.Lock()
+	pool.diskStore = store
+	pool.mu.Unlock()
+
+	// First lookup misses RAM -> triggers async disk PNG decode and invalidates window.
+	if bmp := pool.LookupSnapshotBitmap(wantHash, false); bmp != nil {
+		t.Fatalf("expected nil on cold RAM miss before async disk decode, got %v", bmp)
+	}
+	select {
+	case <-invalidated:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async disk snapshot decode invalidation")
+	}
+
+	// Second lookup returns the decoded 2x Retina bitmap with 0 WebViews created.
+	bmp := pool.LookupSnapshotBitmap(wantHash, false)
+	if bmp == nil {
+		t.Fatal("expected decoded snapshot bitmap after async disk load")
+	}
+	if bw, bh := bmp.Size(); bw != 64 || bh != 48 {
+		t.Fatalf("expected 64x48 decoded bitmap, got %dx%d", bw, bh)
+	}
+	// Dark theme must not reuse a Light snapshot.
+	if darkBmp := pool.LookupSnapshotBitmap(wantHash, true); darkBmp != nil {
+		t.Fatalf("expected dark lookup not to return light snapshot, got %v", darkBmp)
+	}
+	if stats := pool.Stats(); stats.TotalCreated != 0 || stats.LiveWebViews != 0 {
+		t.Fatalf("expected 0 WebViews created by grid snapshot lookup, got %+v", stats)
 	}
 }

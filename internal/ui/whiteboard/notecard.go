@@ -558,7 +558,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			needsSettleRedraw = true
 		}
 
-		card := ui.Column(c).Key("expanded-notecard-" + elID).
+		card := ui.Column(c.Key("expanded-notecard-" + elID)).
 			Absolute().
 			Left(float32(topLeft.X)).
 			Top(float32(topLeft.Y)).
@@ -589,7 +589,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 			design.InRaised(func() {
 				// --- Draggable Mote Header Bar (title + subtle hover open-note icon;
 				// Expand/Collapse, Duplicate, Lock, and Remove live in the unclipped Selection MiniBar) ---
-				header := ui.Row(c).Key("nc-hdr-"+elID).
+				header := ui.Row(c.Key("nc-hdr-"+elID)).
 					FillWidth().
 					Height(float32(noteCardHeaderHeight)).
 					Padding(0, 8, 0, 12).
@@ -603,7 +603,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 					if isSelected {
 						iconCol = design.ColorBrandAccent()
 					}
-					iconDrag := ui.Row(c).Key("nc-drag-icon-" + elID).
+					iconDrag := ui.Row(c.Key("nc-drag-icon-" + elID)).
 						FillHeight().
 						AlignItems(ui.Center).
 						Shrink(0)
@@ -698,7 +698,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 							TextColor(design.ColorForeground())
 					}
 
-					dragZone := ui.Row(c).Key("nc-drag-" + elID).
+					dragZone := ui.Row(c.Key("nc-drag-" + elID)).
 						Grow(1).
 						Shrink(0).
 						MinWidth(12).
@@ -728,7 +728,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 
 					// Reserve 24pt geometry up front for subtle hover-revealed open-note icon (0pt reflow).
 					if cv.deps.OpenNote != nil && !passThroughToCanvas {
-						openWrap := ui.Box(c).Key("nc-open-slot-"+elID).
+						openWrap := ui.Box(c.Key("nc-open-slot-"+elID)).
 							Size(24, 24).
 							AlignItems(ui.Center).
 							Justify(ui.Center).
@@ -755,7 +755,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 				})
 
 				// --- Live Embedded Note Editor Body ---
-				body := ui.Scroll(c).Key("nc-body-"+elID).
+				body := ui.Scroll(c.Key("nc-body-"+elID)).
 					Grow(1).
 					Shrink(1).
 					Padding(10, 12)
@@ -791,7 +791,7 @@ func (cv *Canvas) renderExpandedNoteCards(c *ui.Context, notesByID map[string]no
 						return
 					}
 					if entry.errMsg != "" {
-						ui.Column(c).Key("nc-load-error-"+elID).
+						ui.Column(c.Key("nc-load-error-"+elID)).
 							FillWidth().
 							Padding(12, 8).
 							Gap(8).

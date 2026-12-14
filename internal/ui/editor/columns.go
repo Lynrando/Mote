@@ -827,15 +827,13 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 	stackVert := e.curPaperInnerW > 0 && e.curPaperInnerW < 540
 	var colsRow ui.Element
 	if stackVert {
-		colsRow = ui.Column(c).
-			Key("col-list-" + cl.ID).
+		colsRow = ui.Column(c.Key("col-list-" + cl.ID)).
 			Label("Columns").
 			FillWidth().
 			Gap(10).
 			AlignItems(ui.Stretch)
 	} else {
-		colsRow = ui.Row(c).
-			Key("col-list-" + cl.ID).
+		colsRow = ui.Row(c.Key("col-list-" + cl.ID)).
 			Label("Columns").
 			FillWidth().
 			AlignItems(ui.Stretch)
@@ -873,8 +871,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 			colIdx := i
 			c.Key(col.ID)
 			wPct := float32(widths[colIdx])
-			colBox := ui.Column(c).
-				Key("col-" + col.ID).
+			colBox := ui.Column(c.Key("col-" + col.ID)).
 				Label(fmt.Sprintf("Column %d", colIdx+1)).
 				MinWidth(0)
 			if stackVert {
@@ -960,8 +957,7 @@ func (e *BlockEditor) renderColumnList(c *ui.Context, cl *BlockNode, props contr
 				if len(cols) > 2 {
 					divLabel = fmt.Sprintf("Resize columns %d and %d", divIdx+1, divIdx+2)
 				}
-				div := ui.Box(c).
-					Key(cl.ID + "_div_" + itoa(divIdx)).
+				div := ui.Box(c.Key(cl.ID + "_div_" + itoa(divIdx))).
 					Label(divLabel).
 					Width(columnDividerWidth).
 					Shrink(0).

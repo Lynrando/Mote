@@ -793,7 +793,7 @@ func (a *App) renderWhiteboardView(c *ui.Context, snap state.WorkspaceSnapshot, 
 	if hadHandle {
 		a.wireWhiteboardErrorCallback(wbHandle)
 	}
-	ui.Box(c).Key("calm-wb-view-" + wbID).Fill().Children(func() {
+	ui.Box(c.Key("calm-wb-view-" + wbID)).Fill().Children(func() {
 		wbHandle.Render(c, contracts.WhiteboardProps{
 			WhiteboardID: wbID,
 			NotesVersion: snap.NotesVer,
@@ -904,7 +904,7 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 			menuWasOpen := titleState.menuOpen
 			wbModalTitleMu.Unlock()
 
-			panel := ui.Box(c).Key("wb-modal-panel").
+			panel := ui.Box(c.Key("wb-modal-panel")).
 				Role(ui.RoleDialog).
 				Fill().
 				MaxWidth(1320).
@@ -954,7 +954,7 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				})
 
 				// Top-left floating frosted title pill
-				titlePill := ui.Row(c).Key("wb-modal-title-pill").
+				titlePill := ui.Row(c.Key("wb-modal-title-pill")).
 					Absolute().
 					Left(16).
 					Top(14).
@@ -1025,7 +1025,7 @@ func (a *App) renderWhiteboardEditorModal(c *ui.Context) {
 				})
 
 				// Top-right compact [...] options pill + [Done] pill button
-				doneWrap := ui.Row(c).Key("wb-modal-done-wrap").
+				doneWrap := ui.Row(c.Key("wb-modal-done-wrap")).
 					Absolute().
 					Right(16).
 					Top(14).

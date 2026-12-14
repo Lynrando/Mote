@@ -237,8 +237,7 @@ func pageCards(g *Gallery, c *ui.Context, scope string, _ bool) {
 
 			showcaseItem(c, "ScrollArea · 独立可滚列表区", func(c *ui.Context) {
 				geo := design.GeoOf()
-				box := ui.Scroll(c).
-					Key(sid(scope, "sa-list")).
+				box := ui.Scroll(c.Key(sid(scope, "sa-list"))).
 					Width(232).
 					Height(216).
 					Radius(geo.CardR).
@@ -346,7 +345,7 @@ func pageToasts(g *Gallery, c *ui.Context, scope string, _ bool) {
 	}
 
 	renderStaticToast := func(c *ui.Context, key string, which int) {
-		ui.Box(c).Key(sid(scope, key)).Shrink(0).Children(func() {
+		ui.Box(c.Key(sid(scope, key))).Shrink(0).Children(func() {
 			makeToastSample(nil, which).Render(c)
 		})
 	}
@@ -841,8 +840,7 @@ func pageTokens(_ *Gallery, c *ui.Context, scope string, _ bool) {
 		sectionGroup(c, "affectUI 五档阴影阶梯（plane / xs / sm / rest / frame / sheet / toast / popover / dialog）", func(c *ui.Context) {
 			ui.Row(c).FillWidth().Wrap().Gap(24).Padding(12, 8, 24, 8).Children(func() {
 				for i, sh := range shadows {
-					card := ui.Column(c).
-						Key(sid(scope, fmt.Sprintf("sh-%d-%s", i, sh.name))).
+					card := ui.Column(c.Key(sid(scope, fmt.Sprintf("sh-%d-%s", i, sh.name)))).
 						Width(188).
 						Height(104).
 						Padding(14, 16).

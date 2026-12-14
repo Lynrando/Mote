@@ -25,6 +25,7 @@ import (
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 	"github.com/Lynrando/Mote/internal/theme"
+	"github.com/Lynrando/Mote/internal/tiptap"
 	"github.com/Lynrando/Mote/internal/ui/contracts"
 	"github.com/Lynrando/Mote/internal/ui/state"
 	"github.com/Lynrando/Mote/internal/ui/whiteboard"
@@ -2042,5 +2043,104 @@ func TestZeroFrictionCreationDraftsInlineFolderAndBodyFocus(t *testing.T) {
 		saveShot(st, "08_blank_note_hidden_sidebar_"+mode.name+".png")
 		fx.app.OpenHome()
 		st.Frame()
+	}
+}
+
+func TestFolderGridPreviewShowsHTMLBlock(t *testing.T) {
+	fx := newHomeGalleryFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	// 1. A pure visual SVG htmlBlock (no heading or body text lines) MUST parse as miniHTML
+	//    and never render "Empty note" in Folder Grid View card previews.
+	svgHTML := `<svg viewBox="0 0 240 120"><rect width="240" height="120" fill="#2563eb"/></svg>`
+	svgDocJSON := json.RawMessage(`{
+		"type":"doc",
+		"content":[
+			{"type":"htmlBlock","attrs":{"html":` + fmt.Sprintf("%q", svgHTML) + `}}
+		]
+	}`)
+	svgBlocks, _ := parseHomeNotePreviewBlocks(svgDocJSON, homePreviewMaxBlocks)
+	if len(svgBlocks) != 1 || svgBlocks[0].Kind != miniHTML {
+		t.Fatalf("expected 1 miniHTML block for SVG htmlBlock, got %+v", svgBlocks)
+	}
+	if svgBlocks[0].Text != "SVG Diagram" {
+		t.Fatalf("expected semantic label 'SVG Diagram', got %q", svgBlocks[0].Text)
+	}
+	wantHash := tiptap.HTMLBlockContentHash(svgHTML, "")
+	if svgBlocks[0].HTMLHash != wantHash {
+		t.Fatalf("expected HTMLHash %x, got %x", wantHash, svgBlocks[0].HTMLHash)
+	}
+
+	// 2. Render in Folder Grid View without snapshot -> native miniHTML card appears (never "Empty note").
+	folderID := fx.folderMainID
+	note, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "HTML Diagram Note",
+		FolderID:    &folderID,
+		ContentJSON: svgDocJSON,
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	fx.app.preloadHomePreviewSync(note.ID)
+	fx.app.OpenFolder(folderID)
+
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 820, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("HTML Diagram Note") || !tt.HasText("SVG Diagram") {
+		t.Fatalf("expected folder grid card with 'HTML Diagram Note' and 'SVG Diagram'; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Empty note") {
+		t.Fatalf("folder grid preview rendered 'Empty note' instead of htmlBlock preview; texts=%v", tt.Texts())
+	}
+
+	// 3. When a cached Retina snapshot bitmap is bound via SetMainHTMLSnapshotLookup,
+	//    the Folder Grid View note card paints the rendered snapshot image instead of fallback text.
+	rgba := image.NewRGBA(image.Rect(0, 0, 160, 80))
+	vivid := color.RGBA{R: 16, G: 185, B: 129, A: 255}
+	for y := 0; y < 80; y++ {
+		for x := 0; x < 160; x++ {
+			rgba.SetRGBA(x, y, vivid)
+		}
+	}
+	snapBmp := ui.NewBitmap(rgba)
+	lookupCalls := 0
+	fx.app.SetMainHTMLSnapshotLookup(func(h [32]byte, dark bool) *ui.Bitmap {
+		if h == wantHash {
+			lookupCalls++
+			return snapBmp
+		}
+		return nil
+	})
+	tt.Frame()
+	tt.Frame()
+
+	if lookupCalls == 0 {
+		t.Fatal("expected folder grid card to query SetMainHTMLSnapshotLookup for miniHTML block")
+	}
+	if tt.HasText("SVG Diagram") {
+		t.Fatalf("expected cached Retina snapshot image to replace fallback 'SVG Diagram' label; texts=%v", tt.Texts())
+	}
+	// Verify vivid teal pixels from the cached HTML snapshot actually painted inside the rendered grid frame.
+	img := tt.Image()
+	tealPixels := 0
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y += 2 {
+		for x := b.Min.X; x < b.Max.X; x += 2 {
+			px := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+			if px.G >= 150 && px.R <= 60 && px.B >= 100 {
+				tealPixels++
+			}
+		}
+	}
+	if tealPixels < 50 {
+		t.Fatalf("expected vivid snapshot bitmap pixels in Folder Grid View card, found only %d", tealPixels)
 	}
 }

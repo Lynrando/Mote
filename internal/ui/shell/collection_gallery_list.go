@@ -41,7 +41,7 @@ func (a *App) renderCollectionListView(
 	if blockID != "" {
 		keyScope = blockID + ":"
 	}
-	ui.Column(c).Key("col-list-"+keyScope+activeView.ID).FillWidth().Padding(4, 0, 0, 0).Gap(1).Children(func() {
+	ui.Column(c.Key("col-list-"+keyScope+activeView.ID)).FillWidth().Padding(4, 0, 0, 0).Gap(1).Children(func() {
 		if len(rows) == 0 && totalRows > 0 && hasEffectiveFilters(idx.viewFilterConfig(activeView)) {
 			ui.Row(c).
 				FillWidth().
@@ -100,7 +100,7 @@ func (a *App) renderCollectionListView(
 		}
 		renderListRows := func() {
 			if topListH > 0 {
-				ui.Box(c).Key("col-list-virt-top").FillWidth().Height(topListH).Shrink(0)
+				ui.Box(c.Key("col-list-virt-top")).FillWidth().Height(topListH).Shrink(0)
 			}
 
 			for ri := firstList; ri < lastList; ri++ {
@@ -270,7 +270,7 @@ func (a *App) renderCollectionListView(
 							}
 						}
 						if len(hiddenSummaries) > 0 {
-							ui.Row(c).Key("list-more-props-"+keyScope+row.ID).
+							ui.Row(c.Key("list-more-props-"+keyScope+row.ID)).
 								Padding(1, 6).
 								Radius(design.RadiusPill).
 								Background(design.ColorSurfaceSubtle()).
@@ -324,12 +324,12 @@ func (a *App) renderCollectionListView(
 				})
 			}
 			if botListH > 0 {
-				ui.Box(c).Key("col-list-virt-bot").FillWidth().Height(botListH).Shrink(0)
+				ui.Box(c.Key("col-list-virt-bot")).FillWidth().Height(botListH).Shrink(0)
 			}
 		}
 		if embedListVirt {
 			embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedListScrollKey)
-			vsc := ui.Scroll(c).Key("embed-list-vscroll-" + keyScope + activeView.ID).
+			vsc := ui.Scroll(c.Key("embed-list-vscroll-" + keyScope + activeView.ID)).
 				TrackScroll(embVScroll).
 				FillWidth().
 				MaxHeight(embedExpandedMaxHeight)
@@ -471,7 +471,7 @@ func (a *App) renderCollectionGalleryView(
 		return
 	}
 
-	galOuter := ui.Column(c).Key("col-gallery-outer-" + keyScope + db.ID).FillWidth()
+	galOuter := ui.Column(c.Key("col-gallery-outer-" + keyScope + db.ID)).FillWidth()
 	availW := galOuter.Bounds().W
 	if availW <= 0 && !isEmbedded {
 		availW = a.collectionWorkspaceWidth(c, a.st.Prefs()) - 56
@@ -588,7 +588,7 @@ func (a *App) renderCollectionGalleryView(
 			start := gr * cols
 			end := min(totalSlots, start+cols)
 			rowItemID := galleryRowItemID(gr)
-			rowEl := ui.Row(c).Key("gal-row-" + galKeyPrefix + rowItemID).FillWidth().Gap(galleryGap).AlignItems(ui.Stretch)
+			rowEl := ui.Row(c.Key("gal-row-" + galKeyPrefix + rowItemID)).FillWidth().Gap(galleryGap).AlignItems(ui.Stretch)
 			rowEl.Children(func() {
 				for i := start; i < end; i++ {
 					if i == len(displayRows) {
@@ -666,7 +666,7 @@ func (a *App) renderCollectionGalleryView(
 						if coverHash := strings.TrimSpace(row.CoverBlobHash); coverHash != "" {
 							bmp := a.st.GetBlobBitmap(coverHash, 640)
 							covR := design.InnerRadius(galCardR, 8)
-							covBox := ui.Box(c).Key("gal-cov-"+keyScope+row.ID).
+							covBox := ui.Box(c.Key("gal-cov-"+keyScope+row.ID)).
 								FillWidth().
 								Height(112).
 								Shrink(0).
@@ -707,11 +707,11 @@ func (a *App) renderCollectionGalleryView(
 								}
 								if !isEmbedded {
 									showChk := isSel || cardHovered || len(cs.selectedRows) > 0
-									chkWrap := ui.Box(c).Key("gal-chk-slot-"+row.ID).
+									chkWrap := ui.Box(c.Key("gal-chk-slot-"+row.ID)).
 										Size(16, 16).Center().Shrink(0)
 									chkWrap.Children(func() {
 										if showChk {
-											ui.Box(c).Key("gal-chk-inner-" + row.ID).
+											ui.Box(c.Key("gal-chk-inner-" + row.ID)).
 												Center().
 												Transition(design.WithMotion(c, design.TransitionOpacity())).
 												Children(func() {
@@ -793,21 +793,21 @@ func (a *App) renderCollectionGalleryView(
 	galOuter.Children(func() {
 		if virtualized {
 			renderVirtCol := func() {
-				ui.Column(c).Key("col-gallery-" + keyScope + db.ID).FillWidth().Gap(0).Children(func() {
+				ui.Column(c.Key("col-gallery-" + keyScope + db.ID)).FillWidth().Gap(0).Children(func() {
 					if topSpacerH > 0 {
-						ui.Box(c).Key("col-gal-virt-top-" + keyScope + db.ID).FillWidth().Height(topSpacerH).Shrink(0)
+						ui.Box(c.Key("col-gal-virt-top-" + keyScope + db.ID)).FillWidth().Height(topSpacerH).Shrink(0)
 					}
 					if firstGridRow < lastGridRow {
-						ui.Column(c).Key("col-gal-virt-window-" + keyScope + db.ID).FillWidth().Gap(galleryGap).Children(renderGridRows)
+						ui.Column(c.Key("col-gal-virt-window-" + keyScope + db.ID)).FillWidth().Gap(galleryGap).Children(renderGridRows)
 					}
 					if botSpacerH > 0 {
-						ui.Box(c).Key("col-gal-virt-bot-" + keyScope + db.ID).FillWidth().Height(botSpacerH).Shrink(0)
+						ui.Box(c.Key("col-gal-virt-bot-" + keyScope + db.ID)).FillWidth().Height(botSpacerH).Shrink(0)
 					}
 				})
 			}
 			if embedGalVirt {
 				embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedGalScrollKey)
-				vsc := ui.Scroll(c).Key("embed-gal-vscroll-" + keyScope + activeView.ID).
+				vsc := ui.Scroll(c.Key("embed-gal-vscroll-" + keyScope + activeView.ID)).
 					TrackScroll(embVScroll).
 					FillWidth().
 					MaxHeight(embedExpandedMaxHeight)
@@ -820,7 +820,7 @@ func (a *App) renderCollectionGalleryView(
 				renderVirtCol()
 			}
 		} else {
-			ui.Column(c).Key("col-gallery-" + keyScope + db.ID).FillWidth().Gap(galleryGap).Children(func() {
+			ui.Column(c.Key("col-gallery-" + keyScope + db.ID)).FillWidth().Gap(galleryGap).Children(func() {
 				renderGridRows()
 				if embedCapped {
 					showAllBtn := ui.ButtonBase(c.Key("embed-gal-show-all-" + keyScope + activeView.ID)).

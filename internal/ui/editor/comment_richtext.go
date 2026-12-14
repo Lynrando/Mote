@@ -417,7 +417,7 @@ func RenderCommentMarkdown(c *ui.Context, key, body string, opts CommentBodyOpti
 		muted = design.ColorMutedForeground()
 	}
 
-	root := ui.Column(c).Key(key).FillWidth().MinWidth(0).Gap(3)
+	root := ui.Column(c.Key(key)).FillWidth().MinWidth(0).Gap(3)
 	cache := ui.Local(root, "md-cache", func() commentParsedCache { return commentParsedCache{} })
 	if cache.raw != body {
 		cache.raw = body
@@ -797,7 +797,7 @@ func RenderCommentRichComposer(c *ui.Context, cfg CommentComposerConfig) Comment
 	maxLines := max(minLines, cfg.MaxLines)
 	wrapW := max(float32(60), cfg.WrapWidth)
 
-	host := ui.Column(c).Key(cfg.Key + ":host").FillWidth().MinWidth(0).Gap(4)
+	host := ui.Column(c.Key(cfg.Key + ":host")).FillWidth().MinWidth(0).Gap(4)
 	st := ui.Local(host, "rt-state", func() commentComposerLocal {
 		doc := richtext.NewDocument(ParseCommentMarkdown(*cfg.Draft))
 		return commentComposerLocal{
@@ -1078,7 +1078,7 @@ func renderCommentFormatButtonsRow(
 			Label(label)
 	}
 
-	row := ui.Row(c).Key(keyPrefix).Gap(1).AlignItems(ui.Center)
+	row := ui.Row(c.Key(keyPrefix)).Gap(1).AlignItems(ui.Center)
 	if wrapCompact {
 		row.FillWidth().Wrap()
 	}
@@ -1133,7 +1133,7 @@ func renderCommentFloatingFormatBar(
 	}
 
 	ui.Overlay(c, func() {
-		bar := ui.Row(c).Key(key).
+		bar := ui.Row(c.Key(key)).
 			Absolute().
 			Left(left).
 			Top(top).
@@ -1192,7 +1192,7 @@ func renderCommentFloatingFormatBar(
 
 				_, validURL := NormalizeCommentLinkURL(st.linkDraft)
 				isInvalid := strings.TrimSpace(st.linkDraft) != "" && !validURL
-				box := ui.Row(c).Key(key+"-url-wrap").Width(166).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center)
+				box := ui.Row(c.Key(key+"-url-wrap")).Width(166).Height(26).Padding(0, 7).Radius(6).AlignItems(ui.Center)
 				var inp ui.Element
 				box.Children(func() {
 					inp = ui.TextInputBase(c.Key(key+"-url-in"), &st.linkDraft).

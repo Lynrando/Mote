@@ -202,8 +202,7 @@ func renderSyncSetupBody(c *ui.Context, cfg syncSetupCallbacks) {
 	})
 
 	if cfg.errText != "" {
-		ui.Text(c, cfg.errText).
-			Key(cfg.keyPrefix + "-auth-err").
+		ui.Text(c.Key(cfg.keyPrefix+"-auth-err"), cfg.errText).
 			Font(theme.UIFamily()).
 			FontSize(design.TextXS).
 			TextColor(design.ColorDestructive())
@@ -307,8 +306,7 @@ func renderSyncUnlockBody(c *ui.Context, cfg syncUnlockCallbacks) {
 	})
 
 	if cfg.errText != "" {
-		ui.Text(c, cfg.errText).
-			Key(cfg.keyPrefix + "-auth-err").
+		ui.Text(c.Key(cfg.keyPrefix+"-auth-err"), cfg.errText).
 			Font(theme.UIFamily()).
 			FontSize(design.TextXS).
 			TextColor(design.ColorDestructive())
@@ -321,7 +319,7 @@ func (a *App) renderSyncRecoveryCard(c *ui.Context, keyPrefix, recKey string, st
 	if standaloneCard {
 		bg = design.ColorCard()
 	}
-	ui.Column(c).Key(keyPrefix + "-recovery-card").
+	ui.Column(c.Key(keyPrefix+"-recovery-card")).
 		FillWidth().
 		Padding(pad, 12).
 		Radius(outerR).
@@ -344,7 +342,7 @@ func (a *App) renderSyncRecoveryCard(c *ui.Context, keyPrefix, recKey string, st
 				FontSize(11.5).
 				TextColor(design.ColorMutedForeground())
 
-			ui.Row(c).Key(keyPrefix + "-recovery-code").
+			ui.Row(c.Key(keyPrefix+"-recovery-code")).
 				FillWidth().
 				Padding(8, 10).
 				Radius(innerR).

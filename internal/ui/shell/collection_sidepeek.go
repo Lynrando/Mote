@@ -570,7 +570,7 @@ func (a *App) renderCollectionSidePeek(
 		createdAt = sum.CreatedAt
 	}
 
-	drawer := ui.Column(c).Key("col-side-peek").
+	drawer := ui.Column(c.Key("col-side-peek")).
 		Absolute().
 		Top(design.SurfaceHeaderBottom() + 10).
 		Right(14).
@@ -840,7 +840,7 @@ func (a *App) renderCollectionSidePeek(
 					peekComments := a.commentsForNote(rowID)
 					renderPeekHeader := func(c *ui.Context, padLeft, padRight float32) {
 						// Title (+ page comments + Top Inline properties ONLY when layout == top_inline!)
-						peekHdrCol := ui.Column(c).Key("peek-hdr-col-"+rowID).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0)
+						peekHdrCol := ui.Column(c.Key("peek-hdr-col-"+rowID)).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0)
 						peekHdrHovered := peekHdrCol.Hovered()
 						peekHdrCol.Children(func() {
 							persistPeekTitle := func() {
@@ -929,7 +929,7 @@ func (a *App) renderCollectionSidePeek(
 					}
 
 					if cs.peekLoadFailedID == rowID {
-						ui.Column(c).Key("peek-load-error-"+rowID).Fill().Padding(48, 24).Center().Gap(10).Children(func() {
+						ui.Column(c.Key("peek-load-error-"+rowID)).Fill().Padding(48, 24).Center().Gap(10).Children(func() {
 							design.Icon(c, "file-text", 28, design.ColorMutedForeground())
 							ui.Text(c, "Couldn't load this record").
 								Font(theme.UIFamily()).
@@ -948,7 +948,7 @@ func (a *App) renderCollectionSidePeek(
 								Render(c)
 						})
 					} else if sysProps.Content {
-						ui.Box(c).Key("peek-editor-host-" + rowID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+						ui.Box(c.Key("peek-editor-host-" + rowID)).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 							if a.peekEditor == nil {
 								a.peekEditor = editor.New(a.buildEditorDeps())
 							}
@@ -994,7 +994,7 @@ func (a *App) renderCollectionSidePeek(
 							})
 						})
 					} else {
-						sc := ui.Scroll(c).Key("peek-props-scroll-" + rowID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+						sc := ui.Scroll(c.Key("peek-props-scroll-" + rowID)).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 						design.ApplyScrollbar(sc, 0)
 						sc.Children(func() {
 							renderPeekHeader(c, 50, 28)
@@ -1047,7 +1047,7 @@ func (a *App) renderFullPageRecordProperties(
 	props := dbIdx.props
 	lookup := newDBCellLookup(dbIdx)
 
-	ui.Column(c).Key("fullpage-rec-props-"+note.ID).
+	ui.Column(c.Key("fullpage-rec-props-"+note.ID)).
 		FillWidth().
 		AlignItems(ui.Center).
 		Padding(2, 0, 12, 0).
@@ -1117,7 +1117,7 @@ func (a *App) renderRecordRightDetailsPanelWithDB(
 		prefix = "peek-det"
 	}
 
-	panel := ui.Column(c).Key(prefix+"-panel-"+rowID).
+	panel := ui.Column(c.Key(prefix+"-panel-"+rowID)).
 		Width(panelW).
 		Shrink(0).
 		FillHeight().
@@ -1126,7 +1126,7 @@ func (a *App) renderRecordRightDetailsPanelWithDB(
 		BorderColor(design.ColorSurfaceRim())
 
 	panel.Children(func() {
-		sc := ui.Scroll(c).Key(prefix + "-scroll-" + rowID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+		sc := ui.Scroll(c.Key(prefix + "-scroll-" + rowID)).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 		design.ApplyScrollbar(sc, 0)
 		sc.Children(func() {
 			ui.Column(c).FillWidth().Padding(14, 14, 20, 14).Gap(12).Children(func() {
@@ -1346,8 +1346,8 @@ func (a *App) renderRecordPropertiesList(
 						_, nErr := validateAndEncodeCellValueJSON(prop.Type, cs.editingText, false)
 						numInvalid = nErr != nil
 					}
-					ui.Column(c).Key(prefix + "-inp-col-" + rowID + "-" + prop.ID).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						wrapRow := ui.Row(c).Key(prefix+"-inp-wrap-"+rowID+"-"+prop.ID).
+					ui.Column(c.Key(prefix + "-inp-col-" + rowID + "-" + prop.ID)).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						wrapRow := ui.Row(c.Key(prefix+"-inp-wrap-"+rowID+"-"+prop.ID)).
 							FillWidth().Height(26).Padding(0, 6).Radius(6).
 							AlignItems(ui.Center).
 							Cursor(ui.CursorText).
@@ -1426,7 +1426,7 @@ func (a *App) renderRecordPropertiesList(
 		}
 
 		if compactStack {
-			itemBox := ui.Column(c).Key(prefix+"-prop-row-"+prop.ID).FillWidth().Gap(2).Padding(2, 0)
+			itemBox := ui.Column(c.Key(prefix+"-prop-row-"+prop.ID)).FillWidth().Gap(2).Padding(2, 0)
 			itemHovered := itemBox.Hovered()
 			itemBox.Children(func() {
 				renderLabelBtn(true)
@@ -1435,7 +1435,7 @@ func (a *App) renderRecordPropertiesList(
 				valRow.Children(func() { renderValueControl(itemHovered || valHovered) })
 			})
 		} else {
-			itemRow := ui.Row(c).Key(prefix + "-prop-row-" + prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
+			itemRow := ui.Row(c.Key(prefix + "-prop-row-" + prop.ID)).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
 			itemHovered := itemRow.Hovered()
 			itemRow.Children(func() {
 				renderLabelBtn(false)

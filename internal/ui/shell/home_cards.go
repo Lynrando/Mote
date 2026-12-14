@@ -42,6 +42,7 @@ const (
 	miniWhiteboard
 	miniAttachment
 	miniCollection
+	miniHTML
 )
 
 type miniMarkBits uint8
@@ -72,6 +73,7 @@ type miniBlock struct {
 	Variant    string
 	Checked    bool
 	BlobHash   string
+	HTMLHash   [32]byte
 	TableRows  int
 	TableCols  int
 	TableCells [][]string
@@ -122,7 +124,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 	preview := a.getOrLoadHomeNotePreview(doc.ID, doc.UpdatedAt)
 
 	cardR := design.SurfaceRadiusCard()
-	card := ui.Box(c).Key("home-note-card-"+doc.ID).
+	card := ui.Box(c.Key("home-note-card-"+doc.ID)).
 		Role(ui.RoleListItem).
 		Label(title).
 		Width(cardW).
@@ -171,7 +173,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 	card.Children(func() {
 		design.InRaised(func() {
-			ui.Column(c).Key("home-note-page-"+doc.ID).
+			ui.Column(c.Key("home-note-page-"+doc.ID)).
 				Fill().
 				Padding(14, 15, 8, 15).
 				Gap(5).
@@ -179,7 +181,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 				Children(func() {
 					// Bold document title; glides right smoothly past checkbox in batch mode,
 					// and reserves constant right padding outside batch mode so hover "…" never overlaps titles (0pt jitter).
-					titleRow := ui.Row(c).Key("home-note-title-" + doc.ID).FillWidth().AlignItems(ui.Start).Shrink(0)
+					titleRow := ui.Row(c.Key("home-note-title-" + doc.ID)).FillWidth().AlignItems(ui.Start).Shrink(0)
 					targetLeftPad := float32(0)
 					targetRightPad := float32(22)
 					if batchMode {
@@ -206,7 +208,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 					// Miniature content body box: fade sits STRICTLY inside this box above the
 					// dedicated footer strip so bottom rounded corners & metadata NEVER collide.
-					bodyBox := ui.Column(c).Key("home-note-body-" + doc.ID).
+					bodyBox := ui.Column(c.Key("home-note-body-" + doc.ID)).
 						FillWidth().
 						Grow(1).
 						Shrink(1).
@@ -257,7 +259,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 
 					// Dedicated non-overlapping footer strip: subtle clickable #tag chips (when tagged) or
 					// hover timestamp (when untagged), with favorite star pinned bottom-right (0pt shift).
-					ui.Row(c).Key("home-note-footer-" + doc.ID).
+					ui.Row(c.Key("home-note-footer-" + doc.ID)).
 						FillWidth().
 						Height(18).
 						Shrink(0).
@@ -265,7 +267,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 						AlignItems(ui.Center).
 						Children(func() {
 							if a.CurrentTarget().Kind == state.NavTag && strings.TrimSpace(doc.FolderPath) != "" {
-								ui.Row(c).Key("home-note-folder-" + doc.ID).
+								ui.Row(c.Key("home-note-folder-" + doc.ID)).
 									Gap(3).
 									AlignItems(ui.Center).
 									Shrink(1).
@@ -301,7 +303,7 @@ func (a *App) renderHomeNoteCard(c *ui.Context, doc state.DocItem, cardW, cardH 
 				})
 
 			if batchMode {
-				ui.Box(c).Key("home-note-chk-wrap-" + doc.ID).
+				ui.Box(c.Key("home-note-chk-wrap-" + doc.ID)).
 					Absolute().
 					Top(16).
 					Left(14).
@@ -352,7 +354,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 	dark := theme.Dark()
 	thumbSVG := a.resolveHomeWhiteboardThumbSVG(doc, dark)
 
-	card := ui.Box(c).Key("home-wb-card-"+doc.ID).
+	card := ui.Box(c.Key("home-wb-card-"+doc.ID)).
 		Role(ui.RoleListItem).
 		Label(title).
 		Width(cardW).
@@ -401,12 +403,12 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 
 	card.Children(func() {
 		design.InRaised(func() {
-			ui.Column(c).Key("home-wb-page-"+doc.ID).
+			ui.Column(c.Key("home-wb-page-"+doc.ID)).
 				Fill().
 				Padding(13, 13, 8, 13).
 				Gap(6).
 				Children(func() {
-					hdr := ui.Row(c).Key("home-wb-hdr-" + doc.ID).FillWidth().Gap(6).AlignItems(ui.Center).Shrink(0)
+					hdr := ui.Row(c.Key("home-wb-hdr-" + doc.ID)).FillWidth().Gap(6).AlignItems(ui.Center).Shrink(0)
 					targetLeftPad := float32(0)
 					targetRightPad := float32(22)
 					if batchMode {
@@ -481,7 +483,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 					})
 
 					// Dedicated non-overlapping footer strip with 0pt-stable favorite star badge.
-					ui.Row(c).Key("home-wb-footer-" + doc.ID).
+					ui.Row(c.Key("home-wb-footer-" + doc.ID)).
 						FillWidth().
 						Height(18).
 						Shrink(0).
@@ -503,7 +505,7 @@ func (a *App) renderHomeWhiteboardCard(c *ui.Context, doc state.DocItem, cardW, 
 				})
 
 			if batchMode {
-				ui.Box(c).Key("home-wb-chk-wrap-" + doc.ID).
+				ui.Box(c.Key("home-wb-chk-wrap-" + doc.ID)).
 					Absolute().
 					Top(16).
 					Left(14).
@@ -560,7 +562,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	idx.ensureCollectionIndex(snap)
 	dbNotes := idx.rowsByDB[db.ID]
 
-	outer := ui.Box(c).Key("home-col-wrap-"+db.ID).
+	outer := ui.Box(c.Key("home-col-wrap-"+db.ID)).
 		Role(ui.RoleListItem).
 		Label(title).
 		Width(cardW).
@@ -626,7 +628,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 	var actionClicked bool
 
 	outer.Children(func() {
-		card := ui.Box(c).Key("home-col-card-"+db.ID).
+		card := ui.Box(c.Key("home-col-card-"+db.ID)).
 			Fill().
 			Clip().
 			TransformOrigin(0.5, 0.5).
@@ -660,7 +662,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 					if batchMode {
 						hdrLeftTarget = 36
 					}
-					colHdrRow := ui.Row(c).Key("home-col-hdr-" + db.ID).FillWidth()
+					colHdrRow := ui.Row(c.Key("home-col-hdr-" + db.ID)).FillWidth()
 					hdrLeftPad := hdrLeftTarget
 					if !c.Preferences().ReduceMotion && !c.Instant() {
 						hdrLeftPad = max(0, colHdrRow.AnimateTo("pad-l", hdrLeftTarget, design.AnimLayout))
@@ -696,7 +698,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 									FontWeight(600).
 									FixedLineHeight(18).
 									TextColor(design.ColorForeground())
-								countSlot := ui.Row(c).Key("home-col-count-" + db.ID).
+								countSlot := ui.Row(c.Key("home-col-count-" + db.ID)).
 									Width(24).
 									Height(20).
 									Shrink(0).
@@ -804,7 +806,7 @@ func (a *App) renderHomeCollectionCard(c *ui.Context, snap state.WorkspaceSnapsh
 				})
 
 				if batchMode {
-					ui.Box(c).Key("home-col-chk-wrap-" + db.ID).
+					ui.Box(c.Key("home-col-chk-wrap-" + db.ID)).
 						Absolute().
 						Top(12).
 						Left(12).
@@ -856,7 +858,7 @@ func (a *App) renderCardCornerMoreButton(c *ui.Context, id string, open bool, on
 		borderCol = theme.RGBF(226, 232, 240, 0.14)
 		shadowCol = theme.RGBF(0, 0, 0, 0.28)
 	}
-	pill := ui.Box(c).Key(id+"-pill").
+	pill := ui.Box(c.Key(id+"-pill")).
 		Absolute().
 		Top(8).
 		Right(8).
@@ -1369,12 +1371,55 @@ func collectHomeMiniBlocks(nodes []rawPreviewNode, out *[]miniBlock, firstImg *s
 
 		case "htmlBlock":
 			rawHTML, _ := n.Attrs["html"].(string)
-			sum := tiptap.SummarizeHTMLBlock(rawHTML)
-			if sum.Title != "" {
-				*out = append(*out, miniBlock{Kind: miniHeading, Level: 3, Text: truncateRunes(sum.Title, 44)})
-			} else if len(sum.Lines) > 0 {
-				*out = append(*out, miniBlock{Kind: miniParagraph, Text: truncateRunes(sum.Lines[0], 68)})
+			if strings.TrimSpace(rawHTML) == "" {
+				continue
 			}
+			stateJSON, _ := n.Attrs["state"].(string)
+			sum := tiptap.SummarizeHTMLBlock(rawHTML)
+			mb := miniBlock{
+				Kind:     miniHTML,
+				HTMLHash: tiptap.HTMLBlockContentHash(rawHTML, stateJSON),
+			}
+			if sum.Title != "" {
+				mb.Text = truncateRunes(sum.Title, 44)
+			} else if len(sum.Lines) > 0 {
+				mb.Text = truncateRunes(sum.Lines[0], 48)
+			} else if sum.HasSVG {
+				mb.Text = "SVG Diagram"
+			} else if sum.HasCanvas {
+				mb.Text = "Interactive Chart"
+			} else if sum.HasTable {
+				mb.Text = "HTML Table"
+			} else {
+				mb.Text = "HTML Block"
+			}
+			if sum.Title != "" && len(sum.Lines) > 0 {
+				mb.Variant = truncateRunes(sum.Lines[0], 64)
+			} else if len(sum.Lines) > 1 {
+				mb.Variant = truncateRunes(sum.Lines[1], 64)
+			}
+			if sum.HasTable && len(sum.TableRows) > 0 {
+				maxRows := min(len(sum.TableRows), 3)
+				maxCols := 0
+				cells := make([][]string, 0, maxRows)
+				for _, r := range sum.TableRows[:maxRows] {
+					cols := min(len(r), 4)
+					if cols > maxCols {
+						maxCols = cols
+					}
+					rowOut := make([]string, cols)
+					for ci := 0; ci < cols; ci++ {
+						rowOut[ci] = truncateRunes(strings.TrimSpace(r[ci]), 16)
+					}
+					cells = append(cells, rowOut)
+				}
+				if maxCols > 0 {
+					mb.TableRows = len(cells)
+					mb.TableCols = maxCols
+					mb.TableCells = cells
+				}
+			}
+			*out = append(*out, mb)
 
 		case "columnList":
 			for _, col := range n.Content {
@@ -1908,10 +1953,11 @@ func parseMiniHexColor(s string) (ui.Color, bool) {
 
 func (a *App) renderMiniTextBlock(c *ui.Context, key, plain string, inlines []miniInlineSeg, opts miniTextOpts) {
 	if len(inlines) == 0 {
-		t := ui.Text(c, plain)
+		kc := c
 		if key != "" {
-			t.Key(key)
+			kc = c.Key(key)
 		}
+		t := ui.Text(kc, plain)
 		if opts.maxLines == 1 {
 			t.SingleLine()
 		} else if opts.maxLines > 1 {
@@ -2024,10 +2070,11 @@ func (a *App) renderMiniTextBlock(c *ui.Context, key, plain string, inlines []mi
 		return
 	}
 
-	rt := ui.RichText(c, spans...)
+	kc := c
 	if key != "" {
-		rt.Key(key)
+		kc = c.Key(key)
 	}
+	rt := ui.RichText(kc, spans...)
 	if opts.maxLines == 1 {
 		rt.SingleLine()
 	} else if opts.maxLines > 1 {
@@ -2081,7 +2128,7 @@ func (a *App) renderMiniMathBlock(c *ui.Context, key, latex string, compact bool
 	}
 
 	box := a.renderer.LayoutMathCached(latex, baseFontSize, true)
-	frame := ui.Box(c).Key(key).
+	frame := ui.Box(c.Key(key)).
 		FillWidth().
 		Shrink(0).
 		Radius(4).
@@ -2187,7 +2234,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniBullet:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(3, 3).Radius(1.5).Background(theme.TextPlaceholder()).Shrink(0)
 				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
 					fontSize:   bodySize - 0.5,
@@ -2201,7 +2248,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniOrdered:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, b.Variant).
 					SingleLine().
 					Shrink(0).
@@ -2221,7 +2268,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniTask:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
 				box := ui.Box(c).Size(8, 8).Radius(2).Center().Shrink(0)
 				if b.Checked {
 					box.Background(design.ColorBrandAccent()).Children(func() {
@@ -2246,7 +2293,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniQuote:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Gap(6).AlignItems(ui.Stretch).Padding(1, 0).Children(func() {
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Gap(6).AlignItems(ui.Stretch).Padding(1, 0).Children(func() {
 				ui.Box(c).Width(2).Radius(1).Background(theme.QuoteBar()).Shrink(0)
 				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
 					fontSize:   bodySize - 0.5,
@@ -2273,7 +2320,7 @@ func (a *App) renderMiniNoteBlocks(
 			if !okAc {
 				accentCol = design.ColorBrandAccent()
 			}
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Gap(5).Radius(5).
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Padding(4, 6).Gap(5).Radius(5).
 				Background(bg).Border(0.5, borderCol).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(2.5, 10).Radius(1.25).Background(accentCol).Shrink(0)
 				a.renderMiniTextBlock(c, "", b.Text, b.Inlines, miniTextOpts{
@@ -2288,7 +2335,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniCode:
-			ui.Column(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Radius(5).
+			ui.Column(c.Key(k)).FillWidth().Shrink(0).Padding(4, 6).Radius(5).
 				Background(theme.CodeBg()).Border(0.5, theme.CodeBorder()).Children(func() {
 				ui.Text(c, b.Text).
 					MaxLines(2).
@@ -2303,7 +2350,7 @@ func (a *App) renderMiniNoteBlocks(
 			layout := a.renderer.LayoutMermaidCached(b.Text)
 			if layout == nil || layout.Diagram.Error != "" || layout.Width <= 0 || layout.Height <= 0 {
 				lines := splitHomeExcerptLines(b.Text, 2)
-				ui.Column(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Radius(5).
+				ui.Column(c.Key(k)).FillWidth().Shrink(0).Padding(4, 6).Radius(5).
 					Background(theme.CodeBg()).Border(0.5, theme.CodeBorder()).Children(func() {
 					ui.Text(c, truncateRunes(strings.Join(lines, "\n"), 64)).
 						MaxLines(2).
@@ -2322,7 +2369,7 @@ func (a *App) renderMiniNoteBlocks(
 				pad = 3
 			}
 			dark := theme.Dark()
-			ui.Box(c).Key(k).FillWidth().Height(diagH).Shrink(0).Radius(5).
+			ui.Box(c.Key(k)).FillWidth().Height(diagH).Shrink(0).Radius(5).
 				Background(design.Alpha(design.ColorMuted(), 0.45)).
 				Border(0.5, design.ColorBorder()).
 				Clip().
@@ -2361,7 +2408,7 @@ func (a *App) renderMiniNoteBlocks(
 			ruleCol := theme.TableLine()
 			hdrInk := design.ColorForeground()
 			cellInk := design.ColorMutedForeground()
-			ui.Box(c).Key(k).FillWidth().Height(tableH).Shrink(0).Radius(4).Clip().
+			ui.Box(c.Key(k)).FillWidth().Height(tableH).Shrink(0).Radius(4).Clip().
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					rowH := r.H / float32(rows)
 					colW := r.W / float32(cols)
@@ -2404,7 +2451,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniWhiteboard:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(4, 6).Gap(4).Radius(5).
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Padding(4, 6).Gap(4).Radius(5).
 				Background(design.ColorMuted()).Border(0.5, design.ColorBorder()).AlignItems(ui.Center).Children(func() {
 				design.Icon(c, "board", 9.5, design.ColorMutedForeground())
 				ui.Text(c, b.Text).
@@ -2418,7 +2465,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniAttachment:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(3, 6).Gap(4).Radius(4).
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Padding(3, 6).Gap(4).Radius(4).
 				Background(design.ColorMuted()).Border(0.5, design.ColorBorder()).AlignItems(ui.Center).Children(func() {
 				design.Icon(c, "paperclip", 9, design.ColorMutedForeground())
 				ui.Text(c, b.Text).
@@ -2432,7 +2479,7 @@ func (a *App) renderMiniNoteBlocks(
 			shown++
 
 		case miniCollection:
-			ui.Row(c).Key(k).FillWidth().Shrink(0).Padding(3.5, 6).Gap(4).Radius(5).
+			ui.Row(c.Key(k)).FillWidth().Shrink(0).Padding(3.5, 6).Gap(4).Radius(5).
 				Background(design.Alpha(design.ColorBrandAccent(), 0.08)).
 				Border(0.5, design.Alpha(design.ColorBrandAccent(), 0.22)).
 				AlignItems(ui.Center).Children(func() {
@@ -2448,8 +2495,12 @@ func (a *App) renderMiniNoteBlocks(
 			})
 			shown++
 
+		case miniHTML:
+			a.renderMiniHTMLBlock(c, k, b, compact)
+			shown++
+
 		case miniDivider:
-			ui.Box(c).Key(k).FillWidth().Height(0.5).Shrink(0).Margin(2, 0).Background(theme.LineDivider())
+			ui.Box(c.Key(k)).FillWidth().Height(0.5).Shrink(0).Margin(2, 0).Background(theme.LineDivider())
 			shown++
 		}
 	}
@@ -2457,7 +2508,7 @@ func (a *App) renderMiniNoteBlocks(
 
 func (a *App) renderMiniImageThumb(c *ui.Context, key, blobHash string, h float32) {
 	bmp := a.st.GetBlobBitmap(blobHash, 320)
-	box := ui.Box(c).Key(key).
+	box := ui.Box(c.Key(key)).
 		FillWidth().
 		Height(h).
 		Shrink(0).
@@ -2474,6 +2525,110 @@ func (a *App) renderMiniImageThumb(c *ui.Context, key, blobHash string, h float3
 			})
 		}
 	})
+}
+
+func (a *App) renderMiniHTMLBlock(c *ui.Context, key string, b miniBlock, compact bool) {
+	if bmp := a.lookupHTMLSnapshotBitmap(b.HTMLHash, theme.Dark()); bmp != nil {
+		snapH := float32(68)
+		pad := float32(3)
+		if compact {
+			snapH = 38
+			pad = 2
+		}
+		ui.Box(c.Key(key)).
+			FillWidth().
+			Height(snapH).
+			Shrink(0).
+			Padding(pad).
+			Radius(5).
+			Background(design.ColorSurfaceCard()).
+			Border(0.5, design.ColorBorder()).
+			Clip().
+			Center().
+			Children(func() {
+				ui.Image(c, bmp).Fill().Fit(ui.Contain)
+			})
+		return
+	}
+
+	// Native miniature card fallback when no Retina PNG snapshot has been captured yet
+	// (never-opened notes, theme switch before revisit, or headless rendering).
+	padV, padH := float32(4.5), float32(6)
+	titleSize := float32(8.5)
+	subSize := float32(7.8)
+	if compact {
+		padV, padH = 3, 5
+		titleSize = 7.8
+		subSize = 7.2
+	}
+	ui.Column(c.Key(key)).
+		FillWidth().
+		Shrink(0).
+		Padding(padV, padH).
+		Gap(2.5).
+		Radius(5).
+		Background(design.Alpha(design.ColorMuted(), 0.45)).
+		Border(0.5, design.ColorBorder()).
+		Clip().
+		Children(func() {
+			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+				design.Icon(c, "code", 9, design.ColorBrandAccent())
+				ui.Text(c, b.Text).
+					SingleLine().
+					Grow(1).
+					MinWidth(0).
+					Font(theme.UIFamily()).
+					FontSize(titleSize).
+					FontWeight(500).
+					FixedLineHeight(titleSize * 1.35).
+					TextColor(design.ColorForeground())
+			})
+			if len(b.TableCells) > 0 && b.TableCols > 0 && !compact {
+				rows := min(len(b.TableCells), 2)
+				cols := b.TableCols
+				tableH := float32(rows)*10.5 + 2
+				cells := b.TableCells
+				hdrFill := theme.TableHeader()
+				ruleCol := theme.TableLine()
+				hdrInk := design.ColorForeground()
+				cellInk := design.ColorMutedForeground()
+				ui.Box(c).FillWidth().Height(tableH).Shrink(0).Radius(3).Clip().
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						rowH := r.H / float32(rows)
+						colW := r.W / float32(cols)
+						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: rowH}, hdrFill, 0)
+						p.Stroke(r, ruleCol, 3, 0.5)
+						for ri := 1; ri < rows; ri++ {
+							y := r.Y + float32(ri)*rowH
+							p.Line(r.X, y, r.X+r.W, y, 0.5, ruleCol)
+						}
+						for ci := 1; ci < cols; ci++ {
+							x := r.X + float32(ci)*colW
+							p.Line(x, r.Y, x, r.Y+r.H, 0.5, ruleCol)
+						}
+						for ri := 0; ri < rows; ri++ {
+							for ci := 0; ci < cols && ci < len(cells[ri]); ci++ {
+								val := strings.TrimSpace(cells[ri][ci])
+								if val == "" {
+									continue
+								}
+								col := cellInk
+								if ri == 0 {
+									col = hdrInk
+								}
+								p.Text(r.X+float32(ci)*colW+3, r.Y+float32(ri)*rowH+1.2, val, 6.8, col)
+							}
+						}
+					})
+			} else if strings.TrimSpace(b.Variant) != "" {
+				ui.Text(c, b.Variant).
+					MaxLines(1).
+					Font(theme.UIFamily()).
+					FontSize(subSize).
+					FixedLineHeight(subSize * 1.35).
+					TextColor(design.ColorMutedForeground())
+			}
+		})
 }
 
 // --- 9. Live Whiteboard Thumbnail SVG Resolver & Dark-Mode Color Adapter ---

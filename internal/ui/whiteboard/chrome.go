@@ -169,7 +169,7 @@ func renderDockIconButton(
 
 	btn.Children(func() {
 		if !disabled && active {
-			ui.Box(c).Key("wb-dock-active-pill").
+			ui.Box(c.Key("wb-dock-active-pill")).
 				Absolute().Top(0).Right(0).Bottom(0).Left(0).
 				ZIndex(-1).
 				Radius(btnRadius).
@@ -247,7 +247,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 	popBottom := float32(16) + dockH + 10
 
 	// Consolidated Shapes popover floating 10pt ABOVE the dock.
-	popWrap := ui.Row(c).Key("wb-shapes-popover-wrap").
+	popWrap := ui.Row(c.Key("wb-shapes-popover-wrap")).
 		Absolute().
 		Bottom(popBottom).
 		PassThrough().
@@ -274,7 +274,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 		if !cv.shapesMenuOpen {
 			return
 		}
-		pop := ui.Row(c).Key("wb-shapes-popover").
+		pop := ui.Row(c.Key("wb-shapes-popover")).
 			Height(38).
 			Padding(0, 6).
 			Gap(2).
@@ -336,7 +336,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 		})
 	})
 
-	wrapper := ui.Row(c).Key("wb-dock-wrap").
+	wrapper := ui.Row(c.Key("wb-dock-wrap")).
 		Absolute().
 		Bottom(16).
 		PassThrough().
@@ -348,7 +348,7 @@ func (cv *Canvas) renderBottomDock(c *ui.Context, readOnly bool) {
 	}
 
 	wrapper.Children(func() {
-		dock := ui.Row(c).Key("wb-dock").
+		dock := ui.Row(c.Key("wb-dock")).
 			Height(dockH).
 			Padding(0, dockPadX).
 			Gap(dockGap).
@@ -512,7 +512,7 @@ func (cv *Canvas) renderZoomPill(c *ui.Context) {
 		pillBottom = 64
 	}
 
-	pill := ui.Row(c).Key("wb-zoom-pill").
+	pill := ui.Row(c.Key("wb-zoom-pill")).
 		Absolute().
 		Bottom(pillBottom).
 		Left(pillLeft).
@@ -1106,7 +1106,7 @@ func (cv *Canvas) renderSelectionMiniBar(c *ui.Context, pal BoardPalette, readOn
 	barRadius := design.RadiusPill
 	btnRadius := design.RadiusPill
 
-	bar := ui.Row(c).Key("wb-selection-bar").
+	bar := ui.Row(c.Key("wb-selection-bar")).
 		Absolute().
 		Left(left).
 		Top(top).
@@ -2187,7 +2187,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 	}
 
 	// Backdrop intercepts clicks outside menu without leaking to canvas.
-	ui.Box(c).Key("wb-ctx-backdrop").
+	ui.Box(c.Key("wb-ctx-backdrop")).
 		Absolute().
 		Left(0).Top(0).Right(0).Bottom(0).
 		ZIndex(40).
@@ -2215,7 +2215,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 		cv.ctxMenu.activeIndex = len(enabled) - 1
 	}
 
-	modalWrap := ui.Box(c).Key("wb-ctx-modal").
+	modalWrap := ui.Box(c.Key("wb-ctx-modal")).
 		Absolute().
 		Left(0).Top(0).Right(0).Bottom(0).
 		ZIndex(45).
@@ -2262,7 +2262,7 @@ func (cv *Canvas) renderContextMenu(c *ui.Context, readOnly bool) {
 				for idx, r := range rows {
 					rowSpec := r
 					if rowSpec.divider {
-						design.MenuSeparator(c).Key(fmt.Sprintf("ctx-div-%d", idx))
+						design.MenuSeparator(c.Key(fmt.Sprintf("ctx-div-%d", idx)))
 						continue
 					}
 					mi := design.NewMenuItem("ctx-item-" + rowSpec.key).

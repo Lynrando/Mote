@@ -336,7 +336,10 @@ func (e *BlockEditor) FindNavigate(delta int, props contracts.BlockEditorProps) 
 	e.find.Current = ((e.find.Current+delta)%n + n) % n
 	m := e.find.matches[e.find.Current]
 	expanded := e.doc.ExpandAncestorsOf(m.BlockID)
-	e.scrollTargetBlockID = m.BlockID
+	if expanded {
+		e.topBITValid = false
+	}
+	e.beginProgrammaticBlockJump(m.BlockID)
 	e.pulseBlockID = m.BlockID
 	e.pulseStart = e.now()
 	if expanded && !props.ReadOnly {
@@ -364,8 +367,10 @@ func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool
 			nextIdx := (idx + 1) % len(e.find.matches)
 			e.find.Current = nextIdx
 			mNext := e.find.matches[nextIdx]
-			e.doc.ExpandAncestorsOf(mNext.BlockID)
-			e.scrollTargetBlockID = mNext.BlockID
+			if e.doc.ExpandAncestorsOf(mNext.BlockID) {
+				e.topBITValid = false
+			}
+			e.beginProgrammaticBlockJump(mNext.BlockID)
 		}
 		e.notifyToast("info", "Skipped match", blockDisplayName(loc.Block.Type)+" text cannot be replaced here.")
 		e.invalidate()
@@ -395,8 +400,10 @@ func (e *BlockEditor) ReplaceCurrentMatch(props contracts.BlockEditorProps) bool
 			}
 			e.find.Current = nextIdx
 			mNext := e.find.matches[nextIdx]
-			e.doc.ExpandAncestorsOf(mNext.BlockID)
-			e.scrollTargetBlockID = mNext.BlockID
+			if e.doc.ExpandAncestorsOf(mNext.BlockID) {
+				e.topBITValid = false
+			}
+			e.beginProgrammaticBlockJump(mNext.BlockID)
 		}
 	}
 	return replaced
@@ -972,7 +979,7 @@ func (e *BlockEditor) renderFindReplaceOverlay(c *ui.Context, props contracts.Bl
 							Render(c)
 					})
 
-					errHost := ui.Box(c).Key("find-regex-err-slot").FillWidth().Shrink(0)
+					errHost := ui.Box(c.Key("find-regex-err-slot")).FillWidth().Shrink(0)
 					lastErr := ui.Local(errHost, "err", func() string { return "" })
 					if e.find.regexError != "" {
 						*lastErr = e.find.regexError
@@ -1134,8 +1141,17 @@ func (e *BlockEditor) recordHeadingContentY(blockID string, winRect ui.Rect) {
 	e.headingContentY[blockID] = winRect.Y - e.outerContentOrigin.Y
 }
 
+func (e *BlockEditor) latchActiveHeadingAtCurrentScroll() {
+	if e.activeHeadingBlockID == "" {
+		return
+	}
+	e.lastActiveHeadingDocVer = e.docVersion
+	e.lastActiveHeadingScrollQ = int(math.Round(float64(e.scroll.Y) / 4.0))
+	e.lastActiveHeadingFocusID = e.focusedBlockID
+}
+
 func (e *BlockEditor) syncActiveHeading(refs []HeadingRef) {
-	if len(refs) == 0 || e.scrollTargetBlockID != "" {
+	if len(refs) == 0 || e.scrollTargetBlockID != "" || e.programmaticScrollActive {
 		return
 	}
 	scrollQ := int(math.Round(float64(e.scroll.Y) / 4.0))
@@ -1216,7 +1232,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 	if crampedMargin {
 		tocLeft = max(4, e.framePaperLeftX-34)
 	}
-	tocRoot := ui.Row(c).Key("editor-toc-root").
+	tocRoot := ui.Row(c.Key("editor-toc-root")).
 		Absolute().
 		Left(tocLeft).
 		Top(tocTop).
@@ -1237,7 +1253,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 			trigTip = "Collapse table of contents"
 		}
 		var trig ui.Element
-		pillWrap := ui.Box(c).Key("editor-toc-trigger-pill").Center().
+		pillWrap := ui.Box(c.Key("editor-toc-trigger-pill")).Center().
 			Transition(design.WithMotion(c, design.TransitionColors()))
 		if tocAlpha < 1 {
 			pillWrap.NoShadow()
@@ -1420,7 +1436,7 @@ func (e *BlockEditor) renderFloatingToc(c *ui.Context, rootEl ui.Element, props 
 
 			design.MenuSeparator(c)
 
-			sc := ui.Scroll(c).Key("editor-toc-scroll").FillWidth().MaxHeight(listMaxH)
+			sc := ui.Scroll(c.Key("editor-toc-scroll")).FillWidth().MaxHeight(listMaxH)
 			design.ApplyScrollbar(sc, design.GeoOf().MenuR)
 			sc.Children(func() {
 				ui.Column(c).FillWidth().Gap(1).Padding(0, scrollTrailPad, 0, 0).Children(func() {
@@ -1509,9 +1525,7 @@ func (e *BlockEditor) scrollToHeadingRef(ref HeadingRef, props contracts.BlockEd
 		e.topBITValid = false
 	}
 	e.activeHeadingBlockID = ref.BlockID
-	e.programmaticScrollActive = true
-	e.programmaticScrollGrace = true
-	e.scrollTargetBlockID = ref.BlockID
+	e.beginProgrammaticBlockJump(ref.BlockID)
 	e.pulseBlockID = ref.BlockID
 	e.pulseStart = e.now()
 	if expanded && !props.ReadOnly {

@@ -70,31 +70,31 @@ type saveSnapshot struct {
 type Canvas struct {
 	deps contracts.WhiteboardDeps
 
-	mu               sync.Mutex
-	saveMu           sync.Mutex
-	wbID             string
-	title            string
-	loadedID         string
-	loading          bool
-	loadErr          string
-	saveErr          string
-	saveErrBoardID   string
-	dirty            bool
-	saveTimer        *time.Timer
-	saveGen          uint64
-	autosaveDelay    time.Duration
-	pendingSnap      *saveSnapshot
-	asyncSaveQueue   []*saveSnapshot
-	asyncSaveRunning bool
-	asyncSaveIdleCh  chan struct{}
-	asyncFlushNotes  bool
-	zoomSettleTimer  *time.Timer
+	mu                   sync.Mutex
+	saveMu               sync.Mutex
+	wbID                 string
+	title                string
+	loadedID             string
+	loading              bool
+	loadErr              string
+	saveErr              string
+	saveErrBoardID       string
+	dirty                bool
+	saveTimer            *time.Timer
+	saveGen              uint64
+	autosaveDelay        time.Duration
+	pendingSnap          *saveSnapshot
+	asyncSaveQueue       []*saveSnapshot
+	asyncSaveRunning     bool
+	asyncSaveIdleCh      chan struct{}
+	asyncFlushNotes      bool
+	zoomSettleTimer      *time.Timer
 	onError              func(title, detail string)
 	onToastInfo          func(msg string)
 	onToastUndo          func(msg, undoLabel string, undo func())
 	onPresentationChange func(active bool)
-	lastDark         bool
-	expandedNotes    map[string]*expandedNoteCache
+	lastDark             bool
+	expandedNotes        map[string]*expandedNoteCache
 
 	scene   Scene
 	history *History
@@ -1060,7 +1060,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 		if cv.pres.active {
 			cv.ExitPresentation()
 		}
-		root := ui.Box(c).Key("wb-root-" + props.WhiteboardID).
+		root := ui.Box(c.Key("wb-root-" + props.WhiteboardID)).
 			FillWidth().
 			FillHeight().
 			Background(pal.CanvasBg).
@@ -1089,7 +1089,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 	cv.handleWindowShortcuts(c, props.ReadOnly)
 
 	// Root stack: canvas drop layers + GPU surface as first sibling, floating interactive overlays as subsequent siblings!
-	root := ui.Box(c).Key("wb-root-" + props.WhiteboardID).
+	root := ui.Box(c.Key("wb-root-" + props.WhiteboardID)).
 		FillWidth().
 		FillHeight().
 		Background(pal.CanvasBg).
@@ -1150,7 +1150,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 
 		dropTarget.Children(func() {
 			// --- Layer 1: GPU Canvas Surface (owns pointer/wheel/pinch/file-drop) ---
-			surface := ui.Box(c).Key("wb-surface").
+			surface := ui.Box(c.Key("wb-surface")).
 				Absolute().Left(0).Top(0).Right(0).Bottom(0).
 				Focusable().
 				FocusRing(false).
@@ -1204,7 +1204,7 @@ func (cv *Canvas) Render(c *ui.Context, props contracts.WhiteboardProps) {
 
 		// --- Layer 1b: Calm empty-state guidance on blank interactive canvas (click-through) ---
 		if len(cv.scene.Elements) == 0 && !effectiveReadOnly && cv.drag == nil && cv.inlineEdit == nil && dragOverLabel == "" {
-			ui.Column(c).Key("wb-empty-hint").
+			ui.Column(c.Key("wb-empty-hint")).
 				Absolute().Left(24).Top(0).Right(24).Bottom(56).
 				AlignItems(ui.Center).
 				Justify(ui.Center).
@@ -1266,7 +1266,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 		h = 280
 	}
 
-	card := ui.Box(c).Key("wb-embedded-" + props.WhiteboardID).
+	card := ui.Box(c.Key("wb-embedded-" + props.WhiteboardID)).
 		FillWidth().
 		Height(h).
 		Radius(design.SurfaceRadiusCard()).
@@ -1274,7 +1274,7 @@ func (cv *Canvas) renderEmbeddedPreview(
 
 	card.Children(func() {
 		if loadErr != "" {
-			ui.Column(c).Key("wb-embedded-error-"+props.WhiteboardID).
+			ui.Column(c.Key("wb-embedded-error-"+props.WhiteboardID)).
 				Absolute().Left(0).Top(0).Right(0).Bottom(0).
 				Radius(design.SurfaceRadiusCard()).
 				Background(design.ColorSurfaceSubtle()).
@@ -1345,13 +1345,13 @@ func (cv *Canvas) renderEmbeddedPreview(
 }
 
 func (cv *Canvas) renderLoadErrorState(c *ui.Context, pal BoardPalette, loadErr string) {
-	ui.Column(c).Key("wb-load-error").
+	ui.Column(c.Key("wb-load-error")).
 		Absolute().Left(0).Top(0).Right(0).Bottom(0).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
 		Padding(24).
 		Children(func() {
-			card := ui.Column(c).Key("wb-load-error-card").
+			card := ui.Column(c.Key("wb-load-error-card")).
 				Width(380).
 				Padding(22, 24).
 				Gap(10).
@@ -1394,7 +1394,7 @@ func (cv *Canvas) renderSaveErrorChip(c *ui.Context, readOnly bool) {
 	if saveErr == "" {
 		return
 	}
-	ui.Row(c).Key("wb-save-error-wrap").
+	ui.Row(c.Key("wb-save-error-wrap")).
 		Absolute().
 		Top(design.SurfaceHeaderBottom() + 10).
 		Left(16).
@@ -1403,7 +1403,7 @@ func (cv *Canvas) renderSaveErrorChip(c *ui.Context, readOnly bool) {
 		PassThrough().
 		ZIndex(29).
 		Children(func() {
-			chip := ui.Row(c).Key("wb-save-error-chip").
+			chip := ui.Row(c.Key("wb-save-error-chip")).
 				Height(32).
 				Padding(0, 6, 0, 12).
 				Gap(8).
@@ -1436,7 +1436,7 @@ func (cv *Canvas) renderSaveErrorChip(c *ui.Context, readOnly bool) {
 }
 
 func (cv *Canvas) renderDragOverOverlay(c *ui.Context, pal BoardPalette, message string) {
-	ui.Box(c).Key("wb-dragover-hint").
+	ui.Box(c.Key("wb-dragover-hint")).
 		Absolute().Left(12).Top(12).Right(12).Bottom(12).
 		Radius(14).
 		Background(pal.Selection).

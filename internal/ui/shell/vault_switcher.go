@@ -440,7 +440,7 @@ func (a *App) renderVaultSwitcherDialog(c *ui.Context) {
 						return
 					}
 
-					sc := ui.Scroll(c).Key("vault-switcher-list-scroll").
+					sc := ui.Scroll(c.Key("vault-switcher-list-scroll")).
 						TrackScroll(&vs.scroll).
 						FillWidth().
 						MaxHeight(268)
@@ -457,12 +457,12 @@ func (a *App) renderVaultSwitcherDialog(c *ui.Context) {
 							return
 						}
 
-						ui.Column(c).Key("vault-switcher-rows").FillWidth().Padding(4, 0).Gap(3).Children(func() {
+						ui.Column(c.Key("vault-switcher-rows")).FillWidth().Padding(4, 0).Gap(3).Children(func() {
 							for i, entry := range filtered {
 								idx := i
 								e := entry
 								isSel := idx == selIdx
-								rowWrap := ui.Row(c).Key("vault-row-wrap-" + fmt.Sprintf("%d", idx)).
+								rowWrap := ui.Row(c.Key("vault-row-wrap-"+fmt.Sprintf("%d", idx))).
 									FillWidth().
 									MinHeight(46).
 									Padding(6, 8, 6, 10).
@@ -511,7 +511,7 @@ func (a *App) renderVaultSwitcherDialog(c *ui.Context) {
 													FontWeight(500).
 													TextColor(design.ColorForeground())
 												if e.IsCurrent {
-													ui.Row(c).Key("vault-active-badge").
+													ui.Row(c.Key("vault-active-badge")).
 														Height(18).
 														Padding(0, 7).
 														Radius(design.RadiusPill).
@@ -541,8 +541,8 @@ func (a *App) renderVaultSwitcherDialog(c *ui.Context) {
 									// Fixed 24×24 trailing action slot guarantees 0pt hover reflow.
 									ui.Box(c).Size(24, 24).Shrink(0).Center().Children(func() {
 										if !e.IsCurrent && e.InRecents {
-											rmBtn := ui.ButtonBase(c.Key("vault-row-rm-" + fmt.Sprintf("%d", idx))).
-												Label("Remove recent vault " + e.Name).
+											rmBtn := ui.ButtonBase(c.Key("vault-row-rm-"+fmt.Sprintf("%d", idx))).
+												Label("Remove recent vault "+e.Name).
 												Tooltip("Remove from Recent Vaults").
 												Size(24, 24).
 												Radius(design.SurfaceRadiusControl()).
@@ -592,7 +592,7 @@ func compactSettingsVaultPath(raw string) string {
 func (a *App) renderSettingsVaultsRow(c *ui.Context) {
 	entries := a.collectVaultEntries()
 
-	ui.Column(c).Key("settings-row-vaults").
+	ui.Column(c.Key("settings-row-vaults")).
 		FillWidth().
 		Padding(14, 20).
 		Gap(10).
@@ -627,7 +627,7 @@ func (a *App) renderSettingsVaultsRow(c *ui.Context) {
 				})
 
 			if len(entries) > 0 {
-				ui.Column(c).Key("settings-recent-vaults-list").
+				ui.Column(c.Key("settings-recent-vaults-list")).
 					FillWidth().
 					Gap(4).
 					Children(func() {
@@ -640,7 +640,7 @@ func (a *App) renderSettingsVaultsRow(c *ui.Context) {
 								dispName = "Default Vault"
 								dispPath = "Default workspace"
 							}
-							row := ui.Row(c).Key(fmt.Sprintf("settings-vault-item-%d", idx)).
+							row := ui.Row(c.Key(fmt.Sprintf("settings-vault-item-%d", idx))).
 								FillWidth().
 								MinHeight(40).
 								Padding(6, 10).
@@ -667,7 +667,7 @@ func (a *App) renderSettingsVaultsRow(c *ui.Context) {
 											FontWeight(500).
 											TextColor(design.ColorForeground())
 										if e.IsCurrent {
-											ui.Row(c).Key("settings-vault-active-badge").
+											ui.Row(c.Key("settings-vault-active-badge")).
 												Height(18).
 												Padding(0, 7).
 												Radius(design.RadiusPill).
@@ -707,7 +707,7 @@ func (a *App) renderSettingsVaultsRow(c *ui.Context) {
 								ui.Box(c).Size(24, 24).Shrink(0).Center().Children(func() {
 									if !e.IsCurrent && e.InRecents {
 										rmBtn := ui.ButtonBase(c.Key(fmt.Sprintf("settings-vault-remove-%d", idx))).
-											Label("Remove " + dispName + " from recent vaults").
+											Label("Remove "+dispName+" from recent vaults").
 											Tooltip("Remove from Recent Vaults").
 											Size(24, 24).
 											Radius(design.SurfaceRadiusControl()).

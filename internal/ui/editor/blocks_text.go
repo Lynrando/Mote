@@ -1566,6 +1566,7 @@ func (e *BlockEditor) listPinnedItemIDs(listBlk *BlockNode) map[string]bool {
 	pinID(e.requestFocusBlockID)
 	pinID(e.requestSelectFocusID)
 	pinID(e.scrollTargetBlockID)
+	pinID(e.scrollTargetSettleID)
 	pinID(e.scrollNearestBlockID)
 	pinID(e.multiSelAnchorID)
 	pinID(e.multiSelHeadID)
@@ -1672,7 +1673,7 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 			if skippedCount > 0 {
 				totalH := skippedH + float32(skippedCount-1)*gap
 				if totalH > 0 {
-					ui.Box(c).Key("ed-list-virt-" + blk.ID + "-" + itoa(skippedStart)).Height(totalH).Shrink(0)
+					ui.Box(c.Key("ed-list-virt-" + blk.ID + "-" + itoa(skippedStart))).Height(totalH).Shrink(0)
 				}
 				skippedStart = -1
 				skippedH = 0
@@ -1705,14 +1706,14 @@ func (e *BlockEditor) renderListBlock(c *ui.Context, blk *BlockNode, props contr
 			checked := kind == "task" && item.AttrBool("checked", false)
 
 			itemWrap := ui.Column(c).Radius(design.SurfaceRadiusControl())
-			if e.scrollTargetBlockID == item.ID {
-				itemWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &design.AnimSmoothScroll})
-				e.scrollTargetBlockID = ""
-			} else if e.scrollNearestBlockID == item.ID {
+			if e.scrollNearestBlockID == item.ID {
 				itemWrap.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 				e.scrollNearestBlockID = ""
 			}
 			itemBounds := itemWrap.Bounds()
+			if e.scrollTargetBlockID == item.ID || e.scrollTargetSettleID == item.ID {
+				e.applyScrollTargetForBlock(c, item.ID, itemWrap, itemBounds)
+			}
 			if itemBounds.W > 0 || itemBounds.H > 0 {
 				e.recordCommentBlockAnchor(item, itemBounds)
 				if depth == 0 {

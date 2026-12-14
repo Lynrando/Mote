@@ -760,7 +760,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 	// Show inline tags on regular notes and Collection Side-Peek records.
 	showTags := (a.route == RouteNote && a.activeNoteID == noteID) || (a.colState().peekNoteID == noteID)
 
-	ui.Column(c).Key("page-comments-sec-"+noteID).
+	ui.Column(c.Key("page-comments-sec-"+noteID)).
 		FillWidth().
 		Padding(4, 0, 2, 0).
 		Gap(0).
@@ -770,7 +770,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 			// or while the right-side Comments Drawer already surfaces page comments & quick-add.
 			showAddCommentBtn := !composerOpen && !drawerCoversNote
 			if showTags || showAddCommentBtn {
-				ui.Row(c).Key("page-comment-ctrl-row-"+noteID).
+				ui.Row(c.Key("page-comment-ctrl-row-"+noteID)).
 					FillWidth().
 					Padding(0, 0, 4, 0).
 					Gap(6).
@@ -852,7 +852,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 					}
 
 					var pageRes editor.CommentComposerResult
-					composerRow := ui.Row(c).Key("page-comment-composer-"+noteID).
+					composerRow := ui.Row(c.Key("page-comment-composer-"+noteID)).
 						FillWidth().
 						Padding(8, 10).
 						Radius(8).
@@ -936,7 +936,7 @@ func (a *App) renderPageCommentsSection(c *ui.Context, snap state.WorkspaceSnaps
 			// 3. Compact Mote page discussion rows (hidden while Comments Drawer is open to avoid
 			// rendering page comments twice side-by-side).
 			if !drawerCoversNote && len(openPageThreads) > 0 {
-				ui.Column(c).Key("page-comment-list-"+noteID).
+				ui.Column(c.Key("page-comment-list-"+noteID)).
 					FillWidth().
 					Padding(2, 0, 6, 0).
 					Gap(6).
@@ -963,7 +963,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 		draft   string
 		focus   bool
 	}
-	rowCard := ui.Column(c).Key("page-thread-"+th.ID).
+	rowCard := ui.Column(c.Key("page-thread-"+th.ID)).
 		FillWidth().
 		Padding(6, 8).
 		Radius(8).
@@ -1002,10 +1002,10 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 							editSt.draft = ""
 						}
 					}
-					editWrap := ui.Column(c).Key("page-cmsg-edit-"+first.ID).FillWidth().Padding(2, 0, 2, 0).Gap(4)
+					editWrap := ui.Column(c.Key("page-cmsg-edit-"+first.ID)).FillWidth().Padding(2, 0, 2, 0).Gap(4)
 					var editRes editor.CommentComposerResult
 					editWrap.Children(func() {
-						fieldBox := ui.Box(c).Key("page-cmsg-edit-field-" + first.ID).
+						fieldBox := ui.Box(c.Key("page-cmsg-edit-field-" + first.ID)).
 							FillWidth().
 							Radius(6).
 							Transition(design.WithMotion(c, design.TransitionColors()))
@@ -1055,7 +1055,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 					ui.Column(c).FillWidth().Padding(4, 0, 0, 10).Gap(4).BorderWidth(0, 0, 0, 1.5).BorderColor(design.ColorBorder()).Children(func() {
 						for _, rep := range th.Messages[1:] {
 							r := rep
-							repRow := ui.Row(c).Key("page-crep-row-" + r.ID).FillWidth().Gap(6).AlignItems(ui.Start)
+							repRow := ui.Row(c.Key("page-crep-row-" + r.ID)).FillWidth().Gap(6).AlignItems(ui.Start)
 							repHovered := repRow.Hovered()
 							repRow.Children(func() {
 								ui.Text(c, shellAuthorName(r.Author)+":").
@@ -1075,7 +1075,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 								if repHovered {
 									delOp = 1
 								}
-								delSlot := ui.Box(c).Key("page-crep-del-slot-"+r.ID).Size(22, 20).Center().Shrink(0)
+								delSlot := ui.Box(c.Key("page-crep-del-slot-"+r.ID)).Size(22, 20).Center().Shrink(0)
 								design.AnimateOpacity(c, delSlot, delOp)
 								if !repHovered {
 									delSlot.IgnoreInput(true)
@@ -1102,7 +1102,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 			if showActions {
 				actionOp = 1
 			}
-			actionsRow := ui.Row(c).Key("page-thread-actions-" + th.ID).
+			actionsRow := ui.Row(c.Key("page-thread-actions-" + th.ID)).
 				Gap(2).
 				MinWidth(84).
 				Justify(ui.End).
@@ -1177,7 +1177,7 @@ func (a *App) renderPageDiscussionRow(c *ui.Context, th model.CommentThread) {
 				}
 			}
 			var replyRes editor.CommentComposerResult
-			replyRow := ui.Row(c).Key("page-thread-reply-box-"+th.ID).
+			replyRow := ui.Row(c.Key("page-thread-reply-box-"+th.ID)).
 				FillWidth().
 				Padding(6, 4, 2, 30).
 				Gap(6).
@@ -1264,7 +1264,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
 				// 1. Header: "Comments" (+ count) + × close (no Resolved tab ceremony)
-				ui.Row(c).Key("comments-drawer-hdr").
+				ui.Row(c.Key("comments-drawer-hdr")).
 					FillWidth().
 					Padding(12, 12, 10, 14).
 					AlignItems(ui.Center).
@@ -1309,7 +1309,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						a.commitDrawerCommentDraft(noteID)
 					}
 				}
-				drawerAddRow := ui.Row(c).Key("comments-drawer-quick-add").
+				drawerAddRow := ui.Row(c.Key("comments-drawer-quick-add")).
 					FillWidth().
 					Padding(10, 12).
 					Gap(6).
@@ -1351,7 +1351,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 					if showAddFmt {
 						addFmtOpacity = 1
 					}
-					addFmtSlot := ui.Box(c).Key("comments-drawer-add-fmt-slot").Size(22, 26).Center().Shrink(0)
+					addFmtSlot := ui.Box(c.Key("comments-drawer-add-fmt-slot")).Size(22, 26).Center().Shrink(0)
 					if !showAddFmt {
 						addFmtSlot.IgnoreInput(true)
 					}
@@ -1381,7 +1381,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 
 				// 3. Inline load error indicator (retryable) + scrollable list of open comment threads
 				if loadErr != "" && len(visibleThreads) == 0 {
-					ui.Column(c).Key("comments-drawer-error").
+					ui.Column(c.Key("comments-drawer-error")).
 						FillWidth().
 						Grow(1).
 						Center().
@@ -1409,7 +1409,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								Render(c)
 						})
 				} else if len(visibleThreads) == 0 {
-					ui.Column(c).Key("comments-drawer-empty").
+					ui.Column(c.Key("comments-drawer-empty")).
 						FillWidth().
 						Grow(1).
 						Center().
@@ -1430,7 +1430,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						})
 				} else {
 					if loadErr != "" {
-						ui.Row(c).Key("comments-drawer-error-bar").
+						ui.Row(c.Key("comments-drawer-error-bar")).
 							FillWidth().
 							Padding(6, 12).
 							Gap(6).
@@ -1463,7 +1463,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 						scroll  ui.ScrollState
 						heights map[string]float32
 					}
-					sc := ui.Scroll(c).Key("comments-drawer-list").Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					sc := ui.Scroll(c.Key("comments-drawer-list")).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 					vs := ui.Local(sc, "drawer-virt", func() drawerVirtState {
 						return drawerVirtState{heights: make(map[string]float32, 16)}
 					})
@@ -1559,7 +1559,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 									} else if end == n {
 										key = "drawer-virt-bot"
 									}
-									ui.Box(c).Key(key).FillWidth().Height(gapH).Shrink(0)
+									ui.Box(c.Key(key)).FillWidth().Height(gapH).Shrink(0)
 								}
 								gapH = 0
 								gapStart = -1
@@ -1578,7 +1578,7 @@ func (a *App) renderCommentsDrawer(c *ui.Context, _ state.WorkspaceSnapshot, tar
 								if i < n-1 {
 									padBot = drawerCardGap
 								}
-								wrap := ui.Box(c).Key("drawer-virt-wrap-"+th.ID).FillWidth().Padding(0, 0, padBot, 0).Shrink(0)
+								wrap := ui.Box(c.Key("drawer-virt-wrap-"+th.ID)).FillWidth().Padding(0, 0, padBot, 0).Shrink(0)
 								wrap.Children(func() {
 									if a.renderDrawerThreadCard(c, th, isCommentThreadOrphaned(th, anchors), blurComposer) {
 										nextHoveredID = th.ID
@@ -1631,7 +1631,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 		}
 	}
 
-	card := ui.Column(c).Key("drawer-thread-"+th.ID).
+	card := ui.Column(c.Key("drawer-thread-"+th.ID)).
 		FillWidth().
 		Padding(10).
 		Radius(9).
@@ -1662,7 +1662,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 			scopeLabel = "Block"
 		}
 		quote := strings.TrimSpace(th.QuoteText)
-		ui.Row(c).Key("drawer-thread-ctx-" + th.ID).
+		ui.Row(c.Key("drawer-thread-ctx-" + th.ID)).
 			FillWidth().
 			Gap(6).
 			AlignItems(ui.Center).
@@ -1681,8 +1681,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 							TextColor(design.ColorMutedForeground())
 					})
 				if orphaned {
-					ui.Box(c).
-						Key("drawer-thread-orphan-"+th.ID).
+					ui.Box(c.Key("drawer-thread-orphan-"+th.ID)).
 						Padding(1, 6).
 						Radius(design.RadiusPill).
 						Background(design.ColorMuted()).
@@ -1722,7 +1721,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 			for idx, msg := range th.Messages {
 				m := msg
 				isRoot := idx == 0 || len(th.Messages) == 1
-				msgCol := ui.Column(c).Key("drawer-msg-" + m.ID).FillWidth().Gap(3)
+				msgCol := ui.Column(c.Key("drawer-msg-" + m.ID)).FillWidth().Gap(3)
 				mHover := msgCol.Hovered()
 				msgCol.Children(func() {
 					// Fixed 24pt header height + reserved right action slot ensures 0pt vertical/horizontal jitter on hover.
@@ -1776,10 +1775,10 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 					})
 
 					if a.drawerEditMsgID == m.ID {
-						editBox := ui.Column(c).Key("drawer-msg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(4)
+						editBox := ui.Column(c.Key("drawer-msg-edit-box-"+m.ID)).FillWidth().Padding(2, 0, 0, 26).Gap(4)
 						var editRes editor.CommentComposerResult
 						editBox.Children(func() {
-							fieldBox := ui.Box(c).Key("drawer-msg-edit-field-" + m.ID).
+							fieldBox := ui.Box(c.Key("drawer-msg-edit-field-" + m.ID)).
 								FillWidth().
 								Radius(6).
 								Transition(design.WithMotion(c, design.TransitionColors()))
@@ -1840,7 +1839,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 							a.st.Invalidate()
 						}
 					} else if th.Scope == model.CommentScopePage || orphaned {
-						ui.Box(c).Key("drawer-msg-body-"+m.ID).
+						ui.Box(c.Key("drawer-msg-body-"+m.ID)).
 							Label(truncateRunes(editor.CommentBodyPlainPreview(m.Body), 80)).
 							FillWidth().
 							Padding(2, 4, 2, 26).
@@ -1894,7 +1893,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 					*draftPtr = ""
 				}
 			}
-			replyRow := ui.Row(c).Key("drawer-reply-row-"+th.ID).
+			replyRow := ui.Row(c.Key("drawer-reply-row-"+th.ID)).
 				FillWidth().
 				Padding(6, 0, 0, 0).
 				Gap(6).
@@ -1936,7 +1935,7 @@ func (a *App) renderDrawerThreadCard(c *ui.Context, th model.CommentThread, orph
 				if showRepFmt {
 					repFmtOpacity = 1
 				}
-				repFmtSlot := ui.Box(c).Key("drawer-reply-fmt-slot-"+th.ID).Size(22, 26).Center().Shrink(0)
+				repFmtSlot := ui.Box(c.Key("drawer-reply-fmt-slot-"+th.ID)).Size(22, 26).Center().Shrink(0)
 				if !showRepFmt {
 					repFmtSlot.IgnoreInput(true)
 				}

@@ -725,7 +725,7 @@ func (a *App) renderFolderCard(
 	})
 
 	dropBox.Children(func() {
-		card := ui.Box(c).Key("home-folder-card-" + f.ID).
+		card := ui.Box(c.Key("home-folder-card-" + f.ID)).
 			Role(ui.RoleListItem).
 			Label(f.Name).
 			Fill().
@@ -826,7 +826,7 @@ func (a *App) renderFolderCard(
 			}
 
 			// Layer 3: Frosted translucent glass front pocket painted ABOVE the peeking sheets.
-			ui.Box(c).Key("home-folder-glass-" + f.ID).
+			ui.Box(c.Key("home-folder-glass-" + f.ID)).
 				Absolute().
 				Left(0).
 				Top(0).
@@ -843,7 +843,7 @@ func (a *App) renderFolderCard(
 			hasCols := len(folderCols) > 0
 			hasSubs := len(node.Children) > 0
 			bottomInset := max(float32(10), 14-pose.lift)
-			ui.Row(c).Key("home-folder-meta-" + f.ID).
+			ui.Row(c.Key("home-folder-meta-" + f.ID)).
 				Absolute().
 				Left(16).
 				Right(12).
@@ -891,7 +891,7 @@ func (a *App) renderFolderCard(
 					})
 
 					// Fixed 24pt action slot reserved at rest & on hover so hovering "…" causes 0pt title shift.
-					ui.Row(c).Key("home-folder-more-slot-"+f.ID).
+					ui.Row(c.Key("home-folder-more-slot-"+f.ID)).
 						Size(24, 24).
 						Center().
 						Shrink(0).
@@ -917,7 +917,7 @@ func (a *App) renderFolderCard(
 
 			// Layer 5: Clean top-left design.Checkbox in batch management mode.
 			if batchMode {
-				ui.Box(c).Key("home-folder-chk-wrap-" + f.ID).
+				ui.Box(c.Key("home-folder-chk-wrap-" + f.ID)).
 					Absolute().
 					Left(12).
 					Top(folderTabFraction*cardH + 12 + pose.lift).
@@ -953,7 +953,7 @@ func (a *App) renderFolderFrontCollectionContent(c *ui.Context, snap state.Works
 	left := paper.cx - paper.w/2
 	top := paper.cy - paper.h/2
 
-	sheet := ui.Box(c).Key("home-folder-peek-col-" + db.ID).
+	sheet := ui.Box(c.Key("home-folder-peek-col-" + db.ID)).
 		Absolute().
 		Left(left).
 		Top(top).
@@ -1032,7 +1032,7 @@ func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIn
 	left := paper.cx - paper.w/2
 	top := paper.cy - paper.h/2
 
-	sheet := ui.Box(c).Key("home-folder-peek-subs").
+	sheet := ui.Box(c.Key("home-folder-peek-subs")).
 		Absolute().
 		Left(left).
 		Top(top).
@@ -1057,7 +1057,7 @@ func (a *App) renderFolderFrontSubfoldersContent(c *ui.Context, idx *workspaceIn
 				if cnt == 0 && len(sub.Children) > 0 {
 					cntText = formatFolderCount(len(sub.Children))
 				}
-				ui.Row(c).Key("fpeek-sub-" + sub.Info.ID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("fpeek-sub-" + sub.Info.ID)).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 					design.Icon(c, "folder", 10, subTone.accent)
 					ui.Text(c, truncateRunes(sub.Info.Name, 18)).
 						SingleLine().
@@ -1084,7 +1084,7 @@ func (a *App) renderFolderFrontPaperContent(c *ui.Context, doc state.DocItem, pa
 	left := paper.cx - paper.w/2
 	top := paper.cy - paper.h/2
 
-	sheet := ui.Box(c).Key("home-folder-peek-" + doc.ID).
+	sheet := ui.Box(c.Key("home-folder-peek-" + doc.ID)).
 		Absolute().
 		Left(left).
 		Top(top).

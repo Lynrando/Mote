@@ -1125,7 +1125,7 @@ func (a *App) renderHomeBatchMoveDialog(
 						return
 					}
 
-					sc := ui.Scroll(c).Key("home-bmove-list").FillWidth().MaxHeight(280)
+					sc := ui.Scroll(c.Key("home-bmove-list")).FillWidth().MaxHeight(280)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {

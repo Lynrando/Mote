@@ -23,8 +23,7 @@ func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui
 	if id != "" {
 		backdropKey = id + ":backdrop"
 	}
-	backdrop := ui.Box(c).
-		Key(backdropKey).
+	backdrop := ui.Box(c.Key(backdropKey)).
 		Absolute().
 		Top(0).
 		Right(0).
@@ -36,10 +35,11 @@ func Scrim(c *ui.Context, id string, onClickOutside func(), contentFn func(c *ui
 		backdrop.OnClick(onClickOutside)
 	}
 
-	modalLayer := ui.Box(c)
+	kc := c
 	if id != "" {
-		modalLayer.Key(id)
+		kc = c.Key(id)
 	}
+	modalLayer := ui.Box(kc)
 	modalLayer.Absolute().
 		Top(0).
 		Right(0).
@@ -105,10 +105,11 @@ func (d *Dialog) Render(c *ui.Context, bodyFn func(c *ui.Context)) ui.Element {
 		role = ui.RoleAlertDialog
 	}
 
-	el := ui.Column(c)
+	kc := c
 	if d.id != "" {
-		el.Key(d.id)
+		kc = c.Key(d.id)
 	}
+	el := ui.Column(kc)
 	el.Role(role).
 		Width(d.width).
 		Padding(g.DialogPad).

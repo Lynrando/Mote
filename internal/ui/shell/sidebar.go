@@ -251,7 +251,7 @@ func (a *App) renderFloatingSidebarOverlay(
 		return
 	}
 
-	animHost := ui.Box(c).Key("mote-sidebar-float-anim").
+	animHost := ui.Box(c.Key("mote-sidebar-float-anim")).
 		Absolute().Top(0).Left(0).Width(0).Height(0).
 		IgnoreInput(true)
 
@@ -300,7 +300,7 @@ func (a *App) renderFloatingSidebarOverlay(
 			if bridgeH > 0 {
 				bridgeLeft := min(floatLeft, a.sidebarTriggerRect.X)
 				bridgeRight := max(a.sidebarTriggerRect.X+a.sidebarTriggerRect.W+20, floatLeft+a.sidebarWidth)
-				bridge := ui.Box(c).Key("mote-sidebar-hover-bridge").
+				bridge := ui.Box(c.Key("mote-sidebar-hover-bridge")).
 					Absolute().
 					Left(bridgeLeft).
 					Top(trigBottom).
@@ -310,7 +310,7 @@ func (a *App) renderFloatingSidebarOverlay(
 			}
 		}
 
-		wrap := ui.Box(c).Key("mote-sidebar-float-wrap").
+		wrap := ui.Box(c.Key("mote-sidebar-float-wrap")).
 			Absolute().
 			Left(floatLeft).
 			Top(floatTop).
@@ -355,7 +355,7 @@ func (a *App) renderSidebar(
 	if floating {
 		sbKey = "mote-sidebar-float"
 	}
-	sb := ui.Column(c).Key(sbKey).
+	sb := ui.Column(c.Key(sbKey)).
 		Width(a.sidebarWidth).
 		Shrink(0).
 		FillHeight()
@@ -396,7 +396,7 @@ func (a *App) renderSidebar(
 		// 1. Top 54pt (HeaderH) header row when docked (clear of macOS traffic lights); omitted on
 		// the below-topbar floating card because traffic lights and the toggle button stay visible above.
 		if !floating {
-			sbHdr := ui.Row(c).Key("sb-header").
+			sbHdr := ui.Row(c.Key("sb-header")).
 				FillWidth().
 				Height(HeaderH).
 				Padding(0, 12, 0, leftInset).
@@ -404,7 +404,7 @@ func (a *App) renderSidebar(
 				Shrink(0)
 			metrics.sbHeaderRect = sbHdr.Bounds()
 			sbHdr.Children(func() {
-				ui.Box(c).Key("sb-drag-gap").Grow(1).FillHeight().DragWindow()
+				ui.Box(c.Key("sb-drag-gap")).Grow(1).FillHeight().DragWindow()
 
 				collapseBtn := design.GhostButton("sb-toggle").
 					Width(28).
@@ -427,7 +427,7 @@ func (a *App) renderSidebar(
 		showingFavorites := isRootBrowse && hs.tab == homeTabFavorites && (!hasCustomHome || hs.showAllBrowse)
 
 		// 2. Primary navigation rows: Search… (⌘K), optional custom Home page (only when pinned), and single-row # Tags.
-		ui.Column(c).Key("sb-nav-wrap").FillWidth().Padding(0, SBX).Gap(SBRowGap).Shrink(0).Children(func() {
+		ui.Column(c.Key("sb-nav-wrap")).FillWidth().Padding(0, SBX).Gap(SBRowGap).Shrink(0).Children(func() {
 			a.renderSidebarSearchRow(c)
 			design.Disclosure(c, "sb-home-slot", hasCustomHome, func() {
 				a.renderSidebarHomeRow(c, showingPinnedHome)
@@ -440,7 +440,7 @@ func (a *App) renderSidebar(
 
 		// 3. Scrollable Favorites (shown only when >= 1 favorited item exists) + unified Workspace tree.
 		sbs := a.sidebarState()
-		sc := ui.Scroll(c).Key("sb-tree-scroll").TrackScroll(&sbs.treeScroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+		sc := ui.Scroll(c.Key("sb-tree-scroll")).TrackScroll(&sbs.treeScroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 		if vh := sc.Bounds().H; vh > 0 {
 			sbs.viewportH = vh
 		} else if _, winH := c.Size(); winH > 0 {
@@ -450,13 +450,13 @@ func (a *App) renderSidebar(
 		}
 		design.ApplyScrollbar(sc, 0)
 		sc.Children(func() {
-			ui.Column(c).Key("sb-tree-list").
+			ui.Column(c.Key("sb-tree-list")).
 				FillWidth().
 				Padding(2, SBX, 10, SBX).
 				Gap(SBRowGap).
 				Children(func() {
 					idx := a.workspaceIdx(snap)
-					topSec := ui.Column(c).Key("sb-tree-top-sections").FillWidth().Gap(0)
+					topSec := ui.Column(c.Key("sb-tree-top-sections")).FillWidth().Gap(0)
 					if th := topSec.Bounds().H; th > 0 {
 						sbs.topSectionsH = th
 					} else {
@@ -477,7 +477,7 @@ func (a *App) renderSidebar(
 		// 3b. Optional Apple Photos-style stealth "Hidden" utility row (0pt footprint when disabled in Settings).
 		// Shares the single bottom utility divider with Settings/Trash (no double-line sandwich).
 		if snap.DesktopSettings.ShowHiddenInSidebar {
-			ui.Column(c).Key("sb-hidden-utility-wrap").
+			ui.Column(c.Key("sb-hidden-utility-wrap")).
 				FillWidth().
 				Padding(6, SBX, 0, SBX).
 				BorderWidth(0.5, 0, 0, 0).
@@ -527,7 +527,7 @@ func (a *App) renderSidebar(
 		}
 
 		// 4. Bottom-pinned single "Settings" footer row (46pt height matching approved prototype).
-		sbFooter := ui.Row(c).Key("sb-footer").
+		sbFooter := ui.Row(c.Key("sb-footer")).
 			FillWidth().
 			Height(46).
 			Padding(0, SBX).
@@ -726,7 +726,7 @@ func (a *App) renderSidebarFavoritesSection(
 	favActive bool,
 ) {
 	sbs := a.sidebarState()
-	favSlot := ui.Box(c).Key("sb-favorites-slot").FillWidth().Shrink(0)
+	favSlot := ui.Box(c.Key("sb-favorites-slot")).FillWidth().Shrink(0)
 	if len(pinnedDocs) > 0 {
 		// pinnedDocs (idx.favDocs) is already pre-filtered and sorted by SortModeUpdated once per snapshot.
 		sbs.lastFavDocs = pinnedDocs
@@ -777,7 +777,7 @@ func (a *App) renderSidebarFavoritesSection(
 					hasFolder := d.FolderID != nil && strings.TrimSpace(*d.FolderID) != ""
 					favKey := "sb-fav-" + string(d.Kind) + "-" + d.ID
 
-					row := ui.Row(c).Key(favKey).
+					row := ui.Row(c.Key(favKey)).
 						Role(ui.RoleListItem).
 						Label(title).
 						FillWidth().
@@ -888,23 +888,23 @@ func (a *App) renderSidebarFavoritesSection(
 						SBRowGap,
 						sbFavVirtOverscan,
 					)
-					ui.Column(c).Key("sb-fav-virt-col").FillWidth().Gap(0).Children(func() {
+					ui.Column(c.Key("sb-fav-virt-col")).FillWidth().Gap(0).Children(func() {
 						if firstIdx >= lastIdx {
 							if totalH := topH + bottomH; totalH > 0 {
-								ui.Box(c).Key("sb-fav-virt-top").FillWidth().Height(totalH).Shrink(0)
+								ui.Box(c.Key("sb-fav-virt-top")).FillWidth().Height(totalH).Shrink(0)
 							}
 							return
 						}
 						if topH > 0 {
-							ui.Box(c).Key("sb-fav-virt-top").FillWidth().Height(topH).Shrink(0)
+							ui.Box(c.Key("sb-fav-virt-top")).FillWidth().Height(topH).Shrink(0)
 						}
-						ui.Column(c).Key("sb-fav-virt-items").FillWidth().Gap(SBRowGap).Children(func() {
+						ui.Column(c.Key("sb-fav-virt-items")).FillWidth().Gap(SBRowGap).Children(func() {
 							for i := firstIdx; i < lastIdx; i++ {
 								renderFavRow(favDocs[i])
 							}
 						})
 						if bottomH > 0 {
-							ui.Box(c).Key("sb-fav-virt-bot").FillWidth().Height(bottomH).Shrink(0)
+							ui.Box(c.Key("sb-fav-virt-bot")).FillWidth().Height(bottomH).Shrink(0)
 						}
 					})
 				} else {
@@ -935,7 +935,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 		trashTip = fmt.Sprintf("Trash (%d)", deletedCount)
 	}
 
-	ui.Row(c).Key("sb-footer-row").
+	ui.Row(c.Key("sb-footer-row")).
 		FillWidth().
 		Gap(4).
 		AlignItems(ui.Center).
@@ -989,7 +989,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 				if hasSyncErr {
 					errBg := design.ColorDestructiveSoft()
 					errFg := design.ColorDestructive()
-					ui.Row(c).Key("sb-sync-error-badge").
+					ui.Row(c.Key("sb-sync-error-badge")).
 						Shrink(0).
 						Padding(1, 5).
 						Radius(design.RadiusPill).
@@ -1008,7 +1008,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 						})
 				} else if hasSyncLocked {
 					lockBg, lockFg, _ := syncLockedColors()
-					ui.Row(c).Key("sb-sync-locked-badge").
+					ui.Row(c.Key("sb-sync-locked-badge")).
 						Shrink(0).
 						Padding(1, 5).
 						Radius(design.RadiusPill).
@@ -1027,7 +1027,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 						})
 				} else if hasPendingRecKey {
 					keyBg, keyFg, _ := syncLockedColors()
-					ui.Row(c).Key("sb-sync-recovery-badge").
+					ui.Row(c.Key("sb-sync-recovery-badge")).
 						Shrink(0).
 						Padding(1, 5).
 						Radius(design.RadiusPill).
@@ -1052,7 +1052,7 @@ func (a *App) renderSidebarFooterRow(c *ui.Context, snap state.WorkspaceSnapshot
 					} else if a.sidebarWidth >= 252 {
 						updDisp = "Update " + badge
 					}
-					ui.Row(c).Key("sb-settings-update-badge").
+					ui.Row(c.Key("sb-settings-update-badge")).
 						Shrink(0).
 						Padding(1, 6).
 						Radius(design.RadiusPill).
@@ -1192,7 +1192,7 @@ func (a *App) renderSidebarResizer(c *ui.Context) {
 	winW, _ := c.Size()
 	resizerLeft := a.sidebarWidth + 3
 	frameResizerX := resizerLeft
-	handle := ui.Box(c).Key("sb-resizer").
+	handle := ui.Box(c.Key("sb-resizer")).
 		Absolute().
 		Top(10).
 		Bottom(10).
@@ -1345,7 +1345,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 	hasExpanded := a.HasAnyExpandedFolder()
 	ui.Column(c).FillWidth().Gap(0).Children(func() {
 		a.wrapSidebarRootDropTarget(c, "sb-root-docs", func() {
-			hdr := ui.Row(c).Key("sb-docs-header").
+			hdr := ui.Row(c.Key("sb-docs-header")).
 				FillWidth().
 				Margin(10, 0, 2, 0).
 				Height(28).
@@ -1412,13 +1412,13 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 						TextColor(hdrFg)
 				})
 
-				ui.Row(c).Key("sb-docs-actions").
+				ui.Row(c.Key("sb-docs-actions")).
 					Gap(2).
 					AlignItems(ui.Center).
 					Shrink(0).
 					Children(func() {
 						if hasExpanded {
-							ui.Box(c).Key("sb-collapse-all-wrap").
+							ui.Box(c.Key("sb-collapse-all-wrap")).
 								Size(sbRightRailW, sbRightRailW).
 								Center().
 								Opacity(collapseOpacity).
@@ -1439,7 +1439,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 								})
 						}
 
-						ui.Box(c).Key("sb-filter-wrap").
+						ui.Box(c.Key("sb-filter-wrap")).
 							Size(sbRightRailW, sbRightRailW).
 							Center().
 							Opacity(filterOpacity).
@@ -1466,7 +1466,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 									Label("Filter sidebar")
 							})
 
-						ui.Box(c).Key("sb-add-wrap").
+						ui.Box(c.Key("sb-add-wrap")).
 							Size(sbRightRailW, sbRightRailW).
 							Center().
 							Opacity(addOpacity).
@@ -1500,7 +1500,7 @@ func (a *App) renderSidebarDocsHeader(c *ui.Context, _ state.UIPrefs, active boo
 		})
 
 		// Active filter pill with one-click clear button (latches label while closing smoothly).
-		fltSlot := ui.Box(c).Key("sb-filter-pill-slot").FillWidth().Shrink(0)
+		fltSlot := ui.Box(c.Key("sb-filter-pill-slot")).FillWidth().Shrink(0)
 		lastFltLabel := ui.Local(fltSlot, "label", func() string { return "" })
 		if filterActive {
 			*lastFltLabel = a.sidebarFilterLabel(a.sbTreeFilter)
@@ -1900,7 +1900,7 @@ func (a *App) renderSidebarFolderRow(
 	var row ui.Element
 	drop.Children(func() {
 		indent := 6 + float32(depth)*SBIndent
-		row = ui.Row(c).Key("sb-folder-"+f.ID).
+		row = ui.Row(c.Key("sb-folder-"+f.ID)).
 			Role(ui.RoleListItem).
 			Label(f.Name).
 			Expanded(openVal).
@@ -1996,11 +1996,11 @@ func (a *App) renderSidebarFolderRow(
 					TextColor(fg)
 
 				// Fixed 24pt right rail: count at rest (cleared on hover so title never shifts 0.0pt).
-				ui.Box(c).Key("sb-frail-"+f.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
+				ui.Box(c.Key("sb-frail-"+f.ID)).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
 					if !hovered && !menuOpen && filteredCnt > 0 {
 						// Offset right padding by 3pt (plus cDrop's 1pt border + 4pt row pad + 0.8pt rim = 8.8pt)
 						// so folder counts align flush with the Tags and Collection count column.
-						ui.Row(c).Key("sb-fcnt-slot-"+f.ID).
+						ui.Row(c.Key("sb-fcnt-slot-"+f.ID)).
 							Absolute().Top(0).Bottom(0).Right(0).
 							Padding(0, 3, 0, 0).
 							AlignItems(ui.Center).
@@ -2018,7 +2018,7 @@ func (a *App) renderSidebarFolderRow(
 
 				// Zero-reflow overlaid [ + | … ] quick-action buttons floating directly over Liquid Glass.
 				if hovered || menuOpen {
-					ui.Row(c).Key("sb-fhover-actions-" + f.ID).
+					ui.Row(c.Key("sb-fhover-actions-" + f.ID)).
 						Absolute().Right(4).Top(1).Bottom(1).ZIndex(2).
 						Gap(2).
 						AlignItems(ui.Center).
@@ -2199,7 +2199,7 @@ func (a *App) renderSidebarTree(
 				isActive := allowActive && target.Kind == state.NavFolder && target.ID == r.folder.ID
 				renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == r.folder.ID
 				wantScroll := renaming && a.inlineRenameFocus
-				ui.Column(c).Key("sb-fnode-" + r.folder.ID).FillWidth().Gap(0).Children(func() {
+				ui.Column(c.Key("sb-fnode-" + r.folder.ID)).FillWidth().Gap(0).Children(func() {
 					el := a.renderSidebarFolderRow(c, idx, r.folder, r.depth, r.folderCnt, r.folderOpen, isActive, renaming)
 					if wantScroll {
 						el.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest})
@@ -2234,11 +2234,11 @@ func (a *App) renderSidebarTree(
 			}
 		}
 
-		ui.Column(c).Key("sb-tree-virt-col").FillWidth().Gap(0).Children(func() {
+		ui.Column(c.Key("sb-tree-virt-col")).FillWidth().Gap(0).Children(func() {
 			var cursorY float32
 			emitSpacer := func(key string, toY float32) {
 				if h := toY - cursorY; h > 0 {
-					ui.Box(c).Key(key).FillWidth().Height(h).Shrink(0)
+					ui.Box(c.Key(key)).FillWidth().Height(h).Shrink(0)
 					cursorY = toY
 				}
 			}
@@ -2250,7 +2250,7 @@ func (a *App) renderSidebarTree(
 			}
 			if firstIdx < lastIdx {
 				emitSpacer("sb-virt-top", flatRows[firstIdx].yOffset)
-				ui.Column(c).Key("sb-tree-virt-window").FillWidth().Gap(SBRowGap).Children(func() {
+				ui.Column(c.Key("sb-tree-virt-window")).FillWidth().Gap(SBRowGap).Children(func() {
 					for i := firstIdx; i < lastIdx; i++ {
 						renderFlat(flatRows[i])
 					}
@@ -2287,7 +2287,7 @@ func (a *App) renderSidebarTree(
 		isActive := allowActive && target.Kind == state.NavFolder && target.ID == f.ID
 		renaming := a.inlineRenameKind == rowMenuFolder && a.inlineRenameID == f.ID
 
-		ui.Column(c).Key("sb-fnode-" + f.ID).FillWidth().Gap(0).Children(func() {
+		ui.Column(c.Key("sb-fnode-" + f.ID)).FillWidth().Gap(0).Children(func() {
 			a.renderSidebarFolderRow(c, idx, f, depth, filteredCnt, openVal, isActive, renaming)
 
 			hasVisibleChildren := filteredCnt > 0 || hasDraftChild || (!filterActive && len(node.Children) > 0)
@@ -2355,7 +2355,7 @@ func (a *App) renderSidebarCollectionRow(
 	indent := 6 + float32(depth)*SBIndent
 	hasFolder := db.FolderID != nil && strings.TrimSpace(*db.FolderID) != ""
 
-	row := ui.Row(c).Key("sb-col-"+db.ID).
+	row := ui.Row(c.Key("sb-col-"+db.ID)).
 		Role(ui.RoleListItem).
 		Label(title).
 		FillWidth().
@@ -2410,9 +2410,9 @@ func (a *App) renderSidebarCollectionRow(
 				TextColor(fg)
 
 			// Fixed 24pt right rail: live record count at rest, "..." crossfades on hover.
-			ui.Box(c).Key("sb-crail-"+db.ID).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
+			ui.Box(c.Key("sb-crail-"+db.ID)).Size(sbRightRailW, sbRightRailW).Shrink(0).Children(func() {
 				if hovered || menuOpen {
-					ui.Box(c).Key("sb-cmore-slot-" + db.ID).
+					ui.Box(c.Key("sb-cmore-slot-" + db.ID)).
 						Absolute().Fill().Center().
 						Transition(design.WithMotion(c, design.TransitionOpacity())).
 						Children(func() {
@@ -2434,7 +2434,7 @@ func (a *App) renderSidebarCollectionRow(
 						})
 				} else {
 					cnt := idx.colRowCounts[db.ID]
-					ui.Row(c).Key("sb-ccnt-slot-"+db.ID).
+					ui.Row(c.Key("sb-ccnt-slot-"+db.ID)).
 						Absolute().Top(0).Bottom(0).Right(0).
 						Padding(0, 4, 0, 0).
 						AlignItems(ui.Center).
@@ -2480,7 +2480,7 @@ func (a *App) renderSidebarDocRow(
 	indent := 6 + float32(depth)*SBIndent
 	hasFolder := doc.FolderID != nil && strings.TrimSpace(*doc.FolderID) != ""
 
-	row := ui.Row(c).Key(key).
+	row := ui.Row(c.Key(key)).
 		Role(ui.RoleListItem).
 		Label(title).
 		FillWidth().
@@ -2566,7 +2566,7 @@ func (a *App) renderSidebarDocRow(
 						Render(c).
 						Label("Document actions")
 				} else if doc.Pinned {
-					ui.Row(c).Key(key + ":fav").Label("Favorited").Center().Children(func() {
+					ui.Row(c.Key(key + ":fav")).Label("Favorited").Center().Children(func() {
 						design.Icon(c, "star-filled", 12, favoriteStarColor())
 					})
 				}
@@ -2769,7 +2769,7 @@ func (a *App) cancelInlineCreateFolder() {
 
 func (a *App) renderSidebarNewFolderRow(c *ui.Context, depth int) ui.Element {
 	indent := 6 + float32(depth)*SBIndent
-	row := ui.Row(c).Key("sb-new-folder-draft").
+	row := ui.Row(c.Key("sb-new-folder-draft")).
 		Role(ui.RoleListItem).
 		Label("New folder").
 		FillWidth().
@@ -2899,7 +2899,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 	if a.sbFilterMenuOpen {
 		left, top, fitH, _ := placePopover(c, a.sbFilterMenuRect, design.AlignStart, design.MenuWSM, 230, 320)
 		ui.Overlay(c, func() {
-			ui.Box(c).Key("sb-filter-backdrop").
+			ui.Box(c.Key("sb-filter-backdrop")).
 				Absolute().
 				Top(0).
 				Right(0).
@@ -2960,7 +2960,7 @@ func (a *App) renderSidebarMenus(c *ui.Context, snap state.WorkspaceSnapshot, _ 
 		}
 		left, top, fitH, _ := placePopover(c, a.rowMenuAnchorRect, design.AlignStart, design.MenuWSM, estH, 410)
 		ui.Overlay(c, func() {
-			ui.Box(c).Key("sb-row-backdrop").
+			ui.Box(c.Key("sb-row-backdrop")).
 				Absolute().Top(0).Right(0).Bottom(0).Left(0).
 				OnClick(func() {
 					a.rowMenuKind = rowMenuNone
@@ -3198,7 +3198,7 @@ func (a *App) renderQuickCreatePopover(c *ui.Context, snap state.WorkspaceSnapsh
 	}
 
 	ui.Overlay(c, func() {
-		backdrop := ui.Box(c).Key(opts.backdropID).
+		backdrop := ui.Box(c.Key(opts.backdropID)).
 			Absolute().Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(opts.onClose)
 		navIdx := ui.Local(backdrop, "qc-nav-idx", func() int { return 0 })

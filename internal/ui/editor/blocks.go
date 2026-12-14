@@ -270,6 +270,7 @@ func (e *BlockEditor) topLevelPinnedIDs(_ []*BlockNode) map[string]bool {
 	pinID(e.requestFocusBlockID)
 	pinID(e.requestSelectFocusID)
 	pinID(e.scrollTargetBlockID)
+	pinID(e.scrollTargetSettleID)
 	pinID(e.scrollNearestBlockID)
 	pinID(e.multiSelAnchorID)
 	pinID(e.multiSelHeadID)
@@ -352,6 +353,7 @@ func (e *BlockEditor) containerPinnedChildIDs(container *BlockNode) map[string]b
 	pinID(e.requestFocusBlockID)
 	pinID(e.requestSelectFocusID)
 	pinID(e.scrollTargetBlockID)
+	pinID(e.scrollTargetSettleID)
 	pinID(e.scrollNearestBlockID)
 	pinID(e.multiSelAnchorID)
 	pinID(e.multiSelHeadID)
@@ -445,7 +447,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 				if skippedCount > 0 {
 					totalH := skippedH + float32(skippedCount-1)*gap
 					if totalH > 0 {
-						ui.Box(c).Key("ed-toggle-virt-" + parent.ID + "-" + itoa(skippedStart)).Height(totalH).Shrink(0)
+						ui.Box(c.Key("ed-toggle-virt-" + parent.ID + "-" + itoa(skippedStart))).Height(totalH).Shrink(0)
 					}
 					skippedStart = -1
 					skippedH = 0
@@ -541,7 +543,7 @@ func (e *BlockEditor) renderBlockListIn(c *ui.Context, parent *BlockNode, list *
 			}
 			totalH := float32(e.topBIT.rangeSum(lo, hi)) - gap
 			if totalH > 0 {
-				ui.Box(c).Key("ed-virt-gap-" + itoa(keyStart)).Height(totalH).Shrink(0)
+				ui.Box(c.Key("ed-virt-gap-" + itoa(keyStart))).Height(totalH).Shrink(0)
 			}
 		}
 
@@ -782,10 +784,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 		})
 	}
 
-	if e.scrollTargetBlockID == blk.ID {
-		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter, Animation: &design.AnimSmoothScroll})
-		e.scrollTargetBlockID = ""
-	} else if e.scrollNearestBlockID == blk.ID {
+	if e.scrollNearestBlockID == blk.ID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Animation: &design.AnimSmoothScroll})
 		e.scrollNearestBlockID = ""
 	}
@@ -879,6 +878,9 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 
 	isHovered := row.Hovered()
 	rowBounds := row.Bounds()
+	if e.scrollTargetBlockID == blk.ID || e.scrollTargetSettleID == blk.ID {
+		e.applyScrollTargetForBlock(c, blk.ID, row, rowBounds)
+	}
 	topIdx, topY, topEst, hasTop := e.curTopBlockIdx, e.curTopBlockTopY, e.curTopBlockEstH, e.hasCurTopBlock
 	isTopLevel := depth == 0 && parent == nil
 	isContainer := len(blk.Children) > 0
@@ -904,7 +906,7 @@ func (e *BlockEditor) renderBlockItem(c *ui.Context, parent *BlockNode, list *[]
 			e.innerHoveredThisFrame = false
 
 			highlightRad := blockHighlightRadius(blk)
-			body := ui.Column(c).Key("blk-body").Grow(1).Shrink(1).MinWidth(0)
+			body := ui.Column(c.Key("blk-body")).Grow(1).Shrink(1).MinWidth(0)
 			bodyBounds := body.Bounds()
 			if depth == 0 && parent == nil && !isListContainer {
 				e.recordSelectableRect(blk.ID, bodyBounds)
@@ -1231,8 +1233,7 @@ func (e *BlockEditor) renderBlockHandleSlot(
 	isHovered bool,
 	menuOpen bool,
 ) bool {
-	slot := ui.Row(c).
-		Key("blk-gutter-"+blk.ID).
+	slot := ui.Row(c.Key("blk-gutter-"+blk.ID)).
 		Absolute().
 		Left(leftOff).
 		Top(topM).

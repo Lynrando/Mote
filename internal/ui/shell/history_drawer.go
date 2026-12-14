@@ -471,7 +471,7 @@ func revisionWordCountLabel(plainText, excerpt string) string {
 // while a historical snapshot is being previewed.
 func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 	a.historyBannerPressed = false
-	slot := ui.Box(c).Key("history-preview-banner-slot").FillWidth().Shrink(0)
+	slot := ui.Box(c.Key("history-preview-banner-slot")).FillWidth().Shrink(0)
 	lastLabel := ui.Local(slot, "label", func() string { return "" })
 	if a.historyOpen && a.historyDetail != nil {
 		when := formatHistoryBannerTime(a.historyDetail.CreatedAt, time.Now())
@@ -485,7 +485,7 @@ func (a *App) renderHistoryPreviewBanner(c *ui.Context) {
 	_, drawerEdge := floatingDrawerInsets()
 	diffOn := a.historyUI().diffMode
 	slot.Padding(6, HistoryDrawerW+drawerEdge+16, 6, 16).Children(func() {
-		banner := ui.Row(c).Key("history-preview-banner").
+		banner := ui.Row(c.Key("history-preview-banner")).
 			FillWidth().
 			Height(HistoryBannerH).
 			Padding(0, 10, 0, 14).
@@ -676,15 +676,15 @@ func (a *App) renderHistoryDiffView(c *ui.Context, note *noteops.NoteDetail, col
 	hasChanges := titleChanged || hst.diffAdded > 0 || hst.diffRemoved > 0
 
 	rightPad := max(float32(24), rightOverlayW)
-	sc := ui.Scroll(c).Key("history-diff-scroll").TrackScroll(&hst.diffScroll).Fill()
+	sc := ui.Scroll(c.Key("history-diff-scroll")).TrackScroll(&hst.diffScroll).Fill()
 	design.ApplyScrollbar(sc, 0)
 	sc.Children(func() {
-		ui.Column(c).Key("history-diff-outer").
+		ui.Column(c.Key("history-diff-outer")).
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(20, rightPad, 48, 24).
 			Children(func() {
-				col := ui.Column(c).Key("history-diff-col").FillWidth().Gap(12)
+				col := ui.Column(c.Key("history-diff-col")).FillWidth().Gap(12)
 				if !fullWidth && colMaxW > 0 {
 					col.MaxWidth(colMaxW)
 				}
@@ -768,7 +768,7 @@ func (a *App) renderHistoryDiffView(c *ui.Context, note *noteops.NoteDetail, col
 						if displayText == "" {
 							displayText = " "
 						}
-						ui.Row(c).Key(key).
+						ui.Row(c.Key(key)).
 							FillWidth().
 							Padding(padV, 12, padV, 10).
 							Gap(10).
@@ -798,7 +798,7 @@ func (a *App) renderHistoryDiffView(c *ui.Context, note *noteops.NoteDetail, col
 							})
 					}
 
-					card := ui.Column(c).Key("history-diff-card").
+					card := ui.Column(c.Key("history-diff-card")).
 						FillWidth().
 						Padding(8, 0).
 						Gap(0).
@@ -843,7 +843,7 @@ func (a *App) renderHistoryDiffView(c *ui.Context, note *noteops.NoteDetail, col
 										renderDiffRow(fmt.Sprintf("hist-diff-ln-%d", k), lines[k].kind, lines[k].text, false)
 									}
 									skipped := runLen - lead - trail
-									ui.Row(c).Key(fmt.Sprintf("hist-diff-skip-%d", i)).
+									ui.Row(c.Key(fmt.Sprintf("hist-diff-skip-%d", i))).
 										FillWidth().
 										Padding(4, 14).
 										Background(design.ColorWashHover()).
@@ -886,7 +886,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 			Transition(design.TransitionDrawerRight()).
 			Render(c, func(c *ui.Context) {
 				// Header
-				ui.Row(c).Key("history-hdr").
+				ui.Row(c.Key("history-hdr")).
 					FillWidth().
 					Padding(12, 12, 10, 14).
 					Gap(6).
@@ -931,7 +931,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 
 				// Snapshot timeline grouped by day
 				if len(a.historyList) == 0 {
-					ui.Column(c).Key("history-empty").
+					ui.Column(c.Key("history-empty")).
 						FillWidth().
 						Grow(1).
 						Center().
@@ -961,7 +961,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 				} else {
 					hst := a.historyUI()
 					entries, totalH := hst.getFlatEntries(a.historyNoteID, a.historyList, now)
-					sc := ui.Scroll(c).Key("history-list").TrackScroll(&hst.scroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+					sc := ui.Scroll(c.Key("history-list")).TrackScroll(&hst.scroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 					if vh := sc.Bounds().H; vh > 0 {
 						hst.viewportH = vh
 					} else if _, winH := c.Size(); winH > 0 {
@@ -1045,7 +1045,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 									badgeBg := design.ColorWarningSoft()
 									badgeFg := design.ColorWarning()
 									badgeBd := design.Alpha(design.ColorWarningIcon(), 0.38)
-									ui.Row(c).Key("hist-conflict-badge-"+r.ID).
+									ui.Row(c.Key("hist-conflict-badge-"+r.ID)).
 										Shrink(0).
 										Padding(1, 6).
 										Radius(design.RadiusPill).
@@ -1116,7 +1116,7 @@ func (a *App) renderHistoryDrawer(c *ui.Context, _ state.WorkspaceSnapshot) {
 								var cursorY float32
 								emitSpacer := func(key string, toY float32) {
 									if h := toY - cursorY; h > 0 {
-										ui.Box(c).Key(key).FillWidth().Height(h).Shrink(0)
+										ui.Box(c.Key(key)).FillWidth().Height(h).Shrink(0)
 										cursorY = toY
 									}
 								}

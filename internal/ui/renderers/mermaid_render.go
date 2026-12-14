@@ -150,7 +150,7 @@ func (r *Renderer) RenderMermaidEmbedded(c *ui.Context, source string, maxWidth 
 				if visible {
 					targetOpacity = 1
 				}
-				zoomPill := ui.Row(c).Key("mermaid-zoom-pill").
+				zoomPill := ui.Row(c.Key("mermaid-zoom-pill")).
 					Absolute().
 					Top(8).
 					Right(8).
@@ -252,8 +252,7 @@ func (r *Renderer) renderMermaidLightboxIfOwner(c *ui.Context, cardID uint64, fa
 				c.OnWindowShortcut(0, ui.KeyEscape, closeLightbox)
 				sheetR := design.SurfaceRadiusSheet
 				blockR := design.InnerRadius(sheetR, bodyPad)
-				dlg := ui.Column(c).
-					Key(fmt.Sprintf("mermaid-lightbox:%d", cardID)).
+				dlg := ui.Column(c.Key(fmt.Sprintf("mermaid-lightbox:%d", cardID))).
 					Role(ui.RoleDialog).
 					Width(modalW).
 					Clip().

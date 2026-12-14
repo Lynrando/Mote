@@ -118,8 +118,7 @@ func (t Toast) renderStandalone(c *ui.Context, id uint64, onClose func()) ui.Ele
 	g := GeoOf()
 	cardKey := fmt.Sprintf("toast:%d", id)
 
-	el := ui.Row(c).
-		Key(cardKey).
+	el := ui.Row(c.Key(cardKey)).
 		Width(ToastWidth).
 		Padding(g.ToastPy, g.ToastPx).
 		Gap(toastInnerGap).
@@ -148,8 +147,7 @@ func (t Toast) renderStandalone(c *ui.Context, id uint64, onClose func()) ui.Ele
 // and LayoutBounds().H always reflects the exact expanded height.
 func (t Toast) renderBody(c *ui.Context, id uint64, onClose func()) ui.Element {
 	g := GeoOf()
-	return ui.Row(c).
-		Key(fmt.Sprintf("toast-body:%d", id)).
+	return ui.Row(c.Key(fmt.Sprintf("toast-body:%d", id))).
 		Width(ToastWidth).
 		Padding(g.ToastPy, g.ToastPx).
 		Gap(toastInnerGap).
@@ -215,8 +213,7 @@ func (t Toast) renderContentChildren(c *ui.Context, id uint64, onClose func()) {
 }
 
 func renderToastCloseButton(c *ui.Context, id uint64, onClose func(), opacity float32) ui.Element {
-	cb := ui.ButtonBase(c).
-		Key(fmt.Sprintf("toast-close:%d", id)).
+	cb := ui.ButtonBase(c.Key(fmt.Sprintf("toast-close:%d", id))).
 		Absolute().
 		Top(-toastCloseOverhang).
 		Left(-toastCloseOverhang).
@@ -735,8 +732,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 	dark := theme.Dark()
 
 	ui.Overlay(c, func() {
-		ui.Column(c).
-			Key("design-toaster-outer").
+		ui.Column(c.Key("design-toaster-outer")).
 			Absolute().
 			Top(SurfaceToastTop() - toastCloseOverhang).
 			Left(0).
@@ -744,8 +740,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 			AlignItems(ui.Center).
 			PassThrough().
 			Children(func() {
-				area := ui.Box(c).
-					Key("design-toaster-area").
+				area := ui.Box(c.Key("design-toaster-area")).
 					Width(ToastWidth + 2*toastCloseOverhang).
 					Shrink(0)
 				pointerOver := area.Hovered()
@@ -924,8 +919,7 @@ func (tr *Toaster) Render(c *ui.Context) {
 							offsetY += -6 * (1 - item.exitOpacity)
 						}
 
-						cardShell := ui.Box(c).
-							Key(fmt.Sprintf("toast:%d", id)).
+						cardShell := ui.Box(c.Key(fmt.Sprintf("toast:%d", id))).
 							Absolute().
 							Top(toastCloseOverhang + cardY[i]).
 							Left(toastCloseOverhang + insetX[i]).

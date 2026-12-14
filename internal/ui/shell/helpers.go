@@ -574,7 +574,7 @@ func floatingDrawerInsets() (top, edge float32) {
 // renderUnsavedStatusPill renders the unified semantic amber "Unsaved" badge shared across
 // Collection Side-Peek and standalone External .md windows.
 func renderUnsavedStatusPill(c *ui.Context, keyPrefix, tooltip string) {
-	row := ui.Row(c).Key(keyPrefix+"-unsaved-badge").
+	row := ui.Row(c.Key(keyPrefix+"-unsaved-badge")).
 		Height(20).
 		Padding(0, 7, 0, 6).
 		Gap(5).
@@ -586,7 +586,7 @@ func renderUnsavedStatusPill(c *ui.Context, keyPrefix, tooltip string) {
 		row.Tooltip(tooltip)
 	}
 	row.Children(func() {
-		ui.Box(c).Key(keyPrefix+"-unsaved-dot").
+		ui.Box(c.Key(keyPrefix+"-unsaved-dot")).
 			Size(5.5, 5.5).
 			Radius(2.75).
 			Background(design.ColorWarningIcon()).

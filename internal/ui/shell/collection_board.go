@@ -373,7 +373,7 @@ func (a *App) renderCollectionBoardView(
 	wasDraggingBoard := cs.boardDraggingDBID == db.ID
 	anyDraggingBoard := false
 
-	ui.Column(c).Key("col-board-" + keyScope + activeView.ID).FillWidth().Gap(10).Children(func() {
+	ui.Column(c.Key("col-board-" + keyScope + activeView.ID)).FillWidth().Gap(10).Children(func() {
 		// Group by switcher + Hide empty columns toggle bar
 		if len(groupableProps) > 1 || (hasGroupProp && !(isEmbedded && cs.embedReadOnly)) {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -550,7 +550,7 @@ func (a *App) renderCollectionBoardView(
 		}
 		boardHState := cs.getScrollState(&cs.boardHScroll, boardScopeKey)
 		const boardLaneGap float32 = 12
-		colScroll := ui.ScrollHorizontal(c).Key("board-hscroll-" + boardScopeKey).TrackScroll(boardHState).FillWidth()
+		colScroll := ui.ScrollHorizontal(c.Key("board-hscroll-" + boardScopeKey)).TrackScroll(boardHState).FillWidth()
 		if bw := colScroll.Bounds().W; bw > 0 {
 			cs.setViewportDim(&cs.boardViewportW, boardScopeKey, bw)
 		}
@@ -567,7 +567,7 @@ func (a *App) renderCollectionBoardView(
 					colKey, optID, label, colorName, optIdx, colRows, dropClearHint := lane.colKey, lane.optID, lane.label, lane.colorName, lane.optIdx, lane.colRows, lane.dropClearHint
 					collapsed := lane.collapsed
 					colW := lane.width
-					colBox := ui.Column(c).Key("board-col-"+keyScope+colKey).
+					colBox := ui.Column(c.Key("board-col-"+keyScope+colKey)).
 						Width(colW).
 						Shrink(0).
 						Padding(10).
@@ -645,7 +645,7 @@ func (a *App) renderCollectionBoardView(
 								if colHdrHovered || colMenuOpen {
 									menuOp = 1
 								}
-								menuSlot := ui.Box(c).Key("board-col-more-slot-"+keyScope+colKey).Size(22, 22).Center().Shrink(0)
+								menuSlot := ui.Box(c.Key("board-col-more-slot-"+keyScope+colKey)).Size(22, 22).Center().Shrink(0)
 								design.AnimateOpacity(c, menuSlot, menuOp).Children(func() {
 									var moreBtn ui.Element
 									moreBtn = design.GhostButton("board-col-more-" + keyScope + colKey).
@@ -738,7 +738,7 @@ func (a *App) renderCollectionBoardView(
 										if isSel || cardHovered || len(cs.selectedRows) > 0 {
 											chkOpacity = 1
 										}
-										chkSlot := ui.Box(c).Key("board-chk-slot-" + keyScope + row.ID).Width(16).Height(16).Center().Shrink(0)
+										chkSlot := ui.Box(c.Key("board-chk-slot-" + keyScope + row.ID)).Width(16).Height(16).Center().Shrink(0)
 										design.AnimateOpacity(c, chkSlot, chkOpacity).Children(func() {
 											design.Checkbox(c, isSel,
 												design.WithCheckboxID("board-chk-"+keyScope+row.ID),
@@ -830,12 +830,12 @@ func (a *App) renderCollectionBoardView(
 							}
 							firstC, lastC, topH, botH := laneBIT.window(vscState.Y, colMaxH, boardColOverscan)
 
-							vsc := ui.Scroll(c).Key("board-col-vscroll-" + colStateKey).TrackScroll(vscState).FillWidth().MaxHeight(colMaxH)
+							vsc := ui.Scroll(c.Key("board-col-vscroll-" + colStateKey)).TrackScroll(vscState).FillWidth().MaxHeight(colMaxH)
 							design.ApplyScrollbar(vsc, 0)
 							vsc.Children(func() {
 								ui.Column(c).FillWidth().Gap(0).Children(func() {
 									if topH > 0 {
-										ui.Box(c).Key("board-col-vtop-" + colKey).FillWidth().Height(topH).Shrink(0)
+										ui.Box(c.Key("board-col-vtop-" + colKey)).FillWidth().Height(topH).Shrink(0)
 									}
 									if firstC < lastC {
 										ui.Column(c).FillWidth().Gap(boardCardGap).Children(func() {
@@ -851,7 +851,7 @@ func (a *App) renderCollectionBoardView(
 										})
 									}
 									if botH > 0 {
-										ui.Box(c).Key("board-col-vbot-" + colKey).FillWidth().Height(botH).Shrink(0)
+										ui.Box(c.Key("board-col-vbot-" + colKey)).FillWidth().Height(botH).Shrink(0)
 									}
 								})
 							})
@@ -915,7 +915,7 @@ func (a *App) renderCollectionBoardView(
 
 				// Trailing structured calm muted "+ Add group" column button (omitted in read-only previews)
 				if !(isEmbedded && cs.embedReadOnly) {
-					addCol := ui.Column(c).Key("board-add-group-col-"+keyScope+activeView.ID).Width(200).Shrink(0).Padding(4, 0, 0, 0)
+					addCol := ui.Column(c.Key("board-add-group-col-"+keyScope+activeView.ID)).Width(200).Shrink(0).Padding(4, 0, 0, 0)
 					if len(lanes) > 0 {
 						addCol.Margin(0, 0, 0, boardLaneGap)
 					}

@@ -496,7 +496,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 		statusColor = design.ColorDestructive()
 	}
 
-	ui.Row(c).Key("settings-row-updates").
+	ui.Row(c.Key("settings-row-updates")).
 		FillWidth().
 		Padding(14, 20).
 		AlignItems(ui.Center).
@@ -561,7 +561,7 @@ func (a *App) renderSettingsUpdatesRow(c *ui.Context) {
 
 				if phase == updatePhaseDownloading {
 					clampedPct := min(max(pct, 0), 100)
-					ui.Box(c).Key("settings-update-progress").
+					ui.Box(c.Key("settings-update-progress")).
 						FillWidth().
 						MaxWidth(240).
 						Height(4).

@@ -582,7 +582,7 @@ func (a *App) renderMoveDialog(c *ui.Context, snap state.WorkspaceSnapshot) {
 						return
 					}
 
-					sc := ui.Scroll(c).Key("move-folder-list").FillWidth().MaxHeight(280)
+					sc := ui.Scroll(c.Key("move-folder-list")).FillWidth().MaxHeight(280)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -760,12 +760,12 @@ func (a *App) renderShortcutsDialog(c *ui.Context, snap state.WorkspaceSnapshot)
 				Closable(closeDlg).
 				OnEscape(closeDlg).
 				Render(c, func(c *ui.Context) {
-					sc := ui.Scroll(c).Key("shortcuts-modal-scroll").FillWidth().MaxHeight(460)
+					sc := ui.Scroll(c.Key("shortcuts-modal-scroll")).FillWidth().MaxHeight(460)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(16).Children(func() {
 							for gi, grp := range groups {
-								ui.Column(c).Key(fmt.Sprintf("sc-grp-%d", gi)).FillWidth().Gap(8).Children(func() {
+								ui.Column(c.Key(fmt.Sprintf("sc-grp-%d", gi))).FillWidth().Gap(8).Children(func() {
 									design.Label(c, grp.title)
 									ui.Column(c).
 										FillWidth().
@@ -776,8 +776,7 @@ func (a *App) renderShortcutsDialog(c *ui.Context, snap state.WorkspaceSnapshot)
 										Gap(2).
 										Children(func() {
 											for _, item := range grp.items {
-												ui.Row(c).
-													Key("sc-row-" + item.id).
+												ui.Row(c.Key("sc-row-" + item.id)).
 													FillWidth().
 													Height(30).
 													AlignItems(ui.Center).

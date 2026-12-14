@@ -21,10 +21,10 @@ import (
 )
 
 const (
-	defaultSplitRatio float32 = 0.50
-	minSplitRatio     float32 = 0.32
-	maxSplitRatio     float32 = 0.68
-	splitAutosaveDelay        = 650 * time.Millisecond
+	defaultSplitRatio  float32 = 0.50
+	minSplitRatio      float32 = 0.32
+	maxSplitRatio      float32 = 0.68
+	splitAutosaveDelay         = 650 * time.Millisecond
 )
 
 type splitViewState struct {
@@ -924,7 +924,7 @@ func (a *App) renderSplitWorkspaceStage(
 		// Temporarily hide Split View visual chrome during Frame Presentation Mode while
 		// preserving Split View state so ExitPresentation restores it seamlessly.
 		if a.wbPres.fromSplitPane && a.IsSplitOpen() && a.split.target.Kind == state.NavWhiteboard {
-			ui.Box(c).Key("mote-split-presentation-stage").Fill().Clip().Children(func() {
+			ui.Box(c.Key("mote-split-presentation-stage")).Fill().Clip().Children(func() {
 				a.renderSplitWhiteboardBody(c, snap)
 			})
 			return
@@ -942,7 +942,7 @@ func (a *App) renderSplitWorkspaceStage(
 		a.ensureSplitNoteLoaded(a.split.target.ID, false)
 	}
 
-	container := ui.Row(c).Key("mote-split-container").Fill().AlignItems(ui.Stretch)
+	container := ui.Row(c.Key("mote-split-container")).Fill().AlignItems(ui.Stretch)
 	totalW := container.Bounds().W
 	if totalW <= 0 {
 		winW, _ := c.Size()
@@ -958,7 +958,7 @@ func (a *App) renderSplitWorkspaceStage(
 
 	container.Children(func() {
 		// 1. Primary (Left) Pane
-		leftPane := ui.Box(c).Key("mote-split-primary").
+		leftPane := ui.Box(c.Key("mote-split-primary")).
 			Width(leftW).
 			Shrink(0).
 			FillHeight().
@@ -972,35 +972,37 @@ func (a *App) renderSplitWorkspaceStage(
 		leftPane.Children(renderPrimary)
 
 		// 2. Draggable Vertical Divider (clamped [0.32, 0.68])
-		var div ui.Element
-		div = ui.Box(c).Key("mote-split-divider").
+		div := ui.Box(c.Key("mote-split-divider")).
 			Width(dividerHitW).
 			Shrink(0).
 			FillHeight().
 			Center().
-			Cursor(ui.CursorResizeEW).
-			HandleInput(func(ev ui.InputEvent) bool {
-				switch ev.Kind {
-				case ui.InputPointerDown:
-					a.split.resizing = true
-					a.split.resizeStartX = div.Bounds().X + ev.X
-					a.split.resizeStartRatio = clampSplitRatio(a.split.ratio)
+			Cursor(ui.CursorResizeEW)
+		// Snapshot bounds during the build pass (inFrame == true); HandleInput runs
+		// outside inFrame where ui.Element handles have expired in mygo v0.11.
+		divBounds := div.Bounds()
+		div.HandleInput(func(ev ui.InputEvent) bool {
+			switch ev.Kind {
+			case ui.InputPointerDown:
+				a.split.resizing = true
+				a.split.resizeStartX = divBounds.X + ev.X
+				a.split.resizeStartRatio = clampSplitRatio(a.split.ratio)
+				return true
+			case ui.InputPointerMove:
+				if a.split.resizing && totalW > 200 {
+					curX := divBounds.X + ev.X
+					deltaRatio := (curX - a.split.resizeStartX) / max(1, totalW-dividerHitW)
+					a.split.ratio = clampSplitRatio(a.split.resizeStartRatio + deltaRatio)
 					return true
-				case ui.InputPointerMove:
-					if a.split.resizing && totalW > 200 {
-						curX := div.Bounds().X + ev.X
-						deltaRatio := (curX - a.split.resizeStartX) / max(1, totalW-dividerHitW)
-						a.split.ratio = clampSplitRatio(a.split.resizeStartRatio + deltaRatio)
-						return true
-					}
-				case ui.InputPointerUp:
-					if a.split.resizing {
-						a.split.resizing = false
-						return true
-					}
 				}
-				return false
-			})
+			case ui.InputPointerUp:
+				if a.split.resizing {
+					a.split.resizing = false
+					return true
+				}
+			}
+			return false
+		})
 		divHovered := div.Hovered() || a.split.resizing
 		div.Children(func() {
 			lineCol := design.ColorSurfaceRim()
@@ -1015,7 +1017,7 @@ func (a *App) renderSplitWorkspaceStage(
 		// 3. Secondary (Right) Split Pane
 		isFullBleedPDF := a.split.target.Kind == state.NavPDF
 		rightPaneW := max(220, totalW-leftW-dividerHitW)
-		rightPane := ui.Column(c).Key("mote-split-secondary").
+		rightPane := ui.Column(c.Key("mote-split-secondary")).
 			Grow(1).
 			Shrink(1).
 			MinWidth(220).
@@ -1034,7 +1036,7 @@ func (a *App) renderSplitWorkspaceStage(
 			if !isFullBleedPDF {
 				a.renderSplitSecondaryHeader(c, snap)
 			}
-			ui.Box(c).Key("mote-split-secondary-body").Grow(1).Shrink(1).MinHeight(0).FillWidth().Clip().Children(func() {
+			ui.Box(c.Key("mote-split-secondary-body")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Clip().Children(func() {
 				switch a.split.target.Kind {
 				case state.NavNote:
 					a.renderSplitNoteBody(c, snap, prefs, rightPaneW)
@@ -1053,7 +1055,7 @@ func (a *App) renderSplitWorkspaceStage(
 func (a *App) renderSplitSecondaryHeader(c *ui.Context, snap state.WorkspaceSnapshot) {
 	iconName, title := a.splitHeaderMeta(snap)
 
-	hdr := ui.Row(c).Key("split-pane-header").
+	hdr := ui.Row(c.Key("split-pane-header")).
 		FillWidth().
 		Height(36).
 		Padding(0, 12, 0, 14).
@@ -1158,15 +1160,14 @@ func (a *App) renderSplitPDFBody(c *ui.Context, paneW float32) {
 
 	// Keep the stage transparent over Mote's continuous glass mesh / paper backdrop so the
 	// right-hand PDF pane shares the exact same calm surface palette as the left-hand document.
-	ui.Box(c).
-		Key("split-pdf-stage-" + sha).
+	ui.Box(c.Key("split-pdf-stage-" + sha)).
 		Fill().
 		Background(ui.Transparent).
 		Clip().
 		Children(func() {
 			rendered := sha != "" && renderFn != nil && renderFn(c, sha)
 			if !rendered {
-				ui.Column(c).Key("split-pdf-fallback").Fill().Center().Padding(24).Gap(10).Children(func() {
+				ui.Column(c.Key("split-pdf-fallback")).Fill().Center().Padding(24).Gap(10).Children(func() {
 					design.Icon(c, "file-text", 24, design.ColorMutedForeground())
 					ui.Text(c, name).
 						SingleLine().
@@ -1186,7 +1187,7 @@ func (a *App) renderSplitPDFBody(c *ui.Context, paneW float32) {
 			}
 
 			// Whisper-soft top Tahoe scroll-edge veil matching mote-topbar-scroll-edge.
-			topEdge := ui.Box(c).Key("split-pdf-top-edge").
+			topEdge := ui.Box(c.Key("split-pdf-top-edge")).
 				Absolute().Top(0).Left(0).Right(0).
 				Height(HeaderH + 20).
 				PassThrough().
@@ -1196,8 +1197,7 @@ func (a *App) renderSplitPDFBody(c *ui.Context, paneW float32) {
 			// Bottom-centered Tahoe Liquid Glass HUD capsule (matching Canvas & Presentation Mode
 			// floating docks) so the topbar remains calm and Page 1 aligns unobstructed with the document.
 			maxPillW := max(180, paneW-32)
-			ui.Row(c).
-				Key("split-pdf-hud-host").
+			ui.Row(c.Key("split-pdf-hud-host")).
 				Absolute().
 				Bottom(16).
 				Left(16).
@@ -1207,8 +1207,7 @@ func (a *App) renderSplitPDFBody(c *ui.Context, paneW float32) {
 				PassThrough().
 				ZIndex(5).
 				Children(func() {
-					pill := ui.Row(c).
-						Key("split-pdf-floating-pill").
+					pill := ui.Row(c.Key("split-pdf-floating-pill")).
 						Height(34).
 						MaxWidth(maxPillW).
 						Padding(0, 4, 0, 12).
@@ -1297,7 +1296,7 @@ func (a *App) renderSplitNoteBody(c *ui.Context, _ state.WorkspaceSnapshot, pref
 
 	if note == nil || loadedID != a.split.target.ID {
 		if loadErr != "" && loadFailedID == a.split.target.ID {
-			ui.Column(c).Key("split-note-load-err").Fill().Center().Padding(24).Gap(8).Children(func() {
+			ui.Column(c.Key("split-note-load-err")).Fill().Center().Padding(24).Gap(8).Children(func() {
 				design.Icon(c, "circle-alert", 24, design.ColorDestructive())
 				ui.Text(c, "Failed to load note").
 					Font(theme.UIFamily()).
@@ -1342,7 +1341,7 @@ func (a *App) renderSplitNoteBody(c *ui.Context, _ state.WorkspaceSnapshot, pref
 	}
 
 	renderSplitHeader := func(hc *ui.Context) {
-		ui.Column(hc).Key("split-note-title-wrap-"+note.ID).
+		ui.Column(hc.Key("split-note-title-wrap-"+note.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(18, 0, 6, 0).
@@ -1491,9 +1490,9 @@ func (a *App) renderSplitCollectionBody(c *ui.Context, snap state.WorkspaceSnaps
 		visProps = visProps[:3]
 	}
 
-	ui.Column(c).Key("split-col-root-" + db.ID).Fill().Children(func() {
+	ui.Column(c.Key("split-col-root-" + db.ID)).Fill().Children(func() {
 		// Compact view selector + "+ New" toolbar
-		ui.Row(c).Key("split-col-toolbar-" + db.ID).
+		ui.Row(c.Key("split-col-toolbar-"+db.ID)).
 			FillWidth().
 			Height(38).
 			Padding(0, 14).
@@ -1510,7 +1509,7 @@ func (a *App) renderSplitCollectionBody(c *ui.Context, snap state.WorkspaceSnaps
 					if vName == "" {
 						vName = "View"
 					}
-					pill := ui.ButtonBase(c.Key("split-col-view-" + vw.ID)).
+					pill := ui.ButtonBase(c.Key("split-col-view-"+vw.ID)).
 						Label(vName).
 						Height(26).
 						Padding(0, 9).
@@ -1561,7 +1560,7 @@ func (a *App) renderSplitCollectionBody(c *ui.Context, snap state.WorkspaceSnaps
 					Render(c)
 			})
 
-		sc := ui.Scroll(c).Key("split-col-scroll-" + db.ID).
+		sc := ui.Scroll(c.Key("split-col-scroll-" + db.ID)).
 			TrackScroll(&a.split.colScroll).
 			Grow(1).Shrink(1).MinHeight(0).FillWidth()
 		design.ApplyScrollbar(sc, 0)
@@ -1576,11 +1575,11 @@ func (a *App) renderSplitCollectionBody(c *ui.Context, snap state.WorkspaceSnaps
 				})
 				return
 			}
-			ui.Column(c).Key("split-col-rows-" + db.ID).FillWidth().Padding(6, 10).Gap(2).Children(func() {
+			ui.Column(c.Key("split-col-rows-"+db.ID)).FillWidth().Padding(6, 10).Gap(2).Children(func() {
 				for _, rec := range rows {
 					rowNote := rec
 					title := noteDisplayTitle(rowNote.Title, rowNote.Excerpt)
-					btn := ui.ButtonBase(c.Key("split-col-rec-" + rowNote.ID)).
+					btn := ui.ButtonBase(c.Key("split-col-rec-"+rowNote.ID)).
 						Label(title).
 						FillWidth().
 						MinHeight(34).

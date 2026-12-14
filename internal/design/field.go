@@ -251,14 +251,15 @@ func (f *Field) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element {
 		pr = f.paddingRight
 	}
 
+	kc := c
+	if f.id != "" {
+		kc = c.Key(f.id)
+	}
 	var el ui.Element
 	if f.selectBox {
-		el = ui.ButtonBase(c)
+		el = ui.ButtonBase(kc)
 	} else {
-		el = ui.Row(c)
-	}
-	if f.id != "" {
-		el.Key(f.id)
+		el = ui.Row(kc)
 	}
 	el.Height(h).
 		Padding(0, pr, 0, g.FieldPx).
@@ -533,10 +534,11 @@ func (t *Textarea) Render(c *ui.Context, childFn func(c *ui.Context)) ui.Element
 	if t.customRadius {
 		r = t.radius
 	}
-	el := ui.Column(c)
+	kc := c
 	if t.id != "" {
-		el.Key(t.id)
+		kc = c.Key(t.id)
 	}
+	el := ui.Column(kc)
 	el.MinHeight(t.minHeight).
 		Padding(8, g.AreaPad).
 		Radius(r).

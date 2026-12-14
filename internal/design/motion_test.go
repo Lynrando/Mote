@@ -1,6 +1,13 @@
 package design
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +161,178 @@ func TestTooltipBelowAttachesBelowAnchor(t *testing.T) {
 	}
 	if tipRect.Y < anchorRect.Y+anchorRect.H {
 		t.Fatalf("expected tooltip below anchor (tip.Y=%.1f >= anchor bottom %.1f)", tipRect.Y, anchorRect.Y+anchorRect.H)
+	}
+}
+
+func TestScrimDialogCloseButtonClickWithMotionDoesNotCrash(t *testing.T) {
+	open := true
+	start := time.Date(2026, 12, 14, 11, 27, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ui.Box(c).Fill().Background(ColorBackground()).Children(func() {
+				ui.Text(c, "Base Content")
+			})
+			if open {
+				Scrim(c, "test-scrim-close", func() { open = false }, func(c *ui.Context) {
+					NewDialog("test-dialog-close").
+						Title("Settings").
+						Closable(func() { open = false }).
+						Render(c, func(c *ui.Context) {
+							Disclosure(c, "test-dialog-disc", true, func() {
+								ui.Text(c, "Dialog body")
+							})
+						})
+				})
+			}
+		})
+	}, 800, 600, ui.TesterOptions{
+		Now:         start,
+		Preferences: ui.Preferences{ReduceMotion: false},
+	})
+
+	for i := 0; i < 20; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	closeNode, ok := tt.Access("Close")
+	if !ok {
+		t.Fatalf("expected Dialog Close button; access=%+v", tt.AccessAll())
+	}
+	cx, cy := closeNode.Bounds.X+closeNode.Bounds.W/2, closeNode.Bounds.Y+closeNode.Bounds.H/2
+	tt.Move(cx, cy)
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	tt.Press(cx, cy)
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	tt.Release(cx, cy)
+	settleDesignMotion(tt, 600*time.Millisecond)
+	if open {
+		t.Fatalf("expected Dialog to close on Close button click")
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after Scrim Dialog exit settles")
+	}
+}
+
+func TestDrawerCloseButtonClickWithMotionDoesNotCrash(t *testing.T) {
+	open := true
+	start := time.Date(2026, 12, 14, 11, 27, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		theme.WithDark(false, func() {
+			ui.Box(c).Fill().Background(ColorBackground()).Children(func() {
+				ui.Text(c, "Canvas")
+				if open {
+					NewDrawer("test-drawer-close").
+						Width(360).
+						Render(c, func(c *ui.Context) {
+							ui.Row(c).FillWidth().Height(36).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "Drawer Title")
+								ui.Spacer(c)
+								GhostButton("drawer-close-btn").
+									Size(ButtonXs).
+									Icon("x").
+									OnClick(func() { open = false }).
+									Render(c).
+									Label("Close")
+							})
+							HorizontalDisclosure(c, "drawer-hdisc", false, 180, func() {
+								ui.Text(c, "Details")
+							})
+						}).
+						Absolute().Top(10).Right(10).Bottom(10)
+				}
+			})
+		})
+	}, 800, 600, ui.TesterOptions{
+		Now:         start,
+		Preferences: ui.Preferences{ReduceMotion: false},
+	})
+
+	for i := 0; i < 20; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+	}
+	closeNode, ok := tt.Access("Close")
+	if !ok {
+		t.Fatalf("expected Drawer Close button; access=%+v", tt.AccessAll())
+	}
+	cx, cy := closeNode.Bounds.X+closeNode.Bounds.W/2, closeNode.Bounds.Y+closeNode.Bounds.H/2
+	tt.Move(cx, cy)
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	tt.Press(cx, cy)
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	tt.Release(cx, cy)
+	settleDesignMotion(tt, 600*time.Millisecond)
+	if open {
+		t.Fatalf("expected Drawer to close on Close button click")
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected 0 FPS idle after Drawer exit settles")
+	}
+}
+
+// TestNoPostConstructionElementKeyCalls enforces upfront Context.Key(...) everywhere in
+// non-test production code. In mygo v0.11, post-construction Element.Key(...) goes through
+// rekey() -> buildState(), which calls freeNode(s.node) without the shownUnder guard used
+// by c.take(). When any ancestor with an Exit transition is dismissed via an in-frame click
+// or shortcut (Pass 0 builds + frees child node, Pass 1 omits ancestor -> animateExits ->
+// ghostOf -> leaving), dereferencing e.st == nil crashes the entire application with SIGSEGV.
+func TestNoPostConstructionElementKeyCalls(t *testing.T) {
+	repoRoot := filepath.Clean(filepath.Join("..", ".."))
+	fset := token.NewFileSet()
+	var violations []string
+
+	for _, dir := range []string{"internal", "cmd"} {
+		root := filepath.Join(repoRoot, dir)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			file, parseErr := parser.ParseFile(fset, path, nil, 0)
+			if parseErr != nil {
+				t.Fatalf("parse %s: %v", path, parseErr)
+			}
+			// Track *ui.Context variable names declared in enclosing functions/blocks.
+			ctxIdents := map[string]bool{"c": true, "kc": true, "hc": true, "ctx": true}
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Key" {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && ctxIdents[id.Name] {
+					return true
+				}
+				pos := fset.Position(call.Pos())
+				rel, _ := filepath.Rel(repoRoot, pos.Filename)
+				violations = append(violations, fmt.Sprintf("%s:%d", rel, pos.Line))
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+
+	if len(violations) > 0 {
+		maxShow := len(violations)
+		if maxShow > 25 {
+			maxShow = 25
+		}
+		t.Fatalf("found %d post-construction Element.Key(...) calls (use upfront c.Key(...) instead to avoid mygo v0.11 Exit transition SIGSEGV); first %d:\n%s",
+			len(violations), maxShow, strings.Join(violations[:maxShow], "\n"))
 	}
 }

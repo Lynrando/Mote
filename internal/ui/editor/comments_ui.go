@@ -747,9 +747,7 @@ func (e *BlockEditor) ScrollToCommentThread(threadID, blockID string, openPopove
 				}
 			}
 		}
-		e.programmaticScrollActive = true
-		e.programmaticScrollGrace = true
-		e.scrollTargetBlockID = target.ID
+		e.beginProgrammaticBlockJump(target.ID)
 		e.pulseBlockID = target.ID
 		e.pulseStart = e.now()
 	}
@@ -1961,7 +1959,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 		}
 	}
 
-	rail := ui.Box(c).Key("comment-margin-rail").Width(cardW).MinHeight(maxBottom + 24).Shrink(0).ZIndex(5)
+	rail := ui.Box(c.Key("comment-margin-rail")).Width(cardW).MinHeight(maxBottom + 24).Shrink(0).ZIndex(5)
 	if railOverlapLeft > 0 {
 		rail.Margin(0, 0, 0, -railOverlapLeft)
 	}
@@ -1981,7 +1979,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 				}
 			}
 			if item.isCompose {
-				card := ui.Column(c).Key("margin-comment-composer").
+				card := ui.Column(c.Key("margin-comment-composer")).
 					Absolute().
 					Left(0).
 					Top(topY).
@@ -2011,7 +2009,7 @@ func (e *BlockEditor) renderCommentMarginRail(
 			th := item.thread
 			isHighlighted := activeID == th.ID || e.hoveredCommentThreadID == th.ID
 			cardKey := "margin-comment-card-" + th.ID
-			card := ui.Column(c).Key(cardKey).
+			card := ui.Column(c.Key(cardKey)).
 				Absolute().
 				Left(0).
 				Top(topY).
@@ -2601,10 +2599,10 @@ func (e *BlockEditor) renderCommentCardBody(
 		colKey = "margin-compose-col"
 	}
 
-	ui.Column(c).Key(colKey).FillWidth().Children(func() {
+	ui.Column(c.Key(colKey)).FillWidth().Children(func() {
 		// 1. Multi-thread switcher ONLY when >1 thread shares a narrow gutter badge (zero Resolve/Delete header clutter!)
 		if isView && !inMargin && len(siblingThreads) > 1 && siblingIdx >= 0 {
-			ui.Row(c).Key("comment-pop-hdr").
+			ui.Row(c.Key("comment-pop-hdr")).
 				FillWidth().
 				Padding(6, 10, 6, 12).
 				AlignItems(ui.Center).
@@ -2612,7 +2610,7 @@ func (e *BlockEditor) renderCommentCardBody(
 				BorderWidth(0, 0, 0.5, 0).
 				BorderColor(design.ColorBorder()).
 				Children(func() {
-					ui.Row(c).Key("comment-pop-switcher").Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Row(c.Key("comment-pop-switcher")).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, fmt.Sprintf("%d / %d", siblingIdx+1, len(siblingThreads))).
 							SingleLine().
 							Font(theme.MonoFamily()).
@@ -2655,7 +2653,7 @@ func (e *BlockEditor) renderCommentCardBody(
 			if inMargin {
 				msgsKey = "margin-msgs-" + thread.ID
 			}
-			ui.Column(c).Key(msgsKey).
+			ui.Column(c.Key(msgsKey)).
 				FillWidth().
 				Padding(9, 10, 6, 10).
 				Gap(8).
@@ -2685,7 +2683,7 @@ func (e *BlockEditor) renderCommentCardBody(
 				taKey = "margin-reply-ta-" + thread.ID
 				subKey = "margin-reply-sub-" + thread.ID
 			}
-			compWrap := ui.Column(c).Key(compKey).
+			compWrap := ui.Column(c.Key(compKey)).
 				FillWidth().
 				Padding(7, 8, 8, 10).
 				Gap(4).
@@ -2845,7 +2843,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 	readOnly bool,
 ) bool {
 	overlayOpen := false
-	msgBox := ui.Column(c).Key("cmsg-" + m.ID).FillWidth().Gap(3)
+	msgBox := ui.Column(c.Key("cmsg-" + m.ID)).FillWidth().Gap(3)
 	hovered := msgBox.Hovered()
 	msgBox.Children(func() {
 		// Fixed 22pt header height + reserved right action slot ensures 0pt vertical/horizontal jitter on hover.
@@ -2871,7 +2869,7 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 				if showActions {
 					actionOp = 1
 				}
-				actionRow := ui.Row(c).Key("cmsg-actions-" + m.ID).
+				actionRow := ui.Row(c.Key("cmsg-actions-" + m.ID)).
 					Height(24).
 					MinWidth(52).
 					Justify(ui.End).
@@ -2916,11 +2914,11 @@ func (e *BlockEditor) renderPopoverCommentMessage(
 		})
 
 		if e.commentPop.editingMsgID == m.ID {
-			editCol := ui.Column(c).Key("cmsg-edit-box-"+m.ID).FillWidth().Padding(2, 0, 0, 26).Gap(6)
+			editCol := ui.Column(c.Key("cmsg-edit-box-"+m.ID)).FillWidth().Padding(2, 0, 0, 26).Gap(6)
 			var editRes CommentComposerResult
 			editWrapW := max(float32(60), cardW-64)
 			editCol.Children(func() {
-				fieldBox := ui.Box(c).Key("cmsg-edit-field-" + m.ID).
+				fieldBox := ui.Box(c.Key("cmsg-edit-field-" + m.ID)).
 					FillWidth().
 					Radius(6).
 					Transition(design.WithMotion(c, design.TransitionColors()))

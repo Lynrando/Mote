@@ -1184,7 +1184,7 @@ func (a *App) renderCollectionView(
 	visState := idx.viewVisibleState(activeView, sysProps, props)
 	visibleProps, showTags, showEdited, showCreated := visState.visibleProps, visState.showTags, visState.showEdited, visState.showCreated
 
-	ui.Box(c).Key("mote-collection-root-" + db.ID).Fill().Children(func() {
+	ui.Box(c.Key("mote-collection-root-" + db.ID)).Fill().Children(func() {
 		// Primary Collection surface (clears overlaid floating Liquid Glass topbar).
 		mainCol := ui.Column(c).Fill().Padding(HeaderH+11, 0, 0, 0)
 		mainCol.Children(func() {
@@ -1206,7 +1206,7 @@ func (a *App) renderCollectionView(
 			if isTableLayout {
 				a.renderCollectionTableForBlock(c, snap, prefs, dbIdx, db, activeView, sysProps, showTags, showEdited, showCreated, props, visibleProps, rows, len(allRows), lookup, false, "", 0, cs.tableScrollX.X, true, bottomPad)
 			} else {
-				sc := ui.Scroll(c).Key("col-scroll-" + db.ID).TrackScroll(&cs.viewScroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+				sc := ui.Scroll(c.Key("col-scroll-" + db.ID)).TrackScroll(&cs.viewScroll).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 				if vh := sc.Bounds().H; vh > 0 {
 					cs.viewViewportH = vh
 				} else if _, winH := c.Size(); winH > 0 {
@@ -1216,8 +1216,7 @@ func (a *App) renderCollectionView(
 				}
 				design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 				sc.Children(func() {
-					ui.Column(c).
-						Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
+					ui.Column(c.Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType)).
 						FillWidth().
 						Padding(0, 28, bottomPad, 28).
 						Children(func() {
@@ -1262,7 +1261,7 @@ func (a *App) renderCollectionView(
 		}
 
 		// Schema-agnostic Floating Batch Bar (ZIndex(25) stays cleanly above Side-Peek ZIndex(20))
-		ui.Row(c).Key("col-batch-bar-wrap").
+		ui.Row(c.Key("col-batch-bar-wrap")).
 			Absolute().Left(0).Right(0).Bottom(20).
 			ZIndex(25).
 			Justify(ui.Center).
@@ -1411,8 +1410,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 		tabR := design.SurfaceRadiusControl()
 		newBtnR := design.RadiusPill
 
-		ui.Row(c).
-			Key("col-view-toolbar-"+db.ID).
+		ui.Row(c.Key("col-view-toolbar-"+db.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
@@ -1421,7 +1419,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 			BorderColor(design.ColorSurfaceRim()).
 			Children(func() {
 				// Left: Horizontally scrollable View Tabs + "+" Add View button (prevents clipping with many views)
-				ui.ScrollHorizontal(c).Key("col-vtabs-track").
+				ui.ScrollHorizontal(c.Key("col-vtabs-track")).
 					Scrollbars(false).
 					Grow(1).
 					Shrink(1).
@@ -1478,7 +1476,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 							}
 							tBtn.Children(func() {
 								if active {
-									ui.Box(c).Key("col-vtab-pill:" + db.ID).
+									ui.Box(c.Key("col-vtab-pill:" + db.ID)).
 										Absolute().Top(0).Right(0).Bottom(0).Left(0).
 										ZIndex(-1).
 										Radius(tabR).
@@ -1497,7 +1495,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 								if active && (tabHovered || menuOpenForTab) {
 									chevOpacity = 1
 								}
-								chevBox := ui.Box(c).Key("col-vtab-chev-"+vw.ID).Size(11, 11).Center().Shrink(0)
+								chevBox := ui.Box(c.Key("col-vtab-chev-"+vw.ID)).Size(11, 11).Center().Shrink(0)
 								design.AnimateOpacity(c, chevBox, chevOpacity).
 									Children(func() {
 										chevIcon := "chevron-down"
@@ -1554,7 +1552,7 @@ func (a *App) renderCollectionHeaderAndToolbar(
 						cs.searchQuery = make(map[string]string)
 					}
 					sq := cs.searchQuery[db.ID]
-					sqWrap := ui.Row(c).Key("col-quick-search-wrap-"+db.ID).
+					sqWrap := ui.Row(c.Key("col-quick-search-wrap-"+db.ID)).
 						Width(142).
 						Height(26).
 						Padding(0, 6, 0, 8).
@@ -1719,7 +1717,7 @@ func formatFilterRuleChipSummaryDB(rule viewFilterRule, fields []filterFieldMeta
 }
 
 func (a *App) renderCollectionSearchEmptyBanner(c *ui.Context, dbID, query string) {
-	ui.Row(c).Key("col-search-empty-"+dbID).
+	ui.Row(c.Key("col-search-empty-"+dbID)).
 		FillWidth().
 		Height(44).
 		Padding(0, 12).
@@ -1779,7 +1777,7 @@ func (a *App) renderCollectionActiveFilterAndSortChips(
 		rowKey = "embed-flt-chips-row-" + targetBlock + "-" + activeView.ID
 	}
 
-	ui.Row(c).Key(rowKey).
+	ui.Row(c.Key(rowKey)).
 		FillWidth().
 		Padding(padTop, padX, padBot, padX).
 		Wrap().
@@ -1804,7 +1802,7 @@ func (a *App) renderCollectionActiveFilterAndSortChips(
 				renderedChips++
 				summary := formatFilterRuleChipSummaryDB(rule, fields, dbIdx)
 				var chipWrap ui.Element
-				chipWrap = ui.Row(c).Key("col-flt-chip-"+rule.ID).
+				chipWrap = ui.Row(c.Key("col-flt-chip-"+rule.ID)).
 					Padding(2, 4, 2, 10).
 					Gap(4).
 					Radius(design.RadiusPill).
@@ -1883,7 +1881,7 @@ func (a *App) renderCollectionActiveFilterAndSortChips(
 				}
 				chipKey := fmt.Sprintf("col-sort-chip-%s-%s-%d", targetBlock, rule.PropID, idxCopy)
 				var sChip ui.Element
-				sChip = ui.Row(c).Key(chipKey).
+				sChip = ui.Row(c.Key(chipKey)).
 					Padding(2, 4, 2, 9).
 					Gap(4).
 					Radius(design.RadiusPill).
@@ -2269,7 +2267,7 @@ func (a *App) renderEmbeddedCollectionEmptyState(
 	if compact {
 		padY = 14
 	}
-	ui.Column(c).Key("embed-empty-"+blockID+"-"+activeView.ViewType).
+	ui.Column(c.Key("embed-empty-"+blockID+"-"+activeView.ViewType)).
 		FillWidth().Padding(padY, 16).Center().Gap(8).
 		Children(func() {
 			design.Icon(c, "layers", 20, design.ColorMutedForeground())
@@ -2318,7 +2316,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 
 	db, found := a.findDatabaseForSnap(snap, dbID)
 	if !found {
-		ui.Row(c).Key("embed-col-missing-"+blockID).
+		ui.Row(c.Key("embed-col-missing-"+blockID)).
 			FillWidth().Padding(12, 16).
 			Radius(design.SurfaceRadiusCard()).
 			Background(design.ColorSurfaceSubtle()).
@@ -2393,7 +2391,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 		title = "Untitled"
 	}
 
-	card := ui.Column(c).Key("embed-col-card-"+blockID).
+	card := ui.Column(c.Key("embed-col-card-"+blockID)).
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
 		Background(design.ColorSurfaceCard()).
@@ -2410,13 +2408,13 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 			if compact {
 				titlePadTop, titlePadX, titlePadBot = 6, 10, 4
 			}
-			ui.Column(c).Key("embed-col-hdr-"+blockID).
+			ui.Column(c.Key("embed-col-hdr-"+blockID)).
 				FillWidth().
 				Background(design.ColorSurfaceSubtle()).
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(design.ColorSurfaceRim()).
 				Children(func() {
-					ui.Row(c).Key("embed-col-titlebar-"+blockID).
+					ui.Row(c.Key("embed-col-titlebar-"+blockID)).
 						FillWidth().
 						Padding(titlePadTop, titlePadX, titlePadBot, titlePadX).
 						Gap(8).
@@ -2609,7 +2607,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 
 					// Only render the 2nd view-tabs strip when the collection has > 1 views (keeps single-view embeds calm).
 					if len(views) > 1 {
-						ui.ScrollHorizontal(c).Key("embed-vtabs-hscroll-"+blockID).
+						ui.ScrollHorizontal(c.Key("embed-vtabs-hscroll-"+blockID)).
 							Scrollbars(false).
 							FillWidth().
 							Padding(0, 10, 7, 10).
@@ -2665,7 +2663,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 									}
 									embTab.Children(func() {
 										if active {
-											pill := ui.Box(c).Key("embed-vtab-pill:"+blockID).
+											pill := ui.Box(c.Key("embed-vtab-pill:"+blockID)).
 												Absolute().Top(0).Right(0).Bottom(0).Left(0).
 												ZIndex(-1).
 												PassThrough().
@@ -2690,7 +2688,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 											if tabHovered || chevOpen {
 												chevOp = 1
 											}
-											chevSlot := ui.Box(c).Key("embed-vtab-chev-"+blockID+"-"+vw.ID).Size(11, 11).Center().Shrink(0)
+											chevSlot := ui.Box(c.Key("embed-vtab-chev-"+blockID+"-"+vw.ID)).Size(11, 11).Center().Shrink(0)
 											design.AnimateOpacity(c, chevSlot, chevOp).Children(func() {
 												design.Icon(c, "chevron-down", 10, design.ColorMutedForeground())
 											})
@@ -2738,7 +2736,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 			if compact {
 				bodyPadX = 8
 			}
-			ui.Column(c).Key("embed-stage:" + blockID + ":" + activeView.ID + ":" + activeView.ViewType).
+			ui.Column(c.Key("embed-stage:" + blockID + ":" + activeView.ID + ":" + activeView.ViewType)).
 				FillWidth().
 				Children(func() {
 					switch activeView.ViewType {
@@ -2790,7 +2788,7 @@ func (a *App) renderEmbeddedCollectionBlock(c *ui.Context, blockID, dbID string,
 						ui.Column(c).FillWidth().Padding(2, 0, 6, 0).Children(func() {
 							embHState := cs.getScrollState(&cs.embedHScroll, blockID)
 							embedHScroll := design.ApplyScrollbar(
-								ui.ScrollHorizontal(c).Key("embed-col-hscroll-"+blockID).TrackScroll(embHState).FillWidth(),
+								ui.ScrollHorizontal(c.Key("embed-col-hscroll-"+blockID)).TrackScroll(embHState).FillWidth(),
 								0,
 							)
 							viewportW := embedHScroll.Bounds().W

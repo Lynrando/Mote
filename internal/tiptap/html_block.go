@@ -1,6 +1,7 @@
 package tiptap
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"regexp"
@@ -698,4 +699,16 @@ finalize:
 	}
 	sum.EstimatedHeight = est
 	return sum
+}
+
+const maxHTMLBlockStateBytes = 64 * 1024
+
+// HTMLBlockContentHash returns the canonical SHA-256 content hash for an htmlBlock's
+// raw HTML and optional JSON state, matching the desktop HTMLBlockPool snapshot cache key.
+func HTMLBlockContentHash(rawHTML, stateJSON string) [32]byte {
+	trimmed := strings.TrimSpace(stateJSON)
+	if trimmed != "" && trimmed != "{}" && len(trimmed) <= maxHTMLBlockStateBytes && json.Valid([]byte(trimmed)) {
+		return sha256.Sum256([]byte(rawHTML + "\x00__mote_state:" + trimmed))
+	}
+	return sha256.Sum256([]byte(rawHTML))
 }

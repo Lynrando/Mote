@@ -1998,7 +1998,7 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 		c.Root().Background(design.ColorSurfaceCompanionBackdrop())
 	}
 
-	root := ui.Column(c).Key("extmd-root-" + s.filePath).Fill()
+	root := ui.Column(c.Key("extmd-root-" + s.filePath)).Fill()
 	applySecondaryWindowBackdrop(c, root, dark)
 
 	s.mu.Lock()
@@ -2098,13 +2098,13 @@ func (s *ExternalMDSession) View(c *ui.Context) {
 }
 
 func (s *ExternalMDSession) renderExternalChangeBanner(c *ui.Context) {
-	ui.Row(c).Key("extmd-external-change-wrap").
+	ui.Row(c.Key("extmd-external-change-wrap")).
 		FillWidth().
 		Padding(8, 16, 2, 16).
 		Justify(ui.Center).
 		Shrink(0).
 		Children(func() {
-			banner := ui.Row(c).Key("extmd-external-change-banner").
+			banner := ui.Row(c.Key("extmd-external-change-banner")).
 				MaxWidth(640).
 				Padding(6, 10, 6, 12).
 				Gap(10).
@@ -2173,7 +2173,7 @@ func (s *ExternalMDSession) renderHeader(
 	hdrH, padLeft, padRight := companionTitleBarMetrics(c, extMDHeaderH, 16, 14)
 	s.headerH = hdrH
 
-	ui.Row(c).Key("extmd-header").
+	ui.Row(c.Key("extmd-header")).
 		FillWidth().
 		Height(hdrH).
 		Padding(0, padRight, 0, padLeft).
@@ -2184,13 +2184,13 @@ func (s *ExternalMDSession) renderHeader(
 		Shrink(0).
 		Children(func() {
 			// Left: crisp filename + compact clickable parent folder badge + optional amber Unsaved dot
-			ui.Row(c).Key("extmd-file-meta").
+			ui.Row(c.Key("extmd-file-meta")).
 				Gap(7).
 				AlignItems(ui.Center).
 				Shrink(1).
 				MinWidth(0).
 				Children(func() {
-					ui.Row(c).Key("extmd-file-title-drag").
+					ui.Row(c.Key("extmd-file-title-drag")).
 						Gap(6).
 						AlignItems(ui.Center).
 						Shrink(1).
@@ -2199,8 +2199,7 @@ func (s *ExternalMDSession) renderHeader(
 						Children(func() {
 							design.Icon(c, "file-text", 14, design.ColorMutedForeground())
 
-							ui.Text(c, s.fileName).
-								Key("extmd-filename").
+							ui.Text(c.Key("extmd-filename"), s.fileName).
 								SingleLine().
 								Shrink(1).
 								MinWidth(0).
@@ -2247,8 +2246,7 @@ func (s *ExternalMDSession) renderHeader(
 						}
 						parentBtn.Children(func() {
 							design.Icon(c, "folder", 11.5, pillFg)
-							ui.Text(c, s.parentDirName).
-								Key("extmd-parent-dir").
+							ui.Text(c.Key("extmd-parent-dir"), s.parentDirName).
 								SingleLine().
 								MaxWidth(130).
 								Font(theme.UIFamily()).
@@ -2260,7 +2258,7 @@ func (s *ExternalMDSession) renderHeader(
 					}
 
 					if strings.TrimSpace(s.frontmatter.Raw) != "" {
-						ui.Row(c).Key("extmd-frontmatter-pill").
+						ui.Row(c.Key("extmd-frontmatter-pill")).
 							Height(22).
 							Padding(0, 7).
 							Radius(design.RadiusPill).
@@ -2283,10 +2281,10 @@ func (s *ExternalMDSession) renderHeader(
 				})
 
 			// Middle: generous draggable handle
-			ui.Box(c).Key("extmd-header-drag").Grow(1).FillHeight().DragWindow()
+			ui.Box(c.Key("extmd-header-drag")).Grow(1).FillHeight().DragWindow()
 
 			// Right: Honest Save (⌘S) + Mote sync control (Save to Mote / Update in Mote / Saved in Mote · Open)
-			ui.Row(c).Key("extmd-header-actions").
+			ui.Row(c.Key("extmd-header-actions")).
 				Gap(8).
 				AlignItems(ui.Center).
 				Shrink(0).
@@ -2353,7 +2351,7 @@ func (s *ExternalMDSession) renderHeader(
 						if importedFolder != "" {
 							openTip = "Open copied note in Mote (" + importedFolder + ")"
 						}
-						syncGroup := ui.Row(c).Key("extmd-update-in-mote-split").
+						syncGroup := ui.Row(c.Key("extmd-update-in-mote-split")).
 							Height(28).
 							AlignItems(ui.Center).
 							Radius(btnRadius).
@@ -2397,7 +2395,7 @@ func (s *ExternalMDSession) renderHeader(
 									TextColor(secFg)
 							})
 
-							ui.Box(c).Key("extmd-update-split-sep").
+							ui.Box(c.Key("extmd-update-split-sep")).
 								Width(1).
 								Height(28).
 								Background(secBg).
@@ -2479,7 +2477,7 @@ func (s *ExternalMDSession) renderHeader(
 						secBg := design.ColorSurfaceSubtle()
 						secHover := design.ColorAccent()
 						secBorder := design.ColorCardBorder()
-						splitGroup := ui.Row(c).Key("extmd-save-to-mote-split").
+						splitGroup := ui.Row(c.Key("extmd-save-to-mote-split")).
 							Height(28).
 							AlignItems(ui.Center).
 							Radius(btnRadius).
@@ -2527,7 +2525,7 @@ func (s *ExternalMDSession) renderHeader(
 							})
 
 							// Crisp subtle divider between direct import and folder picker chevron
-							ui.Box(c).Key("extmd-split-sep").
+							ui.Box(c.Key("extmd-split-sep")).
 								Width(1).
 								Height(28).
 								Background(secBg).
@@ -2677,7 +2675,7 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 					closePopover()
 					return
 				}
-				ui.Column(c).Key("extmd-path-popover-info").
+				ui.Column(c.Key("extmd-path-popover-info")).
 					FillWidth().
 					Padding(6, 12, 6, 12).
 					Gap(5).
@@ -2688,7 +2686,7 @@ func (s *ExternalMDSession) renderPathInfoPopover(c *ui.Context) {
 							FontSize(11).
 							FontWeight(500).
 							TextColor(design.ColorMutedForeground())
-						ui.Box(c).Key("extmd-path-popover-full").
+						ui.Box(c.Key("extmd-path-popover-full")).
 							FillWidth().
 							Padding(6, 8).
 							Radius(6).
@@ -2927,7 +2925,7 @@ func (s *ExternalMDSession) renderEditorCanvas(
 		initialJSON = tiptap.EmptyDocBytes()
 	}
 
-	ui.Box(c).Key("extmd-canvas").
+	ui.Box(c.Key("extmd-canvas")).
 		FillWidth().
 		Grow(1).
 		Shrink(1).
@@ -2962,7 +2960,7 @@ func (s *ExternalMDSession) renderEditorCanvas(
 }
 
 func (s *ExternalMDSession) renderLoadErrorState(c *ui.Context, errMsg string) {
-	ui.Column(c).Key("extmd-error-state").
+	ui.Column(c.Key("extmd-error-state")).
 		FillWidth().
 		Grow(1).
 		Center().
@@ -2980,7 +2978,7 @@ func (s *ExternalMDSession) renderLoadErrorState(c *ui.Context, errMsg string) {
 				FontSize(design.TextXS).
 				TextColor(design.ColorMutedForeground())
 
-			ui.Row(c).Key("extmd-error-actions").
+			ui.Row(c.Key("extmd-error-actions")).
 				Margin(8, 0, 0, 0).
 				Gap(8).
 				AlignItems(ui.Center).

@@ -505,7 +505,7 @@ func (a *App) renderNoteTagsInlineItems(
 		tagName := tg
 		chipBg, chipFg, chipDot := a.resolveTagColors(snap, tagName)
 		chipBorder := design.Alpha(chipDot, 0.22)
-		pill := ui.Row(c).Key(fmt.Sprintf("note-tag-%s-%d", noteID, idx)).
+		pill := ui.Row(c.Key(fmt.Sprintf("note-tag-%s-%d", noteID, idx))).
 			Height(22).
 			Padding(0, 4, 0, 8).
 			Radius(design.RadiusPill).
@@ -576,7 +576,7 @@ func (a *App) renderNoteTagsInlineItems(
 			selIdx = 0
 		}
 
-		editorPill := ui.Row(c).Key("note-tag-editor-"+noteID).
+		editorPill := ui.Row(c.Key("note-tag-editor-"+noteID)).
 			Height(22).
 			Padding(0, 8, 0, 7).
 			Radius(design.RadiusPill).
@@ -782,7 +782,7 @@ func (a *App) renderNoteTagSuggestOverlay(c *ui.Context, snap state.WorkspaceSna
 	}
 
 	ui.Overlay(c, func() {
-		pop := ui.Column(c).Key("note-tag-suggest-pop").
+		pop := ui.Column(c.Key("note-tag-suggest-pop")).
 			Absolute().
 			Left(left).
 			Top(top).
@@ -914,7 +914,7 @@ func (a *App) renderCompactTagPills(
 		snap = a.st.Snapshot()
 	}
 
-	ui.Row(c).Key(keyPrefix + "-tags").
+	ui.Row(c.Key(keyPrefix + "-tags")).
 		Gap(4).
 		AlignItems(ui.Center).
 		Shrink(1).

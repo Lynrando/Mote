@@ -597,7 +597,7 @@ func (a *App) renderCollectionPropsPopover(
 					})
 
 					renderToggleRow := func(key, label, icon string, shown bool, propKey string, customProp *model.PropertyDefinition, reorderIdx int, totalCustom int) {
-						rowWrap := ui.Row(c).Key(key + "-wrap").
+						rowWrap := ui.Row(c.Key(key + "-wrap")).
 							FillWidth().
 							Height(30).
 							AlignItems(ui.Center).
@@ -638,7 +638,7 @@ func (a *App) renderCollectionPropsPopover(
 							})
 							if customProp != nil {
 								cp := *customProp
-								editSlot := ui.Box(c).Key("pm-edit-slot-"+cp.ID).Size(22, 22).Center().Shrink(0)
+								editSlot := ui.Box(c.Key("pm-edit-slot-"+cp.ID)).Size(22, 22).Center().Shrink(0)
 								var editHot bool
 								editSlot.Children(func() {
 									eb := design.GhostButton("pm-edit-" + cp.ID).
@@ -1132,7 +1132,7 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database, targ
 						}
 						if isEdit && isOptionBasedPropType(cs.propEditorOrigType) && !isOptionBasedPropType(cs.propEditorType) {
 							warnBg, warnFg, warnDot := design.SemanticTagColors("amber")
-							ui.Row(c).Key("pe-type-loss-warn").
+							ui.Row(c.Key("pe-type-loss-warn")).
 								FillWidth().
 								Padding(4, 8).
 								Gap(6).
@@ -1167,7 +1167,7 @@ func (a *App) renderPropertyEditorPopover(c *ui.Context, db model.Database, targ
 								i := idx
 								opt := cs.propEditorOpts[i]
 								_, _, dotFg := design.SemanticTagColors(opt.Color)
-								ui.Row(c).Key("pe-opt-" + opt.ID).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+								ui.Row(c.Key("pe-opt-" + opt.ID)).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 									var dot ui.Element
 									dot = ui.ButtonBase(c.Key("pe-opt-col-"+opt.ID)).
 										Label("Change color: "+opt.Label).
@@ -1706,8 +1706,8 @@ func (a *App) renderCollectionFilterPopover(
 							}
 							opLbl := filterOpLabel(fm.Kind, rule.Op)
 
-							ui.Column(c).Key("flt-rule-wrap-" + rule.ID).FillWidth().Gap(4).Children(func() {
-								ui.Row(c).Key("flt-rule-row-" + rule.ID).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Column(c.Key("flt-rule-wrap-" + rule.ID)).FillWidth().Gap(4).Children(func() {
+								ui.Row(c.Key("flt-rule-row-" + rule.ID)).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 									// Prefix ("Where" / "and" / "or")
 									prefixTxt := "Where"
 									if ruleIdx > 0 {
@@ -1961,7 +1961,7 @@ func (a *App) renderCollectionFilterPopover(
 												Size(design.FieldSm).
 												Height(28)
 											valFieldEl := valField.Render(c, func(c *ui.Context) {
-												escHost := ui.Row(c).Key("flt-esc-" + rule.ID).Grow(1).FillHeight().MinWidth(0)
+												escHost := ui.Row(c.Key("flt-esc-" + rule.ID)).Grow(1).FillHeight().MinWidth(0)
 												escFlag := ui.Local(escHost, "esc", func() bool { return false })
 												escHost.Children(func() {
 													in := ui.TextInputBase(c.Key("flt-val-in-"+rule.ID), &val).
@@ -2039,7 +2039,7 @@ func (a *App) renderCollectionFilterPopover(
 								})
 
 								// Inline Sub-Pickers for Field, Operator, or Select/Multi-select/Status/Tags Options (latches kind while closing)
-								subSlot := ui.Box(c).Key("flt-subpicker-slot-" + rule.ID).FillWidth().Shrink(0)
+								subSlot := ui.Box(c.Key("flt-subpicker-slot-" + rule.ID)).FillWidth().Shrink(0)
 								lastSubKind := ui.Local(subSlot, "kind", func() string { return "" })
 								subOpen := cs.filterSubPickerRuleID == rule.ID && cs.filterSubPickerKind != ""
 								if subOpen {
@@ -2409,8 +2409,8 @@ func (a *App) renderCollectionSortPopover(
 								dirAccessLabel = fmt.Sprintf("%s (%s)", dirTxt, fm.Name)
 							}
 
-							ui.Column(c).Key(fmt.Sprintf("srt-rule-wrap-%d", ruleIdx)).FillWidth().Gap(4).Children(func() {
-								ui.Row(c).Key(fmt.Sprintf("srt-rule-row-%d", ruleIdx)).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Column(c.Key(fmt.Sprintf("srt-rule-wrap-%d", ruleIdx))).FillWidth().Gap(4).Children(func() {
+								ui.Row(c.Key(fmt.Sprintf("srt-rule-row-%d", ruleIdx))).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 									// Field selector
 									fBtn := ui.ButtonBase(c.Key(fmt.Sprintf("srt-field-%d", ruleIdx))).
 										Label("Sort field: "+fm.Name).
@@ -2621,7 +2621,7 @@ func (a *App) renderCollectionBatchBar(
 	pillR := design.SurfaceRadiusPopover()
 	btnR := design.InnerRadius(pillR, 6)
 
-	bar := ui.Row(c).Key("col-batch-bar").
+	bar := ui.Row(c.Key("col-batch-bar")).
 		Padding(6, 10).
 		Gap(6).
 		AlignItems(ui.Center).

@@ -406,10 +406,11 @@ func (m *MenuItem) Render(c *ui.Context) ui.Element {
 	g := GeoOf()
 	twoLines := m.description != ""
 
-	el := ui.ButtonBase(c)
+	kc := c
 	if m.id != "" {
-		el.Key(m.id)
+		kc = c.Key(m.id)
 	}
+	el := ui.ButtonBase(kc)
 	el.Margin(0, g.MenuPad).
 		AlignItems(ui.Center).
 		Justify(ui.Start).

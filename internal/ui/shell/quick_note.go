@@ -1310,7 +1310,7 @@ func (a *App) QuickNoteView(c *ui.Context) {
 		c.Root().Background(design.ColorSurfaceCompanionBackdrop())
 	}
 
-	root := ui.Column(c).Key("qn-root").Fill()
+	root := ui.Column(c.Key("qn-root")).Fill()
 	applySecondaryWindowBackdrop(c, root, dark)
 
 	dest := a.resolveQuickNoteDestination(snap)
@@ -1367,7 +1367,7 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, dest qnDestInfo) {
 	a.mu.Unlock()
 
 	hdrH, padLeft, padRight := companionTitleBarMetrics(c, qnHeaderH, 16, 12)
-	header := ui.Row(c).Key("qn-header").
+	header := ui.Row(c.Key("qn-header")).
 		FillWidth().
 		Height(hdrH).
 		Padding(0, padRight, 0, padLeft).
@@ -1437,12 +1437,12 @@ func (a *App) renderQuickNoteHeader(c *ui.Context, dest qnDestInfo) {
 		a.qnDestMenuRect = destBtn.Bounds()
 
 		// Middle: Frameless draggable window handle
-		ui.Box(c).Key("qn-header-drag").Grow(1).FillHeight().DragWindow()
+		ui.Box(c.Key("qn-header-drag")).Grow(1).FillHeight().DragWindow()
 
 		// Right: Compact Pin to Desktop affordance (native macOS traffic lights handle window close)
 		iconR := design.RadiusPill
 
-		ui.Row(c).Key("qn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row(c.Key("qn-header-actions")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			favLabel := "Add to Favorites"
 			if a.qnPinned {
 				favLabel = "Remove from Favorites"
@@ -1547,7 +1547,7 @@ func (a *App) renderQuickNoteEditorCanvas(
 	}
 
 	renderTitleHeader := func(c *ui.Context) {
-		ui.Column(c).Key("qn-title-wrap").
+		ui.Column(c.Key("qn-title-wrap")).
 			FillWidth().
 			Padding(8, 0, 6, 0).
 			Shrink(0).
@@ -1596,7 +1596,7 @@ func (a *App) renderQuickNoteEditorCanvas(
 		a.qnFocusBody = false
 	}
 
-	ui.Box(c).Key("qn-canvas").
+	ui.Box(c.Key("qn-canvas")).
 		FillWidth().
 		Grow(1).
 		Shrink(1).
@@ -1637,7 +1637,7 @@ func (a *App) renderQuickNoteTagsBar(
 	triggerSave func(closeAfter bool),
 	triggerEscape func(),
 ) {
-	ui.Row(c).Key("qn-tags-bar").
+	ui.Row(c.Key("qn-tags-bar")).
 		FillWidth().
 		Padding(4, 22, 10, 22).
 		Gap(6).
@@ -1654,7 +1654,7 @@ func (a *App) renderQuickNoteTagsBar(
 				chipBg, chipFg, chipDot := a.resolveTagColors(qnSnap, tagName)
 				chipBorder := design.Alpha(chipDot, 0.22)
 
-				ui.Row(c).Key(fmt.Sprintf("qn-tag-%d", idx)).
+				ui.Row(c.Key(fmt.Sprintf("qn-tag-%d", idx))).
 					Height(22).
 					Padding(0, 4, 0, 8).
 					Radius(design.RadiusPill).
@@ -1698,7 +1698,7 @@ func (a *App) renderQuickNoteTagsBar(
 				if a.qnTagSuggestIdx >= len(suggestions) {
 					a.qnTagSuggestIdx = 0
 				}
-				tagEditorRow := ui.Row(c).Key("qn-tag-editor").
+				tagEditorRow := ui.Row(c.Key("qn-tag-editor")).
 					Height(22).
 					Padding(0, 8, 0, 7).
 					Radius(design.RadiusPill).
@@ -1897,7 +1897,7 @@ func (a *App) renderQuickNoteFooter(
 		}
 	}
 
-	ui.Row(c).Key("qn-footer").
+	ui.Row(c.Key("qn-footer")).
 		FillWidth().
 		Height(qnFooterH).
 		Padding(0, 14, 0, 22).
@@ -1910,8 +1910,7 @@ func (a *App) renderQuickNoteFooter(
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-				metaEl := ui.Text(c, metaText).
-					Key("qn-footer-meta").
+				metaEl := ui.Text(c.Key("qn-footer-meta"), metaText).
 					SingleLine().
 					Shrink(1).
 					MinWidth(0).
@@ -1934,7 +1933,7 @@ func (a *App) renderQuickNoteFooter(
 				}
 			})
 
-			ui.Row(c).Key("qn-footer-actions").Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c.Key("qn-footer-actions")).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 				btnRadius := design.RadiusPill
 
 				saveNewBtn := ui.ButtonBase(c.Key("qn-save-new-btn")).

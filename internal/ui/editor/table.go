@@ -1057,7 +1057,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 		numCols = tableColumnCount(blk)
 	}
 
-	outer := ui.Column(c).Key("tbl-outer-" + blk.ID).FillWidth()
+	outer := ui.Column(c.Key("tbl-outer-" + blk.ID)).FillWidth()
 	outerBounds := outer.Bounds()
 
 	availOuterW := outerBounds.W
@@ -1158,15 +1158,14 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 	outer.Children(func() {
 		// 1. Compact reserved top handle strip (zero layout shift on hover; also preserves #38 top-strip block selection click).
 		if showTableChrome {
-			ui.Box(c).Key("tbl-top-strip-" + blk.ID).FillWidth().Height(tableTopHandleStripH).Shrink(0)
+			ui.Box(c.Key("tbl-top-strip-" + blk.ID)).FillWidth().Height(tableTopHandleStripH).Shrink(0)
 		}
 
 		// 2. Main row: horizontally-scrollable table grid + full-height right "+" append-column strip.
 		midRow := ui.Row(c).FillWidth().AlignItems(ui.Stretch).Gap(tableStripGap)
 		midRow.Children(func() {
 			hsc := design.ApplyScrollbar(
-				ui.ScrollHorizontal(c).
-					Key("tbl-hscroll-"+blk.ID).
+				ui.ScrollHorizontal(c.Key("tbl-hscroll-"+blk.ID)).
 					Width(viewportW).
 					Shrink(0).
 					TrackScroll(scrollSt),
@@ -1183,10 +1182,9 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 			cmtDec := e.computeBlockCommentDecoration(blk, nil, 0, outerHovered, props)
 			paintCombinedBlockOverlay(hsc, gridRad, selAlpha, isTableSelected, isTableBlockMenu, cmtDec)
 			hsc.Children(func() {
-				canvas := ui.Column(c).Key("tbl-canvas-" + blk.ID).Width(gridOuterW).Shrink(0)
+				canvas := ui.Column(c.Key("tbl-canvas-" + blk.ID)).Width(gridOuterW).Shrink(0)
 				canvas.Children(func() {
-					grid := ui.Column(c).
-						Key("tbl-grid-"+blk.ID).
+					grid := ui.Column(c.Key("tbl-grid-"+blk.ID)).
 						Width(gridOuterW).
 						Border(1, lineCol).
 						Radius(gridRad).
@@ -1226,8 +1224,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 						skippedH := float32(0)
 						flushSkippedRows := func() {
 							if skippedStart >= 0 && skippedH > 0 {
-								sp := ui.Box(c).
-									Key("tbl-virt-" + blk.ID + "-" + itoa(skippedStart)).
+								sp := ui.Box(c.Key("tbl-virt-" + blk.ID + "-" + itoa(skippedStart))).
 									Width(innerTotalW).
 									Height(skippedH).
 									Shrink(0)
@@ -1458,8 +1455,7 @@ func (e *BlockEditor) renderTable(c *ui.Context, blk *BlockNode, props contracts
 								lineOffX = handleW - 2.5
 							}
 							isActiveDrag := resizingThis && e.tableResize.colIdx == colI
-							resHandle := ui.Box(c).
-								Key("tbl-col-resize-" + blk.ID + "-" + itoa(colI)).
+							resHandle := ui.Box(c.Key("tbl-col-resize-" + blk.ID + "-" + itoa(colI))).
 								Label("Resize column " + itoa(colI+1)).
 								Tooltip("Drag to resize · Double-click to reset all columns").
 								Absolute().
@@ -2748,6 +2744,7 @@ func (e *BlockEditor) tablePinnedRowIndices(tbl *BlockNode, highlightRow int, me
 	pinBlock(e.selectedBlockID)
 	pinBlock(e.requestSelectFocusID)
 	pinBlock(e.scrollTargetBlockID)
+	pinBlock(e.scrollTargetSettleID)
 	pinBlock(e.scrollNearestBlockID)
 	pinBlock(e.pulseBlockID)
 	pinBlock(e.blockMenuID)

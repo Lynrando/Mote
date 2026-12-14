@@ -289,11 +289,11 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 								Clip()
 
 							listFrame.Children(func() {
-								scroll := ui.Scroll(c).Key("wb-picker-list").FillWidth().MaxHeight(300).TrackScroll(&cv.picker.scroll)
+								scroll := ui.Scroll(c.Key("wb-picker-list")).FillWidth().MaxHeight(300).TrackScroll(&cv.picker.scroll)
 								design.ApplyScrollbar(scroll, design.GeoOf().MenuR)
 								scroll.Children(func() {
 									ui.Column(c).FillWidth().Padding(design.MenuPad).Gap(2).Children(func() {
-										topAnchor := ui.Box(c).Key("wb-picker-list-top").Height(0)
+										topAnchor := ui.Box(c.Key("wb-picker-list-top")).Height(0)
 										if len(filtered) == 0 {
 											cv.picker.scrollToSelected = false
 											ui.Column(c).FillWidth().Padding(28, 16).AlignItems(ui.Center).Gap(6).Children(func() {
@@ -331,7 +331,7 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 												}
 											}
 
-											rowWrap := ui.Row(c).Key("wb-picker-row-"+n.ID).
+											rowWrap := ui.Row(c.Key("wb-picker-row-"+n.ID)).
 												FillWidth().
 												Padding(2, 6, 2, 4).
 												Gap(4).
@@ -430,7 +430,7 @@ func (cv *Canvas) renderNoteCardPickerModal(c *ui.Context) {
 													if isActive && selectedCount == 0 {
 														hintOp = 1
 													}
-													hintBox := ui.Box(c).Key("wb-picker-hint-"+n.ID).
+													hintBox := ui.Box(c.Key("wb-picker-hint-"+n.ID)).
 														Size(14, 14).
 														Center().
 														Shrink(0)

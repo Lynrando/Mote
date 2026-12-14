@@ -671,8 +671,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 		c.After(st.copiedUntil.Sub(c.Now()))
 	}
 
-	card := ui.Column(c).
-		Key("code-card-" + blk.ID).
+	card := ui.Column(c.Key("code-card-" + blk.ID)).
 		Radius(design.SurfaceRadiusBlock()).
 		Clip().
 		Transition(design.WithMotion(c, design.TransitionColors()))
@@ -784,8 +783,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 			renderer := e.activeRenderer(props)
 			src := blk.CodeText()
 			dark := theme.Dark()
-			ui.Column(c).
-				Key(fmt.Sprintf("mmd-stage-%s-%d", blk.ID, st.mermaidMode)).
+			ui.Column(c.Key(fmt.Sprintf("mmd-stage-%s-%d", blk.ID, st.mermaidMode))).
 				FillWidth().
 				Children(func() {
 					switch st.mermaidMode {
@@ -829,7 +827,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 						st.mermaidPreviewSrc = src
 						st.mermaidPreviewReady = true
 						st.mermaidPendingSrc = src
-						prevBox := ui.Box(c).Key("mmd-prev-"+blk.ID).FillWidth().Padding(12, 12).Center()
+						prevBox := ui.Box(c.Key("mmd-prev-"+blk.ID)).FillWidth().Padding(12, 12).Center()
 						prevBox.Children(func() {
 							// Consolidate Zoom into the single floating corner pill so hovering anywhere
 							// on the preview diagram reveals every control cleanly with zero clipping.
@@ -843,8 +841,7 @@ func (e *BlockEditor) renderCodeBlock(c *ui.Context, blk *BlockNode, props contr
 							if !props.ReadOnly {
 								// Intercept clicks on the diagram surface so 1× selects the block and
 								// 2× switches straight into Split editing; corner pill sits above at ZIndex(10).
-								shield := ui.Box(c).
-									Key("mmd-click-" + blk.ID).
+								shield := ui.Box(c.Key("mmd-click-" + blk.ID)).
 									Absolute().
 									Top(0).Left(0).Right(0).Bottom(0).
 									Cursor(ui.CursorPointer).
@@ -1635,7 +1632,7 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 		if !e.isHeavyEmbedNearViewport(blk, props, estH) {
 			e.curBlockGatedOffscreen = true
 			e.setTopBlockKnownHeight(blk.ID, estH+visualBreathingPadV(blk.Type, depth, props.Compact))
-			ui.Box(c).Key("html-blk-offscreen-" + blk.ID).FillWidth().Height(estH)
+			ui.Box(c.Key("html-blk-offscreen-" + blk.ID)).FillWidth().Height(estH)
 			return
 		}
 	}
@@ -1650,7 +1647,7 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 	// selection ring (and/or comment amber overlay) with zero double stroke!
 	// Do not force a rounded .Clip() onto transparent HTML WebViews so self-styled HTML cards with
 	// smaller CSS border-radius never have corner arcs sliced off.
-	frame := ui.Box(c).Key("html-blk-"+blk.ID).
+	frame := ui.Box(c.Key("html-blk-"+blk.ID)).
 		FillWidth().
 		Radius(design.SurfaceRadiusCard()).
 		Border(1, ui.Color{}).
@@ -1658,12 +1655,15 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 	hovered := frame.Hovered() || frame.FocusWithin()
 	frame.Children(func() {
 		renderedLive := false
-		// Yield inline native WebViews while a full-size HTML or PDF lightbox is open so
-		// background platform views never paint above the dimmed modal overlay.
-		if (e.deps.RenderHTMLBlockState != nil || e.deps.RenderHTMLBlock != nil) && e.lightboxHTMLKey == "" && e.lightboxPDFSHA == "" {
+		// While a full-size HTML or PDF lightbox is open, keep delegating inline htmlBlocks
+		// to the host HTML pool in snapshot-only mode so they preserve their formatted Retina
+		// snapshot and exact height in the background instead of degrading into unformatted
+		// plain-text fallback, while yielding native OS WebViews beneath the modal scrim.
+		if e.deps.RenderHTMLBlockState != nil || e.deps.RenderHTMLBlock != nil {
 			stateJSON := blk.AttrString("state")
+			yieldNative := e.lightboxHTMLKey != "" || e.lightboxPDFSHA != "" || e.programmaticScrollActive
 			var htmlH float32
-			renderedLive, htmlH = contracts.CaptureHTMLBlockHeight(c, slotKey, func() bool {
+			renderFn := func() bool {
 				if e.deps.RenderHTMLBlockState != nil {
 					blockID := blk.ID
 					noteID := e.noteID
@@ -1672,6 +1672,12 @@ func (e *BlockEditor) renderHTMLBlock(c *ui.Context, blk *BlockNode, props contr
 					})
 				}
 				return e.deps.RenderHTMLBlock(c, slotKey, rawHTML, availW, theme.Dark())
+			}
+			renderedLive, htmlH = contracts.CaptureHTMLBlockHeight(c, slotKey, func() bool {
+				if yieldNative {
+					return contracts.WithHTMLBlockSnapshotOnly(c, slotKey, renderFn)
+				}
+				return renderFn()
 			})
 			if renderedLive && htmlH > 0 {
 				e.setTopBlockKnownHeight(blk.ID, htmlH+2+visualBreathingPadV(blk.Type, depth, props.Compact))
@@ -1742,7 +1748,7 @@ func (e *BlockEditor) renderHTMLLightboxOverlay(c *ui.Context) {
 			maxBodyH := max(260, wh-168)
 			bodyW := max(300, cardW-32)
 			ui.Box(c).FillWidth().Padding(12, 16, 16, 16).Children(func() {
-				sc := ui.Scroll(c).Key("html-lightbox-scroll").FillWidth().MaxHeight(maxBodyH)
+				sc := ui.Scroll(c.Key("html-lightbox-scroll")).FillWidth().MaxHeight(maxBodyH)
 				design.ApplyScrollbar(sc, 0)
 				sc.Children(func() {
 					renderedLive := false
@@ -1826,7 +1832,7 @@ func cachedSummarizeHTMLBlock(rawHTML string) tiptap.HTMLPreviewSummary {
 // for headless tests, pre-first-paint frames, or overflow blocks without a live WebView slot.
 func (e *BlockEditor) renderNativeHTMLPreviewFallback(c *ui.Context, blk *BlockNode, rawHTML string, props contracts.BlockEditorProps) {
 	sum := cachedSummarizeHTMLBlock(rawHTML)
-	card := ui.Column(c).Key("html-fallback-"+blk.ID).
+	card := ui.Column(c.Key("html-fallback-"+blk.ID)).
 		FillWidth().
 		Background(design.ColorSurfaceCard()).
 		Border(1, design.ColorSurfaceRim()).

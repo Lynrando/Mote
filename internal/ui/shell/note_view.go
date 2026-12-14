@@ -2096,7 +2096,7 @@ func (a *App) renderNoteView(
 			titleTopTarget = 40
 			titleTopAnim = design.AnimDisclosureLayout
 		}
-		hdrOuter := ui.Column(c).Key("note-title-outer").
+		hdrOuter := ui.Column(c.Key("note-title-outer")).
 			FillWidth().
 			AlignItems(ui.Center).
 			Shrink(0)
@@ -2107,7 +2107,7 @@ func (a *App) renderNoteView(
 		hdrOuter.Padding(titleTopPad, 0, 8, 0)
 		hdrHovered := hdrOuter.Hovered()
 		hdrOuter.Children(func() {
-			hdrCol := ui.Column(c).Key("note-title-col").FillWidth()
+			hdrCol := ui.Column(c.Key("note-title-col")).FillWidth()
 			if previewingHistory {
 				if !fullWidth {
 					hdrCol.MaxWidth(colMaxW)
@@ -2229,7 +2229,7 @@ func (a *App) renderNoteView(
 	}
 
 	renderMainCanvas := func() {
-		canvas := ui.Column(c).Key("mote-note-canvas").
+		canvas := ui.Column(c.Key("mote-note-canvas")).
 			Grow(1).Shrink(1).MinWidth(0).FillHeight()
 		bannerTopTarget := float32(0)
 		bannerTopAnim := design.AnimDisclosureOut
@@ -2251,7 +2251,7 @@ func (a *App) renderNoteView(
 			})
 
 			// Embedded pure-MyGo BlockEditor (unified full-page scroll: Title + Inline Props + Body + Backlinks).
-			editorWrap := ui.Box(c).Key("note-editor-wrap").
+			editorWrap := ui.Box(c.Key("note-editor-wrap")).
 				FillWidth().
 				Grow(1).
 				Shrink(1).
@@ -2426,7 +2426,7 @@ func (a *App) renderNoteView(
 	}
 
 	if isRecord {
-		ui.Row(c).Key("mote-record-page-split-" + note.ID).Fill().Children(func() {
+		ui.Row(c.Key("mote-record-page-split-" + note.ID)).Fill().Children(func() {
 			renderMainCanvas()
 			design.HorizontalDisclosure(c, "full-det-disclosure-"+note.ID, isRightLayout && a.colState().rightDetailsOpen, 260, func() {
 				ui.Box(c).Fill().Padding(HeaderH+11, 0, 0, 0).Children(func() {
@@ -2650,12 +2650,12 @@ func (a *App) renderBlankNoteTemplateFooter(
 	colMaxW float32,
 	fullWidth bool,
 ) {
-	wrap := ui.Column(c).Key("note-blank-tpl-footer-body").
+	wrap := ui.Column(c.Key("note-blank-tpl-footer-body")).
 		FillWidth().
 		AlignItems(ui.Center).
 		Padding(20, editor.EditorTopHandleGutterWidth, 8, editor.EditorTopHandleGutterWidth)
 	wrap.Children(func() {
-		inner := ui.Column(c).Key("note-blank-tpl-footer").
+		inner := ui.Column(c.Key("note-blank-tpl-footer")).
 			FillWidth().
 			Gap(8).
 			Padding(12, 0, 0, 0).
@@ -2682,7 +2682,7 @@ func (a *App) renderBlankNoteTemplateFooter(
 					Render(c)
 			})
 
-			chipsRow := ui.Row(c).Key("note-tpl-chips-row").
+			chipsRow := ui.Row(c.Key("note-tpl-chips-row")).
 				FillWidth().
 				Gap(6).
 				Wrap().

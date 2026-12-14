@@ -37,12 +37,12 @@ const (
 )
 
 const (
-	graphMinZoom          = 0.25
-	graphMaxZoom          = 3.00
-	graphInitialSteps     = 75
-	graphMaxLiveSteps     = 260
-	graphSettleEnergy     = 0.045
-	graphDragClickThresh  = 4.0
+	graphMinZoom         = 0.25
+	graphMaxZoom         = 3.00
+	graphInitialSteps    = 75
+	graphMaxLiveSteps    = 260
+	graphSettleEnergy    = 0.045
+	graphDragClickThresh = 4.0
 )
 
 // GraphNode represents a single positioned node in the force-directed Knowledge Graph.
@@ -92,9 +92,11 @@ type graphViewState struct {
 	colorMode         GraphColorMode
 
 	// Viewport (world (0,0) maps to canvas center + (panX, panY))
-	panX float64
-	panY float64
-	zoom float64
+	panX    float64
+	panY    float64
+	zoom    float64
+	canvasW float32
+	canvasH float32
 
 	// Cached graph topology & physics state
 	cacheValid          bool
@@ -136,11 +138,11 @@ func (a *App) graphUI() *graphViewState {
 	st, ok := graphStateMap[a]
 	if !ok {
 		st = &graphViewState{
-			localHops:  2,
-			colorMode:  GraphColorByType,
-			zoom:       1.0,
-			hoveredIdx: -1,
-			dragNodeIdx: -1,
+			localHops:     2,
+			colorMode:     GraphColorByType,
+			zoom:          1.0,
+			hoveredIdx:    -1,
+			dragNodeIdx:   -1,
 			noteLinkCache: make(map[string]cachedNoteOutlinks),
 		}
 		graphStateMap[a] = st
@@ -883,11 +885,11 @@ func (a *App) renderGraphView(c *ui.Context, snap state.WorkspaceSnapshot, _ sta
 	graphStateMu.Unlock()
 
 	dark := theme.Dark()
-	root := ui.Box(c).Key("mote-graph-root").Fill().Clip()
+	root := ui.Box(c.Key("mote-graph-root")).Fill().Clip()
 
 	root.Children(func() {
 		if nodeCount == 0 {
-			ui.Column(c).Key("graph-empty-state").Fill().Center().Gap(10).Children(func() {
+			ui.Column(c.Key("graph-empty-state")).Fill().Center().Gap(10).Children(func() {
 				design.Icon(c, "share", 28, design.ColorMutedForeground())
 				ui.Text(c, "No notes or canvases yet").
 					Font(theme.UIFamily()).
@@ -911,7 +913,7 @@ func (a *App) renderGraphView(c *ui.Context, snap state.WorkspaceSnapshot, _ sta
 		}
 
 		// 1. Pure-Go MyGo GPU Interactive Force-Directed Canvas
-		canvas := ui.Box(c).Key("mote-graph-canvas").
+		canvas := ui.Box(c.Key("mote-graph-canvas")).
 			Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Focusable().
 			FocusRing(false)
@@ -952,9 +954,23 @@ func (a *App) renderGraphView(c *ui.Context, snap state.WorkspaceSnapshot, _ sta
 			return bestIdx
 		}
 
+		// Read canvas bounds during the build pass (inFrame == true); HandleInput runs
+		// asynchronously during event delivery after ui.Element handles expire in mygo v0.11.
+		canvasRect := canvas.Bounds()
+		if canvasRect.W > 0 && canvasRect.H > 0 {
+			graphStateMu.Lock()
+			gs.canvasW = canvasRect.W
+			gs.canvasH = canvasRect.H
+			graphStateMu.Unlock()
+		}
+
 		canvas.HandleInput(func(ev ui.InputEvent) bool {
-			rect := canvas.Bounds()
-			rw, rh := rect.W, rect.H
+			rw, rh := canvasRect.W, canvasRect.H
+			if rw <= 0 || rh <= 0 {
+				graphStateMu.Lock()
+				rw, rh = gs.canvasW, gs.canvasH
+				graphStateMu.Unlock()
+			}
 			if rw <= 0 || rh <= 0 {
 				rw, rh = 960, 640
 			}
@@ -1108,6 +1124,10 @@ func (a *App) renderGraphView(c *ui.Context, snap state.WorkspaceSnapshot, _ sta
 
 		canvas.Draw(func(p *ui.Painter, r ui.Rect) {
 			graphStateMu.Lock()
+			if r.W > 0 && r.H > 0 {
+				gs.canvasW = r.W
+				gs.canvasH = r.H
+			}
 			nodesSnap := append([]GraphNode(nil), gs.nodes...)
 			edgesSnap := append([]GraphEdge(nil), gs.edges...)
 			graphStateMu.Unlock()
@@ -1156,10 +1176,8 @@ func (a *App) renderGraphView(c *ui.Context, snap state.WorkspaceSnapshot, _ sta
 						col = edgeDimCol
 					}
 
-					var path ui.Path
-					path.MoveTo(x1, y1)
-					path.LineTo(x2, y2)
-					p.StrokePath(&path, sw, col)
+					seg := [2][2]float32{{x1, y1}, {x2, y2}}
+					p.StrokePolyline(seg[:], sw, col)
 				}
 
 				// Draw nodes & crisp labels
@@ -1294,7 +1312,7 @@ func (a *App) renderGraphView(c *ui.Context, snap state.WorkspaceSnapshot, _ sta
 }
 
 func (a *App) renderGraphControlsBar(c *ui.Context, gs *graphViewState, hasFocusNote, localActive bool) {
-	barWrap := ui.Row(c).Key("graph-controls-layer").
+	barWrap := ui.Row(c.Key("graph-controls-layer")).
 		Absolute().
 		Top(HeaderH + 14).
 		Left(16).
@@ -1305,7 +1323,7 @@ func (a *App) renderGraphControlsBar(c *ui.Context, gs *graphViewState, hasFocus
 		ZIndex(2)
 
 	barWrap.Children(func() {
-		bar := ui.Row(c).Key("graph-controls-pill").
+		bar := ui.Row(c.Key("graph-controls-pill")).
 			Height(38).
 			Padding(0, 10).
 			Gap(8).
@@ -1368,7 +1386,7 @@ func (a *App) renderGraphControlsBar(c *ui.Context, gs *graphViewState, hasFocus
 			curColor := gs.colorMode
 			graphStateMu.Unlock()
 
-			ui.Row(c).Key("graph-search-box").
+			ui.Row(c.Key("graph-search-box")).
 				Width(176).
 				Height(26).
 				Padding(0, 8).
@@ -1436,8 +1454,8 @@ func (a *App) renderGraphControlsBar(c *ui.Context, gs *graphViewState, hasFocus
 				m := opt.mode
 				lbl := opt.label
 				isAct := curColor == m
-				btn := ui.ButtonBase(c.Key("graph-color-" + string(m))).
-					Label("Color by " + lbl).
+				btn := ui.ButtonBase(c.Key("graph-color-"+string(m))).
+					Label("Color by "+lbl).
 					Height(26).
 					Padding(0, 8).
 					Radius(design.RadiusPill).
@@ -1503,7 +1521,7 @@ func (a *App) renderGraphLegendPill(c *ui.Context, gs *graphViewState, mode Grap
 	z := clampGraphZoom(gs.zoom)
 	graphStateMu.Unlock()
 
-	pill := ui.Row(c).Key("graph-legend-pill").
+	pill := ui.Row(c.Key("graph-legend-pill")).
 		Absolute().
 		Bottom(14).
 		Left(16).

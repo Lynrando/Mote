@@ -493,6 +493,40 @@ func (s *htmlSnapshotDiskStore) Lookup(key htmlSnapshotDiskKey, now time.Time) (
 	return out, p, true
 }
 
+// FindByHTMLHash performs a fast O(N<=128) in-memory index lookup for the best unexpired
+// persisted snapshot matching (htmlHash, dark, surface, themeSig) without touching disk.
+func (s *htmlSnapshotDiskStore) FindByHTMLHash(htmlHash [32]byte, dark bool, surface theme.SurfacePreset, themeSig string, now time.Time) (htmlDiskIndexEntry, bool) {
+	if s == nil {
+		return htmlDiskIndexEntry{}, false
+	}
+	wantHex := hex.EncodeToString(htmlHash[:])
+	wantSurface := string(surface)
+	cutoff := now.Add(-s.ttl).Unix()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return htmlDiskIndexEntry{}, false
+	}
+	var (
+		best  htmlDiskIndexEntry
+		found bool
+	)
+	for _, e := range s.entries {
+		if e == nil || !isSafeSnapshotFileName(e.FileName) || e.LastUsed < cutoff {
+			continue
+		}
+		if e.HTMLHash != wantHex || e.Dark != dark || e.Surface != wantSurface || e.ThemeSig != themeSig {
+			continue
+		}
+		if !found || e.LastUsed > best.LastUsed || (e.LastUsed == best.LastUsed && e.ScalePct > best.ScalePct) {
+			best = *e
+			found = true
+		}
+	}
+	return best, found
+}
+
 // HasFresh reports whether disk already stores a matching snapshot for key at (curH, curRadii).
 // Pure static HTML/SVG stays fresh indefinitely; dynamic/external HTML refreshes after 10 minutes.
 func (s *htmlSnapshotDiskStore) HasFresh(key htmlSnapshotDiskKey, curH float32, curRadii [4]float32, dynamic bool, now time.Time) bool {

@@ -474,8 +474,8 @@ func (a *App) renderHomeView(c *ui.Context) {
 	showBatchBar := hs.batchMode
 
 	// Root relative frame transparent over the edge-to-edge Tahoe prism-aurora stage.
-	ui.Box(c).Key("mote-home-root").Fill().Children(func() {
-		sc := ui.Scroll(c).Key("calm-home-scroll").TrackScroll(&hs.scroll).Fill()
+	ui.Box(c.Key("mote-home-root")).Fill().Children(func() {
+		sc := ui.Scroll(c.Key("calm-home-scroll")).TrackScroll(&hs.scroll).Fill()
 		design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 		sc.ScrollbarInsets(HeaderH+14, design.ScrollPad, design.ScrollEndsFor(design.ScrollWindowR), design.ScrollPad)
 		sc.Children(func() {
@@ -483,12 +483,12 @@ func (a *App) renderHomeView(c *ui.Context) {
 			if showBatchBar {
 				bottomPad = 92
 			}
-			ui.Column(c).Key("calm-home-outer").
+			ui.Column(c.Key("calm-home-outer")).
 				FillWidth().
 				AlignItems(ui.Center).
 				Padding(HeaderH+22, 32, bottomPad, 32).
 				Children(func() {
-					ui.Column(c).Key("calm-home-inner").
+					ui.Column(c.Key("calm-home-inner")).
 						FillWidth().
 						MaxWidth(1120).
 						Gap(20).
@@ -496,7 +496,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 							// 1. Narrow-window / inline-tag-rename fallback action row. On standard desktop
 							// widths, browse controls merge directly into the single floating topbar row.
 							if !hs.controlsInTopBar {
-								actionWrap := ui.Box(c).Key("home-action-row-wrap").FillWidth().Shrink(0)
+								actionWrap := ui.Box(c.Key("home-action-row-wrap")).FillWidth().Shrink(0)
 								fade := float32(1)
 								if hs.scroll.Y > 2 {
 									fade = max(float32(0), min(float32(1), 1-(hs.scroll.Y-2)/22))
@@ -533,13 +533,13 @@ func (a *App) renderHomeView(c *ui.Context) {
 								return
 							}
 							if viewMode == state.HomeViewList {
-								ui.Box(c).Key("home-stage:list").
+								ui.Box(c.Key("home-stage:list")).
 									FillWidth().
 									Children(func() {
 										a.renderHomeListView(c, snap, items, len(selectedList), sortMode)
 									})
 							} else {
-								ui.Box(c).Key("home-stage:grid").
+								ui.Box(c.Key("home-stage:grid")).
 									FillWidth().
 									Children(func() {
 										a.renderHomeMixedGrid(c, snap, items, cols, cardW, cardH)
@@ -550,7 +550,7 @@ func (a *App) renderHomeView(c *ui.Context) {
 		})
 
 		// 3. Centered bottom floating Batch Action design.Toolbar (always-mounted wrapper so Enter & Exit play cleanly)
-		ui.Row(c).Key("home-batch-float-wrap").
+		ui.Row(c.Key("home-batch-float-wrap")).
 			Absolute().
 			Left(0).
 			Right(0).
@@ -871,7 +871,7 @@ func (a *App) renderHomeActionRow(
 ) {
 	hs := a.homeState()
 
-	ui.Row(c).Key("home-action-row").
+	ui.Row(c.Key("home-action-row")).
 		FillWidth().
 		MinHeight(design.G.SegH).
 		AlignItems(ui.Center).
@@ -881,11 +881,11 @@ func (a *App) renderHomeActionRow(
 		Children(func() {
 			// Left cluster: auto-width design.Segmented ("All" | "Favorites") on Home,
 			// #tag heading + count on NavTag, or folder title + muted sub-count on RouteFolder.
-			ui.Row(c).Key("home-action-left").AlignItems(ui.Center).Gap(10).Children(func() {
+			ui.Row(c.Key("home-action-left")).AlignItems(ui.Center).Gap(10).Children(func() {
 				if isTagView {
 					_, _, tagDot := a.resolveTagColors(a.st.Snapshot(), activeTag)
 					if strings.EqualFold(hs.renamingTag, activeTag) {
-						editRow := ui.Row(c).Key("home-tag-rename-wrap").
+						editRow := ui.Row(c.Key("home-tag-rename-wrap")).
 							Height(32).
 							Padding(0, 10, 0, 10).
 							Radius(design.SurfaceRadiusControl()).
@@ -1023,7 +1023,7 @@ func (a *App) renderHomeTabSwitcher(c *ui.Context) {
 
 func (a *App) renderHomeTabSwitcherStyled(c *ui.Context, stylePill func(ui.Element)) {
 	hs := a.homeState()
-	tabBar := ui.Row(c).Key("home-tab-seg").
+	tabBar := ui.Row(c.Key("home-tab-seg")).
 		Height(34).
 		Padding(2.1).
 		Gap(2).
@@ -1068,7 +1068,7 @@ func (a *App) renderHomeTabSwitcherStyled(c *ui.Context, stylePill func(ui.Eleme
 		}
 		btn.Children(func() {
 			if active {
-				pill := ui.Box(c).Key("home-glass-tab-pill").
+				pill := ui.Box(c.Key("home-glass-tab-pill")).
 					Absolute().Top(0).Right(0).Bottom(0).Left(0).
 					ZIndex(-1).
 					PassThrough().
@@ -1097,13 +1097,13 @@ func (a *App) renderHomeRightControls(c *ui.Context, sortMode, viewMode string, 
 	var rightHost ui.Element
 	var styleRightPill func(ui.Element, bool)
 	if design.UseLiquidGlass(c) {
-		grp := design.NewGlassGroup(c, design.RadiusPill, 0)
-		rightHost = grp.Key("home-action-right").AlignItems(ui.Center).Gap(8).Shrink(0)
+		grp := design.NewGlassGroup(c.Key("home-action-right"), design.RadiusPill, 0)
+		rightHost = grp.AlignItems(ui.Center).Gap(8).Shrink(0)
 		styleRightPill = func(el ui.Element, _ bool) {
 			grp.Pane(design.StyleGlassGroupPane(el, design.RadiusPill, true))
 		}
 	} else {
-		rightHost = ui.Row(c).Key("home-action-right").AlignItems(ui.Center).Gap(8).Shrink(0)
+		rightHost = ui.Row(c.Key("home-action-right")).AlignItems(ui.Center).Gap(8).Shrink(0)
 		styleRightPill = func(el ui.Element, interactive bool) {
 			tier := design.GlassPill
 			if interactive {
@@ -1162,7 +1162,7 @@ func (a *App) renderHomeRightControls(c *ui.Context, sortMode, viewMode string, 
 			})
 		}
 
-		batchWrap := ui.Row(c).Key("home-batch-wrap").
+		batchWrap := ui.Row(c.Key("home-batch-wrap")).
 			Size(34, 34).
 			Center()
 		styleRightPill(batchWrap, true)
@@ -1186,7 +1186,7 @@ func (a *App) renderHomeRightControls(c *ui.Context, sortMode, viewMode string, 
 				Label("Select")
 		})
 
-		vBar := ui.Row(c).Key("home-view-seg").
+		vBar := ui.Row(c.Key("home-view-seg")).
 			Height(34).
 			Padding(2.1).
 			Gap(2).
@@ -1219,7 +1219,7 @@ func (a *App) renderHomeRightControls(c *ui.Context, sortMode, viewMode string, 
 			}
 			b.Children(func() {
 				if active {
-					pill := ui.Box(c).Key("home-glass-view-pill").
+					pill := ui.Box(c.Key("home-glass-view-pill")).
 						Absolute().Top(0).Right(0).Bottom(0).Left(0).
 						ZIndex(-1).
 						PassThrough().
@@ -1250,7 +1250,7 @@ func homeSortButtonLabel(mode string) string {
 
 func renderHomeFavoriteStarBadge(c *ui.Context, key string) {
 	amberBg, _, starCol := design.SemanticTagColors("amber")
-	ui.Row(c).Key(key).
+	ui.Row(c.Key(key)).
 		Label("Favorited").
 		Tooltip("Favorited").
 		Size(20, 18).
@@ -1329,7 +1329,7 @@ func (a *App) renderHomeMixedGrid(
 	}
 
 	if len(items) <= homeGridVirtThreshold {
-		ui.Grid(c).Key("home-mixed-grid").
+		ui.Grid(c.Key("home-mixed-grid")).
 			Columns(cols).
 			Gap(homeGridGap).
 			FillWidth().
@@ -1374,12 +1374,12 @@ func (a *App) renderHomeMixedGrid(
 
 	// Wrap spacers + visible Grid inside a Gap(0) column so calm-home-inner's Gap(20)
 	// never adds extra pixels between spacers and visible rows.
-	ui.Column(c).Key("home-grid-virt-wrap").FillWidth().Gap(0).Children(func() {
+	ui.Column(c.Key("home-grid-virt-wrap")).FillWidth().Gap(0).Children(func() {
 		if topH > 0 {
-			ui.Box(c).Key("home-grid-top-spacer").FillWidth().Height(topH)
+			ui.Box(c.Key("home-grid-top-spacer")).FillWidth().Height(topH)
 		}
 		if startIdx < endIdx {
-			ui.Grid(c).Key("home-mixed-grid").
+			ui.Grid(c.Key("home-mixed-grid")).
 				Columns(cols).
 				Gap(homeGridGap).
 				FillWidth().
@@ -1390,7 +1390,7 @@ func (a *App) renderHomeMixedGrid(
 				})
 		}
 		if botH > 0 {
-			ui.Box(c).Key("home-grid-bot-spacer").FillWidth().Height(botH)
+			ui.Box(c.Key("home-grid-bot-spacer")).FillWidth().Height(botH)
 		}
 	})
 }
@@ -1471,9 +1471,9 @@ func (a *App) renderHomeListView(
 		updatedColW = 120
 	}
 
-	ui.Column(c).Key("home-list-view").FillWidth().Children(func() {
+	ui.Column(c.Key("home-list-view")).FillWidth().Children(func() {
 		// Sortable header row: Name / Updated / Created (Created collapses below 680pt to keep actions visible)
-		ui.Row(c).Key("home-list-header").
+		ui.Row(c.Key("home-list-header")).
 			FillWidth().
 			Height(34).
 			Padding(0, 12).
@@ -1546,7 +1546,7 @@ func (a *App) renderHomeListView(
 		}
 
 		if topSpacerH > 0 {
-			ui.Box(c).Key("home-list-top-spacer").FillWidth().Height(topSpacerH)
+			ui.Box(c.Key("home-list-top-spacer")).FillWidth().Height(topSpacerH)
 		}
 
 		idx := a.workspaceIdx(snap)
@@ -1558,7 +1558,7 @@ func (a *App) renderHomeListView(
 				(item.Kind == homeItemCollection && a.rowMenuKind == rowMenuCollection && a.rowMenuID == item.Collection.ID)
 
 			renderRow := func(rowDropOver bool) {
-				row := ui.Row(c).Key("home-list-row-"+rowKey).
+				row := ui.Row(c.Key("home-list-row-"+rowKey)).
 					Role(ui.RoleListItem).
 					Label(item.Title).
 					FillWidth().
@@ -1837,7 +1837,7 @@ func (a *App) renderHomeListView(
 		}
 
 		if botSpacerH > 0 {
-			ui.Box(c).Key("home-list-bot-spacer").FillWidth().Height(botSpacerH)
+			ui.Box(c.Key("home-list-bot-spacer")).FillWidth().Height(botSpacerH)
 		}
 	})
 }
@@ -1853,7 +1853,7 @@ func (a *App) backToWorkspaceLabel(snap state.WorkspaceSnapshot, prefs state.UIP
 
 func (a *App) renderHomeFolderMissingState(c *ui.Context, snap state.WorkspaceSnapshot, prefs state.UIPrefs) {
 	backLbl := a.backToWorkspaceLabel(snap, prefs)
-	ui.Column(c).Key("home-folder-missing").
+	ui.Column(c.Key("home-folder-missing")).
 		FillWidth().
 		Padding(72, 24).
 		Center().
@@ -1893,7 +1893,7 @@ func (a *App) renderHomeEmptyState(c *ui.Context, snap state.WorkspaceSnapshot, 
 		desc = "Create a note or canvas here, or drag existing documents into this folder."
 	}
 
-	ui.Column(c).Key("home-empty-state").
+	ui.Column(c.Key("home-empty-state")).
 		FillWidth().
 		Padding(80, 24).
 		Center().
@@ -1973,23 +1973,23 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 		tagCountLabel = "1 tag"
 	}
 
-	ui.Box(c).Key("mote-tags-index-root").Fill().Children(func() {
-		sc := ui.Scroll(c).Key("calm-tags-scroll").TrackScroll(&hs.scroll).Fill()
+	ui.Box(c.Key("mote-tags-index-root")).Fill().Children(func() {
+		sc := ui.Scroll(c.Key("calm-tags-scroll")).TrackScroll(&hs.scroll).Fill()
 		design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 		sc.ScrollbarInsets(HeaderH+14, design.ScrollPad, design.ScrollEndsFor(design.ScrollWindowR), design.ScrollPad)
 		sc.Children(func() {
-			ui.Column(c).Key("calm-tags-outer").
+			ui.Column(c.Key("calm-tags-outer")).
 				FillWidth().
 				AlignItems(ui.Center).
 				Padding(HeaderH+26, 32, 48, 32).
 				Children(func() {
-					ui.Column(c).Key("calm-tags-inner").
+					ui.Column(c.Key("calm-tags-inner")).
 						FillWidth().
 						MaxWidth(1040).
 						Gap(22).
 						Children(func() {
 							// 1. Calm Header Row (dissolves cleanly before meeting the floating topbar pills)
-							tagsHdr := ui.Row(c).Key("tags-index-header").
+							tagsHdr := ui.Row(c.Key("tags-index-header")).
 								FillWidth().
 								AlignItems(ui.Center).
 								Justify(ui.SpaceBetween).
@@ -2054,7 +2054,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 
 							// 2. Empty States or Wrapping Chromatic Tag Cloud
 							if len(allTags) == 0 {
-								ui.Column(c).Key("tags-index-empty").
+								ui.Column(c.Key("tags-index-empty")).
 									FillWidth().
 									Padding(72, 24).
 									AlignItems(ui.Center).
@@ -2084,7 +2084,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 							}
 
 							if len(filtered) == 0 {
-								ui.Column(c).Key("tags-index-no-match").
+								ui.Column(c.Key("tags-index-no-match")).
 									FillWidth().
 									Padding(56, 24).
 									AlignItems(ui.Center).
@@ -2105,7 +2105,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 								return
 							}
 
-							ui.Row(c).Key("tags-index-cloud").
+							ui.Row(c.Key("tags-index-cloud")).
 								FillWidth().
 								Wrap().
 								Gap(10).
@@ -2119,7 +2119,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 
 										if isRenaming {
 											editMinW := max(float32(124), hs.tagMenuRect.W)
-											editPill := ui.Row(c).Key("tags-cloud-rename-"+tagName).
+											editPill := ui.Row(c.Key("tags-cloud-rename-"+tagName)).
 												Height(36).
 												MinWidth(editMinW).
 												Padding(0, 10, 0, 12).
@@ -2176,7 +2176,7 @@ func (a *App) renderTagsIndexView(c *ui.Context, snap state.WorkspaceSnapshot, h
 											continue
 										}
 
-										pill := ui.Row(c).Key("tags-cloud-pill-"+tagName).
+										pill := ui.Row(c.Key("tags-cloud-pill-"+tagName)).
 											Height(36).
 											Padding(0, 8, 0, 12).
 											Radius(design.RadiusPill).
@@ -2352,7 +2352,7 @@ func (a *App) renderPinnedHomeNoteView(
 	_ = hs
 
 	// Live editable Home note surface (supports HTML blocks, checklists, links, comments).
-	ui.Box(c).Key("mote-home-pinned-root").
+	ui.Box(c.Key("mote-home-pinned-root")).
 		Fill().
 		Children(func() {
 			a.renderNoteView(c, snap, prefs, homeNote.ID)

@@ -261,7 +261,7 @@ func (cv *Canvas) renderInlineTextEditor(c *ui.Context, pal BoardPalette) {
 		box.Y = clampFloat(box.Y, minTop, math.Max(minTop, float64(cv.canvasH)-box.Height-8))
 	}
 
-	wrap := ui.Box(c).Key("wb-inline-edit-"+ed.elementID).
+	wrap := ui.Box(c.Key("wb-inline-edit-"+ed.elementID)).
 		Absolute().
 		Left(float32(box.X)).
 		Top(float32(box.Y)).

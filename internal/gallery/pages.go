@@ -124,8 +124,7 @@ func dropMenu(
 	}
 	dark := theme.Dark()
 	ui.Overlay(c, func() {
-		ui.Box(c).
-			Key("dropdown-backdrop").
+		ui.Box(c.Key("dropdown-backdrop")).
 			Absolute().
 			Top(0).
 			Right(0).
@@ -537,8 +536,7 @@ func pageControls(g *Gallery, c *ui.Context, scope string, _ bool) {
 			})
 
 			showcaseItem(c, "带文字", func(c *ui.Context) {
-				ui.ButtonBase(c).
-					Key(sid(scope, "chk-label")).
+				ui.ButtonBase(c.Key(sid(scope, "chk-label"))).
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
 					AlignItems(ui.Center).
@@ -556,8 +554,7 @@ func pageControls(g *Gallery, c *ui.Context, scope string, _ bool) {
 				ui.Row(c).AlignItems(ui.Center).Gap(16).Children(func() {
 					for i, lbl := range opts {
 						idx := i
-						ui.ButtonBase(c).
-							Key(sid(scope, fmt.Sprintf("rd-%d", idx))).
+						ui.ButtonBase(c.Key(sid(scope, fmt.Sprintf("rd-%d", idx)))).
 							FocusRing(false).
 							Cursor(ui.CursorPointer).
 							AlignItems(ui.Center).

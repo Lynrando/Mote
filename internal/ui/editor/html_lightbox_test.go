@@ -80,3 +80,87 @@ func TestHTMLBlockHoverExpandLightboxAndEscape(t *testing.T) {
 		t.Fatal("expected Esc to close HTML lightbox cleanly")
 	}
 }
+
+func TestHTMLBlockExpandLightboxPreservesFormattedInlinePreview(t *testing.T) {
+	rawHTML := `<section><h3>Q3 Metrics Dashboard</h3><p>FormattedWorkflowBodySentinel</p></section>`
+	docBytes := tiptap.MarkdownToDocBytes("Intro line\n\n<!-- mote:html -->\n" + rawHTML + "\n<!-- /mote:html -->\n")
+
+	var inlineSnapshotOnlyWhileOpen int
+	var inlineLiveWhileOpen int
+	var lightboxLiveWhileOpen int
+	var inlineLiveAfterClose int
+	var phase string
+
+	var ed *BlockEditor
+	ed = New(contracts.BlockEditorDeps{
+		RenderHTMLBlockState: func(c *ui.Context, slotKey, html, stateJSON string, width float32, dark bool, onSetState func(string)) bool {
+			snapOnly := contracts.IsHTMLBlockSnapshotOnly(c, slotKey)
+			switch phase {
+			case "open":
+				if slotKey == ed.lightboxHTMLKey {
+					if !snapOnly {
+						lightboxLiveWhileOpen++
+					}
+				} else {
+					if snapOnly {
+						inlineSnapshotOnlyWhileOpen++
+					} else {
+						inlineLiveWhileOpen++
+					}
+				}
+			case "closed":
+				if !snapOnly {
+					inlineLiveAfterClose++
+				}
+			}
+			contracts.ReportHTMLBlockHeight(c, slotKey, 180)
+			ui.Box(c).Key("stub-html-" + slotKey).FillWidth().Height(180)
+			return true
+		},
+	})
+	ed.SetDocument("note-html-lb-preserve", docBytes)
+
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ed.Render(c, contracts.BlockEditorProps{
+			NoteID:     "note-html-lb-preserve",
+			PaperWidth: 740,
+		})
+	}, 1100, 800, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	ed.selectBlock(ed.doc.Blocks[1].ID)
+	tt.Frame()
+	if err := tt.Click("Expand preview"); err != nil {
+		t.Fatalf("Click Expand preview failed: %v", err)
+	}
+	phase = "open"
+	tt.Frame()
+	tt.Frame()
+
+	// The document's inline htmlBlock behind the lightbox MUST NOT degrade into
+	// unformatted plain-text fallback ("FormattedWorkflowBodySentinel").
+	if tt.HasText("FormattedWorkflowBodySentinel") {
+		t.Fatalf("inline htmlBlock degraded to unformatted plain-text fallback while lightbox is open; texts=%v", tt.Texts())
+	}
+	if inlineSnapshotOnlyWhileOpen == 0 {
+		t.Fatalf("expected inline htmlBlock to render in snapshot-only mode while lightbox is open")
+	}
+	if inlineLiveWhileOpen != 0 {
+		t.Fatalf("expected inline htmlBlock to yield native WebView while lightbox is open, got %d live calls", inlineLiveWhileOpen)
+	}
+	if lightboxLiveWhileOpen == 0 {
+		t.Fatalf("expected lightbox htmlBlock to render live (snapshotOnly=false) while open")
+	}
+
+	// Closing the lightbox must immediately restore live rendering for the inline block.
+	tt.Key(0, ui.KeyEscape)
+	phase = "closed"
+	tt.Frame()
+	tt.Frame()
+	if inlineLiveAfterClose == 0 {
+		t.Fatalf("expected inline htmlBlock to resume live rendering after closing lightbox")
+	}
+}

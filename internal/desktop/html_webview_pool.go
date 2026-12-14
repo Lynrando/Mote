@@ -1164,6 +1164,41 @@ func (s *SharedHTMLPoolResources) getSnapshot(sKey htmlSnapshotKey, touch bool) 
 	return *e, true
 }
 
+func findNearestSnapshotInMap(m map[htmlSnapshotKey]*htmlSnapshotEntry, htmlHash [32]byte, widthBucket int, dark bool, surface theme.SurfacePreset, themeSig string) (htmlSnapshotEntry, bool) {
+	var (
+		best     htmlSnapshotEntry
+		found    bool
+		bestDiff int
+	)
+	for k, e := range m {
+		if e == nil || e.bitmap == nil {
+			continue
+		}
+		if k.htmlHash != htmlHash || k.dark != dark || k.surface != surface || k.themeSig != themeSig {
+			continue
+		}
+		diff := k.widthBucket - widthBucket
+		if diff < 0 {
+			diff = -diff
+		}
+		if !found || diff < bestDiff || (diff == bestDiff && e.lastUsed > best.lastUsed) {
+			best = *e
+			bestDiff = diff
+			found = true
+		}
+	}
+	return best, found
+}
+
+func (s *SharedHTMLPoolResources) findNearestSnapshot(htmlHash [32]byte, widthBucket int, dark bool, surface theme.SurfacePreset, themeSig string) (htmlSnapshotEntry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return htmlSnapshotEntry{}, false
+	}
+	return findNearestSnapshotInMap(s.snapshots, htmlHash, widthBucket, dark, surface, themeSig)
+}
+
 func (s *SharedHTMLPoolResources) storeSnapshot(sKey htmlSnapshotKey, entry *htmlSnapshotEntry) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1437,6 +1472,7 @@ type HTMLBlockPool struct {
 	snapSeq              uint64
 	snapshotBytes        int64
 	snapshotBusy         bool
+	snapshotOnlyMiss     bool
 	lastSnapshotAt       time.Time
 	promotedSlot         string
 	slots                map[string]*htmlLiveSlot
@@ -2176,6 +2212,7 @@ func (p *HTMLBlockPool) BeginFrame() {
 	p.frameGen++
 	p.frameRendered = 0
 	p.frameNewWebViews = 0
+	p.snapshotOnlyMiss = false
 	p.mu.Unlock()
 }
 
@@ -2479,10 +2516,54 @@ func (p *HTMLBlockPool) RenderBlock(c *ui.Context, slotKey, rawHTML string, widt
 	return p.RenderBlockWithState(c, slotKey, rawHTML, "", width, dark, nil)
 }
 
+// LookupSnapshotBitmap returns the best cached 2x Retina bitmap for an htmlBlock's content hash
+// in the active theme without allocating any native WebView. When a matching snapshot exists in
+// the on-disk cache index but has not been decoded into RAM yet, it kicks off bounded background
+// PNG decoding and invalidates the host window once ready (used by Home / Folder grid previews).
+func (p *HTMLBlockPool) LookupSnapshotBitmap(htmlHash [32]byte, dark bool) *ui.Bitmap {
+	if p == nil {
+		return nil
+	}
+	curSurface := theme.Surface()
+	tok := CurrentHTMLThemeTokens(dark)
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	themeSig := p.themeSignatureLocked(tok)
+	// Prefer a standard document-width (~740pt) snapshot when multiple widths are cached.
+	if snap, ok := p.findNearestSnapshotLocked(htmlHash, widthToBucket(740), dark, curSurface, themeSig); ok && snap.bitmap != nil {
+		p.mu.Unlock()
+		return snap.bitmap
+	}
+	if store, _ := p.activeDiskStoreLocked(); store != nil {
+		if entry, ok := store.FindByHTMLHash(htmlHash, dark, curSurface, themeSig, p.now()); ok {
+			sKey := htmlSnapshotKey{
+				htmlHash:    htmlHash,
+				widthBucket: entry.WidthBucket,
+				dark:        entry.Dark,
+				surface:     theme.SurfacePreset(entry.Surface),
+				themeSig:    entry.ThemeSig,
+				scalePct:    entry.ScalePct,
+			}
+			hKey := htmlHeightKey{htmlHash: htmlHash, widthBucket: entry.WidthBucket}
+			p.maybeStartDiskSnapshotLoadLocked(sKey, hKey)
+		}
+	}
+	p.mu.Unlock()
+	return nil
+}
+
 // RenderBlockWithState renders an htmlBlock like RenderBlock while binding persisted per-block JSON
 // state (`window.mote.getState()` / `window.mote.setState(...)`) and delivering state mutations via onSetState.
 func (p *HTMLBlockPool) RenderBlockWithState(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool {
-	if p == nil || c == nil || p.win == nil || p.win.IsDestroyed() {
+	snapshotOnly := contracts.IsHTMLBlockSnapshotOnly(c, slotKey)
+	if p == nil || c == nil || (!snapshotOnly && (p.win == nil || p.win.IsDestroyed())) {
+		return false
+	}
+	if snapshotOnly && p.win != nil && p.win.IsDestroyed() {
 		return false
 	}
 
@@ -2553,9 +2634,12 @@ func (p *HTMLBlockPool) RenderBlockWithState(c *ui.Context, slotKey, rawHTML, st
 			return false
 		}
 		if existing, ok := p.getHeightLocked(hKey); !ok || existing < htmlMinHeightDIP {
-			p.setHeightLocked(hKey, h)
+			if !snapshotOnly {
+				p.setHeightLocked(hKey, h)
+			}
 		} else {
 			h = existing
+			hasH = true
 		}
 		if !hasCachedSnap || cachedSnap.bitmap == nil {
 			cachedSnap, hasCachedSnap = p.getSnapshotLocked(sKey, true)
@@ -2564,6 +2648,41 @@ func (p *HTMLBlockPool) RenderBlockWithState(c *ui.Context, slotKey, rawHTML, st
 
 	detectedRadii, _ := p.getRadiiLocked(hKey)
 	const isDarwin = runtime.GOOS == "darwin"
+
+	// Snapshot-only yield mode (e.g. background inline htmlBlocks beneath an open HTML/PDF
+	// lightbox): paint the cached 2x Retina snapshot at exact height without mounting a native
+	// OS WebView (OpHole), and keep any existing warm slot fresh without blocking lightbox capacity.
+	if snapshotOnly {
+		if existing, ok := p.slots[slotKey]; ok && existing != nil && existing.wv != nil && !existing.wv.IsDestroyed() {
+			existing.lastUsedAt = p.now()
+		}
+		var fallbackBmp *ui.Bitmap
+		snapH := h
+		snapRadii := detectedRadii
+		if hasCachedSnap && cachedSnap.bitmap != nil {
+			fallbackBmp = cachedSnap.bitmap
+			if cachedSnap.heightDIP >= htmlMinHeightDIP {
+				snapH = cachedSnap.heightDIP
+			}
+			if !hasAnyCornerRadius(snapRadii) && hasAnyCornerRadius(cachedSnap.radii) {
+				snapRadii = cachedSnap.radii
+			}
+		} else if nearSnap, ok := p.findNearestSnapshotLocked(hash, wBucket, dark, curSurface, themeSig); ok && nearSnap.bitmap != nil {
+			fallbackBmp = nearSnap.bitmap
+			if !hasH && nearSnap.heightDIP >= htmlMinHeightDIP {
+				snapH = nearSnap.heightDIP
+			}
+			if !hasAnyCornerRadius(snapRadii) && hasAnyCornerRadius(nearSnap.radii) {
+				snapRadii = nearSnap.radii
+			}
+		} else {
+			p.snapshotOnlyMiss = true
+		}
+		displayRadii := safeWebViewCornerRadii(snapRadii, isDarwin)
+		p.mu.Unlock()
+		p.renderDeferredHTMLSlot(c, slotKey, snapH, fallbackBmp, displayRadii)
+		return true
+	}
 
 	// 1. Existing live slot hit (direct slotKey, or adopt an idle same-note same-HTML slot whose
 	// transient block ID rotated on SetDocument decode — instant 0ms hit with zero LoadHTML).
@@ -2685,7 +2804,7 @@ func (p *HTMLBlockPool) RenderBlockWithState(c *ui.Context, slotKey, rawHTML, st
 				displayRadii := safeWebViewCornerRadii(snapRadii, isDarwin)
 				p.mu.Unlock()
 				contracts.ReportHTMLBlockHeight(c, slotKey, snapH)
-				box := ui.Box(c).Key("html-snap-" + slotKey).
+				box := ui.Box(c.Key("html-snap-" + slotKey)).
 					FillWidth().
 					Height(snapH).
 					Draw(func(pt *ui.Painter, _ ui.Rect) { p.recordPainterScale(pt.Scale()) }).
@@ -2895,20 +3014,20 @@ func (p *HTMLBlockPool) RenderBlockWithState(c *ui.Context, slotKey, rawHTML, st
 		lastHashSrc:   hashSrc,
 		onSetState:    onSetState,
 		htmlHash:      hash,
-		widthBucket:  wBucket,
-		dark:         dark,
-		surface:      curSurface,
-		themeSig:     themeSig,
-		scalePct:     scalePct,
-		gen:          gen,
-		lastFrame:    curFrame,
-		lastUsedAt:   p.now(),
-		pendingLoads: 1,
-		metaInit:     true,
-		isDynamic:    isDyn,
-		persistable:  persistOK,
-		diskKey:      dk,
-		diskKeyID:    dkID,
+		widthBucket:   wBucket,
+		dark:          dark,
+		surface:       curSurface,
+		themeSig:      themeSig,
+		scalePct:      scalePct,
+		gen:           gen,
+		lastFrame:     curFrame,
+		lastUsedAt:    p.now(),
+		pendingLoads:  1,
+		metaInit:      true,
+		isDynamic:     isDyn,
+		persistable:   persistOK,
+		diskKey:       dk,
+		diskKeyID:     dkID,
 	}
 	p.attachSecurityAndSizingHandlers(sl)
 
@@ -3223,7 +3342,7 @@ func (p *HTMLBlockPool) armWarmTimerLocked() {
 
 func (p *HTMLBlockPool) renderDeferredHTMLSlot(c *ui.Context, slotKey string, h float32, fallbackBmp *ui.Bitmap, radii [4]float32) {
 	contracts.ReportHTMLBlockHeight(c, slotKey, h)
-	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h).
+	wrap := ui.Box(c.Key("html-wv-wrap-" + slotKey)).FillWidth().Height(h).
 		Draw(func(pt *ui.Painter, _ ui.Rect) { p.recordPainterScale(pt.Scale()) })
 	wrap.Children(func() {
 		if fallbackBmp != nil {
@@ -3251,10 +3370,10 @@ func (p *HTMLBlockPool) renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *my
 	// flash through. Brand-new WebViews already have native BackgroundColor set to PageBg, so let
 	// their first painted tiles appear immediately with no mask.
 	contracts.ReportHTMLBlockHeight(c, slotKey, h)
-	wrap := ui.Box(c).Key("html-wv-wrap-" + slotKey).FillWidth().Height(h).
+	wrap := ui.Box(c.Key("html-wv-wrap-" + slotKey)).FillWidth().Height(h).
 		Draw(func(pt *ui.Painter, _ ui.Rect) { p.recordPainterScale(pt.Scale()) })
 	wrap.Children(func() {
-		wvEl := ui.WebView(c, wv).Key("html-wv-" + slotKey).FillWidth().Height(h)
+		wvEl := ui.WebView(c.Key("html-wv-"+slotKey), wv).FillWidth().Height(h)
 		applyOptionalRadii(wvEl, radii)
 		if !ready {
 			if fallbackBmp != nil {
@@ -3276,14 +3395,20 @@ func (p *HTMLBlockPool) renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *my
 				}
 			}
 		} else {
-			overlayActive := p.cfg.IsGlassOverlayActive != nil && p.cfg.IsGlassOverlayActive()
+			// A full-size HTML lightbox IS itself the foreground modal overlay; never cover its
+			// own live WebView with the background glass-overlay mask or window topbar guard.
+			isLightboxSlot := strings.HasSuffix(slotKey, ":lightbox")
+			overlayActive := !isLightboxSlot && p.cfg.IsGlassOverlayActive != nil && p.cfg.IsGlassOverlayActive()
 			topGuard := p.cfg.TopGlassGuardDIP
+			if isLightboxSlot {
+				topGuard = 0
+			}
 			if overlayActive {
 				pageBg := compositeColorOver(
 					design.ColorSurfaceIslandCanvas(),
 					design.ColorSurfaceWindowBackdrop(),
 				)
-				bgBox := ui.Box(c.Key("html-wv-overlay-bg-"+slotKey)).
+				bgBox := ui.Box(c.Key("html-wv-overlay-bg-" + slotKey)).
 					Absolute().Top(0).Left(0).Right(0).Bottom(0).
 					Background(pageBg).
 					PassThrough()
@@ -3303,7 +3428,7 @@ func (p *HTMLBlockPool) renderLiveHTMLSlot(c *ui.Context, slotKey string, wv *my
 					design.ColorSurfaceWindowBackdrop(),
 				)
 				bmp := fallbackBmp
-				ui.Box(c).Key("html-wv-top-guard-" + slotKey).
+				ui.Box(c.Key("html-wv-top-guard-" + slotKey)).
 					Absolute().Top(0).Left(0).Right(0).Bottom(0).
 					PassThrough().
 					Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -3877,6 +4002,13 @@ func (p *HTMLBlockPool) getSnapshotLocked(sKey htmlSnapshotKey, touch bool) (htm
 	return *e, true
 }
 
+func (p *HTMLBlockPool) findNearestSnapshotLocked(htmlHash [32]byte, widthBucket int, dark bool, surface theme.SurfacePreset, themeSig string) (htmlSnapshotEntry, bool) {
+	if p.shared != nil {
+		return p.shared.findNearestSnapshot(htmlHash, widthBucket, dark, surface, themeSig)
+	}
+	return findNearestSnapshotInMap(p.snapshots, htmlHash, widthBucket, dark, surface, themeSig)
+}
+
 func (p *HTMLBlockPool) snapshotStatsLocked() (count int, totalBytes int64) {
 	if p.shared != nil {
 		return p.shared.snapshotStats()
@@ -4143,7 +4275,12 @@ func (p *HTMLBlockPool) captureSnapshotAsync(sl *htmlLiveSlot, wv *mygo.WebView,
 	if shouldWriteDisk {
 		p.diskWG.Add(1)
 	}
+	notifySnapshotOnly := p.snapshotOnlyMiss && p.invalidate != nil
+	inv := p.invalidate
 	p.mu.Unlock()
+	if notifySnapshotOnly {
+		inv()
+	}
 
 	if shouldWriteDisk {
 		// wv.CapturePage returns a freshly allocated immutable PNG slice only read by ui.DecodeBitmap

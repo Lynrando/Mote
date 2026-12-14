@@ -131,17 +131,18 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 		bg, borderCol, borderW = raisedSubtlePillColors()
 	}
 
+	kc := c
+	if b.id != "" {
+		kc = c.Key(b.id)
+	}
 	var el ui.Element
 	if b.onClick != nil && !b.closable {
-		el = ui.ButtonBase(c).FocusRing(false).Cursor(ui.CursorPointer).OnClick(b.onClick)
+		el = ui.ButtonBase(kc).FocusRing(false).Cursor(ui.CursorPointer).OnClick(b.onClick)
 	} else {
-		el = ui.Row(c)
+		el = ui.Row(kc)
 		if b.onClick != nil {
 			el.Cursor(ui.CursorPointer).OnClick(b.onClick)
 		}
-	}
-	if b.id != "" {
-		el.Key(b.id)
 	}
 
 	el.Height(g.BadgeH).
@@ -180,18 +181,19 @@ func (b *Badge) Render(c *ui.Context) ui.Element {
 			if closeFn == nil {
 				closeFn = b.onClick
 			}
+			closeKC := c
+			if b.id != "" {
+				closeKC = c.Key(b.id + ":close")
+			}
 			var closeBtn ui.Element
 			if closeFn != nil {
-				closeBtn = ui.ButtonBase(c).
+				closeBtn = ui.ButtonBase(closeKC).
 					FocusRing(false).
 					Cursor(ui.CursorPointer).
 					Label("Remove " + b.text).
 					OnClick(closeFn)
 			} else {
-				closeBtn = ui.Row(c).Cursor(ui.CursorPointer)
-			}
-			if b.id != "" {
-				closeBtn.Key(b.id + ":close")
+				closeBtn = ui.Row(closeKC).Cursor(ui.CursorPointer)
 			}
 			closeHovered := b.hoverPreview || closeBtn.Hovered()
 			closeBg, closeIconCol := badgeCloseColors(b.fg, closeHovered)

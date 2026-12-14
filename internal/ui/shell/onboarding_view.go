@@ -509,7 +509,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 
 	sheetRad := design.SurfaceRadiusSheet
 
-	root := ui.Box(c).Key("calm-onboarding-root").
+	root := ui.Box(c.Key("calm-onboarding-root")).
 		Fill().
 		Background(design.ColorSurfaceWindowBackdrop())
 
@@ -517,14 +517,14 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 		renderOnboardingBackdropLayer(c)
 
 		// Frameless top drag strip clearing macOS traffic lights.
-		ui.Row(c).Key("onboarding-top-bar").
+		ui.Row(c.Key("onboarding-top-bar")).
 			Absolute().
 			Top(topPad).
 			Left(24).
 			Right(topRightPad).
 			AlignItems(ui.Center).
 			Children(func() {
-				ui.Row(c).Key("onboarding-drag-strip").
+				ui.Row(c.Key("onboarding-drag-strip")).
 					Grow(1).
 					MinWidth(trafficSafe).
 					Height(34).
@@ -542,20 +542,20 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 			stagePadTop = min(max((availH-600)*0.40, 20), 96)
 		}
 
-		ui.Scroll(c).Key("onboarding-stage-scroll").
+		ui.Scroll(c.Key("onboarding-stage-scroll")).
 			Absolute().
 			Top(stageTop).
 			Bottom(16).
 			Left(0).
 			Right(0).
 			Children(func() {
-				ui.Column(c).Key("onboarding-stage").
+				ui.Column(c.Key("onboarding-stage")).
 					FillWidth().
 					AlignItems(ui.Center).
 					Justify(ui.Start).
 					Padding(stagePadTop, 28, 28, 28).
 					Children(func() {
-						sheet := ui.Column(c).Key("onboarding-welcome-sheet").
+						sheet := ui.Column(c.Key("onboarding-welcome-sheet")).
 							FillWidth().
 							MaxWidth(onboardingSheetWidth).
 							Clip()
@@ -564,7 +564,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 						sheet.Children(func() {
 							design.InRaised(func() {
 								// Integrated sheet top bar: subtle step indicator left + quiet Skip right.
-								ui.Row(c).Key("onboarding-sheet-header").
+								ui.Row(c.Key("onboarding-sheet-header")).
 									FillWidth().
 									Padding(16, 24, 0, 24).
 									AlignItems(ui.Center).
@@ -578,7 +578,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 									})
 
 								// Main step body
-								ui.Column(c).Key("onboarding-sheet-body").
+								ui.Column(c.Key("onboarding-sheet-body")).
 									FillWidth().
 									Padding(12, 28, 24, 28).
 									AlignItems(ui.Center).
@@ -591,7 +591,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 									})
 
 								// Integrated sheet footer with hairline divider: Back (Step 2) left + Primary CTA right.
-								ui.Row(c).Key("onboarding-sheet-footer").
+								ui.Row(c.Key("onboarding-sheet-footer")).
 									FillWidth().
 									Padding(14, 28, 18, 28).
 									BorderWidth(0.5, 0, 0, 0).
@@ -609,7 +609,7 @@ func (a *App) renderOnboardingView(c *ui.Context) {
 												a.st.Invalidate()
 											}
 										} else {
-											ui.Box(c).Key("onboarding-step-spacer").Width(1)
+											ui.Box(c.Key("onboarding-step-spacer")).Width(1)
 										}
 
 										if step == 0 {
@@ -682,21 +682,20 @@ func (a *App) renderOnboardingStep1(
 	syncDirSaved bool,
 	editingSyncDir bool,
 ) {
-	ui.Column(c).Key("onboarding-step-1").
+	ui.Column(c.Key("onboarding-step-1")).
 		FillWidth().
 		AlignItems(ui.Center).
 		Gap(22).
 		Transition(design.WithMotion(c, design.TransitionOnboardingStep(false))).
 		Children(func() {
 			// Centered hero: new 60x60 P3 Mind Flow icon + bold "Mote" + calm subtitle.
-			ui.Column(c).Key("onboarding-hero-1").
+			ui.Column(c.Key("onboarding-hero-1")).
 				AlignItems(ui.Center).
 				Gap(8).
 				Children(func() {
 					renderOnboardingMoteLogo(c, 60)
 
-					ui.Text(c, "Mote").
-						Key("onboarding-title").
+					ui.Text(c.Key("onboarding-title"), "Mote").
 						Font(theme.UIFamily()).
 						FontSize(30).
 						FontWeight(700).
@@ -704,8 +703,7 @@ func (a *App) renderOnboardingStep1(
 						TextColor(design.ColorForeground()).
 						SingleLine()
 
-					ui.Text(c, "A fast, calm local workspace for your notes.").
-						Key("onboarding-subtitle").
+					ui.Text(c.Key("onboarding-subtitle"), "A fast, calm local workspace for your notes.").
 						Font(theme.UIFamily()).
 						FontSize(13.5).
 						FontWeight(400).
@@ -728,7 +726,7 @@ func (a *App) renderOnboardingStep1(
 func (a *App) renderOnboardingAppearanceSection(c *ui.Context, prefs state.UIPrefs) {
 	curMode := contracts.ParseThemeMode(string(prefs.ThemeMode))
 
-	ui.Column(c).Key("onboarding-appearance-section").
+	ui.Column(c.Key("onboarding-appearance-section")).
 		FillWidth().
 		Gap(10).
 		Children(func() {
@@ -740,7 +738,7 @@ func (a *App) renderOnboardingAppearanceSection(c *ui.Context, prefs state.UIPre
 				SingleLine()
 
 			// Three live Apple Liquid Glass miniature theme preview cards (System | Light | Dark).
-			ui.Row(c).Key("onboarding-theme-cards").
+			ui.Row(c.Key("onboarding-theme-cards")).
 				FillWidth().
 				Gap(12).
 				Children(func() {
@@ -857,7 +855,7 @@ func (a *App) renderOnboardingSyncDirCard(
 	}
 
 	footerFn := func() {
-		slot := ui.Box(c).Key("onboarding-sync-footer-slot").FillWidth().Shrink(0)
+		slot := ui.Box(c.Key("onboarding-sync-footer-slot")).FillWidth().Shrink(0)
 		lastKind := ui.Local(slot, "kind", func() int { return obFooterNone })
 		lastRecKey := ui.Local(slot, "recKey", func() string { return "" })
 		if activeFooterKind != obFooterNone {
@@ -871,7 +869,7 @@ func (a *App) renderOnboardingSyncDirCard(
 			design.Disclosure(c, "onboarding-sync-footer-disclosure", activeFooterKind != obFooterNone, func() {
 				switch renderKind {
 				case obFooterSetup:
-					ui.Column(c).Key("onboarding-sync-setup").
+					ui.Column(c.Key("onboarding-sync-setup")).
 						FillWidth().
 						Padding(10, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -929,7 +927,7 @@ func (a *App) renderOnboardingSyncDirCard(
 							})
 						})
 				case obFooterUnlock:
-					ui.Column(c).Key("onboarding-sync-unlock").
+					ui.Column(c.Key("onboarding-sync-unlock")).
 						FillWidth().
 						Padding(10, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -973,7 +971,7 @@ func (a *App) renderOnboardingSyncDirCard(
 					st.syncDirFocus = false
 					onboardingStateMu.Unlock()
 
-					edCol := ui.Column(c).Key("onboarding-syncdir-editor").
+					edCol := ui.Column(c.Key("onboarding-syncdir-editor")).
 						FillWidth().
 						Padding(10, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -1022,7 +1020,7 @@ func (a *App) renderOnboardingSyncDirCard(
 								Render(c)
 						})
 						if syncDirErr != "" {
-							ui.Row(c).Key("onboarding-syncdir-err").Gap(6).AlignItems(ui.Center).
+							ui.Row(c.Key("onboarding-syncdir-err")).Gap(6).AlignItems(ui.Center).
 								Children(func() {
 									design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
 									ui.Text(c, syncDirErr).
@@ -1043,7 +1041,7 @@ func (a *App) renderOnboardingSyncDirCard(
 						a.st.Invalidate()
 					}
 				case obFooterRecovery:
-					ui.Column(c).Key("onboarding-sync-recovery").
+					ui.Column(c.Key("onboarding-sync-recovery")).
 						FillWidth().
 						Padding(10, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -1052,7 +1050,7 @@ func (a *App) renderOnboardingSyncDirCard(
 							a.renderSyncRecoveryCard(c, "onboarding-sync", *lastRecKey, false)
 						})
 				case obFooterExisting:
-					ui.Row(c).Key("onboarding-syncdir-existing").
+					ui.Row(c.Key("onboarding-syncdir-existing")).
 						FillWidth().
 						Padding(8, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -1072,7 +1070,7 @@ func (a *App) renderOnboardingSyncDirCard(
 					if a.IsWorkspaceDeferred() && a.HasWorkspaceSwitcher() {
 						savedMsg = "Encrypted sync ready — will activate when you continue."
 					}
-					ui.Row(c).Key("onboarding-syncdir-saved").
+					ui.Row(c.Key("onboarding-syncdir-saved")).
 						FillWidth().
 						Padding(8, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -1096,7 +1094,7 @@ func (a *App) renderOnboardingSyncDirCard(
 	if rawSyncDir != "" {
 		pillText := compactOnboardingPath(rawSyncDir)
 		badgeFn = func() {
-			ui.Row(c).Key("onboarding-syncdir-pill").
+			ui.Row(c.Key("onboarding-syncdir-pill")).
 				Height(21).
 				MaxWidth(210).
 				Padding(0, 7).
@@ -1454,7 +1452,7 @@ func (a *App) renderOnboardingHotkeyCard(
 	}
 
 	footerFn := func() {
-		hkSlot := ui.Box(c).Key("onboarding-hotkey-status-slot").FillWidth().Shrink(0)
+		hkSlot := ui.Box(c.Key("onboarding-hotkey-status-slot")).FillWidth().Shrink(0)
 		lastErr := ui.Local(hkSlot, "err", func() string { return "" })
 		lastRec := ui.Local(hkSlot, "rec", func() bool { return false })
 		if displayErr != "" {
@@ -1467,7 +1465,7 @@ func (a *App) renderOnboardingHotkeyCard(
 		hkSlot.Children(func() {
 			design.Disclosure(c, "onboarding-hotkey-status", displayErr != "" || recording, func() {
 				if *lastErr != "" {
-					ui.Row(c).Key("onboarding-hotkey-err").
+					ui.Row(c.Key("onboarding-hotkey-err")).
 						FillWidth().
 						Padding(8, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -1484,7 +1482,7 @@ func (a *App) renderOnboardingHotkeyCard(
 								Shrink(1)
 						})
 				} else if *lastRec {
-					ui.Row(c).Key("onboarding-hotkey-hint").
+					ui.Row(c.Key("onboarding-hotkey-hint")).
 						FillWidth().
 						Padding(8, 0, 0, 0).
 						BorderWidth(0.5, 0, 0, 0).
@@ -1523,7 +1521,7 @@ func (a *App) renderOnboardingHotkeyCard(
 	if showInactive {
 		badgeFn = func() {
 			warnBg, warnFg, warnDot := syncLockedColors()
-			ui.Row(c).Key("onboarding-hotkey-inactive").
+			ui.Row(c.Key("onboarding-hotkey-inactive")).
 				Height(20).
 				Padding(0, 7).
 				Radius(design.RadiusPill).
@@ -1714,22 +1712,21 @@ func (a *App) renderOnboardingStep2(
 	seedDemoAllowed bool,
 	seedDemoEnabled bool,
 ) {
-	ui.Column(c).Key("onboarding-step-2").
+	ui.Column(c.Key("onboarding-step-2")).
 		FillWidth().
 		AlignItems(ui.Center).
 		Gap(22).
 		Transition(design.WithMotion(c, design.TransitionOnboardingStep(true))).
 		Children(func() {
 			// Centered hero: compact 44x44 P3 Mote emblem + bold title + concise subtitle.
-			ui.Column(c).Key("onboarding-hero-2").
+			ui.Column(c.Key("onboarding-hero-2")).
 				AlignItems(ui.Center).
 				FillWidth().
 				Gap(8).
 				Children(func() {
 					renderOnboardingMoteLogo(c, 44)
 
-					ui.Text(c, "Bring your existing notes").
-						Key("onboarding-step2-title").
+					ui.Text(c.Key("onboarding-step2-title"), "Bring your existing notes").
 						Font(theme.UIFamily()).
 						FontSize(26).
 						FontWeight(700).
@@ -1737,8 +1734,7 @@ func (a *App) renderOnboardingStep2(
 						TextColor(design.ColorForeground()).
 						TextAlign(ui.Center)
 
-					ui.Text(c, "Originals stay untouched.").
-						Key("onboarding-step2-subtitle").
+					ui.Text(c.Key("onboarding-step2-subtitle"), "Originals stay untouched.").
 						Font(theme.UIFamily()).
 						FontSize(13.5).
 						FontWeight(400).
@@ -1774,7 +1770,7 @@ func (a *App) renderOnboardingStep2(
 					}
 					srcName := importRes.SourceName
 					footerFn = func() {
-						ui.Row(c).Key("onboarding-import-result").
+						ui.Row(c.Key("onboarding-import-result")).
 							FillWidth().
 							Padding(10, 0, 0, 0).
 							BorderWidth(0.5, 0, 0, 0).
@@ -1810,7 +1806,7 @@ func (a *App) renderOnboardingStep2(
 				} else if importErr != "" {
 					errMsg := importErr
 					footerFn = func() {
-						ui.Row(c).Key("onboarding-import-err").
+						ui.Row(c.Key("onboarding-import-err")).
 							FillWidth().
 							Padding(10, 0, 0, 0).
 							BorderWidth(0.5, 0, 0, 0).
@@ -1895,13 +1891,13 @@ func renderOnboardingCapabilityStrip(c *ui.Context) {
 		{"onboarding-cap-canvas", "board", "Canvases", "Spatial notes & ink"},
 	}
 
-	ui.Row(c).Key("onboarding-capability-strip").
+	ui.Row(c.Key("onboarding-capability-strip")).
 		FillWidth().
 		AlignItems(ui.Stretch).
 		Gap(10).
 		Children(func() {
 			for _, it := range items {
-				ui.Column(c).Key(it.key).
+				ui.Column(c.Key(it.key)).
 					Grow(1).
 					Shrink(1).
 					MinWidth(0).
@@ -2164,7 +2160,7 @@ func renderOnboardingMoteLogo(c *ui.Context, size float32) {
 	if dark {
 		borderCol = theme.RGBF(255, 255, 255, 0.16)
 	}
-	tile := ui.Box(c).Key("onboarding-mote-logo").
+	tile := ui.Box(c.Key("onboarding-mote-logo")).
 		Size(size, size).
 		Radius(rad).
 		Border(0.75, borderCol)
@@ -2213,7 +2209,7 @@ func renderOnboardingMoteLogo(c *ui.Context, size float32) {
 }
 
 func renderOnboardingStepDots(c *ui.Context, step int) {
-	ui.Row(c).Key("onboarding-progress").
+	ui.Row(c.Key("onboarding-progress")).
 		Gap(6).
 		AlignItems(ui.Center).
 		Children(func() {
@@ -2225,8 +2221,7 @@ func renderOnboardingStepDots(c *ui.Context, step int) {
 					segW = 28
 					segBg = design.ColorBrandAccent()
 				}
-				ui.Box(c).
-					Key(fmt.Sprintf("onboarding-prog-%d", i)).
+				ui.Box(c.Key(fmt.Sprintf("onboarding-prog-%d", i))).
 					Size(segW, 4).
 					Radius(2).
 					Background(segBg).
@@ -2274,7 +2269,7 @@ func renderOnboardingSubtleAction(c *ui.Context, key, label string, disabled boo
 }
 
 func renderOnboardingGroupedPanel(c *ui.Context, key string, body func()) {
-	ui.Column(c).Key(key).
+	ui.Column(c.Key(key)).
 		FillWidth().
 		Radius(onboardingCardRad).
 		Background(design.ColorSurfaceSubtle()).
@@ -2300,7 +2295,7 @@ func renderOnboardingGlassCard(
 	rightFn func(),
 	footerFn func(),
 ) {
-	ui.Column(c).Key(key).
+	ui.Column(c.Key(key)).
 		FillWidth().
 		Padding(14, 16).
 		Gap(10).

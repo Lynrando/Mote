@@ -480,6 +480,124 @@ func TestPhase5KnowledgeGraphNodesEdgesHiddenIsolationAndSettling(t *testing.T) 
 	}
 }
 
+func TestPhase5KnowledgeGraphPointerMoveZoomAndPanDoNotPanic(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	n1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title: "Knowledge Graph Anchor Note",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote n1: %v", err)
+	}
+	linkDoc, _ := json.Marshal(map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type": "paragraph",
+				"content": []any{
+					map[string]any{"type": "noteLink", "attrs": map[string]any{
+						"targetId":  n1.ID,
+						"label":     n1.Title,
+						"rawTarget": n1.Title,
+					}},
+				},
+			},
+		},
+	})
+	if _, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:       "Knowledge Graph Neighbor Note",
+		ContentJSON: linkDoc,
+	}); err != nil {
+		t.Fatalf("CreateNote n2: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	fx.app.OpenGraphView(n1.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	// Pointer move, wheel zoom, and pan drag deliver InputEvent outside inFrame;
+	// HandleInput must use cached build/draw bounds rather than an expired ui.Element.
+	tt.Move(640, 420)
+	tt.Frame()
+
+	gs := fx.app.graphUI()
+	graphStateMu.Lock()
+	zoomBefore := gs.zoom
+	panXBefore := gs.panX
+	graphStateMu.Unlock()
+
+	tt.Wheel(640, 420, 0, -120)
+	tt.Frame()
+
+	tt.Press(200, 200)
+	tt.Move(260, 240)
+	tt.Release(260, 240)
+	tt.Frame()
+
+	graphStateMu.Lock()
+	zoomAfter := gs.zoom
+	panXAfter := gs.panX
+	graphStateMu.Unlock()
+
+	if zoomAfter <= zoomBefore {
+		t.Fatalf("expected wheel zoom-in to increase graph zoom (%.3f -> %.3f)", zoomBefore, zoomAfter)
+	}
+	if panXAfter == panXBefore {
+		t.Fatalf("expected canvas pan drag to change panX (%.2f -> %.2f)", panXBefore, panXAfter)
+	}
+}
+
+func TestPhase5SplitViewDividerDragResizesWithoutPanic(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	n1, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Split Left"})
+	if err != nil {
+		t.Fatalf("CreateNote n1: %v", err)
+	}
+	n2, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{Title: "Split Right"})
+	if err != nil {
+		t.Fatalf("CreateNote n2: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	fx.app.OpenNote(n1.ID)
+	fx.app.OpenSplitNote(n2.ID)
+	tt := ui.NewTesterWith(fx.app.MainView, 1280, 840, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.Frame()
+	tt.Frame()
+
+	ratioBefore := fx.app.SplitRatio()
+	// Sweep across center region to hit the 6pt draggable divider and drag it right.
+	for x := float32(600); x <= 800; x += 3 {
+		tt.Press(x, 420)
+		if fx.app.split.resizing {
+			tt.Move(x+60, 420)
+			tt.Frame()
+			tt.Release(x+60, 420)
+			tt.Frame()
+			break
+		}
+		tt.Release(x, 420)
+	}
+	if fx.app.SplitRatio() <= ratioBefore {
+		t.Fatalf("expected dragging Split View divider right to increase ratio (%.3f -> %.3f)", ratioBefore, fx.app.SplitRatio())
+	}
+}
+
 func TestPhase5UnlinkedMentionsTabOneClickLinkAndToastUndo(t *testing.T) {
 	fx := newShellFixture(t)
 	defer fx.cleanup()

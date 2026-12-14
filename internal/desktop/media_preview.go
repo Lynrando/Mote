@@ -500,11 +500,11 @@ func renderMediaWebViewElement(c *ui.Context, key string, wv mediaWebViewHandle)
 				design.ColorSurfaceWindowBackdrop(),
 			)
 		}
-		ui.Box(c).Key(key + "-host").Fill().Children(func() {
-			ui.WebView(c, realWV).Key(key).Fill()
+		ui.Box(c.Key(key + "-host")).Fill().Children(func() {
+			ui.WebView(c.Key(key), realWV).Fill()
 			// Prevent topbar and bottom-centered Liquid Glass capsules from sampling transparent-black
 			// OpHole pixels when floating over a full-bleed native PDF WebView.
-			ui.Box(c).Key(key + "-glass-guard").
+			ui.Box(c.Key(key + "-glass-guard")).
 				Absolute().Fill().
 				PassThrough().
 				Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -537,7 +537,7 @@ func renderMediaWebViewElement(c *ui.Context, key string, wv mediaWebViewHandle)
 		})
 		return
 	}
-	ui.Box(c).Key(key).Fill()
+	ui.Box(c.Key(key)).Fill()
 }
 
 // ClosePDF immediately destroys the active PDF preview WebView so idle RAM returns to zero.

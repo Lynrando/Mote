@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -627,5 +628,88 @@ func TestLiquidGlassOverlayClearanceAndMotion(t *testing.T) {
 		t.Fatalf("expected Find in page… input after Cmd+F")
 	} else if findInp.Bounds.Y < minHeaderBottom+10 {
 		t.Errorf("Find input Y = %.1f, want >= %.1f to clear floating topbar", findInp.Bounds.Y, minHeaderBottom+10)
+	}
+}
+
+func TestBrowseTopBarDeepFolderBreadcrumbAndCountNeverOverlapSearchPill(t *testing.T) {
+	fx := newShellFixture(t)
+	defer fx.cleanup()
+	ctx := context.Background()
+
+	f1, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "研发与工作项目"})
+	if err != nil {
+		t.Fatalf("CreateFolder f1: %v", err)
+	}
+	f2, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "Viking Work", ParentID: &f1.ID})
+	if err != nil {
+		t.Fatalf("CreateFolder f2: %v", err)
+	}
+	f3, err := fx.ops.CreateFolder(ctx, noteops.CreateFolderInput{Name: "AI Workflow Tasks", ParentID: &f2.ID})
+	if err != nil {
+		t.Fatalf("CreateFolder f3: %v", err)
+	}
+	if _, err := fx.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:    "Pipeline Overview",
+		FolderID: &f3.ID,
+	}); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := fx.st.Refresh(ctx); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	// Sidebar collapsed so topbar shows breadcrumb + count + Search pill simultaneously.
+	fx.st.UpdatePrefs(func(p *state.UIPrefs) {
+		p.SidebarCollapsed = true
+	})
+	fx.app.OpenFolder(f3.ID)
+
+	for _, winW := range []int{1024, 1180, 1280, 1440} {
+		t.Run(fmt.Sprintf("w=%d", winW), func(t *testing.T) {
+			for _, scheme := range []struct {
+				name string
+				mode contracts.ThemeMode
+				dark bool
+			}{
+				{"light", contracts.ThemeLight, false},
+				{"dark", contracts.ThemeDark, true},
+			} {
+				fx.app.SetThemeMode(scheme.mode)
+				tt := ui.NewTesterWith(fx.app.MainView, winW, 800, ui.TesterOptions{
+					Dark:        scheme.dark,
+					Preferences: ui.Preferences{ReduceMotion: true},
+				})
+				tt.SetTitleBar(ui.TitleBar{Height: 54, Left: 78, Bottom: 43})
+				tt.Frame()
+				tt.Frame()
+
+				searchNode, ok := tt.Access("Search")
+				if !ok {
+					t.Fatalf("expected topbar Search pill at width %d; access=%+v", winW, tt.AccessAll())
+				}
+				searchRight := searchNode.Bounds.X + searchNode.Bounds.W
+				// Check every visible topbar left-cluster element (breadcrumb segments & "1 item" counter)
+				// stays strictly to the left of the Search pill with >= 6pt clearance, and right controls
+				// stay strictly to the right of the Search pill with >= 6pt clearance.
+				for _, node := range tt.AccessAll() {
+					if node.Bounds.W <= 0 || node.Bounds.H <= 0 || node.Bounds.Y > 60 {
+						continue
+					}
+					switch node.Name {
+					case "Workspace", "研发与工作项目", "Viking Work", "AI Workflow Tasks", "1 item":
+						rightEdge := node.Bounds.X + node.Bounds.W
+						if rightEdge > searchNode.Bounds.X-6 {
+							t.Errorf("w=%d %s: topbar left item %q (X=%.1f..%.1f) overlaps/crowds Search pill (X=%.1f..%.1f)",
+								winW, scheme.name, node.Name, node.Bounds.X, rightEdge,
+								searchNode.Bounds.X, searchRight)
+						}
+					case "Select", "New", "Grid view", "List view":
+						if node.Bounds.X < searchRight+6 {
+							t.Errorf("w=%d %s: topbar right item %q (X=%.1f) overlaps/crowds Search pill (right=%.1f)",
+								winW, scheme.name, node.Name, node.Bounds.X, searchRight)
+						}
+					}
+				}
+			}
+		})
 	}
 }

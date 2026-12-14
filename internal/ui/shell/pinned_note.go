@@ -57,40 +57,40 @@ type PinnedNoteSession struct {
 	editor  contracts.BlockEditorHandle
 	toaster *design.Toaster
 
-	mu                 sync.Mutex
-	closed             bool
-	unsubChanges       func()
-	note               *noteops.NoteDetail
-	trashed            bool
-	missing            bool
-	deletedWithUnsaved bool
-	deletedIsMissing   bool
-	loadErr            string
-	title              string
-	lastSavedTitle     string
-	lastSavedJSON      json.RawMessage
-	pendingTitle       string
-	pendingJSON        json.RawMessage
-	savingTitle        string
-	savingJSON         json.RawMessage
-	dirty              bool
-	pendingFromEditor  bool
-	saveDue            bool
-	saveTimerGen       uint64
-	editSeq            uint64
-	savedSeq           uint64
-	inFlightSeq        uint64
-	saving             bool
-	savingCount        int
-	saveDone           chan struct{}
-	saveTimer          *time.Timer
-	editorGate         editorAccessGate
-	lastSavedAt        time.Time
-	savedConfirmShow   bool
-	savedConfirmUntil  time.Time
-	extReloadNote      *noteops.NoteDetail
-	extReloadTrashed   bool
-	extReloadMissing   bool
+	mu                  sync.Mutex
+	closed              bool
+	unsubChanges        func()
+	note                *noteops.NoteDetail
+	trashed             bool
+	missing             bool
+	deletedWithUnsaved  bool
+	deletedIsMissing    bool
+	loadErr             string
+	title               string
+	lastSavedTitle      string
+	lastSavedJSON       json.RawMessage
+	pendingTitle        string
+	pendingJSON         json.RawMessage
+	savingTitle         string
+	savingJSON          json.RawMessage
+	dirty               bool
+	pendingFromEditor   bool
+	saveDue             bool
+	saveTimerGen        uint64
+	editSeq             uint64
+	savedSeq            uint64
+	inFlightSeq         uint64
+	saving              bool
+	savingCount         int
+	saveDone            chan struct{}
+	saveTimer           *time.Timer
+	editorGate          editorAccessGate
+	lastSavedAt         time.Time
+	savedConfirmShow    bool
+	savedConfirmUntil   time.Time
+	extReloadNote       *noteops.NoteDetail
+	extReloadTrashed    bool
+	extReloadMissing    bool
 	hasExtStateUpdate   bool
 	lastWindowTitle     string
 	changeWorkerStarted bool
@@ -1659,13 +1659,13 @@ func (s *PinnedNoteSession) renderDeletedUnsavedBanner(c *ui.Context, isMissing 
 	if isMissing {
 		msg = "Deleted elsewhere — unsaved edits kept here."
 	}
-	ui.Row(c).Key("pn-deleted-unsaved-wrap").
+	ui.Row(c.Key("pn-deleted-unsaved-wrap")).
 		FillWidth().
 		Padding(4, 12, 4, 12).
 		Justify(ui.Center).
 		Shrink(0).
 		Children(func() {
-			banner := ui.Row(c).Key("pn-deleted-unsaved-banner").
+			banner := ui.Row(c.Key("pn-deleted-unsaved-banner")).
 				FillWidth().
 				Padding(6, 8, 6, 10).
 				Gap(8).
@@ -1740,7 +1740,7 @@ func (s *PinnedNoteSession) View(c *ui.Context) {
 		c.Root().Background(design.ColorSurfaceCompanionBackdrop())
 	}
 
-	root := ui.Column(c).Key("pn-root-" + s.noteID).Fill()
+	root := ui.Column(c.Key("pn-root-" + s.noteID)).Fill()
 	applySecondaryWindowBackdrop(c, root, dark)
 
 	savedThisFrame := false
@@ -1875,7 +1875,7 @@ func (s *PinnedNoteSession) renderHeader(
 	iconR := design.RadiusPill
 	hdrH, padLeft, padRight := companionTitleBarMetrics(c, pinnedNoteHeaderH, 14, 10)
 
-	ui.Row(c).Key("pn-header").
+	ui.Row(c.Key("pn-header")).
 		FillWidth().
 		Height(hdrH).
 		Padding(0, padRight, 0, padLeft).
@@ -1885,13 +1885,13 @@ func (s *PinnedNoteSession) renderHeader(
 		Children(func() {
 			// Left: transient live status indicator only when active (also draggable)
 			if statusText != "" {
-				ui.Row(c).Key("pn-status").
+				ui.Row(c.Key("pn-status")).
 					Gap(6).
 					AlignItems(ui.Center).
 					Shrink(0).
 					DragWindow().
 					Children(func() {
-						ui.Box(c).Key("pn-status-dot").
+						ui.Box(c.Key("pn-status-dot")).
 							Size(6, 6).
 							Radius(3).
 							Background(dotCol).
@@ -1906,10 +1906,10 @@ func (s *PinnedNoteSession) renderHeader(
 			}
 
 			// Middle: generous draggable handle
-			ui.Box(c).Key("pn-header-drag").Grow(1).FillHeight().DragWindow()
+			ui.Box(c.Key("pn-header-drag")).Grow(1).FillHeight().DragWindow()
 
 			// Right: Always-on-top toggle + Open in main window (native macOS traffic lights handle window close)
-			ui.Row(c).Key("pn-header-actions").Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c.Key("pn-header-actions")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 				pinLabel := "Always on top"
 				pinIcon := "pin-off"
 				if alwaysOnTop {
@@ -1997,7 +1997,7 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 	}
 
 	renderTitleHeader := func(c *ui.Context) {
-		ui.Column(c).Key("pn-title-wrap").
+		ui.Column(c.Key("pn-title-wrap")).
 			FillWidth().
 			Padding(6, 0, 6, 0).
 			Shrink(0).
@@ -2048,7 +2048,7 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 		initialJSON = tiptap.EmptyDocBytes()
 	}
 
-	ui.Box(c).Key("pn-canvas").
+	ui.Box(c.Key("pn-canvas")).
 		FillWidth().
 		Grow(1).
 		Shrink(1).
@@ -2084,7 +2084,7 @@ func (s *PinnedNoteSession) renderEditorCanvas(
 }
 
 func (s *PinnedNoteSession) renderTrashedState(c *ui.Context) {
-	ui.Column(c).Key("pn-trashed-state").
+	ui.Column(c.Key("pn-trashed-state")).
 		FillWidth().
 		Grow(1).
 		Center().
@@ -2102,7 +2102,7 @@ func (s *PinnedNoteSession) renderTrashedState(c *ui.Context) {
 				FontSize(design.TextXS).
 				TextColor(design.ColorMutedForeground())
 
-			ui.Row(c).Key("pn-trashed-actions").
+			ui.Row(c.Key("pn-trashed-actions")).
 				Margin(8, 0, 0, 0).
 				Gap(8).
 				AlignItems(ui.Center).
@@ -2134,7 +2134,7 @@ func (s *PinnedNoteSession) renderMissingState(c *ui.Context) {
 		desc = loadErr
 		iconName = "triangle-alert"
 	}
-	ui.Column(c).Key("pn-missing-state").
+	ui.Column(c.Key("pn-missing-state")).
 		FillWidth().
 		Grow(1).
 		Center().
@@ -2152,7 +2152,7 @@ func (s *PinnedNoteSession) renderMissingState(c *ui.Context) {
 				FontSize(design.TextXS).
 				TextColor(design.ColorMutedForeground())
 
-			ui.Row(c).Key("pn-missing-actions").
+			ui.Row(c.Key("pn-missing-actions")).
 				Margin(8, 0, 0, 0).
 				Gap(8).
 				AlignItems(ui.Center).

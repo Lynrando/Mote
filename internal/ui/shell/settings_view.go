@@ -373,7 +373,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 		st.lastScrollSec = sec
 		st.scroll = ui.ScrollState{}
 	}
-	sc := ui.Scroll(c).Key("settings-scroll").TrackScroll(&st.scroll).Fill()
+	sc := ui.Scroll(c.Key("settings-scroll")).TrackScroll(&st.scroll).Fill()
 	if vh := sc.Bounds().H; vh > 0 {
 		st.viewportH = vh
 	} else if _, winH := c.Size(); winH > 0 {
@@ -383,12 +383,12 @@ func (a *App) renderSettingsView(c *ui.Context) {
 	}
 	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.Children(func() {
-		ui.Column(c).Key("mote-settings-root").
+		ui.Column(c.Key("mote-settings-root")).
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(HeaderH+26, 32, 36, 32).
 			Children(func() {
-				ui.Column(c).Key("settings-content").
+				ui.Column(c.Key("settings-content")).
 					FillWidth().
 					MaxWidth(settingsContentMaxW).
 					Gap(18).
@@ -396,7 +396,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 						// Header row: "Settings" (24pt bold) on left + clean pill tabs on right
 						// (Topbar already provides the single "← Back > Settings" navigation pill.)
 						// Fade smoothly 1:1 with scroll before the tab pill meets mote-topbar.
-						settingsHdr := ui.Row(c).Key("settings-header").
+						settingsHdr := ui.Row(c.Key("settings-header")).
 							FillWidth().
 							AlignItems(ui.Center).
 							Justify(ui.SpaceBetween).
@@ -428,7 +428,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 								{key: settingsSecTrash, label: "Trash"},
 							}
 							tabR := design.RadiusPill
-							tabBar := ui.Row(c).Key("settings-tabs").Height(36).Padding(2.1).Gap(2).AlignItems(ui.Center)
+							tabBar := ui.Row(c.Key("settings-tabs")).Height(36).Padding(2.1).Gap(2).AlignItems(ui.Center)
 							design.ApplyLiquidGlass(c, tabBar, design.GlassPill, tabR)
 							tabBar.Children(func() {
 								for _, tab := range tabs {
@@ -473,7 +473,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 									}
 									btn.Children(func() {
 										if active {
-											pill := ui.Box(c).Key("settings-tab-active-pill").
+											pill := ui.Box(c.Key("settings-tab-active-pill")).
 												Absolute().Top(0).Right(0).Bottom(0).Left(0).
 												ZIndex(-1).
 												PassThrough().
@@ -504,7 +504,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 						})
 
 						// Active Settings Card (instant stage switch without offscreen route-fade group pass)
-						ui.Column(c).Key("settings-stage-" + sec).
+						ui.Column(c.Key("settings-stage-" + sec)).
 							FillWidth().
 							Children(func() {
 								switch sec {
@@ -526,7 +526,7 @@ func (a *App) renderSettingsView(c *ui.Context) {
 }
 
 func renderSettingsCardShell(c *ui.Context, id string, body func()) {
-	card := ui.Column(c).Key(id).
+	card := ui.Column(c.Key(id)).
 		FillWidth().
 		Clip()
 	design.ApplyLiquidGlass(c, card, design.GlassCard, design.SurfaceRadiusIsland)
@@ -544,7 +544,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 
 	renderSettingsCardShell(c, "settings-card-appearance", func() {
 		// Section 1: Theme (System | Light | Dark)
-		ui.Column(c).Key("settings-row-theme").
+		ui.Column(c.Key("settings-row-theme")).
 			FillWidth().
 			Padding(13, 20).
 			Gap(10).
@@ -556,7 +556,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 					FontWeight(500).
 					TextColor(design.ColorForeground())
 
-				ui.Row(c).Key("settings-theme-cards").
+				ui.Row(c.Key("settings-theme-cards")).
 					FillWidth().
 					Gap(14).
 					AlignItems(ui.Start).
@@ -585,7 +585,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 		design.Separator(c)
 
 		// Section 3: Page width (Standard | Wide | Full)
-		ui.Column(c).Key("settings-row-width").
+		ui.Column(c.Key("settings-row-width")).
 			FillWidth().
 			Padding(13, 20).
 			Gap(10).
@@ -604,7 +604,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 						TextColor(design.ColorMutedForeground())
 				})
 
-				ui.Row(c).Key("settings-width-cards").
+				ui.Row(c.Key("settings-width-cards")).
 					FillWidth().
 					Gap(14).
 					AlignItems(ui.Start).
@@ -634,7 +634,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 
 		// Section 3: Text size (Small | Default | Large)
 		curScale := state.NormalizeUIFontScale(prefs.UIFontScale)
-		ui.Row(c).Key("settings-row-text-size").
+		ui.Row(c.Key("settings-row-text-size")).
 			FillWidth().
 			Padding(14, 20).
 			AlignItems(ui.Center).
@@ -663,7 +663,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 					{val: state.UIFontScaleDefault, label: "Default"},
 					{val: state.UIFontScaleLarge, label: "Large"},
 				}
-				seg := ui.Row(c).Key("settings-text-size-seg").
+				seg := ui.Row(c.Key("settings-text-size-seg")).
 					Height(32).
 					Padding(2.5).
 					Gap(2).
@@ -697,7 +697,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 						}
 						btn.Children(func() {
 							if active {
-								pill := ui.Box(c).Key("settings-text-size-active-pill").
+								pill := ui.Box(c.Key("settings-text-size-active-pill")).
 									Absolute().Top(0).Right(0).Bottom(0).Left(0).
 									ZIndex(-1).
 									PassThrough().
@@ -721,7 +721,7 @@ func (a *App) renderSettingsAppearanceCard(c *ui.Context, prefs state.UIPrefs) {
 
 		// Section 4: Accessibility — Reduce transparency (binds directly to prefs.OpaqueWindow)
 		opaqueOn := prefs.OpaqueWindow
-		ui.Row(c).Key("settings-row-reduce-transparency").
+		ui.Row(c.Key("settings-row-reduce-transparency")).
 			FillWidth().
 			Padding(14, 20).
 			AlignItems(ui.Center).
@@ -792,7 +792,7 @@ func (a *App) renderSettingsSyncDataCard(c *ui.Context, snap state.WorkspaceSnap
 		design.Separator(c)
 
 		// Section 5: Demo workspace ("Load demo")
-		ui.Row(c).Key("settings-row-demo").
+		ui.Row(c.Key("settings-row-demo")).
 			FillWidth().
 			Padding(14, 20).
 			AlignItems(ui.Center).
@@ -839,7 +839,7 @@ func (a *App) renderSettingsSyncDataCard(c *ui.Context, snap state.WorkspaceSnap
 		design.Separator(c)
 
 		// Section 6: Developer tools (collapsible CLI, Agent Skill, and MCP setup reference)
-		ui.Column(c).Key("settings-row-devtools").
+		ui.Column(c.Key("settings-row-devtools")).
 			FillWidth().
 			Children(func() {
 				togBtn := ui.ButtonBase(c.Key("settings-devtools-toggle")).
@@ -890,7 +890,7 @@ func (a *App) renderSettingsSyncDataCard(c *ui.Context, snap state.WorkspaceSnap
 		design.Separator(c)
 
 		// Section 7: Subtle entry point to revisit the initial welcome setup guide
-		ui.Row(c).Key("settings-row-replay-onboarding").
+		ui.Row(c.Key("settings-row-replay-onboarding")).
 			FillWidth().
 			Padding(12, 20).
 			AlignItems(ui.Center).
@@ -958,7 +958,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 		pillLabel = "Paused"
 	}
 
-	ui.Column(c).Key("settings-row-syncdir").
+	ui.Column(c.Key("settings-row-syncdir")).
 		FillWidth().
 		Padding(14, 20).
 		Gap(10).
@@ -980,7 +980,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 
 							if syncEnabled {
 								syncDetail := formatSyncStatusLabel(syncSt, time.Now())
-								pillEl := ui.Row(c).Key("settings-sync-status-pill").
+								pillEl := ui.Row(c.Key("settings-sync-status-pill")).
 									Height(20).
 									Padding(0, 8).
 									Radius(design.RadiusPill).
@@ -1038,8 +1038,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 										Font(theme.UIFamily()).
 										FontSize(11.5).
 										TextColor(design.ColorMutedForeground())
-									ui.Text(c, inlineDetail).
-										Key("settings-sync-inline-detail").
+									ui.Text(c.Key("settings-sync-inline-detail"), inlineDetail).
 										SingleLine().
 										Font(theme.UIFamily()).
 										FontSize(11.5).
@@ -1110,7 +1109,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 				})
 
 			if strings.TrimSpace(syncSt.LastError) != "" {
-				ui.Row(c).Key("settings-sync-error").
+				ui.Row(c.Key("settings-sync-error")).
 					FillWidth().
 					Gap(8).
 					AlignItems(ui.Center).
@@ -1136,7 +1135,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			}
 
 			if syncEnabled && (len(recentConflicts) > 0 || syncSt.LastConflicts > 0) {
-				ui.Column(c).Key("settings-sync-conflicts").
+				ui.Column(c.Key("settings-sync-conflicts")).
 					FillWidth().
 					Padding(8, 10).
 					Gap(5).
@@ -1223,7 +1222,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			showUnlock := !showSetup && (authSnap.mode == syncAuthUnlockExisting || showActiveLockedUnlock)
 			showChangePass := !showSetup && !showUnlock && authSnap.mode == syncAuthChangePass && syncEnabled && !syncLocked
 			authPanelOpen := showSetup || showUnlock || showChangePass
-			authSlot := ui.Box(c).Key("settings-sync-auth-slot").FillWidth().Shrink(0)
+			authSlot := ui.Box(c.Key("settings-sync-auth-slot")).FillWidth().Shrink(0)
 			lastAuthKind := ui.Local(authSlot, "kind", func() int { return 0 })
 			lastTargetDir := ui.Local(authSlot, "targetDir", func() string { return "" })
 			lastSwitching := ui.Local(authSlot, "switching", func() bool { return false })
@@ -1261,7 +1260,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 			}
 
 			if editingDir {
-				ui.Column(c).Key("settings-syncdir-inline").
+				ui.Column(c.Key("settings-syncdir-inline")).
 					FillWidth().
 					Gap(6).
 					Children(func() {
@@ -1310,7 +1309,7 @@ func (a *App) renderSettingsSyncDirRow(c *ui.Context, st *settingsViewState) {
 									Render(c)
 							})
 						if syncDirErr != "" {
-							ui.Row(c).Key("settings-syncdir-err").Gap(6).AlignItems(ui.Center).
+							ui.Row(c.Key("settings-syncdir-err")).Gap(6).AlignItems(ui.Center).
 								Children(func() {
 									design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
 									ui.Text(c, syncDirErr).
@@ -1484,7 +1483,7 @@ func (a *App) confirmDisconnectSync(st *settingsViewState) {
 }
 
 func (a *App) renderSettingsDataBackupRow(c *ui.Context) {
-	ui.Row(c).Key("settings-row-data-backup").
+	ui.Row(c.Key("settings-row-data-backup")).
 		FillWidth().
 		Padding(14, 20).
 		AlignItems(ui.Center).
@@ -1733,7 +1732,7 @@ func (a *App) submitSettingsSyncChangePass(st *settingsViewState) {
 
 func (a *App) renderSettingsSyncSetupPanel(c *ui.Context, st *settingsViewState, snap syncAuthForm) {
 	outerR, pad, innerR := syncSubpanelRadii()
-	ui.Column(c).Key("settings-sync-setup-panel").
+	ui.Column(c.Key("settings-sync-setup-panel")).
 		FillWidth().
 		Padding(pad, 12).
 		Radius(outerR).
@@ -1790,7 +1789,7 @@ func (a *App) renderSettingsSyncSetupPanel(c *ui.Context, st *settingsViewState,
 
 func (a *App) renderSettingsSyncUnlockPanel(c *ui.Context, st *settingsViewState, targetDir string, isSwitching bool, snap syncAuthForm) {
 	outerR, pad, innerR := syncSubpanelRadii()
-	ui.Column(c).Key("settings-sync-unlock-panel").
+	ui.Column(c.Key("settings-sync-unlock-panel")).
 		FillWidth().
 		Padding(pad, 12).
 		Radius(outerR).
@@ -1830,7 +1829,7 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 	passDraft := snap.passDraft
 	passConfirm := snap.confirmDraft
 
-	ui.Column(c).Key("settings-sync-changepass-panel").
+	ui.Column(c.Key("settings-sync-changepass-panel")).
 		FillWidth().
 		Padding(pad, 12).
 		Radius(outerR).
@@ -1912,8 +1911,7 @@ func (a *App) renderSettingsSyncChangePassPanel(c *ui.Context, st *settingsViewS
 			})
 
 			if snap.errText != "" {
-				ui.Text(c, snap.errText).
-					Key("settings-sync-auth-err").
+				ui.Text(c.Key("settings-sync-auth-err"), snap.errText).
 					Font(theme.UIFamily()).
 					FontSize(design.TextXS).
 					TextColor(design.ColorDestructive())
@@ -2471,7 +2469,7 @@ func (a *App) renderSettingsShortcutsCard(c *ui.Context, snap state.WorkspaceSna
 	curAcc := effectiveQuickNoteAccelerator(snap)
 	groups := buildUnifiedShortcutGroups(snap)
 
-	ui.Column(c).Key("settings-shortcuts-groups").FillWidth().Gap(16).Children(func() {
+	ui.Column(c.Key("settings-shortcuts-groups")).FillWidth().Gap(16).Children(func() {
 		for gi, grp := range groups {
 			group := grp
 			renderSettingsCardShell(c, fmt.Sprintf("settings-card-shortcuts-%d", gi), func() {
@@ -2493,7 +2491,7 @@ func (a *App) renderSettingsShortcutsCard(c *ui.Context, snap state.WorkspaceSna
 						a.renderSettingsQuickNoteHotkeyRow(c, st, entry, curAcc)
 						continue
 					}
-					ui.Row(c).Key("settings-sc-"+entry.id).
+					ui.Row(c.Key("settings-sc-"+entry.id)).
 						FillWidth().
 						Padding(11, 18).
 						AlignItems(ui.Center).
@@ -2550,7 +2548,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 		a.ToastSuccess("Quick Note shortcut disabled")
 	}
 
-	ui.Column(c).Key("settings-sc-"+entry.id).
+	ui.Column(c.Key("settings-sc-"+entry.id)).
 		FillWidth().
 		Padding(11, 18).
 		Gap(6).
@@ -2570,7 +2568,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 							TextColor(design.ColorForeground())
 						if showInactive {
 							warnBg, warnFg, warnDot := syncLockedColors()
-							ui.Row(c).Key("settings-qn-hotkey-inactive").
+							ui.Row(c.Key("settings-qn-hotkey-inactive")).
 								Height(20).
 								Padding(0, 7).
 								Radius(design.RadiusPill).
@@ -2769,7 +2767,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 					})
 				})
 
-			hkSlot := ui.Box(c).Key("settings-qn-hotkey-status-slot").FillWidth().Shrink(0)
+			hkSlot := ui.Box(c.Key("settings-qn-hotkey-status-slot")).FillWidth().Shrink(0)
 			lastHkErr := ui.Local(hkSlot, "err", func() string { return "" })
 			lastHkRec := ui.Local(hkSlot, "rec", func() bool { return false })
 			if displayErr != "" {
@@ -2782,7 +2780,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 			hkSlot.Children(func() {
 				design.Disclosure(c, "settings-qn-hotkey-status", displayErr != "" || recording, func() {
 					if *lastHkErr != "" {
-						ui.Row(c).Key("settings-qn-hotkey-err").FillWidth().Gap(6).AlignItems(ui.Center).
+						ui.Row(c.Key("settings-qn-hotkey-err")).FillWidth().Gap(6).AlignItems(ui.Center).
 							Children(func() {
 								design.Icon(c, "triangle-alert", 12, design.ColorDestructive())
 								ui.Text(c, *lastHkErr).
@@ -2793,7 +2791,7 @@ func (a *App) renderSettingsQuickNoteHotkeyRow(
 									Shrink(1)
 							})
 					} else if *lastHkRec {
-						ui.Row(c).Key("settings-qn-hotkey-hint").Gap(5).AlignItems(ui.Center).
+						ui.Row(c.Key("settings-qn-hotkey-hint")).Gap(5).AlignItems(ui.Center).
 							Children(func() {
 								ui.Text(c, "Press a shortcut combination,").
 									SingleLine().
@@ -2832,7 +2830,7 @@ func renderSettingsTrashRow(
 	purgeKey string,
 	onPurge func(),
 ) ui.Element {
-	row := ui.Row(c).Key(rowKey).
+	row := ui.Row(c.Key(rowKey)).
 		FillWidth().
 		Padding(11, 18).
 		AlignItems(ui.Center).
@@ -2912,7 +2910,7 @@ func (a *App) renderSettingsTrashCard(
 ) {
 	renderSettingsCardShell(c, "settings-card-trash", func() {
 		if trashCount == 0 {
-			ui.Column(c).Key("settings-trash-empty").
+			ui.Column(c.Key("settings-trash-empty")).
 				FillWidth().
 				Padding(32, 18).
 				Gap(4).
@@ -2934,7 +2932,7 @@ func (a *App) renderSettingsTrashCard(
 		}
 
 		// Header row keeps Empty Trash reachable without scrolling past long lists (mirrors Hidden Trash).
-		ui.Row(c).Key("settings-trash-header").
+		ui.Row(c.Key("settings-trash-header")).
 			FillWidth().
 			Padding(10, 18).
 			AlignItems(ui.Center).
@@ -2995,7 +2993,7 @@ func (a *App) renderSettingsTrashCard(
 		}
 
 		if topSpacerH > 0 {
-			ui.Box(c).Key("settings-trash-virt-top").FillWidth().Height(topSpacerH).Shrink(0)
+			ui.Box(c.Key("settings-trash-virt-top")).FillWidth().Height(topSpacerH).Shrink(0)
 		}
 
 		var measuredRowH float32
@@ -3124,7 +3122,7 @@ func (a *App) renderSettingsTrashCard(
 			st.trashRowH = measuredRowH
 		}
 		if botSpacerH > 0 {
-			ui.Box(c).Key("settings-trash-virt-bot").FillWidth().Height(botSpacerH).Shrink(0)
+			ui.Box(c.Key("settings-trash-virt-bot")).FillWidth().Height(botSpacerH).Shrink(0)
 		}
 	})
 }
@@ -3246,7 +3244,7 @@ func (a *App) renderSettingsCLIMCPSections(c *ui.Context) {
 	mcpEndpoint := a.localMCPEndpoint()
 
 	renderCodeSnippet := func(id, title, copyLabel, code string) {
-		ui.Column(c).Key(id).FillWidth().Gap(6).Children(func() {
+		ui.Column(c.Key(id)).FillWidth().Gap(6).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Text(c, title).
 					SingleLine().
@@ -3269,7 +3267,7 @@ func (a *App) renderSettingsCLIMCPSections(c *ui.Context) {
 					Label(copyLabel)
 			})
 
-			ui.Box(c).Key(id+"-box").
+			ui.Box(c.Key(id+"-box")).
 				FillWidth().
 				Padding(10, 12).
 				Radius(design.SurfaceRadiusControl()).
@@ -3285,9 +3283,9 @@ func (a *App) renderSettingsCLIMCPSections(c *ui.Context) {
 		})
 	}
 
-	ui.Column(c).Key("settings-card-cli-mcp").FillWidth().Children(func() {
+	ui.Column(c.Key("settings-card-cli-mcp")).FillWidth().Children(func() {
 		// Section 1: CLI & Agent Skill (read-only setup reference)
-		ui.Column(c).Key("settings-cli-section").
+		ui.Column(c.Key("settings-cli-section")).
 			FillWidth().
 			Padding(16, 20).
 			Gap(12).
@@ -3317,7 +3315,7 @@ func (a *App) renderSettingsCLIMCPSections(c *ui.Context) {
 		design.Separator(c)
 
 		// Section 2: MCP Server (read-only stdio + local HTTP reference)
-		ui.Column(c).Key("settings-mcp-section").
+		ui.Column(c.Key("settings-mcp-section")).
 			FillWidth().
 			Padding(16, 20).
 			Gap(12).

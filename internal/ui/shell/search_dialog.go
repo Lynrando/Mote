@@ -704,13 +704,13 @@ func (a *App) buildSearchItemsCore(
 			key: "act-split-swap", section: "Actions", title: "Swap Split Panes",
 			subtitle: "Swap left and right workspace panes",
 			icon:     "arrow-left", isCommand: true,
-			run:      func() { a.SwapSplitPanes() },
+			run: func() { a.SwapSplitPanes() },
 		},
 		{
 			key: "act-split-close", section: "Actions", title: "Close Split View",
 			subtitle: "Close the secondary right-hand pane",
 			icon:     "x", isCommand: true,
-			run:      func() { a.CloseSplitView() },
+			run: func() { a.CloseSplitView() },
 		},
 		{
 			key: "act-import-files", section: "Actions", title: "Import Markdown Files…", subtitle: "Markdown files or .zip backups",
@@ -2045,7 +2045,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					if theme.Dark() && design.UseLiquidGlass(c) {
 						// Subtle neutral tint veil preserves dark legibility over vivid backdrop folders
 						// without disabling the sheet's native Liquid Glass backdrop material.
-						ui.Box(c).Key("search-dark-veil").
+						ui.Box(c.Key("search-dark-veil")).
 							Absolute().Top(0).Right(0).Bottom(0).Left(0).
 							ZIndex(-1).
 							PassThrough().
@@ -2061,7 +2061,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					a.searchFocus = false
 					const searchPlaceholder = "Search notes, #tags, or > commands…"
 					var searchIn ui.Element
-					searchRow := ui.Row(c).Key("search-input").
+					searchRow := ui.Row(c.Key("search-input")).
 						FillWidth().
 						Height(38).
 						Padding(0, 10).
@@ -2136,7 +2136,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					design.Separator(c)
 
 					if queryErr != "" {
-						ui.Row(c).Key("search-query-err").
+						ui.Row(c.Key("search-query-err")).
 							FillWidth().
 							Padding(2, 10).
 							Gap(6).
@@ -2152,11 +2152,11 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					}
 
 					// Scrollable results area (fixed height so typing never jumps the dialog vertically)
-					sc := ui.Scroll(c).Key("search-results-scroll").FillWidth().Height(340).TrackScroll(&a.searchScroll)
+					sc := ui.Scroll(c.Key("search-results-scroll")).FillWidth().Height(340).TrackScroll(&a.searchScroll)
 					design.ApplyScrollbar(sc, 0)
 					sc.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
-							topAnchor := ui.Box(c).Key("search-results-top").Height(0)
+							topAnchor := ui.Box(c.Key("search-results-top")).Height(0)
 							if len(items) == 0 {
 								a.searchScrollToSelected = false
 								ui.Column(c).FillWidth().Padding(28, 12).Center().Gap(10).Children(func() {
@@ -2235,7 +2235,7 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 								}
 							}
 							if topGap > 0 {
-								ui.Box(c).Key("search-virt-top").FillWidth().Height(topGap)
+								ui.Box(c.Key("search-virt-top")).FillWidth().Height(topGap)
 							}
 
 							lastSection := ""
@@ -2342,10 +2342,10 @@ func (a *App) renderSearchDialog(c *ui.Context, snap state.WorkspaceSnapshot, pr
 								})
 							}
 							if botGap > 0 {
-								ui.Box(c).Key("search-virt-bot").FillWidth().Height(botGap)
+								ui.Box(c.Key("search-virt-bot")).FillWidth().Height(botGap)
 							}
 							if truncated {
-								ui.Box(c).Key("search-truncated-hint").FillWidth().Padding(8, 10, 4, 10).Center().Children(func() {
+								ui.Box(c.Key("search-truncated-hint")).FillWidth().Padding(8, 10, 4, 10).Center().Children(func() {
 									ui.Text(c, "Showing top matches — type more to refine").
 										SingleLine().
 										Font(theme.UIFamily()).

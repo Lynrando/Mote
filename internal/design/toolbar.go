@@ -136,10 +136,11 @@ func (t *Toggle) Render(c *ui.Context) ui.Element {
 	}
 	fg := ColorForeground()
 
-	el := ui.ButtonBase(c)
+	kc := c
 	if t.id != "" {
-		el.Key(t.id)
+		kc = c.Key(t.id)
 	}
+	el := ui.ButtonBase(kc)
 	el.Height(h).
 		MinWidth(h).
 		Padding(0, 10, 0, pl).
@@ -253,10 +254,11 @@ func (bg *ButtonGroup) Separator() *ButtonGroup {
 
 // Render builds the joined ButtonGroup row.
 func (bg *ButtonGroup) Render(c *ui.Context) ui.Element {
-	el := ui.Row(c).AlignItems(ui.Stretch).Shrink(0)
+	kc := c
 	if bg.id != "" {
-		el.Key(bg.id)
+		kc = c.Key(bg.id)
 	}
+	el := ui.Row(kc).AlignItems(ui.Stretch).Shrink(0)
 	n := len(bg.entries)
 	el.Children(func() {
 		for i, entry := range bg.entries {
@@ -323,10 +325,11 @@ func (tb *Toolbar) Overlay(fn func(c *ui.Context)) *Toolbar {
 // Render builds the floating Toolbar surface and its item row + overlays inside InRaised.
 func (tb *Toolbar) Render(c *ui.Context, itemsFn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
-	el := ui.Box(c)
+	kc := c
 	if tb.id != "" {
-		el.Key(tb.id)
+		kc = c.Key(tb.id)
 	}
+	el := ui.Box(kc)
 	trans := TransitionFloatingToolbar()
 	if tb.customTrans != nil {
 		trans = *tb.customTrans

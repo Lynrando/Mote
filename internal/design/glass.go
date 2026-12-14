@@ -620,10 +620,11 @@ func (d *Drawer) OnClickOutside(fn func()) *Drawer          { d.onClickOutside =
 // Render builds the floating Drawer element using a single GlassDrawer pass and executes fn inside InRaised.
 func (d *Drawer) Render(c *ui.Context, fn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
-	el := ui.Column(c)
+	kc := c
 	if d.id != "" {
-		el.Key(d.id)
+		kc = c.Key(d.id)
 	}
+	el := ui.Column(kc)
 	trans := TransitionDrawerRight()
 	if d.customTrans != nil {
 		trans = *d.customTrans

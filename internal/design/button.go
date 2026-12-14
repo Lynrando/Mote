@@ -221,10 +221,11 @@ func (b *Button) Render(c *ui.Context) ui.Element {
 		gap = b.gapVal
 	}
 
-	el := ui.ButtonBase(c)
+	kc := c
 	if b.id != "" {
-		el.Key(b.id)
+		kc = c.Key(b.id)
 	}
+	el := ui.ButtonBase(kc)
 	el.Height(h).
 		Gap(gap).
 		Shrink(0).

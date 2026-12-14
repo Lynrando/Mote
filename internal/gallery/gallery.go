@@ -25,9 +25,9 @@ const (
 )
 
 const (
-	headerHeight  float32 = 52
-	sidebarWidth  float32 = 200
-	noticeLife            = 1800 * time.Millisecond
+	headerHeight float32 = 52
+	sidebarWidth float32 = 200
+	noticeLife           = 1800 * time.Millisecond
 )
 
 type pageDef struct {
@@ -313,8 +313,7 @@ func (g *Gallery) View(c *ui.Context) {
 	theme.WithDark(shellDark, func() {
 		c.Root().Background(design.ColorBackground())
 
-		ui.Column(c).
-			Key("gallery-root").
+		ui.Column(c.Key("gallery-root")).
 			Fill().
 			Background(design.ColorBackground()).
 			Font(theme.UIFamily()).
@@ -322,8 +321,7 @@ func (g *Gallery) View(c *ui.Context) {
 			Children(func() {
 				g.renderTopBar(c)
 
-				ui.Row(c).
-					Key("gallery-body").
+				ui.Row(c.Key("gallery-body")).
 					Grow(1).
 					MinHeight(0).
 					FillWidth().
@@ -350,8 +348,7 @@ func (g *Gallery) View(c *ui.Context) {
 		// Transient click-feedback toast at bottom center.
 		if g.notice != "" {
 			ui.Overlay(c, func() {
-				ui.Row(c).
-					Key("gallery-notice").
+				ui.Row(c.Key("gallery-notice")).
 					Absolute().
 					Bottom(24).
 					Left(0).
@@ -371,8 +368,7 @@ func (g *Gallery) View(c *ui.Context) {
 
 func (g *Gallery) renderTopBar(c *ui.Context) {
 	pl := headerLeftPad(c)
-	ui.Row(c).
-		Key("gallery-topbar").
+	ui.Row(c.Key("gallery-topbar")).
 		FillWidth().
 		Height(headerHeight).
 		Shrink(0).
@@ -418,8 +414,7 @@ func (g *Gallery) renderTopBar(c *ui.Context) {
 }
 
 func (g *Gallery) renderSidebar(c *ui.Context) {
-	nav := ui.Scroll(c).
-		Key("gallery-nav").
+	nav := ui.Scroll(c.Key("gallery-nav")).
 		Width(sidebarWidth).
 		Shrink(0).
 		FillHeight().
@@ -457,8 +452,7 @@ func (g *Gallery) renderContent(c *ui.Context) {
 		minPaneH = 0
 	}
 
-	content := ui.Scroll(c).
-		Key("gallery-content").
+	content := ui.Scroll(c.Key("gallery-content")).
 		Grow(1).
 		MinWidth(0).
 		FillHeight()
@@ -470,8 +464,7 @@ func (g *Gallery) renderContent(c *ui.Context) {
 	}
 
 	content.Children(func() {
-		ui.Column(c).
-			Key(fmt.Sprintf("page-wrap-%d", g.page)).
+		ui.Column(c.Key(fmt.Sprintf("page-wrap-%d", g.page))).
 			FillWidth().
 			MinHeight(minPaneH).
 			Padding(24, 0, bottomPad, 0).
@@ -497,8 +490,7 @@ func (g *Gallery) renderContent(c *ui.Context) {
 
 				// Active page body: single scheme or Light|Dark side-by-side comparison.
 				if g.mode == LookPair {
-					ui.Row(c).
-						Key("pair-columns").
+					ui.Row(c.Key("pair-columns")).
 						FillWidth().
 						Grow(1).
 						AlignItems(ui.Stretch).
@@ -507,8 +499,7 @@ func (g *Gallery) renderContent(c *ui.Context) {
 							g.renderPairColumn(c, p, true)
 						})
 				} else {
-					ui.Column(c).
-						Key("single-column").
+					ui.Column(c.Key("single-column")).
 						FillWidth().
 						Padding(0, 32).
 						Children(func() {
@@ -532,7 +523,6 @@ func (g *Gallery) renderPairColumn(c *ui.Context, p pageDef, dark bool) {
 	theme.WithDark(dark, func() {
 		sc := c.Key(scope)
 		col := ui.Column(sc).
-			Key(scope).
 			Grow(1).
 			MinWidth(0).
 			Padding(24, 24, 80, 24).

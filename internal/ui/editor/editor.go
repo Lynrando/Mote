@@ -364,26 +364,33 @@ type BlockEditor struct {
 	findLastRecomputeAt  time.Time
 
 	// TOC & heading scroll / pulse
-	activeHeadingBlockID     string
-	lastScrollHeading        string
-	scrollTargetBlockID      string
-	scrollNearestBlockID     string
-	pulseBlockID             string
-	pulseStart               time.Time
-	tocHoverSticky                 bool
-	tocSuppressHover               bool
-	tocOpen                        bool
-	tocSelectedIdx                 int
-	tocWasExpanded                 bool
-	tocScrollToActive              bool
-	glassOverlayActive             bool
-	glassOverlayRenderedThisFrame  bool
-	headingContentY          map[string]float32
-	headingContentYVer       uint64
-	lastActiveHeadingDocVer  uint64
-	lastActiveHeadingScrollQ int
-	lastActiveHeadingFocusID string
-	framePaperLeftX          float32
+	activeHeadingBlockID          string
+	lastScrollHeading             string
+	scrollTargetBlockID           string
+	scrollNearestBlockID          string
+	scrollTargetPrepositioned     bool
+	scrollTargetIsArrival         bool
+	scrollTargetMountWait         int
+	scrollTargetSettleID          string
+	scrollTargetSettleLeft        int
+	scrollLastGlideTargetY        float32
+	scrollHadGlideTarget          bool
+	pulseBlockID                  string
+	pulseStart                    time.Time
+	tocHoverSticky                bool
+	tocSuppressHover              bool
+	tocOpen                       bool
+	tocSelectedIdx                int
+	tocWasExpanded                bool
+	tocScrollToActive             bool
+	glassOverlayActive            bool
+	glassOverlayRenderedThisFrame bool
+	headingContentY               map[string]float32
+	headingContentYVer            uint64
+	lastActiveHeadingDocVer       uint64
+	lastActiveHeadingScrollQ      int
+	lastActiveHeadingFocusID      string
+	framePaperLeftX               float32
 
 	// Cached depth-0 selectable units (keyed by doc pointer, version, and endpoints)
 	cachedUnitsDoc     *DocumentAST
@@ -501,22 +508,22 @@ type BlockEditor struct {
 	lastDecodedHash            uint64
 	lastDecodedLen             int
 	lastDecodedDocVer          uint64
-	virtPinnedIDs          map[string]bool
-	virtExtraIndices       []int
-	topBIT                 heightFenwick
-	topBITValid            bool
-	topBITDoc              *DocumentAST
-	topBITStructVer        uint64
-	topBITLen              int
-	topBITGap              float32
-	topBITWidth            float32
-	topBITMeasuredLen      int
-	topBITFirstID          string
-	topBITLastID           string
-	listPinnedIDs          map[string]bool
-	tablePinnedRows        map[int]bool
-	listScratch            [][]*BlockNode
-	selAnchorCache         selectionAnchorCache
+	virtPinnedIDs              map[string]bool
+	virtExtraIndices           []int
+	topBIT                     heightFenwick
+	topBITValid                bool
+	topBITDoc                  *DocumentAST
+	topBITStructVer            uint64
+	topBITLen                  int
+	topBITGap                  float32
+	topBITWidth                float32
+	topBITMeasuredLen          int
+	topBITFirstID              string
+	topBITLastID               string
+	listPinnedIDs              map[string]bool
+	tablePinnedRows            map[int]bool
+	listScratch                [][]*BlockNode
+	selAnchorCache             selectionAnchorCache
 
 	instanceID string
 	clock      func() time.Time
@@ -781,6 +788,13 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.prevFrameScrollY = 0
 	e.programmaticScrollActive = false
 	e.programmaticScrollGrace = false
+	e.scrollTargetPrepositioned = false
+	e.scrollTargetIsArrival = false
+	e.scrollTargetMountWait = 0
+	e.scrollTargetSettleID = ""
+	e.scrollTargetSettleLeft = 0
+	e.scrollLastGlideTargetY = 0
+	e.scrollHadGlideTarget = false
 	e.scrollJumpFrame = false
 	e.scrollJumpGrace = false
 	e.frameScrollAnchorDelta = 0
@@ -927,6 +941,13 @@ func (e *BlockEditor) SetDocument(noteID string, contentJSON json.RawMessage) {
 	e.activeHeadingBlockID = ""
 	e.scrollTargetBlockID = ""
 	e.scrollNearestBlockID = ""
+	e.scrollTargetPrepositioned = false
+	e.scrollTargetIsArrival = false
+	e.scrollTargetMountWait = 0
+	e.scrollTargetSettleID = ""
+	e.scrollTargetSettleLeft = 0
+	e.scrollLastGlideTargetY = 0
+	e.scrollHadGlideTarget = false
 	e.pulseBlockID = ""
 	e.tocOpen = false
 	e.tocHoverSticky = false
@@ -1682,10 +1703,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			e.focusedTopBlockID = loc.Ancestors[0].ID
 		}
 	}
-	e.updateScrollAnchorTracking()
-
 	e.anyEditorFocused = false
 	e.needsMeasureSettle = false
+	e.updateScrollAnchorTracking()
 	e.focusedCaptionBlockID = ""
 	e.mouseSel.pressAliveThisFrame = false
 	if e.findRecomputePending && e.find.open {
@@ -1851,7 +1871,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 	}
 
 	root.Children(func() {
+		e.prepareLongJumpScroll(c, props)
 		sc := ui.Scroll(c).Grow(1).Shrink(1).MinHeight(0).FillWidth().TrackScroll(&e.scroll)
+		e.syncProgrammaticScrollAfterTrack()
 		if !props.Compact && !props.SidePeek {
 			design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 		} else {
@@ -1940,7 +1962,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			}
 
 			renderPaperBlock := func(paperPadEnd float32, paperMaxW float32, inColumn bool) ui.Element {
-				paper := ui.Column(c).Key("editor-paper")
+				paper := ui.Column(c.Key("editor-paper"))
 				if inColumn {
 					paper.FillWidth().Shrink(0)
 				} else {
@@ -2002,7 +2024,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 				paper.Children(func() {
 					// Dedicated focus sink for mouse-driven multi-block selection so keyboard actions
 					// (Backspace, ⌘C/X/V/D, Shift+Arrows, type-to-replace) fire immediately after marquee/drag.
-					msFocus := ui.Box(c).Key("editor-multisel-focus").
+					msFocus := ui.Box(c.Key("editor-multisel-focus")).
 						Absolute().Size(0, 0).
 						Focusable().TabStop(false).FocusRing(false)
 					if !props.ReadOnly {
@@ -2176,7 +2198,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			//    NEVER remounts the editor tree or teleports prose horizontally.
 			// 2. Gives blank side margins, outer padding, and tail area smooth rubber-band marquee drag
 			//    via innermost-first Dragged() while preserving all button, text, and blank-click interactions.
-			outer := ui.Column(c).Key("editor-outer").FillWidth().AlignItems(ui.Stretch).MinHeight(minOuterH)
+			outer := ui.Column(c.Key("editor-outer")).FillWidth().AlignItems(ui.Stretch).MinHeight(minOuterH)
 			animPadL := outerPadL
 			animPadR := outerPadR
 			if !c.Preferences().ReduceMotion {
@@ -2189,7 +2211,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 			var blankTailEl ui.Element
 			var headerBounds, footerBounds, railBounds ui.Rect
 			outer.Children(func() {
-				marqueeCanvas := ui.Column(c).Key("editor-marquee-canvas").
+				marqueeCanvas := ui.Column(c.Key("editor-marquee-canvas")).
 					FillWidth().
 					Grow(1).
 					Padding(padTop, animPadR, padBottom, animPadL).
@@ -2197,9 +2219,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 					Cursor(ui.CursorText)
 
 				marqueeCanvas.Children(func() {
-					spreadRow := ui.Row(c).Key("editor-spread-row").FillWidth().Grow(1).Justify(ui.Center).AlignItems(ui.Stretch)
+					spreadRow := ui.Row(c.Key("editor-spread-row")).FillWidth().Grow(1).Justify(ui.Center).AlignItems(ui.Stretch)
 					spreadRow.Children(func() {
-						docMainCol := ui.Column(c).Key("editor-doc-main-col")
+						docMainCol := ui.Column(c.Key("editor-doc-main-col"))
 						if !props.Compact && !props.SidePeek && !fullBleed {
 							docMainCol.Width(paperOuterW).Shrink(1).MinWidth(0)
 						} else {
@@ -2207,7 +2229,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 						}
 						docMainCol.Children(func() {
 							if props.Header != nil {
-								hSlot := ui.Column(c).Key("editor-header-slot").FillWidth().AlignItems(ui.Start).Shrink(0)
+								hSlot := ui.Column(c.Key("editor-header-slot")).FillWidth().AlignItems(ui.Start).Shrink(0)
 								headerBounds = hSlot.Bounds()
 								hSlot.Children(func() {
 									props.Header(c)
@@ -2233,9 +2255,9 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 							} else if pb := paperEl.Bounds(); pb.W > 0 {
 								e.framePaperLeftX = pb.X - e.rootBounds.X
 							}
-							blankTailEl = ui.Box(c).Key("editor-blank-tail").FillWidth().Grow(1).MinHeight(tailMinH).Cursor(ui.CursorText)
+							blankTailEl = ui.Box(c.Key("editor-blank-tail")).FillWidth().Grow(1).MinHeight(tailMinH).Cursor(ui.CursorText)
 							if props.Footer != nil {
-								fSlot := ui.Column(c).Key("editor-footer-slot").FillWidth().AlignItems(ui.Start).Shrink(0)
+								fSlot := ui.Column(c.Key("editor-footer-slot")).FillWidth().AlignItems(ui.Start).Shrink(0)
 								footerBounds = fSlot.Bounds()
 								fSlot.Children(func() {
 									props.Footer(c)
@@ -2245,7 +2267,7 @@ func (e *BlockEditor) Render(c *ui.Context, props contracts.BlockEditorProps) {
 
 						// Smooth pre-layout margin comment rail host (glides width 0 <-> marginCardW in lockstep
 						// with docMainCol centering; zero remount and zero horizontal prose teleport).
-						railHost := ui.Box(c).Key("comment-margin-rail-host").Shrink(0)
+						railHost := ui.Box(c.Key("comment-margin-rail-host")).Shrink(0)
 						if useMarginRail {
 							railBounds = railHost.Bounds()
 						}
@@ -2654,6 +2676,7 @@ func (e *BlockEditor) collectProtectedStateIDs() map[string]struct{} {
 	add(e.mouseSel.anchorUnitID)
 	add(e.mouseSel.pressBlockID)
 	add(e.scrollTargetBlockID)
+	add(e.scrollTargetSettleID)
 	add(e.scrollNearestBlockID)
 	add(e.pulseBlockID)
 	add(e.draggingBlockID)
@@ -2994,15 +3017,325 @@ func (e *BlockEditor) updateTopBITHeight(idx int, blockID string, h float32) {
 	e.topBITMeasuredLen = len(e.topBlockHeights)
 }
 
+func (e *BlockEditor) beginProgrammaticBlockJump(blockID string) {
+	e.scrollTargetBlockID = blockID
+	e.scrollTargetPrepositioned = false
+	e.scrollTargetIsArrival = false
+	e.scrollTargetMountWait = 0
+	e.scrollTargetSettleID = ""
+	e.scrollTargetSettleLeft = 0
+	e.scrollLastGlideTargetY = 0
+	e.scrollHadGlideTarget = false
+	e.programmaticScrollActive = true
+	e.programmaticScrollGrace = true
+}
+
+func (e *BlockEditor) estimateBlockCenterScrollY(blockID string, props contracts.BlockEditorProps) (targetY, estMaxY float32, ok bool) {
+	if blockID == "" || e.doc == nil || len(e.doc.Blocks) == 0 {
+		return 0, 0, false
+	}
+	loc, found := e.doc.FindBlock(blockID)
+	if !found || loc == nil || loc.Block == nil {
+		return 0, 0, false
+	}
+	viewH := e.frameViewportH
+	if viewH <= 0 {
+		viewH = 700
+	}
+	gap := float32(2)
+	if props.Compact {
+		gap = 1
+	}
+
+	var blockY, blockH float32
+	var totalContentH float32
+	hasBlockY := false
+
+	// Prefer exact measured Y for non-virtualized documents when already laid out.
+	if len(e.doc.Blocks) <= editorTopLevelVirtThreshold {
+		if y, hasH := e.headingContentY[blockID]; hasH {
+			blockY = y
+			blockH = e.estimateTopLevelBlockHeight(loc.Block)
+			hasBlockY = true
+		} else if r, hasSel := e.selectableRects[blockID]; hasSel && (r.W > 0 || r.H > 0) {
+			blockY = r.Y
+			blockH = r.H
+			hasBlockY = true
+		}
+		totalContentH = e.scroll.MaxY + viewH
+	}
+
+	if !hasBlockY {
+		topIdx := loc.Index
+		topBlk := loc.Block
+		if loc.Parent != nil && len(loc.Ancestors) > 0 && loc.Ancestors[0] != nil {
+			topBlk = loc.Ancestors[0]
+			if ancLoc, okA := e.doc.FindBlock(topBlk.ID); okA && ancLoc.Parent == nil {
+				topIdx = ancLoc.Index
+			}
+		}
+		if topIdx < 0 || topIdx >= len(e.doc.Blocks) {
+			return 0, 0, false
+		}
+		if len(e.doc.Blocks) > editorTopLevelVirtThreshold {
+			e.ensureTopBIT(e.doc.Blocks, gap)
+			if e.topBITValid && topIdx < e.topBIT.n {
+				blockY = e.frameHeaderH + float32(e.topBIT.prefixSum(topIdx))
+				blockH = max(float32(24), float32(e.topBIT.values[topIdx])-gap)
+				totalContentH = e.frameHeaderH + float32(e.topBIT.prefixSum(len(e.doc.Blocks)))
+				hasBlockY = true
+			}
+		}
+		if !hasBlockY {
+			curY := e.frameHeaderH
+			for i, b := range e.doc.Blocks {
+				if b == nil {
+					continue
+				}
+				h := e.estimateTopLevelBlockHeight(b)
+				if i == topIdx {
+					blockY = curY
+					blockH = h
+					hasBlockY = true
+				}
+				curY += h + gap
+			}
+			totalContentH = curY
+		}
+		// If targeting a nested heading/block whose exact Y was already measured, prefer it
+		// when it falls within the top-level ancestor's span.
+		if loc.Parent != nil {
+			if y, hasH := e.headingContentY[blockID]; hasH && y >= blockY && y <= blockY+blockH {
+				blockY = y
+				blockH = e.estimateTopLevelBlockHeight(loc.Block)
+			}
+		}
+	}
+	if !hasBlockY {
+		return 0, 0, false
+	}
+
+	estMaxY = e.scroll.MaxY
+	if estFromTotal := max(float32(0), totalContentH-viewH); estFromTotal > estMaxY {
+		estMaxY = estFromTotal
+	}
+	targetY = max(float32(0), min(estMaxY, blockY+blockH/2-viewH/2))
+	return targetY, estMaxY, true
+}
+
+// prepareLongJumpScroll teleports e.scroll.Y directly to the destination neighborhood on
+// long-distance programmatic jumps (> 1.5 viewports) before sc.TrackScroll and block
+// virtualization run. This avoids sweeping through thousands of pixels of intermediate
+// code blocks, tables, and live HTML WebViews over 14 frames while preserving a crisp
+// directional arrival glide into the target block.
+func (e *BlockEditor) prepareLongJumpScroll(c *ui.Context, props contracts.BlockEditorProps) {
+	if e.scrollTargetBlockID == "" || e.scrollTargetPrepositioned || props.Compact || e.doc == nil {
+		return
+	}
+	viewH := e.frameViewportH
+	if viewH <= 0 {
+		if _, winH := c.Size(); winH > 0 {
+			viewH = winH
+		} else {
+			viewH = 700
+		}
+	}
+	estTargetY, estMaxY, ok := e.estimateBlockCenterScrollY(e.scrollTargetBlockID, props)
+	if !ok {
+		return
+	}
+	dist := estTargetY - e.scroll.Y
+	absDist := dist
+	if absDist < 0 {
+		absDist = -absDist
+	}
+	longJumpThreshold := max(float32(1200), viewH*1.5)
+	if absDist <= longJumpThreshold {
+		return
+	}
+
+	preY := estTargetY
+	if c != nil && !c.Preferences().ReduceMotion && !c.Instant() {
+		const arrivalOffset float32 = 88
+		if dist > 0 {
+			preY = max(float32(0), estTargetY-arrivalOffset)
+		} else {
+			preY = min(estMaxY, estTargetY+arrivalOffset)
+		}
+	}
+	preY = max(float32(0), min(estMaxY, preY))
+	e.scroll.Y = preY
+	e.prevFrameScrollY = preY
+	e.lastHoverScrollY = preY
+	e.scrollJumpFrame = true
+	e.scrollJumpGrace = false
+	e.programmaticScrollActive = true
+	e.programmaticScrollGrace = true
+	e.scrollTargetPrepositioned = true
+	e.scrollTargetIsArrival = true
+}
+
+func (e *BlockEditor) applyScrollTargetForBlock(c *ui.Context, blockID string, row ui.Element, rowBounds ui.Rect) {
+	isPrimary := e.scrollTargetBlockID == blockID
+	isSettle := e.scrollTargetSettleID == blockID
+	if !isPrimary && !isSettle {
+		return
+	}
+
+	instant := c == nil || c.Preferences().ReduceMotion || c.Instant()
+	hasOrigin := e.outerContentOrigin.W > 0 || e.outerContentOrigin.H > 0
+	if rowBounds.H <= 0 || !hasOrigin {
+		if !isPrimary {
+			return
+		}
+		// Newly mounted block (cold virtualization or freshly expanded toggle): let this frame
+		// lay out rowBounds so the next frame launches an exact e.scroll.ScrollTo glide.
+		if instant {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+			e.scrollTargetBlockID = ""
+			if e.scrollTargetPrepositioned {
+				e.scrollTargetSettleID = blockID
+				e.scrollTargetSettleLeft = 1
+			}
+			e.needsMeasureSettle = true
+			return
+		}
+		e.scrollTargetMountWait++
+		if e.scrollTargetMountWait >= 2 {
+			// Fallback if bounds still unavailable after 2 frames.
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+			e.scrollTargetBlockID = ""
+			e.scrollTargetMountWait = 0
+		}
+		e.needsMeasureSettle = true
+		return
+	}
+
+	viewH := e.frameViewportH
+	if viewH <= 0 {
+		viewH = 700
+	}
+	contentY := rowBounds.Y - e.outerContentOrigin.Y
+	maxY := e.scroll.MaxY
+	if neededMax := contentY + rowBounds.H - viewH; neededMax > maxY {
+		maxY = neededMax
+	}
+	exactTargetY := max(float32(0), min(maxY, contentY+rowBounds.H/2-viewH/2))
+	anim := design.AnimSmoothScroll
+	if e.scrollTargetIsArrival {
+		anim = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}
+	}
+
+	if isPrimary {
+		e.scrollTargetBlockID = ""
+		e.scrollTargetMountWait = 0
+		if instant {
+			if delta := exactTargetY - e.scroll.Y; delta >= 0.5 || delta <= -0.5 {
+				e.scroll.Y = exactTargetY
+				e.prevFrameScrollY = exactTargetY
+				e.lastHoverScrollY = exactTargetY
+				e.needsMeasureSettle = true
+			}
+			if e.scrollTargetPrepositioned {
+				e.scrollTargetSettleID = blockID
+				e.scrollTargetSettleLeft = 1
+			}
+			return
+		}
+		delta := exactTargetY - e.scroll.Y
+		if delta >= 1 || delta <= -1 {
+			// Use ScrollState.ScrollTo (not ScrollIntoView's wheelGlide) so e.scroll.Scrolling()
+			// accurately reports true for the entire glide and commitScrollAnchor never aborts it.
+			e.scroll.ScrollTo(0, exactTargetY, anim)
+			e.scrollLastGlideTargetY = exactTargetY
+			e.scrollHadGlideTarget = true
+			e.scrollTargetSettleID = blockID
+			e.scrollTargetSettleLeft = 3
+			e.programmaticScrollActive = true
+			e.programmaticScrollGrace = true
+			e.needsMeasureSettle = true
+		}
+		return
+	}
+
+	// Post-mount settle refinement: if cold neighbors right above the destination heading refine
+	// their measured height on frame 1-3 while our ScrollTo glide is still in flight, smoothly
+	// retarget ScrollTo so the heading lands dead-center without fighting manual wheel scrolls.
+	if instant {
+		e.scrollTargetSettleID = ""
+		e.scrollTargetSettleLeft = 0
+		if delta := exactTargetY - e.scroll.Y; delta >= 1 || delta <= -1 {
+			e.scroll.Y = exactTargetY
+			e.prevFrameScrollY = exactTargetY
+			e.lastHoverScrollY = exactTargetY
+			e.needsMeasureSettle = true
+		}
+		return
+	}
+	if !e.scroll.Scrolling() {
+		e.scrollTargetSettleID = ""
+		e.scrollTargetSettleLeft = 0
+		return
+	}
+	if e.scrollTargetSettleLeft <= 0 {
+		e.scrollTargetSettleID = ""
+		return
+	}
+	e.scrollTargetSettleLeft--
+	if drift := exactTargetY - e.scrollLastGlideTargetY; drift >= 4 || drift <= -4 {
+		e.scroll.ScrollTo(0, exactTargetY, anim)
+		e.scrollLastGlideTargetY = exactTargetY
+		e.needsMeasureSettle = true
+	}
+}
+
+func (e *BlockEditor) syncProgrammaticScrollAfterTrack() {
+	if !e.programmaticScrollActive {
+		return
+	}
+	if e.scrollTargetBlockID != "" || e.scrollNearestBlockID != "" {
+		e.programmaticScrollGrace = true
+		return
+	}
+	if e.scroll.Scrolling() {
+		e.programmaticScrollGrace = false
+		return
+	}
+	if e.programmaticScrollGrace {
+		e.programmaticScrollGrace = false
+		return
+	}
+	e.programmaticScrollActive = false
+	e.scrollTargetSettleID = ""
+	e.scrollTargetSettleLeft = 0
+	e.scrollTargetPrepositioned = false
+	e.scrollTargetIsArrival = false
+	e.scrollHadGlideTarget = false
+	// Latch syncActiveHeading at the landed scroll position so a centered/bottom-clamped
+	// Outline heading stays calmly highlighted (zero spurious Outline color-transition repaint)
+	// until the user scrolls or edits.
+	e.latchActiveHeadingAtCurrentScroll()
+}
+
 func (e *BlockEditor) updateScrollAnchorTracking() {
 	if e.scrollTargetBlockID != "" || e.scrollNearestBlockID != "" {
 		e.programmaticScrollActive = true
 		e.programmaticScrollGrace = true
 	} else if e.programmaticScrollActive {
 		if e.scroll.Scrolling() || e.programmaticScrollGrace {
-			e.programmaticScrollGrace = false
+			// Keep programmaticScrollActive armed until syncProgrammaticScrollAfterTrack()
+			// observes TrackScroll's glide completion (or a direct non-Render test calls
+			// updateScrollAnchorTracking twice).
+			if !e.scroll.Scrolling() {
+				e.programmaticScrollGrace = false
+			}
 		} else {
 			e.programmaticScrollActive = false
+			e.scrollTargetSettleID = ""
+			e.scrollTargetSettleLeft = 0
+			e.scrollTargetPrepositioned = false
+			e.scrollTargetIsArrival = false
+			e.scrollHadGlideTarget = false
 		}
 	}
 	if e.scrollJumpFrame {

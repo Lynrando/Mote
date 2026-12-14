@@ -47,7 +47,7 @@ func (a *App) renderCollectionCalendarView(
 		}
 	}
 	if len(dateProps) == 0 {
-		ui.Column(c).Key("col-cal-nodate-"+viewKey).
+		ui.Column(c.Key("col-cal-nodate-"+viewKey)).
 			FillWidth().
 			Padding(44, 24).
 			Center().
@@ -184,7 +184,7 @@ func (a *App) renderCollectionCalendarView(
 	readOnly := isEmbedded && cs.embedReadOnly
 	gridR := design.SurfaceRadiusCard()
 
-	ui.Column(c).Key("col-calendar-"+viewKey).FillWidth().Padding(8, 0, 0, 0).Gap(10).Children(func() {
+	ui.Column(c.Key("col-calendar-"+viewKey)).FillWidth().Padding(8, 0, 0, 0).Gap(10).Children(func() {
 		// Header bar: Month YYYY (+ optional undated count & date-property selector) | < Today >
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(1).MinWidth(0).Children(func() {
@@ -229,7 +229,7 @@ func (a *App) renderCollectionCalendarView(
 				}
 			})
 
-			navPill := ui.Row(c).Key("cal-nav-pill-"+viewKey).
+			navPill := ui.Row(c.Key("cal-nav-pill-"+viewKey)).
 				AlignItems(ui.Center).
 				Gap(2).
 				Padding(2).
@@ -296,7 +296,7 @@ func (a *App) renderCollectionCalendarView(
 		}
 
 		// 7-column Tahoe month grid
-		gridBox := ui.Column(c).Key("cal-grid-" + viewKey).
+		gridBox := ui.Column(c.Key("cal-grid-" + viewKey)).
 			FillWidth().
 			Radius(gridR).
 			Clip()
@@ -328,7 +328,7 @@ func (a *App) renderCollectionCalendarView(
 				if w == numWeeks-1 {
 					borderBot = 0
 				}
-				ui.Row(c).Key(fmt.Sprintf("cal-wk-%s-%d", viewKey, w)).
+				ui.Row(c.Key(fmt.Sprintf("cal-wk-%s-%d", viewKey, w))).
 					FillWidth().
 					AlignItems(ui.Stretch).
 					BorderWidth(0, 0, borderBot, 0).
@@ -344,7 +344,7 @@ func (a *App) renderCollectionCalendarView(
 							if d == 6 {
 								borderRight = 0
 							}
-							cell := ui.Column(c).Key("cal-day-"+viewKey+"-"+iso).
+							cell := ui.Column(c.Key("cal-day-"+viewKey+"-"+iso)).
 								Grow(1).Shrink(1).Basis(0).MinWidth(0).
 								MinHeight(cellMinH).
 								Padding(6, 6, 6, 6).
@@ -386,7 +386,7 @@ func (a *App) renderCollectionCalendarView(
 										if cellHovered {
 											addOp = 1
 										}
-										addSlot := ui.Box(c).Key("cal-add-slot-"+viewKey+"-"+iso).Size(18, 18).Center().Shrink(0)
+										addSlot := ui.Box(c.Key("cal-add-slot-"+viewKey+"-"+iso)).Size(18, 18).Center().Shrink(0)
 										design.AnimateOpacity(c, addSlot, addOp).Children(func() {
 											isoCopy := iso
 											addBtn := ui.ButtonBase(c.Key("cal-add-"+viewKey+"-"+isoCopy)).
@@ -465,7 +465,7 @@ func (a *App) renderCollectionCalendarView(
 									}
 								}
 								if expanded && limit > 6 {
-									dayScroll := ui.Scroll(c).Key("cal-day-scroll-" + viewKey + "-" + iso).
+									dayScroll := ui.Scroll(c.Key("cal-day-scroll-" + viewKey + "-" + iso)).
 										FillWidth().
 										MaxHeight(220)
 									design.ApplyScrollbar(dayScroll, 0)
@@ -921,7 +921,7 @@ func (a *App) renderDatePickerPopover(
 							}
 						}
 					}
-					ui.Row(c).Key("dp-err-slot").FillWidth().Height(15).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Row(c.Key("dp-err-slot")).FillWidth().Height(15).AlignItems(ui.Center).Shrink(0).Children(func() {
 						if dpErrHint != "" {
 							ui.Text(c, dpErrHint).
 								Font(theme.UIFamily()).

@@ -1004,7 +1004,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 
 	hiddenTrashCount := snap.HiddenTrashCount()
 
-	ui.Row(c).Key("tb-hidden-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c.Key("tb-hidden-left")).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-hidden-crumb", 6, func() {
 			design.GhostButton("tb-hidden-back").
@@ -1084,7 +1084,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 					}
 					renderHiddenAnc(ancestors[0])
 					renderCrumbSep(c)
-					el := ui.Row(c).Key("tb-hidden-crumb-ellipsis").Height(24).Padding(0, 4).Shrink(0).Center().Children(func() {
+					el := ui.Row(c.Key("tb-hidden-crumb-ellipsis")).Height(24).Padding(0, 4).Shrink(0).Center().Children(func() {
 						ui.Text(c, "…").SingleLine().Font(theme.UIFamily()).FontSize(design.TextXS).TextColor(design.ColorMutedForeground())
 					})
 					design.TooltipBelow(c, el, strings.Join(hiddenNames, " / "))
@@ -1138,11 +1138,11 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		})
 	})
 
-	ui.Box(c).Key("tb-hidden-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+	ui.Box(c.Key("tb-hidden-drag")).Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
 	if viewingTrash {
 		if hiddenTrashCount > 0 {
-			ui.Row(c).Key("tb-hidden-right").AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+			ui.Row(c.Key("tb-hidden-right")).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 				wrapGlassPill(c, "tb-hidden-trash-actions", 5, func() {
 					design.GhostButton("tb-hidden-empty-trash").
 						Size(design.ButtonXs).
@@ -1229,7 +1229,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 		return
 	}
 
-	ui.Row(c).Key("tb-hidden-right").AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+	ui.Row(c.Key("tb-hidden-right")).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 		wrapGlassPill(c, "tb-hidden-actions", 5, func() {
 			needSep := false
 			if showTrashBtn {
@@ -1269,7 +1269,7 @@ func (a *App) renderHiddenTopBar(c *ui.Context, snap state.WorkspaceSnapshot, pr
 				if needSep {
 					ui.Box(c).Width(0.5).Height(14).Margin(0, 2).Background(design.ColorCardBorder())
 				}
-				badge := ui.Row(c).Key("tb-hidden-from-folder").
+				badge := ui.Row(c.Key("tb-hidden-from-folder")).
 					Height(22).
 					Padding(0, 8).
 					Radius(btnR).
@@ -1907,22 +1907,22 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 		}
 	}
 
-	sc := ui.Scroll(c).Key("hidden-browse-scroll").TrackScroll(&hs.scroll).Fill()
+	sc := ui.Scroll(c.Key("hidden-browse-scroll")).TrackScroll(&hs.scroll).Fill()
 	design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 	sc.ScrollbarInsets(HeaderH+14, design.ScrollPad, design.ScrollEndsFor(design.ScrollWindowR), design.ScrollPad)
 	sc.Children(func() {
-		ui.Column(c).Key("hidden-browse-outer").
+		ui.Column(c.Key("hidden-browse-outer")).
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(HeaderH+26, 32, 44, 32).
 			Children(func() {
-				ui.Column(c).Key("hidden-browse-inner").
+				ui.Column(c.Key("hidden-browse-inner")).
 					FillWidth().
 					MaxWidth(840).
 					Gap(14).
 					Children(func() {
 						// Top header row: Title + Scoped Hidden Search input (dissolves cleanly before floating topbar)
-						hdrRow := ui.Row(c).Key("hidden-header-row").
+						hdrRow := ui.Row(c.Key("hidden-header-row")).
 							FillWidth().
 							AlignItems(ui.Center).
 							Justify(ui.SpaceBetween).
@@ -1963,7 +1963,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 							})
 
 							// Inline scoped search bar (searches ONLY Hidden items) with built-in clear button (0pt shift)
-							ui.Box(c).Key("hidden-search-box").Width(248).Shrink(0).Children(func() {
+							ui.Box(c.Key("hidden-search-box")).Width(248).Shrink(0).Children(func() {
 								qDraft := query
 								searchR := design.RadiusPill
 								design.TextField(c, "hidden-search-input", &qDraft, "Search hidden items…",
@@ -2024,7 +2024,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 								tabs = append(tabs, filterTab{key: "collection", label: "Collections", count: n})
 							}
 
-							ui.Row(c).Key("hidden-kind-filter-bar").
+							ui.Row(c.Key("hidden-kind-filter-bar")).
 								FillWidth().
 								Gap(4).
 								AlignItems(ui.Center).
@@ -2063,7 +2063,7 @@ func (a *App) renderHiddenBrowseView(c *ui.Context, snap state.WorkspaceSnapshot
 										}
 										btn.Children(func() {
 											if active {
-												pill := ui.Box(c).Key("hidden-filter-active-pill").
+												pill := ui.Box(c.Key("hidden-filter-active-pill")).
 													Absolute().Top(0).Right(0).Bottom(0).Left(0).
 													ZIndex(-1).
 													PassThrough().
@@ -2125,7 +2125,7 @@ func (a *App) renderHiddenEmptyState(c *ui.Context, isSearch bool, folderID stri
 		iconName = "folder"
 	}
 
-	ui.Column(c).Key("hidden-empty-state").
+	ui.Column(c.Key("hidden-empty-state")).
 		FillWidth().
 		Padding(64, 24).
 		Gap(12).
@@ -2186,7 +2186,7 @@ func (a *App) renderHiddenItemRow(c *ui.Context, it hiddenListRow, selected, scr
 	}
 	badgeBg, badgeFg := hiddenKindTint(it.kind, theme.Dark())
 
-	row := ui.Row(c).Key("hidden-row-"+it.kind+"-"+it.id).
+	row := ui.Row(c.Key("hidden-row-"+it.kind+"-"+it.id)).
 		FillWidth().
 		MinHeight(56).
 		Padding(10, 16).
@@ -2380,7 +2380,7 @@ func (a *App) renderHiddenRowMenu(c *ui.Context, kind, id, title string, anchor 
 	}
 	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, design.MenuWSM, 120, 220)
 	ui.Overlay(c, func() {
-		bg := ui.Box(c).Key("hidden-row-menu-backdrop").
+		bg := ui.Box(c.Key("hidden-row-menu-backdrop")).
 			Absolute().
 			Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(closeMenu)
@@ -2446,7 +2446,7 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 	items := a.buildHiddenTrashRows(snap)
 
 	hs := a.hiddenUI()
-	sc := ui.Scroll(c).Key("hidden-trash-scroll").TrackScroll(&hs.scroll).Fill()
+	sc := ui.Scroll(c.Key("hidden-trash-scroll")).TrackScroll(&hs.scroll).Fill()
 	vh := sc.Bounds().H
 	if vh <= 0 {
 		if _, winH := c.Size(); winH > 0 {
@@ -2483,7 +2483,7 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 				})
 
 				if len(items) == 0 {
-					ui.Column(c).Key("hidden-trash-empty").FillWidth().Padding(64, 24).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Column(c.Key("hidden-trash-empty")).FillWidth().Padding(64, 24).Gap(12).AlignItems(ui.Center).Children(func() {
 						ui.Row(c).Size(52, 52).Radius(26).Center().
 							Background(design.ColorSurfaceSubtle()).
 							Border(0.5, design.ColorCardBorder()).
@@ -2517,7 +2517,7 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 						iconName = "layers"
 					}
 					badgeBg, badgeFg := hiddenKindTint(it.kind, theme.Dark())
-					row := ui.Row(c).Key("hidden-trash-row-"+it.kind+"-"+it.id).
+					row := ui.Row(c.Key("hidden-trash-row-"+it.kind+"-"+it.id)).
 						FillWidth().Padding(10, 16).Gap(12).AlignItems(ui.Center)
 					if fixedHeight {
 						row.Height(hiddenTrashRowH).Shrink(0)
@@ -2616,13 +2616,13 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 						)
 						if firstIdx >= lastIdx {
 							if totalH := topH + bottomH; totalH > 0 {
-								ui.Box(c).Key("hidden-trash-virt-top").FillWidth().Height(totalH).Shrink(0)
+								ui.Box(c.Key("hidden-trash-virt-top")).FillWidth().Height(totalH).Shrink(0)
 							}
 							return
 						}
 						if firstIdx > 0 {
 							if spacerH := topH - hiddenTrashSepH; spacerH > 0 {
-								ui.Box(c).Key("hidden-trash-virt-top").FillWidth().Height(spacerH).Shrink(0)
+								ui.Box(c.Key("hidden-trash-virt-top")).FillWidth().Height(spacerH).Shrink(0)
 							}
 							design.Separator(c)
 						}
@@ -2633,7 +2633,7 @@ func (a *App) renderHiddenTrashView(c *ui.Context, snap state.WorkspaceSnapshot)
 							renderTrashRow(items[i], true)
 						}
 						if bottomH > 0 {
-							ui.Box(c).Key("hidden-trash-virt-bot").FillWidth().Height(bottomH).Shrink(0)
+							ui.Box(c.Key("hidden-trash-virt-bot")).FillWidth().Height(bottomH).Shrink(0)
 						}
 						return
 					}
@@ -2659,7 +2659,7 @@ func (a *App) renderHiddenNewMenu(c *ui.Context, folderID string, anchor ui.Rect
 	}
 	left, top, fitH, _ := placePopover(c, anchor, design.AlignEnd, design.MenuWSM, 160, 260)
 	ui.Overlay(c, func() {
-		bg := ui.Box(c).Key("hidden-new-backdrop").
+		bg := ui.Box(c.Key("hidden-new-backdrop")).
 			Absolute().
 			Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(closeMenu)
@@ -2812,7 +2812,7 @@ func (a *App) createHiddenFolderNamed(parentID, name string) {
 func (a *App) renderSettingsHiddenRow(c *ui.Context, snap state.WorkspaceSnapshot) {
 	showInSidebar := snap.DesktopSettings.ShowHiddenInSidebar
 
-	ui.Row(c).Key("settings-row-hidden").
+	ui.Row(c.Key("settings-row-hidden")).
 		FillWidth().
 		Padding(14, 20).
 		AlignItems(ui.Center).
@@ -2833,7 +2833,7 @@ func (a *App) renderSettingsHiddenRow(c *ui.Context, snap state.WorkspaceSnapsho
 			})
 
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Row(c).Key("settings-hidden-sidebar-row").Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("settings-hidden-sidebar-row")).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "Show in sidebar").
 						SingleLine().
 						Font(theme.UIFamily()).

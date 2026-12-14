@@ -30,7 +30,7 @@ func (a *App) renderTopBar(
 		padRight = max(padRight, rightSafe)
 	}
 
-	topBar := ui.Row(c).Key("mote-topbar").
+	topBar := ui.Row(c.Key("mote-topbar")).
 		Absolute().
 		Top(10.75).
 		Left(0).
@@ -74,7 +74,7 @@ func wrapGlassPill(c *ui.Context, key string, padX float32, child func()) {
 }
 
 func wrapGlassPillStyled(c *ui.Context, key string, padX float32, stylePill func(ui.Element), child func()) {
-	pill := ui.Row(c).Key(key).
+	pill := ui.Row(c.Key(key)).
 		Height(34).
 		Padding(0, padX).
 		AlignItems(ui.Center).
@@ -90,10 +90,10 @@ func wrapGlassPillStyled(c *ui.Context, key string, padX float32, stylePill func
 }
 
 func (a *App) renderGraphTopBar(c *ui.Context, prefs state.UIPrefs) {
-	ui.Row(c).Key("tb-graph-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c.Key("tb-graph-left")).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-graph-crumb-pill", 12, func() {
-			ui.Row(c).Key("tb-graph-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c.Key("tb-graph-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				a.renderCrumbBtn(c, "tb-graph-home", "Workspace", func() { a.OpenWorkspaceRoot() })
 				renderCrumbSep(c)
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -109,7 +109,7 @@ func (a *App) renderGraphTopBar(c *ui.Context, prefs state.UIPrefs) {
 		})
 	})
 
-	ui.Box(c).Key("tb-graph-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+	ui.Box(c.Key("tb-graph-drag")).Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
 	btnR := design.RadiusPill
 	wrapGlassPill(c, "tb-graph-right", 4, func() {
@@ -145,7 +145,7 @@ func (a *App) renderGraphTopBar(c *ui.Context, prefs state.UIPrefs) {
 
 func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
 	btnR := design.RadiusPill
-	ui.Row(c).Key("tb-settings-left").AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c.Key("tb-settings-left")).AlignItems(ui.Center).Shrink(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-settings-crumb", 6, func() {
 			backBtn := design.GhostButton("tb-settings-back").
@@ -160,7 +160,7 @@ func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
 				}).
 				Render(c)
 			design.TooltipBelow(c, backBtn, "Back to workspace (Esc)")
-			ui.Box(c).Key("tb-settings-sep").
+			ui.Box(c.Key("tb-settings-sep")).
 				Width(1).
 				Height(14).
 				Margin(0, 2).
@@ -175,7 +175,7 @@ func (a *App) renderSettingsTopBar(c *ui.Context, prefs state.UIPrefs) {
 				TextColor(design.ColorForeground())
 		})
 	})
-	ui.Box(c).Key("tb-settings-drag").Grow(1).FillHeight().DragWindow()
+	ui.Box(c.Key("tb-settings-drag")).Grow(1).FillHeight().DragWindow()
 }
 
 func renderCrumbSep(c *ui.Context) {
@@ -234,13 +234,13 @@ func (a *App) renderTopBarCreateBtn(c *ui.Context, btnR float32) {
 }
 
 func (a *App) renderFocusTopBar(c *ui.Context) {
-	ui.Row(c).Key("tb-focus-wrap").
+	ui.Row(c.Key("tb-focus-wrap")).
 		FillWidth().
 		FillHeight().
 		AlignItems(ui.Center).
 		Transition(design.WithMotion(c, design.TransitionOpacity())).
 		Children(func() {
-			ui.Box(c).Key("tb-focus-drag").Grow(1).FillHeight().DragWindow()
+			ui.Box(c.Key("tb-focus-drag")).Grow(1).FillHeight().DragWindow()
 			design.OutlineButton("tb-exit-focus").
 				Size(design.ButtonTool).
 				Icon("minimize").
@@ -295,7 +295,7 @@ func (a *App) renderExpandSidebarBtn(c *ui.Context) {
 func (a *App) renderExpandSidebarSlot(c *ui.Context, open bool, gapAfter float32) {
 	const btnW float32 = 34
 	fullW := btnW + gapAfter
-	host := ui.Row(c).Key("tb-expand-sb-slot").AlignItems(ui.Center).Shrink(0)
+	host := ui.Row(c.Key("tb-expand-sb-slot")).AlignItems(ui.Center).Shrink(0)
 	target := float32(0)
 	if open {
 		target = 1
@@ -316,7 +316,7 @@ func (a *App) renderExpandSidebarSlot(c *ui.Context, open bool, gapAfter float32
 		}
 	}
 	host.Children(func() {
-		inner := ui.Row(c).Key("tb-expand-sb-inner").Width(fullW).AlignItems(ui.Center).Shrink(0)
+		inner := ui.Row(c.Key("tb-expand-sb-inner")).Width(fullW).AlignItems(ui.Center).Shrink(0)
 		if p < 1 {
 			inner.Opacity(min(1, p*1.65))
 		}
@@ -334,7 +334,7 @@ func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inG
 	if inGlassPill {
 		fullW = 34 + gapAfter
 	}
-	host := ui.Row(c).Key("tb-create-slot").AlignItems(ui.Center).Shrink(0)
+	host := ui.Row(c.Key("tb-create-slot")).AlignItems(ui.Center).Shrink(0)
 	target := float32(0)
 	if open {
 		target = 1
@@ -358,13 +358,13 @@ func (a *App) renderTopBarCreateSlot(c *ui.Context, open bool, btnR float32, inG
 		applyHoverSidebarFade(c, host, "sb-hover-fade", a.isSidebarHoverOpen() && !a.topNewMenuOpen)
 	}
 	host.Children(func() {
-		inner := ui.Row(c).Key("tb-create-inner").Width(fullW).AlignItems(ui.Center).Shrink(0)
+		inner := ui.Row(c.Key("tb-create-inner")).Width(fullW).AlignItems(ui.Center).Shrink(0)
 		if p < 1 {
 			inner.Opacity(min(1, p*1.65))
 		}
 		inner.Children(func() {
 			if inGlassPill {
-				pill := ui.Row(c).Key("tb-browse-create-pill").Size(34, 34).Center()
+				pill := ui.Row(c.Key("tb-browse-create-pill")).Size(34, 34).Center()
 				design.ApplyLiquidGlass(c, pill, design.GlassPillInteractive, design.RadiusPill)
 				pill.Children(func() {
 					a.renderTopBarCreateBtn(c, btnR)
@@ -468,8 +468,21 @@ func (a *App) renderBrowseTopBar(
 	floatCenterSearch := netTopBarW >= 260+2*sideMinW+24
 	compactSearch := showTopSearch && !floatCenterSearch && mergeBrowse && netTopBarW < leftMinW+rightMinW+284
 
+	// Compute the available width of the left topbar cluster (accounting for topBar's Gap(10))
+	// so deep folder breadcrumbs collapse intermediate ancestors gracefully before crowding Search.
+	leftAvailW := netTopBarW - rightMinW - 10
+	if showTopSearch {
+		if floatCenterSearch {
+			leftAvailW = (netTopBarW - 260 - 20) * 0.5
+		} else if compactSearch {
+			leftAvailW = netTopBarW - rightMinW - 34 - 20
+		} else {
+			leftAvailW = netTopBarW - rightMinW - 220 - 20
+		}
+	}
+
 	// Left cluster
-	leftRow := ui.Row(c).Key("tb-browse-left").
+	leftRow := ui.Row(c.Key("tb-browse-left")).
 		Grow(1).
 		Shrink(1).
 		MinWidth(88).
@@ -483,8 +496,8 @@ func (a *App) renderBrowseTopBar(
 		if hasPinnedHome && prefs.SidebarCollapsed {
 			// Keep Home <-> Workspace reachable in 1 click when the sidebar is collapsed.
 			if mergeBrowse && !isFolderView && !isTagView && design.UseLiquidGlass(c) {
-				grp := design.NewGlassGroup(c, design.RadiusPill, 0)
-				grp.Key("tb-browse-left-segs").AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+				grp := design.NewGlassGroup(c.Key("tb-browse-left-segs"), design.RadiusPill, 0)
+				grp.AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
 					stylePane := func(el ui.Element) {
 						grp.Pane(design.StyleGlassGroupPane(el, design.RadiusPill, true))
 					}
@@ -500,7 +513,7 @@ func (a *App) renderBrowseTopBar(
 			}
 		} else if showingPinnedNote {
 			wrapGlassPill(c, "tb-browse-crumb-pill", 14, func() {
-				ui.Row(c).Key("tb-home-note-crumb").Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("tb-home-note-crumb")).Gap(5).AlignItems(ui.Center).Children(func() {
 					design.Icon(c, "home", 12, design.ColorForeground())
 					ui.Text(c, "Home").
 						SingleLine().
@@ -515,8 +528,16 @@ func (a *App) renderBrowseTopBar(
 			// without a redundant "Workspace" pill or a second tier of controls below.
 			a.renderHomeTabSwitcher(c)
 		} else {
-			a.renderBrowseBreadcrumb(c, snap, target)
-			if mergeBrowse && isFolderView && (!showTopSearch || netTopBarW >= 960) {
+			showCount := mergeBrowse && isFolderView && (!showTopSearch || leftAvailW >= 340)
+			crumbAvailW := leftAvailW
+			if prefs.SidebarCollapsed {
+				crumbAvailW -= 40 // expand sidebar circle + gap
+			}
+			if showCount {
+				crumbAvailW -= 56 // gap + "N items" label
+			}
+			a.renderBrowseBreadcrumbWithBudget(c, snap, target, crumbAvailW)
+			if showCount {
 				idx := a.workspaceIdx(snap)
 				if node, ok := idx.tree.ByID[target.ID]; ok {
 					ui.Box(c).Width(8).Shrink(0)
@@ -557,19 +578,31 @@ func (a *App) renderBrowseTopBar(
 				})
 			}
 		}
-		ui.Box(c).Key("tb-drag-left").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
+		ui.Box(c.Key("tb-drag-left")).Grow(1).Shrink(1).MinWidth(0).FillHeight().DragWindow()
 	})
 
 	// Show the topbar Search pill only when the sidebar is collapsed; when expanded,
 	// sb-search-trigger already provides prominent ⌘K access on the left (avoid duplicate controls).
-	if showTopSearch && !floatCenterSearch {
-		a.renderSearchPillStyled(c, compactSearch)
+	// Keep Search in-flow between equal-basis leftRow and rightRow when centered so long breadcrumbs
+	// or item counters can never slide underneath an absolute overlay.
+	if showTopSearch {
+		if floatCenterSearch {
+			ui.Row(c.Key("tb-search-center-slot")).
+				Shrink(0).
+				FillHeight().
+				Center().
+				Children(func() {
+					a.renderSearchPillStyled(c, false)
+				})
+		} else {
+			a.renderSearchPillStyled(c, compactSearch)
+		}
 	}
 
 	// Right cluster: browse controls (Sort + Select + Grid/List batched in one Merge: 0 glass group),
 	// pinned Home note actions when active, and compact "+" when sidebar is collapsed.
 	btnR := design.RadiusPill
-	rightRow := ui.Row(c).Key("tb-browse-right").
+	rightRow := ui.Row(c.Key("tb-browse-right")).
 		FillHeight().
 		Gap(HeaderActionsGap).
 		AlignItems(ui.Center).
@@ -581,12 +614,12 @@ func (a *App) renderBrowseTopBar(
 	}
 	rightRow.Children(func() {
 		if floatCenterSearch || !mergeBrowse {
-			ui.Box(c).Key("tb-drag-right").Grow(1).Shrink(1).MinWidth(8).FillHeight().DragWindow()
+			ui.Box(c.Key("tb-drag-right")).Grow(1).Shrink(1).MinWidth(0).FillHeight().DragWindow()
 		}
 		if mergeBrowse {
 			a.renderHomeRightControls(c, sortMode, viewMode, itemCount)
 		} else if showingPinnedNote {
-			ui.Row(c).Key("tb-home-pinned-actions-wrap").
+			ui.Row(c.Key("tb-home-pinned-actions-wrap")).
 				AlignItems(ui.Center).
 				Shrink(0).
 				Transition(design.WithMotion(c, design.TransitionOpacity())).
@@ -615,16 +648,6 @@ func (a *App) renderBrowseTopBar(
 		}
 		a.renderTopBarCreateSlot(c, prefs.SidebarCollapsed, btnR, true, true, 0)
 	})
-
-	if showTopSearch && floatCenterSearch {
-		ui.Row(c).Key("tb-search-center-layer").
-			Absolute().Left(padLeft).Right(padRight).Top(0).Bottom(0).
-			Justify(ui.Center).AlignItems(ui.Center).
-			PassThrough().
-			Children(func() {
-				a.renderSearchPillStyled(c, false)
-			})
-	}
 }
 
 func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
@@ -633,7 +656,7 @@ func (a *App) renderPinnedHomeTopSwitcher(c *ui.Context, hs *homeViewState) {
 
 func (a *App) renderPinnedHomeTopSwitcherStyled(c *ui.Context, hs *homeViewState, stylePill func(ui.Element)) {
 	segR := design.RadiusPill
-	tabBar := ui.Row(c).Key("home-pinned-seg").
+	tabBar := ui.Row(c.Key("home-pinned-seg")).
 		Height(34).
 		Padding(2.1).
 		Gap(2).
@@ -650,7 +673,7 @@ func (a *App) renderPinnedHomeTopSwitcherStyled(c *ui.Context, hs *homeViewState
 
 	tabBar.Children(func() {
 		renderActivePill := func() {
-			bg := ui.Box(c).Key("home-pinned-seg-pill").
+			bg := ui.Box(c.Key("home-pinned-seg-pill")).
 				Absolute().Top(0).Right(0).Bottom(0).Left(0).
 				ZIndex(-1).
 				PassThrough().
@@ -807,9 +830,17 @@ func (a *App) renderSearchPillStyled(c *ui.Context, compact bool) {
 }
 
 func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, target state.NavTarget) {
-	wrapGlassPill(c, "tb-browse-crumb-pill", 14, func() {
+	a.renderBrowseBreadcrumbWithBudget(c, snap, target, 0)
+}
+
+func (a *App) renderBrowseBreadcrumbWithBudget(c *ui.Context, snap state.WorkspaceSnapshot, target state.NavTarget, availW float32) {
+	padX := float32(14)
+	if target.Kind == state.NavFolder {
+		padX = 10
+	}
+	wrapGlassPill(c, "tb-browse-crumb-pill", padX, func() {
 		if target.Kind == state.NavTags {
-			ui.Row(c).Key("tb-tags-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c.Key("tb-tags-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				a.renderCrumbBtn(c, "tb-crumb-home", "Workspace", func() { a.OpenWorkspaceRoot() })
 				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
@@ -827,7 +858,7 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 		}
 		if target.Kind == state.NavTag && strings.TrimSpace(target.ID) != "" {
 			tagName := strings.TrimSpace(strings.TrimLeft(target.ID, "#"))
-			ui.Row(c).Key("tb-tag-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c.Key("tb-tag-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				a.renderCrumbBtn(c, "tb-crumb-home", "Workspace", func() { a.OpenWorkspaceRoot() })
 				design.Icon(c, "chevron-right", 12, design.ColorMutedForeground())
 				a.renderCrumbBtn(c, "tb-crumb-tags", "Tags", func() { a.OpenTags() })
@@ -849,7 +880,7 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 		if target.Kind != state.NavFolder {
 			hs := a.homeState()
 			if hs.tab == homeTabFavorites && hs.scroll.Y >= 24 {
-				ui.Row(c).Key("tb-fav-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				ui.Row(c.Key("tb-fav-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 					a.renderCrumbBtn(c, "tb-crumb-home", "Workspace", func() { a.OpenWorkspaceRoot() })
 					renderCrumbSep(c)
 					ui.Text(c, "Favorites").
@@ -891,11 +922,22 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 		}
 
 		chain := folderBreadcrumbChainFromMap(a.workspaceIdx(snap).folderByID, target.ID)
-		ui.Row(c).Key("tb-folder-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-			a.renderFolderDropCrumbBtn(c, "tb-crumb-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
+		maxAncestors := 3
+		if availW > 0 {
+			switch {
+			case availW < 340:
+				maxAncestors = 0
+			case availW < 460:
+				maxAncestors = 1
+			case availW < 560:
+				maxAncestors = 2
+			}
+		}
+		ui.Row(c.Key("tb-folder-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			a.renderFolderDropCrumbBtnShrink(c, "tb-crumb-home", "Workspace", nil, 0, func() { a.OpenWorkspaceRoot() })
 			if len(chain) > 1 {
 				renderCrumbSep(c)
-				a.renderCollapsedFolderAncestors(c, "tb-crumb-f-", chain[:len(chain)-1], 16, false)
+				a.renderCollapsedFolderAncestorsLimit(c, "tb-crumb-f-", chain[:len(chain)-1], 16, maxAncestors, false)
 			}
 			if len(chain) > 0 {
 				leaf := chain[len(chain)-1]
@@ -904,6 +946,7 @@ func (a *App) renderBrowseBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot
 					SingleLine().
 					Shrink(1).
 					MinWidth(0).
+					Padding(0, 2, 0, 0).
 					Font(theme.UIFamily()).
 					FontSize(12.5).
 					FontWeight(600).
@@ -926,7 +969,7 @@ func (a *App) renderDocTopBar(
 		_, activeNote = a.currentActiveNote()
 	}
 	// Left cluster
-	ui.Row(c).Key("tb-doc-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c.Key("tb-doc-left")).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-doc-crumb-pill", 12, func() {
 			if a.route == RouteWhiteboard {
@@ -938,7 +981,7 @@ func (a *App) renderDocTopBar(
 	})
 
 	// Draggable window spacer
-	ui.Box(c).Key("tb-doc-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+	ui.Box(c.Key("tb-doc-drag")).Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
 	// Right cluster: Collection Record controls (Details / Layout when viewing a record) + collapsed-sidebar Create/Search (⌘K) + Favorites/Comments/Pin + More (⋯)
 	btnR := design.RadiusPill
@@ -1144,8 +1187,8 @@ func (a *App) renderDocTopBar(
 		design.TooltipBelow(c, moreBtn, "More actions")
 	}
 	if hasRecControls && design.UseLiquidGlass(c) {
-		grp := design.NewGlassGroup(c, design.RadiusPill, 0)
-		grp.Key("tb-doc-right-group").AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
+		grp := design.NewGlassGroup(c.Key("tb-doc-right-group"), design.RadiusPill, 0)
+		grp.AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
 			stylePane := func(el ui.Element) {
 				grp.Pane(design.StyleGlassGroupPane(el, design.RadiusPill, true))
 			}
@@ -1161,12 +1204,16 @@ func (a *App) renderDocTopBar(
 }
 
 func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
+	a.renderCrumbBtnShrink(c, id, label, 1, onClick)
+}
+
+func (a *App) renderCrumbBtnShrink(c *ui.Context, id, label string, shrink float32, onClick func()) {
 	crumbR := design.RadiusPill
 	btn := ui.ButtonBase(c.Key(id)).
 		Label(label).
 		Height(24).
-		Padding(0, 6).
-		Shrink(1).
+		Padding(0, 4).
+		Shrink(shrink).
 		MinWidth(0).
 		Radius(crumbR).
 		Row().
@@ -1186,7 +1233,7 @@ func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
 	btn.Children(func() {
 		ui.Text(c, label).
 			SingleLine().
-			Shrink(1).
+			Shrink(shrink).
 			MinWidth(0).
 			Font(theme.UIFamily()).
 			FontSize(design.TextXS).
@@ -1197,12 +1244,16 @@ func (a *App) renderCrumbBtn(c *ui.Context, id, label string, onClick func()) {
 // renderFolderDropCrumbBtn wraps renderCrumbBtn as a multi-payload folder drop target
 // so items can be dragged upward into ancestor folders or Workspace root even when the sidebar is collapsed.
 func (a *App) renderFolderDropCrumbBtn(c *ui.Context, id, label string, targetFolderID *string, onClick func()) {
+	a.renderFolderDropCrumbBtnShrink(c, id, label, targetFolderID, 1, onClick)
+}
+
+func (a *App) renderFolderDropCrumbBtnShrink(c *ui.Context, id, label string, targetFolderID *string, shrink float32, onClick func()) {
 	var dst *string
 	if targetFolderID != nil && strings.TrimSpace(*targetFolderID) != "" {
 		cp := strings.TrimSpace(*targetFolderID)
 		dst = &cp
 	}
-	drop := ui.Box(c.Key(id + "-drop")).Shrink(1).MinWidth(0).Radius(design.RadiusPill)
+	drop := ui.Box(c.Key(id + "-drop")).Shrink(shrink).MinWidth(0).Radius(design.RadiusPill)
 	if a.bindFolderDropTarget(drop, dst, func(srcID string) bool {
 		return dst == nil || srcID != *dst
 	}) {
@@ -1210,30 +1261,25 @@ func (a *App) renderFolderDropCrumbBtn(c *ui.Context, id, label string, targetFo
 			Shadow(0, 0, 0, 1.25, design.ColorBrandAccent())
 	}
 	drop.Children(func() {
-		a.renderCrumbBtn(c, id, label, onClick)
+		a.renderCrumbBtnShrink(c, id, label, shrink, onClick)
 	})
 }
 
 func (a *App) renderCollapsedFolderAncestors(c *ui.Context, keyPrefix string, ancestors []noteops.FolderInfo, maxRunes int, trailingSep bool) {
+	a.renderCollapsedFolderAncestorsLimit(c, keyPrefix, ancestors, maxRunes, 3, trailingSep)
+}
+
+func (a *App) renderCollapsedFolderAncestorsLimit(c *ui.Context, keyPrefix string, ancestors []noteops.FolderInfo, maxRunes, maxVisible int, trailingSep bool) {
 	renderOne := func(f noteops.FolderInfo) {
 		fid := f.ID
-		a.renderFolderDropCrumbBtn(c, keyPrefix+fid, truncateRunes(f.Name, maxRunes), &fid, func() { a.OpenFolder(fid) })
+		a.renderFolderDropCrumbBtnShrink(c, keyPrefix+fid, truncateRunes(f.Name, maxRunes), &fid, 2, func() { a.OpenFolder(fid) })
 	}
-	if len(ancestors) <= 3 {
-		for i, f := range ancestors {
-			if i > 0 {
-				renderCrumbSep(c)
-			}
-			renderOne(f)
+	renderEllipsis := func(hidden []noteops.FolderInfo) {
+		hiddenNames := make([]string, 0, len(hidden))
+		for _, h := range hidden {
+			hiddenNames = append(hiddenNames, h.Name)
 		}
-	} else {
-		hiddenNames := make([]string, 0, len(ancestors)-3)
-		for _, mid := range ancestors[1 : len(ancestors)-2] {
-			hiddenNames = append(hiddenNames, mid.Name)
-		}
-		renderOne(ancestors[0])
-		renderCrumbSep(c)
-		el := ui.Row(c).Key(keyPrefix+"ellipsis").
+		el := ui.Row(c.Key(keyPrefix+"ellipsis")).
 			Height(24).
 			Padding(0, 4).
 			Shrink(0).
@@ -1246,7 +1292,38 @@ func (a *App) renderCollapsedFolderAncestors(c *ui.Context, keyPrefix string, an
 					TextColor(design.ColorMutedForeground())
 			})
 		design.TooltipBelow(c, el, strings.Join(hiddenNames, " / "))
-		for _, tail := range ancestors[len(ancestors)-2:] {
+	}
+	if maxVisible < 0 {
+		maxVisible = 0
+	}
+	if len(ancestors) <= maxVisible {
+		for i, f := range ancestors {
+			if i > 0 {
+				renderCrumbSep(c)
+			}
+			renderOne(f)
+		}
+	} else if maxVisible == 0 {
+		renderEllipsis(ancestors)
+	} else if maxVisible == 1 {
+		renderEllipsis(ancestors[:len(ancestors)-1])
+		renderCrumbSep(c)
+		renderOne(ancestors[len(ancestors)-1])
+	} else {
+		tailCount := maxVisible - 1
+		if tailCount > 2 {
+			tailCount = 2
+		}
+		hiddenStart := 1
+		hiddenEnd := len(ancestors) - tailCount
+		if hiddenEnd <= hiddenStart {
+			renderEllipsis(ancestors[:len(ancestors)-tailCount])
+		} else {
+			renderOne(ancestors[0])
+			renderCrumbSep(c)
+			renderEllipsis(ancestors[hiddenStart:hiddenEnd])
+		}
+		for _, tail := range ancestors[hiddenEnd:] {
 			renderCrumbSep(c)
 			renderOne(tail)
 		}
@@ -1263,10 +1340,10 @@ func (a *App) renderCollectionTopBar(
 	target state.NavTarget,
 ) {
 	db, found := a.st.FindDatabase(target.ID)
-	ui.Row(c).Key("tb-col-left").AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c.Key("tb-col-left")).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderExpandSidebarSlot(c, prefs.SidebarCollapsed, 8)
 		wrapGlassPill(c, "tb-col-crumb-pill", 12, func() {
-			ui.Row(c).Key("tb-col-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Row(c.Key("tb-col-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				a.renderFolderDropCrumbBtn(c, "tb-col-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
 				renderCrumbSep(c)
 				if found && db.FolderID != nil && strings.TrimSpace(*db.FolderID) != "" {
@@ -1290,7 +1367,7 @@ func (a *App) renderCollectionTopBar(
 		})
 	})
 
-	ui.Box(c).Key("tb-col-drag").Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
+	ui.Box(c.Key("tb-col-drag")).Grow(1).Shrink(1).MinWidth(24).FillHeight().DragWindow()
 
 	btnR := design.RadiusPill
 	wrapGlassPill(c, "tb-col-right", 4, func() {
@@ -1347,7 +1424,7 @@ func (a *App) renderCollectionTopBar(
 }
 
 func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, noteID string, activeNote *noteops.NoteDetail) {
-	ui.Row(c).Key("tb-note-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c.Key("tb-note-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderFolderDropCrumbBtn(c, "tb-note-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
 		renderCrumbSep(c)
 
@@ -1397,7 +1474,7 @@ func (a *App) renderNoteBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, 
 }
 
 func (a *App) renderWhiteboardBreadcrumb(c *ui.Context, snap state.WorkspaceSnapshot, wbID string) {
-	ui.Row(c).Key("tb-wb-crumbs").Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+	ui.Row(c.Key("tb-wb-crumbs")).Gap(2).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 		a.renderFolderDropCrumbBtn(c, "tb-wb-home", "Workspace", nil, func() { a.OpenWorkspaceRoot() })
 		renderCrumbSep(c)
 
@@ -1495,7 +1572,7 @@ func (a *App) renderTopBarMenus(
 			dbID := db.ID
 			left, top, fitH, _ := placePopover(c, a.colTopMoreRect, design.AlignEnd, design.MenuWSM, 160, 320)
 			ui.Overlay(c, func() {
-				ui.Box(c).Key("tb-col-more-backdrop").
+				ui.Box(c.Key("tb-col-more-backdrop")).
 					Absolute().
 					Top(0).
 					Right(0).

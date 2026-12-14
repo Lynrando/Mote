@@ -398,9 +398,9 @@ func (cv *Canvas) renderTopRightBar(c *ui.Context, readOnly bool) {
 	pillRadius := design.RadiusPill
 	btnRadius := design.RadiusPill
 
-	bar := ui.Row(c).Key("wb-top-right-bar").
+	bar := ui.Row(c.Key("wb-top-right-bar")).
 		Absolute().
-		Top(design.SurfaceHeaderBottom() + 12).
+		Top(design.SurfaceHeaderBottom()+12).
 		Right(16).
 		Height(32).
 		Padding(0, 4).
@@ -482,7 +482,7 @@ func (cv *Canvas) renderPresentationPill(c *ui.Context) {
 	pillRadius := design.RadiusPill
 	btnRadius := design.RadiusPill
 
-	wrap := ui.Row(c).Key("wb-presentation-wrap").
+	wrap := ui.Row(c.Key("wb-presentation-wrap")).
 		Absolute().
 		Bottom(18).
 		Left(16).
@@ -492,7 +492,7 @@ func (cv *Canvas) renderPresentationPill(c *ui.Context) {
 		ZIndex(35)
 
 	wrap.Children(func() {
-		pill := ui.Row(c).Key("wb-presentation-pill").
+		pill := ui.Row(c.Key("wb-presentation-pill")).
 			Height(38).
 			Padding(0, 6).
 			Gap(4).

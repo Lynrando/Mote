@@ -635,7 +635,7 @@ func (a *App) renderCollectionNewSplitButton(
 	menuOpen := cs.tplMenuOpen && cs.tplMenuDBID == db.ID && cs.tplMenuBlockID == ""
 
 	var splitWrap ui.Element
-	splitWrap = ui.Row(c).Key("col-new-split-" + db.ID).
+	splitWrap = ui.Row(c.Key("col-new-split-" + db.ID)).
 		AlignItems(ui.Center).
 		Radius(newBtnR).
 		Shrink(0).
@@ -743,7 +743,7 @@ func (a *App) renderEmbeddedCollectionNewSplit(
 	splitBg := design.ColorSurfaceGlassPill()
 
 	var wrap ui.Element
-	wrap = ui.Row(c).Key("embed-new-split-"+blockID).
+	wrap = ui.Row(c.Key("embed-new-split-"+blockID)).
 		Height(24).
 		AlignItems(ui.Center).
 		Radius(splitR).
@@ -912,7 +912,7 @@ func (a *App) renderCollectionTemplatesPopover(
 	ui.Overlay(c, func() {
 		// Transparent backdrop sibling before popovers so col-templates-pop and col-tpl-actions-pop
 		// remain direct overlay children (enabling smooth Enter & Exit transitions).
-		ui.Box(c).Key("col-tpl-menu-backdrop").
+		ui.Box(c.Key("col-tpl-menu-backdrop")).
 			Absolute().
 			Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(func() {
@@ -1014,7 +1014,7 @@ func (a *App) renderCollectionTemplatesPopover(
 						}
 
 						var rowBox ui.Element
-						rowBox = ui.Row(c).Key("col-tpl-item-"+tpl.ID).
+						rowBox = ui.Row(c.Key("col-tpl-item-"+tpl.ID)).
 							Margin(0, g.MenuPad).
 							Height(g.MenuRowH).
 							Padding(0, 4, 0, g.MenuRowPx).
@@ -2017,7 +2017,7 @@ func (a *App) renderTemplateSidePeek(
 		colLabel = "Untitled"
 	}
 
-	drawer := ui.Column(c).Key("col-tpl-peek").
+	drawer := ui.Column(c.Key("col-tpl-peek")).
 		Absolute().
 		Top(design.SurfaceHeaderBottom() + 10).
 		Right(14).
@@ -2134,7 +2134,7 @@ func (a *App) renderTemplateSidePeek(
 			if isCollection {
 				bannerText = fmt.Sprintf("You're editing a template in %s", truncateRunes(colLabel, 22))
 			}
-			ui.Row(c).Key("tpl-edit-banner-"+tplID).
+			ui.Row(c.Key("tpl-edit-banner-"+tplID)).
 				FillWidth().
 				Padding(10, 14).
 				Gap(6).
@@ -2320,7 +2320,7 @@ func (a *App) renderTemplateSidePeek(
 
 			// 2. Unified Template Editor Page (or honest load-error banner with Retry / no-body notice when !Content)
 			if cs.tplEditLoadErr != "" && cs.tplEditLoadedID != tplID {
-				ui.Column(c).Key("tpl-load-err-"+tplID).
+				ui.Column(c.Key("tpl-load-err-"+tplID)).
 					FillWidth().Grow(1).Shrink(1).MinHeight(0).
 					Padding(32, 24).
 					Center().
@@ -2349,7 +2349,7 @@ func (a *App) renderTemplateSidePeek(
 
 			contentEnabled := !isCollection || db.ParseSystemProps().Content
 			renderTplHeader := func(c *ui.Context, padLeft, padRight float32) {
-				ui.Column(c).Key("tpl-hdr-col-"+tplID).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0).Children(func() {
+				ui.Column(c.Key("tpl-hdr-col-"+tplID)).FillWidth().Padding(18, padRight, 10, padLeft).Gap(10).Shrink(0).Children(func() {
 					// Template Name H1 Input
 					prevName := cs.tplEditName
 					nameInp := ui.TextInputBase(c.Key("tpl-edit-name-"+tplID), &cs.tplEditName).
@@ -2379,7 +2379,7 @@ func (a *App) renderTemplateSidePeek(
 					}
 
 					// Optional Title Pattern row + human-friendly variable chips & live resolved preview
-					ui.Row(c).Key("tpl-pattern-row-" + tplID).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
+					ui.Row(c.Key("tpl-pattern-row-" + tplID)).FillWidth().AlignItems(ui.Start).Gap(8).Children(func() {
 						ui.Row(c).Width(132).Height(26).Shrink(0).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
 							design.Icon(c, "type", 12, design.ColorMutedForeground())
 							ui.Text(c, "Title pattern").
@@ -2630,7 +2630,7 @@ func (a *App) renderTemplateSidePeek(
 
 							// Clickable @Today / @Now / @Time / @Weekday variable chips
 							chipNow := a.templateNow()
-							ui.Row(c).Key("tpl-var-chips-" + tplID).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+							ui.Row(c.Key("tpl-var-chips-" + tplID)).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
 								for _, spec := range chipSpecs {
 									s := spec
 									chipPreview := formatTemplateVarPreview(s.token, chipNow)
@@ -2701,7 +2701,7 @@ func (a *App) renderTemplateSidePeek(
 							// Live resolved preview whenever Title pattern is non-empty
 							if patTrim := strings.TrimSpace(cs.tplEditTitlePattern); patTrim != "" {
 								resolved := tiptap.TemplateVariableReplacer(a.templateNow()).Replace(patTrim)
-								ui.Row(c).Key("tpl-pattern-preview-" + tplID).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+								ui.Row(c.Key("tpl-pattern-preview-" + tplID)).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 									design.Icon(c, "eye", 11, design.ColorMutedForeground())
 									ui.Text(c, "Preview:").
 										SingleLine().
@@ -2733,7 +2733,7 @@ func (a *App) renderTemplateSidePeek(
 			}
 
 			if contentEnabled {
-				ui.Box(c).Key("tpl-editor-host-" + tplID).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+				ui.Box(c.Key("tpl-editor-host-" + tplID)).FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
 					if a.peekEditor == nil {
 						a.peekEditor = editor.New(a.buildEditorDeps())
 					}
@@ -2776,7 +2776,7 @@ func (a *App) renderTemplateSidePeek(
 					})
 				})
 			} else {
-				sc := ui.Scroll(c).Key("tpl-props-scroll-" + tplID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+				sc := ui.Scroll(c.Key("tpl-props-scroll-" + tplID)).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 				design.ApplyScrollbar(sc, 0)
 				sc.Children(func() {
 					renderTplHeader(c, 50, 28)
@@ -2806,7 +2806,7 @@ func (a *App) renderTemplateSidePeek(
 
 func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 	cs := a.colState()
-	ui.Row(c).Key("tpl-tags-row-" + tplID).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
+	ui.Row(c.Key("tpl-tags-row-" + tplID)).FillWidth().MinHeight(28).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Row(c).Width(132).Shrink(0).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
 			design.Icon(c, "hash", 12, design.ColorMutedForeground())
 			ui.Text(c, "Tags").
@@ -2825,7 +2825,7 @@ func (a *App) renderTemplateTagsRow(c *ui.Context, dbID, tplID string) {
 				tagVal := tag
 				idx := i
 				tagBg, tagFg, tagDot := a.resolveTagColors(tplSnap, tagVal)
-				pill := ui.Row(c).Key(fmt.Sprintf("tpl-tag-pill-%s-%d", tplID, idx)).
+				pill := ui.Row(c.Key(fmt.Sprintf("tpl-tag-pill-%s-%d", tplID, idx))).
 					Height(22).
 					Padding(0, 4, 0, 8).
 					Gap(3).
@@ -3017,7 +3017,7 @@ func (a *App) renderNoteTemplatesSubmenuPopover(c *ui.Context, snap state.Worksp
 					actionsOpen := a.noteTplActionID == tpl.ID
 
 					var rowBox ui.Element
-					rowBox = ui.Row(c).Key("note-tpl-sub-row-"+tpl.ID).
+					rowBox = ui.Row(c.Key("note-tpl-sub-row-"+tpl.ID)).
 						Margin(0, g.MenuPad).
 						Height(g.MenuRowH).
 						Padding(0, 4, 0, g.MenuRowPx).
@@ -3221,7 +3221,7 @@ func (a *App) renderNoteTemplateActionMenus(c *ui.Context, snap state.WorkspaceS
 	}
 	left, top, _, _ := placePopover(c, a.noteTplActionRect, design.AlignStart, 180, 116, 200)
 	ui.Overlay(c, func() {
-		ui.Box(c).Key("note-tpl-blank-act-backdrop").
+		ui.Box(c.Key("note-tpl-blank-act-backdrop")).
 			Absolute().Top(0).Right(0).Bottom(0).Left(0).
 			OnClick(func() {
 				a.closeNoteTemplateMenus()
@@ -3290,7 +3290,7 @@ func (a *App) renderTemplatePropertiesList(
 	dbIdx := a.activeDBIndex(db.ID)
 	prefix := "tpl"
 
-	ui.Column(c).Key("tpl-props-list-" + tplID).FillWidth().Gap(3).Children(func() {
+	ui.Column(c.Key("tpl-props-list-" + tplID)).FillWidth().Gap(3).Children(func() {
 		for _, p := range props {
 			prop := p
 			if model.IsComputedTimestampPropType(prop.Type) {
@@ -3304,7 +3304,7 @@ func (a *App) renderTemplatePropertiesList(
 			dv := decodeCellValForProp(prop.Type, draft.ValueJSON, meta)
 			textVal, boolVal := dv.Text, dv.Bool
 
-			itemRow := ui.Row(c).Key("tpl-prop-row-" + prop.ID).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
+			itemRow := ui.Row(c.Key("tpl-prop-row-" + prop.ID)).FillWidth().MinHeight(30).AlignItems(ui.Center).Gap(8)
 			itemRow.Children(func() {
 				// Property label column
 				ui.Row(c).Width(132).Shrink(0).Height(26).Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -3418,8 +3418,8 @@ func (a *App) renderTemplatePropertiesList(
 								_, nErr := validateAndEncodeCellValueJSON(prop.Type, cs.editingText, false)
 								numInvalid = nErr != nil
 							}
-							ui.Column(c).Key(prefix + "-inp-col-" + tplID + "-" + prop.ID).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-								wrapRow := ui.Row(c).Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID).
+							ui.Column(c.Key(prefix + "-inp-col-" + tplID + "-" + prop.ID)).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+								wrapRow := ui.Row(c.Key(prefix+"-inp-wrap-"+tplID+"-"+prop.ID)).
 									FillWidth().Height(26).Padding(0, 6).Radius(6).
 									AlignItems(ui.Center).
 									Cursor(ui.CursorText).

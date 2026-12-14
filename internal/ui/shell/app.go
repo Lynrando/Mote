@@ -316,11 +316,12 @@ type App struct {
 	tbCommentsBtnPressed    bool
 
 	// --- On-Demand Sandboxed HTML Block & Media Preview Renderers (bound by main desktop window) ---
-	htmlRendererMu        sync.RWMutex
-	mainHTMLRenderer      func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
-	mainHTMLStateRenderer func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool
-	mainMediaMu           sync.RWMutex
-	mainMediaPreview      MainMediaPreviewHooks
+	htmlRendererMu         sync.RWMutex
+	mainHTMLRenderer       func(c *ui.Context, slotKey, rawHTML string, width float32, dark bool) bool
+	mainHTMLStateRenderer  func(c *ui.Context, slotKey, rawHTML, stateJSON string, width float32, dark bool, onSetState func(nextStateJSON string)) bool
+	mainHTMLSnapshotLookup func(htmlHash [32]byte, dark bool) *ui.Bitmap
+	mainMediaMu            sync.RWMutex
+	mainMediaPreview       MainMediaPreviewHooks
 
 	// --- Command & Search Dialog (⌘K / ⌘J) ---
 	searchOpen             bool
@@ -2984,7 +2985,7 @@ func (a *App) MainView(c *ui.Context) {
 		c.Root().Background(design.ColorSurfaceWindowBackdrop())
 	}
 
-	shellRow := ui.Row(c).Key("calm-shell").Fill().AlignItems(ui.Stretch)
+	shellRow := ui.Row(c.Key("calm-shell")).Fill().AlignItems(ui.Stretch)
 	// Apple Liquid Glass (macOS 26 Tahoe): continuous edge-to-edge Oklab prism-aurora stage
 	// spanning the entire window so every floating glass capsule, card, folder pocket, and
 	// sidebar lens refracts real luminous color & tonal gradients with zero boxy outer wall.
@@ -3027,7 +3028,7 @@ func (a *App) MainView(c *ui.Context) {
 			// Paint the route's stage veil continuously across the full window (behind both the
 			// floating rounded sidebar island and calm-workspace) so no sharp vertical seam or
 			// exposed aurora triangles appear behind the sidebar's 24pt top/bottom-right corners.
-			ui.Box(c).Key("calm-stage-veil").
+			ui.Box(c.Key("calm-stage-veil")).
 				Absolute().Fill().
 				PassThrough().
 				Background(stageVeil).
@@ -3036,7 +3037,7 @@ func (a *App) MainView(c *ui.Context) {
 			// Left pane: freestanding floating 24pt Liquid Glass sidebar lens hovering inset 10pt
 			// above the continuous edge-to-edge stage, elevated above calm-workspace so its soft
 			// rightward ambient drop shadow is never sheared vertically at the divider seam.
-			sbHost := ui.Box(c).Key("mote-sidebar-host").FillHeight().Shrink(0).ZIndex(5)
+			sbHost := ui.Box(c.Key("mote-sidebar-host")).FillHeight().Shrink(0).ZIndex(5)
 			sbTarget := float32(0)
 			if showSidebar {
 				sbTarget = 1
@@ -3066,7 +3067,7 @@ func (a *App) MainView(c *ui.Context) {
 
 			// Right pane: transparent stage sharing calm-stage-veil seamlessly underneath the
 			// docked sidebar's rounded corners and ambient shadow.
-			workspace := ui.Box(c).Key("calm-workspace").
+			workspace := ui.Box(c.Key("calm-workspace")).
 				Grow(1).
 				Shrink(1).
 				MinWidth(0).
@@ -3087,7 +3088,7 @@ func (a *App) MainView(c *ui.Context) {
 					// Extend full-bleed across the docked sidebar slot (still underneath mote-sidebar-host
 					// at ZIndex 5 and mote-topbar at ZIndex 4) so scrolled views never show a vertical veil
 					// edge above the sidebar's rounded top-right corner.
-					edge := ui.Box(c).Key("mote-topbar-scroll-edge").
+					edge := ui.Box(c.Key("mote-topbar-scroll-edge")).
 						Absolute().Top(0).Left(-dockedSidebarW).Right(0).
 						Height(HeaderH + 28).
 						PassThrough().
@@ -3095,13 +3096,13 @@ func (a *App) MainView(c *ui.Context) {
 					design.ApplyScrollEdge(c, edge, false, false, effectiveBg)
 				}
 
-				content := ui.Box(c).Key("calm-content").Fill()
+				content := ui.Box(c.Key("calm-content")).Fill()
 				// Keep route-stage keyed solely on the coarse route kind (NOT target.ID) so Folder→Folder
 				// and Note→Note switches remain instant and never unmount scroll state, while coarse route
 				// switches (e.g. Home ↔ Settings ↔ Note) settle softly from Opacity 0.55 with zero blank flash.
 				content.Children(func() {
 					a.renderSplitWorkspaceStage(c, snap, prefs, func() {
-						stage := ui.Box(c).Key("route-stage:" + strconv.Itoa(int(a.route))).Fill()
+						stage := ui.Box(c.Key("route-stage:" + strconv.Itoa(int(a.route)))).Fill()
 						stage.Children(func() {
 							switch a.route {
 							case RouteNote:
@@ -3160,7 +3161,7 @@ func (a *App) MainView(c *ui.Context) {
 	a.renderDialogs(c, snap)
 	if a.shortcutsOpen && !a.confirmDlg.open {
 		ui.Overlay(c, func() {
-			catcher := ui.Box(c).Key("shortcuts-toggle-catcher").PassThrough()
+			catcher := ui.Box(c.Key("shortcuts-toggle-catcher")).PassThrough()
 			if catcher.OverlayShortcut(ui.Cmd, ui.KeySlash) {
 				a.shortcutsOpen = false
 			}
@@ -4521,6 +4522,26 @@ func (a *App) SetMainHTMLStateRenderer(fn func(c *ui.Context, slotKey, rawHTML, 
 	a.htmlRendererMu.Lock()
 	a.mainHTMLStateRenderer = fn
 	a.htmlRendererMu.Unlock()
+}
+
+// SetMainHTMLSnapshotLookup binds a zero-WebView Retina snapshot lookup for Home/Folder grid previews.
+func (a *App) SetMainHTMLSnapshotLookup(fn func(htmlHash [32]byte, dark bool) *ui.Bitmap) {
+	a.htmlRendererMu.Lock()
+	a.mainHTMLSnapshotLookup = fn
+	a.htmlRendererMu.Unlock()
+}
+
+func (a *App) lookupHTMLSnapshotBitmap(htmlHash [32]byte, dark bool) *ui.Bitmap {
+	if a == nil || htmlHash == ([32]byte{}) {
+		return nil
+	}
+	a.htmlRendererMu.RLock()
+	fn := a.mainHTMLSnapshotLookup
+	a.htmlRendererMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(htmlHash, dark)
 }
 
 // SetMainMediaPreview binds the main desktop window's lazy in-app PDF preview and inline audio controller hooks,

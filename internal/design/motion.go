@@ -120,7 +120,7 @@ func AnimateOpacity(c *ui.Context, el ui.Element, target float32) ui.Element {
 // the host collapses to Height(0). Put vertical spacing inside fn (or wrap inside
 // a Gap(0) container) so closed disclosures add 0pt to sibling spacing.
 func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
-	host := ui.Column(c).Key(key).FillWidth().Shrink(0)
+	host := ui.Column(c.Key(key)).FillWidth().Shrink(0)
 	lastH := ui.Local(host, "lastH", func() float32 { return 0 })
 	target := float32(0)
 	if open {
@@ -140,7 +140,7 @@ func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
 	}
 	var inner ui.Element
 	host.Children(func() {
-		inner = ui.Column(c).Key(key + ":inner").FillWidth().Shrink(0)
+		inner = ui.Column(c.Key(key + ":inner")).FillWidth().Shrink(0)
 		inner.Children(fn)
 	})
 	innerH := inner.LayoutBounds().H
@@ -168,7 +168,7 @@ func Disclosure(c *ui.Context, key string, open bool, fn func()) ui.Element {
 // width between 0 and width using AnimPanel so adjacent flexible panes (e.g. editor canvas)
 // resize in exact 1:1 lockstep with zero gap and zero ghost overlap.
 func HorizontalDisclosure(c *ui.Context, key string, open bool, width float32, fn func()) ui.Element {
-	host := ui.Box(c).Key(key).FillHeight().Shrink(0)
+	host := ui.Box(c.Key(key)).FillHeight().Shrink(0)
 	target := float32(0)
 	if open {
 		target = 1
@@ -183,7 +183,7 @@ func HorizontalDisclosure(c *ui.Context, key string, open bool, width float32, f
 	}
 	var inner ui.Element
 	host.Children(func() {
-		inner = ui.Box(c).Key(key + ":inner").Width(width).FillHeight().Shrink(0)
+		inner = ui.Box(c.Key(key + ":inner")).Width(width).FillHeight().Shrink(0)
 		inner.Children(fn)
 	})
 	if p < 1 {

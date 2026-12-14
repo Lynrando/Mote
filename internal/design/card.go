@@ -10,10 +10,11 @@ import (
 // nested Ghost buttons, Toggles, Badges, and Kbd keycaps step up cleanly in contrast.
 func Card(c *ui.Context, id string, fn func(c *ui.Context)) ui.Element {
 	g := GeoOf()
-	el := ui.Column(c)
+	kc := c
 	if id != "" {
-		el.Key(id)
+		kc = c.Key(id)
 	}
+	el := ui.Column(kc)
 	el.Font(theme.UIFamily()).
 		FontSize(g.Text).
 		TextColor(ColorForeground())

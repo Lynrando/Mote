@@ -31,7 +31,7 @@ func (a *App) renderColumnResizeHandle(
 	showAffordance bool,
 ) {
 	cs := a.colState()
-	handle := ui.Box(c).Key("col-resize-" + colKey).
+	handle := ui.Box(c.Key("col-resize-" + colKey)).
 		Label("Resize column: " + colLabel).
 		Width(6).
 		Shrink(0).
@@ -551,14 +551,14 @@ func (a *App) renderCollectionTableForBlock(
 		hScrollX = cs.tableScrollX.X
 		measuredHViewportW = cs.tableViewportW[db.ID]
 		if pinnedHeader {
-			tableOuter = ui.Column(c).Key("col-table-wrap-" + db.ID).Grow(1).Shrink(1).MinHeight(0).FillWidth()
+			tableOuter = ui.Column(c.Key("col-table-wrap-" + db.ID)).Grow(1).Shrink(1).MinHeight(0).FillWidth()
 			if !a.sidebarResizing {
 				if bw := tableOuter.Bounds().W; bw > 56 {
 					availW = bw - 56
 				}
 			}
 		} else {
-			tableOuter = ui.Box(c).Key("col-table-wrap-" + db.ID).FillWidth()
+			tableOuter = ui.Box(c.Key("col-table-wrap-" + db.ID)).FillWidth()
 			if !a.sidebarResizing {
 				availW = tableOuter.Bounds().W
 			}
@@ -609,7 +609,7 @@ func (a *App) renderCollectionTableForBlock(
 	hasSelection := len(cs.selectedRows) > 0
 	renderHeaderRow := func() {
 		// Header Row (Height 36, 1px bottom hairline, zero outer box)
-		hdrRow := ui.Row(c).Key("col-table-hdr-"+keyScope+activeView.ID).
+		hdrRow := ui.Row(c.Key("col-table-hdr-"+keyScope+activeView.ID)).
 			FillWidth().
 			Height(36).
 			BorderWidth(0, 0, 1, 0).
@@ -628,7 +628,7 @@ func (a *App) renderCollectionTableForBlock(
 				if allSelected || hasSelection || hdrHovered {
 					hdrCbOpacity = 1
 				}
-				hdrCbSlot := ui.Row(c).Key("col-select-all-slot").Width(32).FillHeight().Center().Shrink(0)
+				hdrCbSlot := ui.Row(c.Key("col-select-all-slot")).Width(32).FillHeight().Center().Shrink(0)
 				design.AnimateOpacity(c, hdrCbSlot, hdrCbOpacity).Children(func() {
 					design.Checkbox(c, allSelected,
 						design.WithCheckboxID("col-select-all"),
@@ -648,7 +648,7 @@ func (a *App) renderCollectionTableForBlock(
 			}
 
 			// Name Column Header — clickable to toggle ascending/descending sort + 6pt right-edge drag handle
-			nameHdrCell := ui.Row(c).Key("col-hdr-cell-" + keyScope + "title").
+			nameHdrCell := ui.Row(c.Key("col-hdr-cell-" + keyScope + "title")).
 				Width(nameColW).Shrink(0).FillHeight().
 				AlignItems(ui.Center)
 			nameHdrHovered := nameHdrCell.Hovered()
@@ -701,7 +701,7 @@ func (a *App) renderCollectionTableForBlock(
 					prop := visibleProps[spec.propIdx]
 					colW := spec.width
 					propSorted := primarySortProp == prop.ID
-					hdrCell := ui.Row(c).Key("col-hdr-cell-" + keyScope + prop.ID).
+					hdrCell := ui.Row(c.Key("col-hdr-cell-" + keyScope + prop.ID)).
 						Width(colW).Shrink(0).FillHeight().
 						AlignItems(ui.Center)
 					hdrCellHovered := hdrCell.Hovered()
@@ -759,7 +759,7 @@ func (a *App) renderCollectionTableForBlock(
 						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, prop.ID, prop.Name, prop.Type, colW, hdrHovered || hdrCellHovered)
 					})
 				case tableColTags:
-					tgHdr := ui.Row(c).Key("col-hdr-cell-tags").
+					tgHdr := ui.Row(c.Key("col-hdr-cell-tags")).
 						Width(tagsColW).Shrink(0).FillHeight().AlignItems(ui.Center)
 					tgHovered := tgHdr.Hovered()
 					tgHdr.Children(func() {
@@ -803,7 +803,7 @@ func (a *App) renderCollectionTableForBlock(
 						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropTags, sysTagsHdrLbl, "tags", tagsColW, hdrHovered || tgHovered)
 					})
 				case tableColEdited:
-					edHdr := ui.Row(c).Key("col-hdr-cell-edited").
+					edHdr := ui.Row(c.Key("col-hdr-cell-edited")).
 						Width(editedColW).Shrink(0).FillHeight().AlignItems(ui.Center)
 					edHovered := edHdr.Hovered()
 					edHdr.Children(func() {
@@ -845,7 +845,7 @@ func (a *App) renderCollectionTableForBlock(
 						a.renderColumnResizeHandle(c, db, activeView, sysProps, allProps, viewSysPropEdited, "Last edited", "date", editedColW, hdrHovered || edHovered)
 					})
 				case tableColCreated:
-					crHdr := ui.Row(c).Key("col-hdr-cell-created").
+					crHdr := ui.Row(c.Key("col-hdr-cell-created")).
 						Width(createdColW).Shrink(0).FillHeight().AlignItems(ui.Center)
 					crHovered := crHdr.Hovered()
 					crHdr.Children(func() {
@@ -893,7 +893,7 @@ func (a *App) renderCollectionTableForBlock(
 			}
 
 			// Trailing "+" Column (Grow 1, MinWidth 44 -> places "+" right beside last column while extending header hairline 100% edge-to-edge!)
-			ui.Row(c).Key("col-hdr-trailing-"+keyScope+activeView.ID).
+			ui.Row(c.Key("col-hdr-trailing-"+keyScope+activeView.ID)).
 				Grow(1).MinWidth(44).FillHeight().
 				Justify(ui.Start).AlignItems(ui.Center).
 				Padding(0, 6).
@@ -1006,7 +1006,7 @@ func (a *App) renderCollectionTableForBlock(
 			firstRow, lastRow, topRowH, botRowH = cs.uniformWindowBIT(&cs.tableBITs, tblBITKey, len(rows), tableRowH, 0, scrollY, vh, tableOverscan)
 		}
 		if topRowH > 0 {
-			ui.Box(c).Key("col-table-virt-top").FillWidth().Height(topRowH).Shrink(0)
+			ui.Box(c.Key("col-table-virt-top")).FillWidth().Height(topRowH).Shrink(0)
 		}
 		colors := tableRenderColors{
 			uiFont:      theme.UIFamily(),
@@ -1050,7 +1050,7 @@ func (a *App) renderCollectionTableForBlock(
 			}
 			isSel := hasSelection && cs.selectedRows[rowID]
 			isPeek := cs.peekNoteID == rowID
-			tr := ui.Row(c).Key(rowKey).
+			tr := ui.Row(c.Key(rowKey)).
 				FillWidth().
 				Height(40).
 				BorderWidth(0, 0, 0.5, 0).
@@ -1084,7 +1084,7 @@ func (a *App) renderCollectionTableForBlock(
 						selSlotKey = "col-sel-slot-" + rowID
 						selKey = "col-sel-" + rowID
 					}
-					cbSlot := ui.Row(c).Key(selSlotKey).Width(32).FillHeight().Center().Shrink(0)
+					cbSlot := ui.Row(c.Key(selSlotKey)).Width(32).FillHeight().Center().Shrink(0)
 					design.AnimateOpacity(c, cbSlot, cbOpacity).Children(func() {
 						design.Checkbox(c, isSel,
 							design.WithCheckboxID(selKey),
@@ -1104,7 +1104,7 @@ func (a *App) renderCollectionTableForBlock(
 				} else {
 					titleElKey = "col-title-cell-" + keyScope + rowID
 				}
-				titleCell := ui.Row(c).Key(titleElKey).
+				titleCell := ui.Row(c.Key(titleElKey)).
 					Width(nameColW).Shrink(0).
 					FillHeight().
 					Padding(0, 8, 0, 6).
@@ -1218,7 +1218,7 @@ func (a *App) renderCollectionTableForBlock(
 						if hovered || isPeek {
 							openOpacity = 1
 						}
-						openSlot := ui.Box(c).Key(openSlotKey).Shrink(0)
+						openSlot := ui.Box(c.Key(openSlotKey)).Shrink(0)
 						design.AnimateOpacity(c, openSlot, openOpacity).Children(func() {
 							openBtn := ui.ButtonBase(c.Key(openPeekKey)).
 								Label(openLabel).
@@ -1273,7 +1273,7 @@ func (a *App) renderCollectionTableForBlock(
 							tagsBtnKey = "cell-tags-" + keyScope + rowID
 							tagsLabel = "Edit Tags " + rowID
 						}
-						cellWrap := ui.Row(c).Key(tagsWrapKey).
+						cellWrap := ui.Row(c.Key(tagsWrapKey)).
 							Width(tagsColW).Shrink(0).FillHeight().
 							Padding(0, 10).
 							AlignItems(ui.Center).
@@ -1357,7 +1357,7 @@ func (a *App) renderCollectionTableForBlock(
 					SingleLine()
 			})
 		} else if botRowH > 0 {
-			ui.Box(c).Key("col-table-virt-bot").FillWidth().Height(botRowH).Shrink(0)
+			ui.Box(c.Key("col-table-virt-bot")).FillWidth().Height(botRowH).Shrink(0)
 		}
 
 		// Bottom "+ New record" Row (Height 36, calm structured full-width row; omitted in read-only previews)
@@ -1397,7 +1397,7 @@ func (a *App) renderCollectionTableForBlock(
 	}
 
 	renderTableColumns := func() {
-		tableBox := ui.Column(c).Key("col-table-" + keyScope + db.ID)
+		tableBox := ui.Column(c.Key("col-table-" + keyScope + db.ID))
 		if isEmbedded {
 			tableBox.Width(targetTableW).Shrink(0)
 		} else {
@@ -1408,7 +1408,7 @@ func (a *App) renderCollectionTableForBlock(
 			renderHeaderRow()
 			if embedVirt {
 				embVScroll := cs.getScrollState(&cs.embedBodyScroll, embedCapKey)
-				vsc := ui.Scroll(c).Key("embed-tbl-vscroll-" + keyScope + activeView.ID).
+				vsc := ui.Scroll(c.Key("embed-tbl-vscroll-" + keyScope + activeView.ID)).
 					TrackScroll(embVScroll).
 					FillWidth().
 					MaxHeight(embedExpandedMaxHeight)
@@ -1432,20 +1432,20 @@ func (a *App) renderCollectionTableForBlock(
 	if pinnedHeader {
 		tableOuter.Children(func() {
 			// Pinned header strip horizontally synchronized with body ScrollHorizontal offset.
-			ui.Box(c).Key("col-table-hdr-pin-"+db.ID).
+			ui.Box(c.Key("col-table-hdr-pin-"+db.ID)).
 				FillWidth().
 				Padding(0, 28).
 				ClipX().
 				Shrink(0).
 				Children(func() {
-					ui.Box(c).Key("col-table-hdr-track-"+db.ID).
+					ui.Box(c.Key("col-table-hdr-track-"+db.ID)).
 						Width(targetTableW).
 						Shrink(0).
 						Translate(-cs.tableScrollX.X, 0).
 						Children(renderHeaderRow)
 				})
 
-			sc := ui.Scroll(c).Key("col-scroll-" + db.ID).
+			sc := ui.Scroll(c.Key("col-scroll-" + db.ID)).
 				TrackScroll(&cs.viewScroll).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth()
 			if vh := sc.Bounds().H; vh > 0 {
@@ -1457,20 +1457,19 @@ func (a *App) renderCollectionTableForBlock(
 			}
 			design.ApplyScrollbarCorners(sc, 0, design.ScrollWindowR)
 			sc.Children(func() {
-				ui.Column(c).
-					Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType).
+				ui.Column(c.Key("col-view-stage:"+activeView.ID+":"+activeView.ViewType)).
 					FillWidth().
 					Padding(0, 28, bottomPad, 28).
 					Children(func() {
 						hsc := design.ApplyScrollbar(
-							ui.ScrollHorizontal(c).Key("col-table-hscroll-"+db.ID).TrackScroll(&cs.tableScrollX).FillWidth(),
+							ui.ScrollHorizontal(c.Key("col-table-hscroll-"+db.ID)).TrackScroll(&cs.tableScrollX).FillWidth(),
 							0,
 						)
 						if hw := hsc.Bounds().W; hw > 0 {
 							cs.setViewportDim(&cs.tableViewportW, db.ID, hw)
 						}
 						hsc.Children(func() {
-							bodyBox := ui.Column(c).Key("col-table-" + db.ID).FillWidth().MinWidth(targetTableW)
+							bodyBox := ui.Column(c.Key("col-table-" + db.ID)).FillWidth().MinWidth(targetTableW)
 							cs.lastTableRect[db.ID] = bodyBox.Bounds()
 							bodyBox.Children(renderBodyRows)
 						})
@@ -1480,7 +1479,7 @@ func (a *App) renderCollectionTableForBlock(
 		return
 	}
 	tableOuter.Children(func() {
-		hsc := design.ApplyScrollbar(ui.ScrollHorizontal(c).Key("col-table-hscroll-"+db.ID).TrackScroll(&cs.tableScrollX).FillWidth(), 0)
+		hsc := design.ApplyScrollbar(ui.ScrollHorizontal(c.Key("col-table-hscroll-"+db.ID)).TrackScroll(&cs.tableScrollX).FillWidth(), 0)
 		if hw := hsc.Bounds().W; hw > 0 {
 			cs.setViewportDim(&cs.tableViewportW, db.ID, hw)
 		}
@@ -1596,7 +1595,7 @@ func (a *App) renderCollectionTableCell(
 	}
 
 	cKey := cellRectKey{blockID: blockID, rowID: rowID, propID: propID}
-	cell := ui.Row(c).Key(wrapKey).
+	cell := ui.Row(c.Key(wrapKey)).
 		Width(colW).Shrink(0).FillHeight().
 		Padding(0, 10).AlignItems(ui.Center).Gap(4)
 	cs.recordCellRect(cKey, cell.Bounds())
@@ -1629,7 +1628,7 @@ func (a *App) renderCollectionTableCell(
 		case "checkbox":
 			next := !boolVal
 			cbActive := cs.editingBlockID == blockID && cs.editingRowID == rowID && cs.editingPropID == propID
-			cbHost := ui.Row(c).Key(label).
+			cbHost := ui.Row(c.Key(label)).
 				Padding(2).Radius(5).Center().Focusable().FocusRing(false)
 			if cbActive || cbHost.Focused() {
 				cbHost.Border(1.5, colors.accent)
@@ -2351,7 +2350,7 @@ func (a *App) renderSelectCellPopover(
 		active := curVal == opt.ID || curVal == opt.Label
 		highlighted := idx == cs.selectActiveIdx
 		canDelete := propCopy.Type != "status"
-		rowWrap := ui.Row(c).Key("sel-opt-row-"+opt.ID).
+		rowWrap := ui.Row(c.Key("sel-opt-row-"+opt.ID)).
 			FillWidth().Height(28).Padding(0, 4, 0, 6).Gap(4).
 			Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 			AlignItems(ui.Center)
@@ -2494,7 +2493,7 @@ func (a *App) renderSelectCellPopover(
 
 					design.Separator(c)
 
-					listScroll := ui.Scroll(c).Key("sel-opt-scroll").FillWidth().MaxHeight(max(120, fitH-100))
+					listScroll := ui.Scroll(c.Key("sel-opt-scroll")).FillWidth().MaxHeight(max(120, fitH-100))
 					design.ApplyScrollbar(listScroll, 4)
 					listScroll.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -2939,7 +2938,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 									continue
 								}
 								bg, fg, _ := a.resolveTagColors(snap, tagName)
-								ui.Row(c).Key("col-tag-sel-"+tagName).
+								ui.Row(c.Key("col-tag-sel-"+tagName)).
 									Padding(2, 4, 2, 7).
 									Radius(design.RadiusPill).
 									Background(bg).
@@ -3051,7 +3050,7 @@ func (a *App) renderCollectionGlobalTagsPopover(
 
 					design.Separator(c)
 
-					listScroll := ui.Scroll(c).Key("col-tag-opt-scroll").FillWidth().MaxHeight(max(120, fitH-110))
+					listScroll := ui.Scroll(c.Key("col-tag-opt-scroll")).FillWidth().MaxHeight(max(120, fitH-110))
 					design.ApplyScrollbar(listScroll, 4)
 					listScroll.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -3325,7 +3324,7 @@ func (a *App) renderMultiSelectCellPopover(
 									continue
 								}
 								bg, fg, dot := design.SemanticTagColors(colName)
-								ui.Row(c).Key("ms-sel-pill-"+id).
+								ui.Row(c.Key("ms-sel-pill-"+id)).
 									Padding(2, 4, 2, 8).
 									Radius(design.RadiusPill).
 									Background(bg).
@@ -3437,7 +3436,7 @@ func (a *App) renderMultiSelectCellPopover(
 					design.Separator(c)
 
 					// Scrollable filtered option list with keyboard highlight & scroll-into-view
-					listScroll := ui.Scroll(c).Key("ms-opt-scroll").FillWidth().MaxHeight(max(120, fitH-110))
+					listScroll := ui.Scroll(c.Key("ms-opt-scroll")).FillWidth().MaxHeight(max(120, fitH-110))
 					design.ApplyScrollbar(listScroll, 4)
 					listScroll.Children(func() {
 						ui.Column(c).FillWidth().Gap(2).Children(func() {
@@ -3448,7 +3447,7 @@ func (a *App) renderMultiSelectCellPopover(
 								opt := o
 								active := selectedSet[opt.ID]
 								highlighted := idx == cs.multiSelectActiveIdx
-								rowWrap := ui.Row(c).Key("ms-opt-row-"+opt.ID).
+								rowWrap := ui.Row(c.Key("ms-opt-row-"+opt.ID)).
 									FillWidth().Height(28).Padding(0, 4, 0, 6).Gap(4).
 									Radius(design.InnerRadius(design.SurfaceRadiusPopover(), 6)).
 									AlignItems(ui.Center)

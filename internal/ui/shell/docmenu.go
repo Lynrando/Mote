@@ -207,7 +207,7 @@ func (a *App) renderDocMenu(
 
 	ui.Overlay(c, func() {
 		// Transparent backdrop to close menu when clicking outside main menu and submenus.
-		backdrop := ui.Box(c).Key("docmenu-backdrop").
+		backdrop := ui.Box(c.Key("docmenu-backdrop")).
 			Absolute().
 			Top(0).
 			Right(0).
@@ -443,7 +443,7 @@ func (a *App) renderDocShareSubmenu(
 	subEstH := float32(12 + len(items)*int(design.MenuRowH) + sepCount*9)
 	subLeft, subTop := placeFloatingSubmenu(c, parentLeft, parentW, rowRect, subW, subEstH)
 
-	host := ui.Box(c).Key(popoverID + "-host")
+	host := ui.Box(c.Key(popoverID + "-host"))
 	subIdx := ui.Local(host, popoverID+"-idx", func() int { return -1 })
 	if *subIdx >= len(items) {
 		*subIdx = len(items) - 1
@@ -721,7 +721,7 @@ func (a *App) renderWhiteboardDocMenu(c *ui.Context, wbID string, isHidden bool)
 	}
 	left, top, fitH, _ := placePopover(c, a.docMenuRect, design.AlignEnd, design.MenuWMD, estH, 420)
 	ui.Overlay(c, func() {
-		backdrop := ui.Box(c).Key("wb-docmenu-backdrop").
+		backdrop := ui.Box(c.Key("wb-docmenu-backdrop")).
 			Absolute().
 			Top(0).
 			Right(0).

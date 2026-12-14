@@ -40,20 +40,18 @@ func Checkbox(c *ui.Context, on bool, opts ...CheckboxOption) ui.Element {
 	}
 	g := GeoOf()
 
+	kc := c
+	if cfg.id != "" {
+		kc = c.Key(cfg.id)
+	}
 	var el ui.Element
 	if cfg.onClick != nil {
-		el = ui.ButtonBase(c).FocusRing(false).Role(ui.RoleCheckBox).Checked(on)
-		if cfg.id != "" {
-			el.Key(cfg.id)
-		}
+		el = ui.ButtonBase(kc).FocusRing(false).Role(ui.RoleCheckBox).Checked(on)
 		if !cfg.disabled {
 			el.Cursor(ui.CursorPointer).OnClick(cfg.onClick)
 		}
 	} else {
-		el = ui.Row(c)
-		if cfg.id != "" {
-			el.Key(cfg.id)
-		}
+		el = ui.Row(kc)
 	}
 
 	cbR := g.CheckboxR
@@ -125,20 +123,18 @@ func Radio(c *ui.Context, on bool, opts ...RadioOption) ui.Element {
 	}
 	g := GeoOf()
 
+	kc := c
+	if cfg.id != "" {
+		kc = c.Key(cfg.id)
+	}
 	var el ui.Element
 	if cfg.onClick != nil {
-		el = ui.ButtonBase(c).FocusRing(false).Role(ui.RoleRadio).Checked(on)
-		if cfg.id != "" {
-			el.Key(cfg.id)
-		}
+		el = ui.ButtonBase(kc).FocusRing(false).Role(ui.RoleRadio).Checked(on)
 		if !cfg.disabled {
 			el.Cursor(ui.CursorPointer).OnClick(cfg.onClick)
 		}
 	} else {
-		el = ui.Row(c)
-		if cfg.id != "" {
-			el.Key(cfg.id)
-		}
+		el = ui.Row(kc)
 	}
 
 	el.Size(g.Checkbox, g.Checkbox).
@@ -195,10 +191,14 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 	g := GeoOf()
 	dark := theme.Dark()
 
+	kc := c
+	if id != "" {
+		kc = c.Key(id)
+	}
 	interactive := cfg.onClick != nil || cfg.onChange != nil
 	var el ui.Element
 	if interactive {
-		el = ui.ButtonBase(c).FocusRing(false).Role(ui.RoleSwitch).Checked(on)
+		el = ui.ButtonBase(kc).FocusRing(false).Role(ui.RoleSwitch).Checked(on)
 		if !cfg.disabled {
 			el.Cursor(ui.CursorPointer).OnClick(func() {
 				if cfg.onChange != nil {
@@ -210,10 +210,7 @@ func Switch(c *ui.Context, id string, on bool, opts ...SwitchOption) ui.Element 
 			})
 		}
 	} else {
-		el = ui.Row(c)
-	}
-	if id != "" {
-		el.Key(id)
+		el = ui.Row(kc)
 	}
 
 	target := float32(0)
@@ -319,10 +316,11 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 	}
 	segH := trackH - 2*trackPad - 1
 
-	el := ui.ButtonBase(c)
+	kc := c
 	if s.id != "" {
-		el.Key(s.id)
+		kc = c.Key(s.id)
 	}
+	el := ui.ButtonBase(kc)
 	padX := float32(8)
 	if compact {
 		padX = 6
@@ -411,7 +409,7 @@ func (s *Segment) render(c *ui.Context, equalWidth bool, groupID string, compact
 
 	el.Children(func() {
 		if useMatchedPill && s.selected {
-			pill := ui.Box(c).Key("seg-pill:" + groupID).
+			pill := ui.Box(c.Key("seg-pill:" + groupID)).
 				Absolute().
 				Top(0).
 				Right(0).
@@ -485,10 +483,11 @@ func (sg *Segmented) Child(seg *Segment) *Segmented { return sg.Add(seg) }
 // Render builds the Segmented track and all added segments.
 func (sg *Segmented) Render(c *ui.Context) ui.Element {
 	g := GeoOf()
-	el := ui.Row(c)
+	kc := c
 	if sg.id != "" {
-		el.Key(sg.id)
+		kc = c.Key(sg.id)
 	}
+	el := ui.Row(kc)
 	trackH, trackPad, trackR := g.SegH, g.SegPad, g.SegR
 	if sg.compact {
 		trackH, trackPad, trackR = SegSmH, SegSmPad, SegSmR
@@ -559,10 +558,11 @@ func Swatch(c *ui.Context, id string, fill ui.Color, size float32, selected bool
 		size = 22
 	}
 	g := GeoOf()
-	el := ui.ButtonBase(c)
+	kc := c
 	if id != "" {
-		el.Key(id)
+		kc = c.Key(id)
 	}
+	el := ui.ButtonBase(kc)
 	el.Size(size, size).
 		Shrink(0).
 		Center().
