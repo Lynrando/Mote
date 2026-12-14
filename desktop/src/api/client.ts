@@ -38,26 +38,43 @@ export class MoteApiError extends Error {
 
 export class MoteApiClient {
   private baseUrl: string;
+  private token = '';
 
-  constructor(baseUrl = 'http://127.0.0.1:5230') {
+  constructor(baseUrl = 'http://127.0.0.1:5230', token = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.token = token.trim();
   }
 
   setBaseUrl(url: string): void {
     this.baseUrl = url.replace(/\/+$/, '');
   }
 
+  setToken(token: string): void {
+    this.token = (token || '').trim();
+  }
+
+  getToken(): string {
+    return this.token;
+  }
+
   getBaseUrl(): string {
     return this.baseUrl;
   }
 
+  private authHeaders(): Record<string, string> {
+    return this.token ? { 'X-Mote-Token': this.token } : {};
+  }
+
   blobUrl(sha256: string, thumb?: number): string {
-    const q = thumb ? `?thumb=w${thumb}` : '';
-    return `${this.baseUrl}/api/v1/blobs/${encodeURIComponent(sha256)}${q}`;
+    const params = new URLSearchParams();
+    if (thumb) params.set('thumb', `w${thumb}`);
+    if (this.token) params.set('token', this.token);
+    const qs = params.toString();
+    return `${this.baseUrl}/api/v1/blobs/${encodeURIComponent(sha256)}${qs ? `?${qs}` : ''}`;
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...this.authHeaders() };
     let payload: BodyInit | undefined;
     if (body instanceof FormData || body instanceof Blob || body instanceof ArrayBuffer) {
       payload = body;
@@ -120,7 +137,8 @@ export class MoteApiClient {
 
   // SSE subscription
   subscribeEvents(onEvent: (ev: ChangeEvent) => void): () => void {
-    const es = new EventSource(`${this.baseUrl}/api/v1/events`);
+    const qs = this.token ? `?token=${encodeURIComponent(this.token)}` : '';
+    const es = new EventSource(`${this.baseUrl}/api/v1/events${qs}`);
     const handleMsg = (e: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(e.data) as ChangeEvent;
@@ -213,7 +231,7 @@ export class MoteApiClient {
   async restoreRevision(noteId: string, revId: string): Promise<{ note: NoteDetail; backupRevisionId?: string }> {
     const res = await fetch(
       `${this.baseUrl}/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revId)}/restore`,
-      { method: 'POST' },
+      { method: 'POST', headers: this.authHeaders() },
     );
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
@@ -239,7 +257,9 @@ export class MoteApiClient {
   }
 
   async exportNotePdf(id: string, theme: 'light' | 'dark' = 'light'): Promise<Uint8Array> {
-    const res = await fetch(`${this.baseUrl}/api/v1/notes/${encodeURIComponent(id)}/export?format=pdf&theme=${theme}`);
+    const res = await fetch(`${this.baseUrl}/api/v1/notes/${encodeURIComponent(id)}/export?format=pdf&theme=${theme}`, {
+      headers: this.authHeaders(),
+    });
     if (!res.ok) throw new MoteApiError(res.status, 'export_pdf_failed', `PDF export failed (${res.status})`);
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -698,7 +718,9 @@ export class MoteApiClient {
   }
 
   async exportZipBlob(includeTrash = false): Promise<Uint8Array> {
-    const res = await fetch(`${this.baseUrl}/api/v1/export/zip${includeTrash ? '?include_trash=true' : ''}`);
+    const res = await fetch(`${this.baseUrl}/api/v1/export/zip${includeTrash ? '?include_trash=true' : ''}`, {
+      headers: this.authHeaders(),
+    });
     if (!res.ok) throw new MoteApiError(res.status, 'export_failed', 'Failed to export backup archive');
     return new Uint8Array(await res.arrayBuffer());
   }

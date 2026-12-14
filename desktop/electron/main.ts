@@ -7,10 +7,13 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  powerMonitor,
+  session,
   shell,
   Tray,
 } from 'electron';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,7 +43,8 @@ app.commandLine.appendSwitch(
   ].join(','),
 );
 app.commandLine.appendSwitch('renderer-process-limit', '2');
-app.commandLine.appendSwitch('disable-http-cache');
+// Bounded 8 MiB cache allows V8 bytecode codeCache on mote-app:// to persist across restarts without disk bloat.
+app.commandLine.appendSwitch('disk-cache-size', '8388608');
 app.commandLine.appendSwitch('disable-software-rasterizer');
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
@@ -51,11 +55,66 @@ app.commandLine.appendSwitch('disable-speech-api');
 registerAppSchemePrivileges();
 
 const sidecar = new GoSidecar();
+const sessionToken = crypto.randomBytes(32).toString('hex');
+const authHeaders = (): Record<string, string> => ({ 'X-Mote-Token': sessionToken });
+const CORS_ORIGINS = [APP_ORIGIN, 'http://127.0.0.1:5173', 'http://localhost:5173'];
+
 let winMgr: WindowManager | null = null;
 let appTray: Tray | null = null;
 let activeQuickNoteHotkey = '';
+let isQuitting = false;
+let activeDataDir: string | undefined;
+let activeAddr: string | undefined;
+let sidecarRestartAttempts = 0;
+let sidecarRestarting = false;
 const pendingDeepLinks: string[] = [];
 const pendingExternalFiles: string[] = [];
+
+async function startSidecarManaged(binaryPath: string, dataDir?: string, addr?: string) {
+  activeDataDir = dataDir;
+  activeAddr = addr;
+  return sidecar.start({
+    binaryPath,
+    dataDir,
+    addr,
+    sessionToken,
+    corsOrigins: CORS_ORIGINS,
+    onExit: (code, signal) => {
+      console.error(`[mote-sidecar] exited unexpectedly (code=${code}, signal=${signal})`);
+      if (isQuitting || sidecarRestarting) return;
+      if (sidecarRestartAttempts >= 3) {
+        console.error('[mote-sidecar] exceeded max watchdog restart attempts (3)');
+        if (!process.env.MOTE_E2E && !process.env.MOTE_BENCH_OUT) {
+          dialog.showErrorBox(
+            'Mote Local Engine Stopped',
+            'The local storage engine exited repeatedly. Please restart Mote. Your SQLite database remains intact.',
+          );
+        }
+        return;
+      }
+      const backoffMs = [500, 1500, 3000][sidecarRestartAttempts] ?? 3000;
+      sidecarRestartAttempts += 1;
+      sidecarRestarting = true;
+      setTimeout(() => {
+        if (isQuitting) return;
+        void startSidecarManaged(binaryPath, activeDataDir, activeAddr)
+          .then((info) => {
+            sidecarRestarting = false;
+            sidecarRestartAttempts = 0;
+            winMgr?.broadcast('mote:vault-switched', {
+              apiBaseUrl: info.url,
+              apiToken: sessionToken,
+              dataDir: info.data_dir,
+            });
+          })
+          .catch((err) => {
+            sidecarRestarting = false;
+            console.error('[mote-sidecar] watchdog restart failed:', err);
+          });
+      }, backoffMs);
+    },
+  });
+}
 
 function parseCliArgs(argv: string[]): { dataDir?: string; addr?: string; deepLinks: string[]; mdFiles: string[] } {
   let dataDir: string | undefined;
@@ -224,6 +283,7 @@ function registerIpcHandlers(binaryPath: string): void {
     const info = sidecar.readyInfo;
     return {
       apiBaseUrl: info?.url ?? 'http://127.0.0.1:5230',
+      apiToken: sessionToken,
       dataDir: info?.data_dir ?? '',
       version: info?.version ?? app.getVersion(),
       platform: process.platform,
@@ -339,13 +399,10 @@ function registerIpcHandlers(binaryPath: string): void {
 
   ipcMain.handle('mote:switch-vault', async (_ev, dataDir: string) => {
     winMgr?.destroyAllSecondary();
-    const info = await sidecar.start({
-      binaryPath,
-      dataDir,
-      corsOrigins: [APP_ORIGIN, 'http://127.0.0.1:5173', 'http://localhost:5173'],
-    });
-    winMgr?.broadcast('mote:vault-switched', { apiBaseUrl: info.url, dataDir: info.data_dir });
-    return { apiBaseUrl: info.url, dataDir: info.data_dir };
+    sidecarRestartAttempts = 0;
+    const info = await startSidecarManaged(binaryPath, dataDir, activeAddr);
+    winMgr?.broadcast('mote:vault-switched', { apiBaseUrl: info.url, apiToken: sessionToken, dataDir: info.data_dir });
+    return { apiBaseUrl: info.url, apiToken: sessionToken, dataDir: info.data_dir };
   });
 
   ipcMain.handle('mote:apply-hotkey', (_ev, hotkey: string) => {
@@ -358,6 +415,10 @@ function registerIpcHandlers(binaryPath: string): void {
 
   ipcMain.handle('mote:set-hide-on-close', (_ev, hide: boolean) => {
     winMgr?.setHideOnClose(Boolean(hide));
+  });
+
+  ipcMain.handle('mote:set-spellcheck', (_ev, enabled: boolean) => {
+    winMgr?.setSpellcheck(Boolean(enabled));
   });
 
   ipcMain.handle('mote:set-theme', (_ev, mode: 'system' | 'light' | 'dark') => {
@@ -513,35 +574,40 @@ if (!gotLock) {
       const distDir = path.join(app.getAppPath(), 'dist');
       mountAppStaticProtocol(distDir);
     }
-    mountAssetProtocol(() => sidecar.readyInfo?.url ?? 'http://127.0.0.1:5230');
+    mountAssetProtocol(
+      () => sidecar.readyInfo?.url ?? 'http://127.0.0.1:5230',
+      () => sessionToken,
+    );
 
     const binaryPath =
       process.env.MOTE_SIDECAR_BIN ||
       resolveSidecarBinaryPath(app.isPackaged, process.resourcesPath, app.getAppPath());
 
-    const ready = await sidecar.start({
+    const ready = await startSidecarManaged(
       binaryPath,
-      dataDir: cli.dataDir || process.env.MOTE_DATA_DIR || undefined,
-      addr: cli.addr || process.env.MOTE_ADDR || undefined,
-      corsOrigins: [APP_ORIGIN, 'http://127.0.0.1:5173', 'http://localhost:5173'],
-      onExit: (code, signal) => {
-        console.error(`[mote-sidecar] exited unexpectedly (code=${code}, signal=${signal})`);
-      },
-    });
+      cli.dataDir || process.env.MOTE_DATA_DIR || undefined,
+      cli.addr || process.env.MOTE_ADDR || undefined,
+    );
 
     // Fetch desktop settings + UI prefs from sidecar so window chrome & hotkey apply before first paint
     let opaqueWindow = false;
     let hideOnClose = true;
+    let spellcheck = false;
     let hotkey = 'Alt+Space';
     try {
       const [settingsRes, prefsRes] = await Promise.all([
-        fetch(`${ready.url}/api/v1/desktop/settings`),
-        fetch(`${ready.url}/api/v1/ui-prefs`),
+        fetch(`${ready.url}/api/v1/desktop/settings`, { headers: authHeaders() }),
+        fetch(`${ready.url}/api/v1/ui-prefs`, { headers: authHeaders() }),
       ]);
       if (settingsRes.ok) {
-        const ds = (await settingsRes.json()) as { quicknote_hotkey?: string; hide_on_close?: boolean };
+        const ds = (await settingsRes.json()) as {
+          quicknote_hotkey?: string;
+          hide_on_close?: boolean;
+          spellcheck?: boolean;
+        };
         if (typeof ds.quicknote_hotkey === 'string') hotkey = ds.quicknote_hotkey;
         if (typeof ds.hide_on_close === 'boolean') hideOnClose = ds.hide_on_close;
+        if (typeof ds.spellcheck === 'boolean') spellcheck = ds.spellcheck;
       }
       if (prefsRes.ok) {
         const prefs = (await prefsRes.json()) as { opaque_window?: boolean; theme_mode?: 'system' | 'light' | 'dark' };
@@ -554,6 +620,12 @@ if (!gotLock) {
       // use safe defaults
     }
 
+    try {
+      session.defaultSession.setSpellCheckerEnabled(spellcheck);
+    } catch {
+      // ignore
+    }
+
     const preloadPath = path.join(__dirname, 'preload.cjs');
     const iconCandidate = path.join(app.getAppPath(), '..', 'build', 'icons', 'mote-icon-256.png');
 
@@ -563,7 +635,23 @@ if (!gotLock) {
       iconPath: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
       opaqueWindow,
       hideOnClose,
+      spellcheck,
     });
+
+    // Privacy lock on OS screen lock or sleep: lock encrypted sync & exit Hidden Space immediately
+    const triggerPrivacyLock = () => {
+      winMgr?.broadcast('mote:window-command', 'privacy-lock');
+      const base = sidecar.readyInfo?.url;
+      if (base) {
+        void fetch(`${base}/api/v1/sync/lock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: '{}',
+        }).catch(() => {});
+      }
+    };
+    powerMonitor.on('lock-screen', triggerPrivacyLock);
+    powerMonitor.on('suspend', triggerPrivacyLock);
 
     registerIpcHandlers(binaryPath);
     buildAppMenu();
@@ -619,6 +707,7 @@ if (!gotLock) {
       const benchOutPath = process.env.MOTE_BENCH_OUT;
       if (benchOutPath) {
         void runIntegratedBenchmark(mainWin, benchOutPath, ready.url).finally(() => {
+          isQuitting = true;
           winMgr?.setQuitting(true);
           app.quit();
         });
@@ -639,6 +728,7 @@ if (!gotLock) {
       event.preventDefault();
       return;
     }
+    isQuitting = true;
     winMgr?.setQuitting(true);
     globalShortcut.unregisterAll();
     if (appTray && !appTray.isDestroyed()) {
@@ -743,7 +833,7 @@ async function sampleProcessMemory(apiUrl: string, label = 'sample') {
   let sidecarHeapMB = 0;
   let sidecarSysMB = 0;
   try {
-    const res = await fetch(`${apiUrl}/api/v1/sidecar/metrics`);
+    const res = await fetch(`${apiUrl}/api/v1/sidecar/metrics`, { headers: authHeaders() });
     if (res.ok) {
       const m = (await res.json()) as { heap_alloc_mb?: number; sys_mb?: number };
       sidecarHeapMB = Number((m.heap_alloc_mb ?? 0).toFixed(2));
@@ -786,7 +876,7 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
   const idleHomeMem = await sampleProcessMemory(apiUrl, 'idleHome');
 
   // Discover seeded benchmark items from sidecar
-  const wsRes = await fetch(`${apiUrl}/api/v1/workspace`);
+  const wsRes = await fetch(`${apiUrl}/api/v1/workspace`, { headers: authHeaders() });
   const ws = (await wsRes.json()) as {
     notes: Array<{ id: string; title: string; deleted_at?: number | null; database_id?: string | null }>;
     databases: Array<{ id: string; name: string; deleted_at?: number | null }>;

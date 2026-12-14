@@ -16,6 +16,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
   let vaultDir: string;
   let userDataDir: string;
   let apiBaseUrl = '';
+  let apiToken = '';
+  const apiHeaders = (): Record<string, string> => (apiToken ? { 'X-Mote-Token': apiToken } : {});
   const pageErrors: string[] = [];
 
   test.beforeAll(async () => {
@@ -42,13 +44,23 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     });
 
     await page.waitForLoadState('domcontentloaded');
-    // Fetch live sidecar base URL directly from preload bridge
+    // Fetch live sidecar base URL & per-launch session token directly from preload bridge
     const boot = await page.evaluate(async () => {
-      return await (window as unknown as { moteDesktop: { getBootstrap: () => Promise<{ apiBaseUrl: string; dataDir: string; sidecarPid: number | null }> } }).moteDesktop.getBootstrap();
+      return await (
+        window as unknown as {
+          moteDesktop: { getBootstrap: () => Promise<{ apiBaseUrl: string; apiToken: string; dataDir: string; sidecarPid: number | null }> };
+        }
+      ).moteDesktop.getBootstrap();
     });
     apiBaseUrl = boot.apiBaseUrl;
+    apiToken = boot.apiToken;
     expect(apiBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(apiToken.length).toBeGreaterThanOrEqual(32);
     expect(boot.sidecarPid).toBeGreaterThan(0);
+
+    // Security check: unauthenticated requests to Sidecar /api/v1/* must be rejected with 401
+    const unauth = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+    expect(unauth.status).toBe(401);
   });
 
   test.afterAll(async () => {
@@ -80,10 +92,13 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.getByRole('heading', { name: 'Welcome to Mote' })).toBeVisible();
 
     // Verify Go sidecar persisted onboarding_completed=true
-    const prefs = await page.evaluate(async (base) => {
-      const r = await fetch(`${base}/api/v1/ui-prefs`);
-      return await r.json();
-    }, apiBaseUrl);
+    const prefs = await page.evaluate(
+      async ({ base, token }) => {
+        const r = await fetch(`${base}/api/v1/ui-prefs`, { headers: { 'X-Mote-Token': token } });
+        return await r.json();
+      },
+      { base: apiBaseUrl, token: apiToken },
+    );
     expect(prefs.onboarding_completed).toBe(true);
   });
 
@@ -122,7 +137,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press(`${MOD}+s`);
     await expect
       .poll(async () => {
-        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
         const ws = (await res.json()) as { notes: Array<{ title: string; tags: string[] }> };
         const note = ws.notes.find((n) => n.title === 'E2E Architecture Note');
         return note ? { title: note.title, hasTag: (note.tags || []).includes('e2e-tag') } : null;
@@ -174,7 +189,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
   });
 
   test('E2E-04: Collections — Create, Saved Views, Inline Records & Side-Peek Drawer', async () => {
-    const beforeWs = (await (await fetch(`${apiBaseUrl}/api/v1/workspace`)).json()) as {
+    const beforeWs = (await (await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() })).json()) as {
       databases: Array<{ id: string }>;
       notes: Array<{ database_id?: string | null }>;
     };
@@ -196,7 +211,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await newRecordBtn.click();
     await expect
       .poll(async () => {
-        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
         const ws = (await res.json()) as { databases: Array<{ id: string }>; notes: Array<{ database_id?: string | null }> };
         return {
           cols: ws.databases.length,
@@ -221,7 +236,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Verify new Board view persisted in workspace views
     await expect
       .poll(async () => {
-        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
         const ws = (await res.json()) as { views: Array<{ view_type: string }> };
         return ws.views.some((v) => v.view_type === 'board');
       })
@@ -270,11 +285,11 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press(`${MOD}+s`);
     await expect
       .poll(async () => {
-        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
         const ws = (await res.json()) as { whiteboards: Array<{ id: string; title: string; is_embedded?: boolean }> };
         const wb = ws.whiteboards.find((w) => !w.is_embedded && w.title === 'Untitled Canvas') ?? ws.whiteboards[0];
         if (!wb) return 0;
-        const det = (await (await fetch(`${apiBaseUrl}/api/v1/whiteboards/${wb.id}`)).json()) as {
+        const det = (await (await fetch(`${apiBaseUrl}/api/v1/whiteboards/${wb.id}`, { headers: apiHeaders() })).json()) as {
           scene_json?: { elements?: unknown[] };
         };
         return det.scene_json?.elements?.length ?? 0;
@@ -316,14 +331,17 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
   test('E2E-07: Hidden Space Privacy Isolation & Unhide', async () => {
     // Create a private note via Go sidecar API and verify foreground hides it while Hidden Space displays it
-    const created = await page.evaluate(async (base) => {
-      const r = await fetch(`${base}/api/v1/notes`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: 'Secret E2E Note', markdown: 'Top secret body', hidden: true }),
-      });
-      return await r.json();
-    }, apiBaseUrl);
+    const created = await page.evaluate(
+      async ({ base, token }) => {
+        const r = await fetch(`${base}/api/v1/notes`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Mote-Token': token },
+          body: JSON.stringify({ title: 'Secret E2E Note', markdown: 'Top secret body', hidden: true }),
+        });
+        return await r.json();
+      },
+      { base: apiBaseUrl, token: apiToken },
+    );
     expect(created.id).toBeTruthy();
 
     // Go to Workspace Home: Secret E2E Note MUST NOT appear in foreground Home
@@ -383,7 +401,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
     await expect
       .poll(async () => {
-        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
         const ws = (await res.json()) as { notes: Array<{ title: string; tags: string[] }> };
         const hit = ws.notes.find((n) => n.title === 'Quick E2E Capture');
         return hit ? (hit.tags || []).includes('quickcap') : false;

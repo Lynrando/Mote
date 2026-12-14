@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
@@ -170,12 +171,40 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID, Range, Mcp-Session-Id")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Mote-Token, Last-Event-ID, Range, Mcp-Session-Id")
 			w.Header().Set("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, X-Request-Id, Mcp-Session-Id, Content-Disposition, X-Mote-Backup-Revision-Id")
 			w.Header().Set("Access-Control-Max-Age", "600")
 
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// SessionTokenMiddleware enforces an optional per-launch bearer secret (MOTE_SESSION_TOKEN)
+// on all /api/v1/* endpoints so rogue local processes cannot read or mutate a running desktop
+// sidecar. Accepts constant-time match via `X-Mote-Token` header or `?token=` query param
+// (required for EventSource SSE and <img src> blob URLs). No-op when token is empty.
+func SessionTokenMiddleware(token string) func(http.Handler) http.Handler {
+	expected := []byte(strings.TrimSpace(token))
+	return func(next http.Handler) http.Handler {
+		if len(expected) == 0 {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodOptions || !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			got := strings.TrimSpace(r.Header.Get("X-Mote-Token"))
+			if got == "" {
+				got = strings.TrimSpace(r.URL.Query().Get("token"))
+			}
+			if len(got) != len(expected) || subtle.ConstantTimeCompare([]byte(got), expected) != 1 {
+				writeErrorJSON(w, http.StatusUnauthorized, "unauthorized", "missing or invalid session token")
 				return
 			}
 			next.ServeHTTP(w, r)

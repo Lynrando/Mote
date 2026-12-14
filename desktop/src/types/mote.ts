@@ -373,6 +373,7 @@ export interface DesktopSettings {
   auto_localize_images: boolean;
   auto_check_updates: boolean;
   show_hidden_in_sidebar: boolean;
+  spellcheck?: boolean;
 }
 
 export interface UIPrefs {

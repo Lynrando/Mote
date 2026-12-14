@@ -32,6 +32,7 @@ export function registerAppSchemePrivileges(): void {
         supportFetchAPI: true,
         corsEnabled: true,
         stream: true,
+        codeCache: true,
       },
     },
     {
@@ -47,7 +48,7 @@ export function registerAppSchemePrivileges(): void {
   ]);
 }
 
-export function mountAssetProtocol(getApiBaseUrl: () => string): void {
+export function mountAssetProtocol(getApiBaseUrl: () => string, getApiToken?: () => string): void {
   protocol.handle(ASSET_SCHEME, async (request) => {
     const u = new URL(request.url);
     const host = (u.hostname || '').trim();
@@ -61,7 +62,10 @@ export function mountAssetProtocol(getApiBaseUrl: () => string): void {
     }
     const base = getApiBaseUrl().replace(/\/+$/, '');
     const qs = u.search || '';
-    const resp = await net.fetch(`${base}/api/v1/blobs/${encodeURIComponent(hash)}${qs}`);
+    const token = getApiToken?.() ?? '';
+    const resp = await net.fetch(`${base}/api/v1/blobs/${encodeURIComponent(hash)}${qs}`, {
+      headers: token ? { 'X-Mote-Token': token } : undefined,
+    });
     return new Response(resp.body, {
       status: resp.status,
       headers: {

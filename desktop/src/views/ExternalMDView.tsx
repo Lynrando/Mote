@@ -188,6 +188,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
     try {
       const boot = await window.moteDesktop.getBootstrap();
       api.setBaseUrl(boot.apiBaseUrl);
+      if (boot.apiToken) api.setToken(boot.apiToken);
       setBootReady(true);
       const { content, mtimeMs } = await window.moteDesktop.readExternalFile(filePath);
       lastMtimeRef.current = mtimeMs;

@@ -351,6 +351,19 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
 
                 <label className="flex items-center justify-between text-xs cursor-pointer">
                   <div>
+                    <div className="font-semibold">Offline spellcheck</div>
+                    <div className="text-[var(--mote-muted)]">Underline spelling errors and show suggestions on right-click</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(desktopSettings.spellcheck)}
+                    onChange={(e) => void updateDesktopSettings({ spellcheck: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--mote-accent)]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between text-xs cursor-pointer">
+                  <div>
                     <div className="font-semibold">Backspace at start of note focuses title</div>
                     <div className="text-[var(--mote-muted)]">Move cursor to the title when pressing Backspace at the top of a note</div>
                   </div>

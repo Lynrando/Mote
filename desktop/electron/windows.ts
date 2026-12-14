@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, screen, shell, nativeTheme } from 'electron';
+import { app, BrowserWindow, dialog, Menu, screen, session, shell, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP_ORIGIN } from './protocol';
 
-const QUICKNOTE_IDLE_RECLAIM_MS = 15_000; // Reclaim hidden QuickNote renderer after 15s idle -> 0 MB RAM
+const QUICKNOTE_IDLE_RECLAIM_MS = 300_000; // Keep QuickNote warm for 5 min (Spotlight-instant), then reclaim to 0 MB RAM
 
 export interface WindowManagerOptions {
   preloadPath: string;
@@ -11,6 +11,7 @@ export interface WindowManagerOptions {
   iconPath?: string;
   opaqueWindow: boolean;
   hideOnClose: boolean;
+  spellcheck?: boolean;
 }
 
 export class WindowManager {
@@ -32,6 +33,22 @@ export class WindowManager {
 
   setHideOnClose(val: boolean): void {
     this.opts.hideOnClose = val;
+  }
+
+  setSpellcheck(enabled: boolean): void {
+    this.opts.spellcheck = enabled;
+    try {
+      session.defaultSession.setSpellCheckerEnabled(enabled);
+    } catch {
+      // ignore
+    }
+    for (const win of this.allLiveWindows()) {
+      try {
+        win.webContents.session.setSpellCheckerEnabled(enabled);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   setOpaqueWindow(opaque: boolean): void {
@@ -122,7 +139,7 @@ export class WindowManager {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: false,
+      spellcheck: Boolean(this.opts.spellcheck),
       backgroundThrottling: !isPrimary,
       v8CacheOptions: 'code',
     };
@@ -142,6 +159,85 @@ export class WindowManager {
         if (/^https?:\/\//i.test(url)) {
           void shell.openExternal(url);
         }
+      }
+    });
+
+    // Crash recovery: offer clean reload instead of leaving a white window if Chromium renderer exits
+    win.webContents.on('render-process-gone', (_ev, details) => {
+      console.error(`[mote] renderer process gone (reason=${details.reason}, exitCode=${details.exitCode})`);
+      if (details.reason === 'clean-exit' || this.quitting || win.isDestroyed()) return;
+      if (process.env.MOTE_E2E || process.env.MOTE_BENCH_OUT) return;
+      const choice = dialog.showMessageBoxSync(win, {
+        type: 'error',
+        title: 'Mote Window Interrupted',
+        message: 'This window encountered an unexpected display error.',
+        detail: `Your notes are safely stored in local SQLite (reason: ${details.reason}). Reload to continue.`,
+        buttons: ['Reload Window', 'Close'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (choice === 0 && !win.isDestroyed()) {
+        win.reload();
+      } else if (!win.isDestroyed()) {
+        win.close();
+      }
+    });
+
+    // Native context menu for text editing, Look Up (macOS), and offline spellcheck suggestions.
+    // Only shown on editable controls or selected text so custom app menus (Canvas/Sidebar/Cards) remain untouched.
+    win.webContents.on('context-menu', (_ev, params) => {
+      const selection = (params.selectionText || '').trim();
+      if (!params.isEditable && !selection) return;
+
+      const items: Electron.MenuItemConstructorOptions[] = [];
+
+      if (params.isEditable && params.misspelledWord) {
+        for (const suggestion of (params.dictionarySuggestions || []).slice(0, 5)) {
+          items.push({
+            label: suggestion,
+            click: () => {
+              if (!win.isDestroyed()) win.webContents.replaceMisspelling(suggestion);
+            },
+          });
+        }
+        items.push({
+          label: `Add "${params.misspelledWord}" to Dictionary`,
+          click: () => {
+            if (!win.isDestroyed()) {
+              win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord);
+            }
+          },
+        });
+        items.push({ type: 'separator' });
+      }
+
+      if (process.platform === 'darwin' && selection) {
+        const preview = selection.length > 26 ? `${selection.slice(0, 26)}…` : selection;
+        items.push({
+          label: `Look Up "${preview}"`,
+          click: () => {
+            if (!win.isDestroyed()) win.webContents.showDefinitionForSelection();
+          },
+        });
+        items.push({ type: 'separator' });
+      }
+
+      if (params.isEditable) {
+        items.push(
+          { role: 'cut', enabled: params.editFlags.canCut },
+          { role: 'copy', enabled: params.editFlags.canCopy },
+          { role: 'paste', enabled: params.editFlags.canPaste },
+          { role: 'pasteAndMatchStyle', enabled: params.editFlags.canPaste },
+          { type: 'separator' },
+          { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+        );
+      } else if (selection) {
+        items.push({ role: 'copy' }, { role: 'selectAll' });
+      }
+
+      if (items.length > 0 && !win.isDestroyed()) {
+        Menu.buildFromTemplate(items).popup({ window: win });
       }
     });
   }
@@ -460,6 +556,11 @@ export class WindowManager {
       } catch {
         // ignore
       }
+    }
+    try {
+      app.addRecentDocument(canon);
+    } catch {
+      // ignore on platforms without recent-doc support
     }
 
     win.once('ready-to-show', () => win.show());

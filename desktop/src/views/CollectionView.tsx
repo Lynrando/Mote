@@ -247,8 +247,8 @@ export default function CollectionView({
     return applyViewSorts(filtered, sortRules, props, getCell);
   }, [filterConfig, getCell, props, rawRecords, search, sortRules]);
 
-  const tableVirtual = useVirtualRows(records.length, TABLE_ROW_HEIGHT, 8);
-  const listVirtual = useVirtualRows(records.length, LIST_ROW_HEIGHT, 8);
+  const tableVirtual = useVirtualRows(records.length, TABLE_ROW_HEIGHT, 4);
+  const listVirtual = useVirtualRows(records.length, LIST_ROW_HEIGHT, 4);
 
   // Dynamic column widths (persisted in visible_props_json.columnWidths)
   const [draftColWidths, setDraftColWidths] = useState<Record<string, number>>({});
@@ -1195,7 +1195,8 @@ export default function CollectionView({
                   ref={tableVirtual.containerRef}
                   onScroll={tableVirtual.onScroll}
                   data-mote-scroll={embedded ? undefined : 'primary'}
-                  className="min-h-0 flex-1 overflow-y-auto"
+                  style={{ contain: 'strict' }}
+                  className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--mote-surface-solid)]"
                 >
                   {records.length === 0 && rawRecords.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--mote-muted)]">
@@ -1212,8 +1213,11 @@ export default function CollectionView({
                     <div style={{ height: tableVirtual.virtual.totalHeight, position: 'relative' }}>
                       <div
                         style={{
-                          transform: `translate3d(0, ${tableVirtual.virtual.offsetY}px, 0)`,
-                          willChange: 'transform',
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          transform: `translateY(${tableVirtual.virtual.offsetY}px)`,
                         }}
                       >
                         {records.slice(tableVirtual.virtual.startIndex, tableVirtual.virtual.endIndex).map((rec, relIdx) => {
@@ -1674,13 +1678,17 @@ export default function CollectionView({
               ref={listVirtual.containerRef}
               onScroll={listVirtual.onScroll}
               data-mote-scroll={embedded ? undefined : 'primary'}
-              className="min-h-0 flex-1 overflow-y-auto"
+              style={{ contain: 'strict' }}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--mote-surface-solid)]"
             >
               <div style={{ height: listVirtual.virtual.totalHeight, position: 'relative' }}>
                 <div
                   style={{
-                    transform: `translate3d(0, ${listVirtual.virtual.offsetY}px, 0)`,
-                    willChange: 'transform',
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    transform: `translateY(${listVirtual.virtual.offsetY}px)`,
                   }}
                 >
                   {records.slice(listVirtual.virtual.startIndex, listVirtual.virtual.endIndex).map((rec, relIdx) => {

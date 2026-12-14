@@ -69,6 +69,7 @@ export default function QuickNoteView() {
       if (window.moteDesktop) {
         const boot = await window.moteDesktop.getBootstrap();
         api.setBaseUrl(boot.apiBaseUrl);
+        if (boot.apiToken) api.setToken(boot.apiToken);
       }
       setBootReady(true);
       const ws = await api.getWorkspace().catch(() => null);

@@ -16,6 +16,7 @@ export interface SidecarStartOptions {
   binaryPath: string;
   dataDir?: string;
   addr?: string;
+  sessionToken?: string;
   corsOrigins?: string[];
   extraArgs?: string[];
   onLog?: (line: string) => void;
@@ -91,6 +92,7 @@ export class GoSidecar {
       MOTE_CORS_ORIGINS: cors,
       GOGC: '35',
       GOMEMLIMIT: '36MiB',
+      ...(opts.sessionToken ? { MOTE_SESSION_TOKEN: opts.sessionToken } : {}),
     };
 
     const child = spawn(opts.binaryPath, args, {

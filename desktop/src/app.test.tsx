@@ -46,9 +46,12 @@ describe('Mote Electron Frontend Core', () => {
     expect(unwrapPropValue('"hello"')).toBe('hello');
   });
 
-  it('builds blob URLs cleanly on MoteApiClient', () => {
+  it('builds blob URLs cleanly on MoteApiClient and propagates session token', () => {
     const client = new MoteApiClient('http://127.0.0.1:5230/');
     expect(client.blobUrl('deadbeef', 400)).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?thumb=w400');
+    client.setToken('tok-abc');
+    expect(client.blobUrl('deadbeef', 400)).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?thumb=w400&token=tok-abc');
+    expect(client.blobUrl('deadbeef')).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?token=tok-abc');
   });
 
   it('normalizes Go workspace property_definitions into properties on MoteApiClient', async () => {

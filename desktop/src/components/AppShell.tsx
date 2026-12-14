@@ -18,12 +18,10 @@ import { useWorkspace } from '../state/useWorkspace';
 import type { AppRoute } from '../types/mote';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
-import { CommandPalette } from '../views/CommandPalette';
-import { ShortcutsModal } from '../views/ShortcutsModal';
-import { OnboardingView } from '../views/OnboardingView';
 import { IS_MAC, modKey } from '../utils/format';
 
-// Aggressive route-level lazy loading so initial Home load parses ZERO Editor/Canvas/Mermaid/KaTeX JS!
+// Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
+// Editor/Canvas/Mermaid/KaTeX/CommandPalette/Onboarding JS!
 const HomeView = lazy(() => import('../views/HomeView'));
 const NoteEditor = lazy(() => import('../editor/NoteEditor'));
 const CollectionView = lazy(() => import('../views/CollectionView'));
@@ -31,6 +29,9 @@ const WhiteboardView = lazy(() => import('../views/WhiteboardView'));
 const GraphView = lazy(() => import('../views/GraphView'));
 const HiddenSpaceView = lazy(() => import('../views/HiddenSpaceView'));
 const SettingsView = lazy(() => import('../views/SettingsView'));
+const CommandPalette = lazy(() => import('../views/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
+const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
 
 function RouteSurface({ r, scrollTarget = 'primary' }: { r: AppRoute; scrollTarget?: string }) {
   return (
@@ -186,6 +187,10 @@ export function AppShell() {
         case 'open-shortcuts':
           setShortcutsOpen(!shortcutsOpen);
           break;
+        case 'privacy-lock':
+          if (route.kind === 'hidden') navigate({ kind: 'home' });
+          if (splitRoute?.kind === 'hidden') closeSplit();
+          break;
         case 'save':
         case 'find':
         case 'find-replace':
@@ -194,6 +199,7 @@ export function AppShell() {
       }
     });
   }, [
+    closeSplit,
     commandPaletteOpen,
     createAndOpenNote,
     navigate,
@@ -202,6 +208,7 @@ export function AppShell() {
     setCommandPaletteOpen,
     setShortcutsOpen,
     shortcutsOpen,
+    splitRoute,
     toggleSplit,
     updatePrefs,
   ]);
@@ -450,9 +457,21 @@ export function AppShell() {
         )}
       </div>
 
-      {showOnboarding && <OnboardingView onComplete={() => setReplayOnboarding(false)} />}
-      <CommandPalette />
-      <ShortcutsModal />
+      {showOnboarding && (
+        <Suspense fallback={null}>
+          <OnboardingView onComplete={() => setReplayOnboarding(false)} />
+        </Suspense>
+      )}
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsModal />
+        </Suspense>
+      )}
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

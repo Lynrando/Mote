@@ -5,6 +5,7 @@ export interface MoteDesktopBridge {
   readonly isElectron: true;
   getBootstrap: () => Promise<{
     apiBaseUrl: string;
+    apiToken: string;
     dataDir: string;
     version: string;
     platform: NodeJS.Platform;
@@ -32,10 +33,11 @@ export interface MoteDesktopBridge {
     filters?: Array<{ name: string; extensions: string[] }>;
   }) => Promise<string | null>;
   exportCurrentPagePDF: (defaultFilename?: string) => Promise<string | null>;
-  switchVault: (dataDir: string) => Promise<{ apiBaseUrl: string; dataDir: string }>;
+  switchVault: (dataDir: string) => Promise<{ apiBaseUrl: string; apiToken: string; dataDir: string }>;
   applyQuickNoteHotkey: (hotkey: string) => Promise<{ ok: boolean; error?: string }>;
   setOpaqueWindow: (opaque: boolean) => Promise<void>;
   setHideOnClose: (hide: boolean) => Promise<void>;
+  setSpellcheck: (enabled: boolean) => Promise<void>;
   setNativeTheme: (mode: 'system' | 'light' | 'dark') => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>;
   showItemInFolder: (targetPath: string) => Promise<void>;
@@ -62,7 +64,7 @@ export interface MoteDesktopBridge {
   reportRendererReady: (metrics: { firstPaintMs: number; route: string }) => void;
   onDeepLink: (cb: (url: string) => void) => () => void;
   onExternalFileChanged: (cb: (payload: { filePath: string; mtimeMs: number }) => void) => () => void;
-  onVaultSwitched: (cb: (payload: { apiBaseUrl: string; dataDir: string }) => void) => () => void;
+  onVaultSwitched: (cb: (payload: { apiBaseUrl: string; apiToken: string; dataDir: string }) => void) => () => void;
   onWindowCommand: (cb: (cmd: string) => void) => () => void;
 }
 
@@ -85,6 +87,7 @@ const bridge: MoteDesktopBridge = {
   applyQuickNoteHotkey: (hotkey) => ipcRenderer.invoke('mote:apply-hotkey', hotkey),
   setOpaqueWindow: (opaque) => ipcRenderer.invoke('mote:set-opaque', opaque),
   setHideOnClose: (hide) => ipcRenderer.invoke('mote:set-hide-on-close', hide),
+  setSpellcheck: (enabled) => ipcRenderer.invoke('mote:set-spellcheck', enabled),
   setNativeTheme: (mode) => ipcRenderer.invoke('mote:set-theme', mode),
   openExternalUrl: (url) => ipcRenderer.invoke('mote:open-external-url', url),
   showItemInFolder: (targetPath) => ipcRenderer.invoke('mote:show-in-folder', targetPath),
@@ -114,7 +117,7 @@ const bridge: MoteDesktopBridge = {
     return () => ipcRenderer.removeListener('mote:external-file-changed', handler);
   },
   onVaultSwitched: (cb) => {
-    const handler = (_ev: Electron.IpcRendererEvent, payload: { apiBaseUrl: string; dataDir: string }) => cb(payload);
+    const handler = (_ev: Electron.IpcRendererEvent, payload: { apiBaseUrl: string; apiToken: string; dataDir: string }) => cb(payload);
     ipcRenderer.on('mote:vault-switched', handler);
     return () => ipcRenderer.removeListener('mote:vault-switched', handler);
   },

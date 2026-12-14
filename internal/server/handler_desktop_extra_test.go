@@ -230,4 +230,97 @@ func TestDesktopExtraEndpoints(t *testing.T) {
 	if rec.Header().Get("X-Mote-Backup-Revision-Id") == "" {
 		t.Fatalf("expected X-Mote-Backup-Revision-Id header on restore")
 	}
+
+	// 8. Desktop settings spellcheck flag defaults false & persists true
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/desktop/settings", strings.NewReader(`{"spellcheck":true}`))
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spellcheck":true`) {
+		t.Fatalf("PATCH /api/v1/desktop/settings spellcheck status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSessionTokenEnforcement(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(config.EnvBootstrapConfig, filepath.Join(dir, "bootstrap.json"))
+
+	cfg := config.Defaults()
+	cfg.DataDir = dir
+	cfg.CORSOrigins = []string{"mote-app://local"}
+
+	store, err := sqlite.Open(t.Context(), cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const secret = "test-session-token-0123456789abcdef"
+	srv := server.New(server.Dependencies{
+		Config:       cfg,
+		Store:        store,
+		SessionToken: secret,
+		Version:      "test",
+	})
+	h := srv.Handler()
+
+	// /healthz stays reachable without token
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Host = "127.0.0.1:5230"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /healthz status=%d, want 200", rec.Code)
+	}
+
+	// CORS OPTIONS preflight passes and advertises X-Mote-Token
+	req = httptest.NewRequest(http.MethodOptions, "/api/v1/workspace", nil)
+	req.Host = "127.0.0.1:5230"
+	req.Header.Set("Origin", "mote-app://local")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS /api/v1/workspace status=%d, want 204", rec.Code)
+	}
+	if !strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "X-Mote-Token") {
+		t.Fatalf("CORS Allow-Headers missing X-Mote-Token: %q", rec.Header().Get("Access-Control-Allow-Headers"))
+	}
+
+	// Missing token -> 401
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/workspace", nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing token status=%d, want 401", rec.Code)
+	}
+
+	// Wrong token -> 401
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/workspace", nil)
+	req.Host = "127.0.0.1:5230"
+	req.Header.Set("X-Mote-Token", "wrong-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token status=%d, want 401", rec.Code)
+	}
+
+	// Valid X-Mote-Token header -> 200
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/workspace", nil)
+	req.Host = "127.0.0.1:5230"
+	req.Header.Set("X-Mote-Token", secret)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid header token status=%d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Valid ?token= query param (SSE / blob URLs) -> 200
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/workspace?token="+secret, nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid query token status=%d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
 }

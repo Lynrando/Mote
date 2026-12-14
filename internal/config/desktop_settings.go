@@ -23,6 +23,7 @@ type DesktopSettings struct {
 	AutoLocalizeImages  bool   `json:"auto_localize_images"`
 	AutoCheckUpdates    bool   `json:"auto_check_updates"`
 	ShowHiddenInSidebar bool   `json:"show_hidden_in_sidebar"`
+	Spellcheck          bool   `json:"spellcheck"`
 }
 
 // DesktopSettingsPatch represents a partial PATCH update to DesktopSettings.
@@ -32,6 +33,7 @@ type DesktopSettingsPatch struct {
 	AutoLocalizeImages  *bool   `json:"auto_localize_images,omitempty"`
 	AutoCheckUpdates    *bool   `json:"auto_check_updates,omitempty"`
 	ShowHiddenInSidebar *bool   `json:"show_hidden_in_sidebar,omitempty"`
+	Spellcheck          *bool   `json:"spellcheck,omitempty"`
 }
 
 // DefaultDesktopSettings returns safe out-of-the-box desktop preferences.
@@ -42,6 +44,7 @@ func DefaultDesktopSettings() DesktopSettings {
 		AutoLocalizeImages:  true,
 		AutoCheckUpdates:    true,
 		ShowHiddenInSidebar: false,
+		Spellcheck:          false,
 	}
 }
 
@@ -122,6 +125,7 @@ func loadDesktopSettingsFromDisk(path string, cfg *Config) DesktopSettings {
 				AutoLocalizeImages  *bool   `json:"auto_localize_images"`
 				AutoCheckUpdates    *bool   `json:"auto_check_updates"`
 				ShowHiddenInSidebar *bool   `json:"show_hidden_in_sidebar"`
+				Spellcheck          *bool   `json:"spellcheck"`
 			}
 			var disk diskDesktopSettings
 			if json.Unmarshal(raw, &disk) == nil {
@@ -143,6 +147,9 @@ func loadDesktopSettingsFromDisk(path string, cfg *Config) DesktopSettings {
 				}
 				if disk.ShowHiddenInSidebar != nil {
 					cur.ShowHiddenInSidebar = *disk.ShowHiddenInSidebar
+				}
+				if disk.Spellcheck != nil {
+					cur.Spellcheck = *disk.Spellcheck
 				}
 			}
 		}
@@ -247,6 +254,9 @@ func (s *DesktopSettingsStore) Update(patch DesktopSettingsPatch) (DesktopSettin
 	}
 	if patch.ShowHiddenInSidebar != nil {
 		next.ShowHiddenInSidebar = *patch.ShowHiddenInSidebar
+	}
+	if patch.Spellcheck != nil {
+		next.Spellcheck = *patch.Spellcheck
 	}
 
 	if s.onApply != nil && next != prev {

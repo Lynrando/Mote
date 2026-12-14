@@ -36,6 +36,7 @@ const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   auto_localize_images: true,
   auto_check_updates: true,
   show_hidden_in_sidebar: false,
+  spellcheck: false,
 };
 
 interface WorkspaceContextValue {
@@ -277,6 +278,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (typeof patch.hide_on_close === 'boolean') {
           void window.moteDesktop?.setHideOnClose(patch.hide_on_close);
         }
+        if (typeof patch.spellcheck === 'boolean') {
+          void window.moteDesktop?.setSpellcheck(patch.spellcheck);
+        }
         const updated = await apiRef.current.patchDesktopSettings(patch);
         setDesktopSettings(updated);
       } catch (err) {
@@ -458,6 +462,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (window.moteDesktop) {
           const res = await window.moteDesktop.switchVault(dir);
           apiRef.current.setBaseUrl(res.apiBaseUrl);
+          if (res.apiToken) apiRef.current.setToken(res.apiToken);
           setDataDir(res.dataDir);
         }
         setNav({ history: [{ kind: 'home' }], idx: 0 });
@@ -520,6 +525,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (window.moteDesktop) {
           const boot = await window.moteDesktop.getBootstrap();
           apiRef.current.setBaseUrl(boot.apiBaseUrl);
+          if (boot.apiToken) apiRef.current.setToken(boot.apiToken);
           setDataDir(boot.dataDir);
           setVersion(boot.version);
         }
@@ -545,8 +551,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     })();
 
     const offDeepLink = window.moteDesktop?.onDeepLink((url) => openDeepLink(url));
-    const offVault = window.moteDesktop?.onVaultSwitched(({ apiBaseUrl, dataDir: nextDir }) => {
+    const offVault = window.moteDesktop?.onVaultSwitched(({ apiBaseUrl, apiToken, dataDir: nextDir }) => {
       apiRef.current.setBaseUrl(apiBaseUrl);
+      if (apiToken) apiRef.current.setToken(apiToken);
       setDataDir(nextDir);
       connectSSE();
       void loadAllFromSidecar();

@@ -30,6 +30,7 @@ type Dependencies struct {
 	DesktopSettings *config.DesktopSettingsStore
 	SyncManager     *syncfolder.Manager
 	DesktopOpenURL  func(rawURL string) error
+	SessionToken    string
 	Logger          *slog.Logger
 	Version         string
 }
@@ -46,6 +47,7 @@ type Server struct {
 	mcpHandler      *mcp.HTTPHandler
 	logger          *slog.Logger
 	version         string
+	sessionToken    string
 
 	sseKeepaliveInterval time.Duration
 	handler              http.Handler
@@ -85,6 +87,10 @@ func New(deps Dependencies) *Server {
 	if ops != nil {
 		mcpHandler = mcp.NewHTTPHandler(mcp.NewEngine(ops, deps.Version))
 	}
+	sessionToken := strings.TrimSpace(deps.SessionToken)
+	if sessionToken == "" {
+		sessionToken = strings.TrimSpace(os.Getenv("MOTE_SESSION_TOKEN"))
+	}
 	s := &Server{
 		cfg:                  deps.Config,
 		store:                deps.Store,
@@ -96,6 +102,7 @@ func New(deps Dependencies) *Server {
 		mcpHandler:           mcpHandler,
 		logger:               deps.Logger,
 		version:              deps.Version,
+		sessionToken:         sessionToken,
 		sseKeepaliveInterval: 25 * time.Second,
 		desktopOpenURLFn:     deps.DesktopOpenURL,
 		serverInfoReadyCh:    make(chan struct{}),
@@ -321,9 +328,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("/", s.handleRoot)
 
 	// Assemble middleware stack (outermost executes first):
-	// Recover -> RequestID -> Logging -> HostGuard -> CORS -> MCPContentType -> mux
+	// Recover -> RequestID -> Logging -> HostGuard -> CORS -> SessionToken -> MCPContentType -> mux
 	var h http.Handler = mux
 	h = MCPContentTypeMiddleware(h)
+	h = SessionTokenMiddleware(s.sessionToken)(h)
 	h = CORSMiddleware(s.cfg.CORSOrigins)(h)
 	h = HostGuardMiddleware(s.cfg.IsLoopbackAddr())(h)
 	h = LoggingMiddleware(s.logger)(h)
