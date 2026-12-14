@@ -11,11 +11,13 @@
     "build": "pnpm run build:web && pnpm run build:electron",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "start": "pnpm run build && electron .",
     "package:mac": "node scripts/package-macos.mjs"
   },
   "devDependencies": {
     "@electron/fuses": "^1.8.0",
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/vite": "^4.1.0",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/react": "^16.3.0",

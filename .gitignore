@@ -31,3 +31,4 @@ config.local.yaml
 Thumbs.db
 .idea/
 .vscode/
+desktop/test-results/

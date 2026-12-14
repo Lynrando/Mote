@@ -170,6 +170,8 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
   // Sync & IME guards
   const composingRef = useRef(false);
   const dirtyRef = useRef(false);
+  const editSeqRef = useRef(0);
+  const lastLocalSaveAtRef = useRef(0);
   const previewingRef = useRef(false);
   previewingRef.current = Boolean(previewRev);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -219,6 +221,8 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
     async (edContent?: JSONContent, nextTitle?: string, saveSnapshot = false, targetId?: string) => {
       const id = targetId || loadedNoteIdRef.current;
       if (!id || previewingRef.current) return;
+      const seqAtSave = editSeqRef.current;
+      lastLocalSaveAtRef.current = Date.now();
       setSavingState('saving');
       try {
         const updated = await api.updateNote(id, {
@@ -226,8 +230,9 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
           content_json: edContent,
           save_snapshot: saveSnapshot || undefined,
         });
+        lastLocalSaveAtRef.current = Date.now();
         setNoteCached(updated);
-        if (id === loadedNoteIdRef.current) {
+        if (id === loadedNoteIdRef.current && editSeqRef.current === seqAtSave) {
           dirtyRef.current = false;
           setSavingState('saved');
         }
@@ -431,6 +436,7 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
     },
     onUpdate: ({ editor: ed }) => {
       if (!loadedNoteIdRef.current || previewingRef.current) return;
+      editSeqRef.current++;
       dirtyRef.current = true;
 
       // Sync live find match count if Find bar is open
@@ -671,14 +677,22 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
   useEffect(() => {
     if (!sseTick || !lastEvent || lastEvent.entity !== 'note' || lastEvent.id !== noteId) return;
     if (composingRef.current || dirtyRef.current || previewingRef.current) return;
+    // Ignore SSE echoes triggered by our own recent save so active typing cursor never jumps
+    if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
     void api
       .getNote(noteId)
       .then((fresh) => {
+        if (composingRef.current || dirtyRef.current || previewingRef.current) return;
+        if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
         setNote(fresh);
-        setTitle(fresh.title || '');
+        if (fresh.title !== titleRef.current) setTitle(fresh.title || '');
         setTags(fresh.tags || []);
-        if (editor && fresh.content_json && !composingRef.current && !dirtyRef.current && !previewingRef.current) {
-          editor.commands.setContent(fresh.content_json, { emitUpdate: false });
+        if (editor && fresh.content_json) {
+          const incomingJson = JSON.stringify(fresh.content_json);
+          const currentJson = JSON.stringify(editor.getJSON());
+          if (incomingJson !== currentJson) {
+            editor.commands.setContent(fresh.content_json, { emitUpdate: false });
+          }
         }
       })
       .catch(() => {});
@@ -1491,6 +1505,7 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
               if (previewRev) return;
               const v = e.target.value;
               setTitle(v);
+              editSeqRef.current++;
               dirtyRef.current = true;
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
               saveTimerRef.current = setTimeout(() => {

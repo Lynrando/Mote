@@ -467,8 +467,6 @@ export function SlashCommandPopup({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [filtered, sel, onSelect, onClose]);
 
-  if (filtered.length === 0) return null;
-
   // Group when unfiltered (or keep section headers cleanly)
   const grouped = useMemo(() => {
     if (q) return [{ section: null as SlashSection | null, entries: filtered.map((item, idx) => ({ item, idx })) }];
@@ -483,6 +481,8 @@ export function SlashCommandPopup({
       entries: bySec.get(s)!,
     }));
   }, [filtered, q]);
+
+  if (filtered.length === 0) return null;
 
   return (
     <div

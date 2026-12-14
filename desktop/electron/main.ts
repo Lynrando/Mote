@@ -567,10 +567,12 @@ if (!gotLock) {
 
     registerIpcHandlers(binaryPath);
     buildAppMenu();
-    registerQuickNoteHotkey(hotkey);
+    if (!process.env.MOTE_E2E) {
+      registerQuickNoteHotkey(hotkey);
+    }
 
-    // Lightweight System Tray / Menu Bar icon (skip during automated benchmark runs)
-    if (!process.env.MOTE_BENCH_OUT) {
+    // Lightweight System Tray / Menu Bar icon (skip during automated benchmark / E2E runs)
+    if (!process.env.MOTE_BENCH_OUT && !process.env.MOTE_E2E) {
       try {
         const trayIconCandidates = [
           path.join(process.resourcesPath || '', 'mote-icon-256.png'),

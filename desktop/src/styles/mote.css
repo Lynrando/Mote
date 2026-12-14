@@ -140,11 +140,8 @@ body,
   min-height: 360px;
 }
 
-/* Skip off-screen layout/paint for tall documents -> massive GPU memory drop & faster scroll */
-.mote-prose > * {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 42px;
-}
+/* NOTE: Never apply content-visibility: auto to editable .mote-prose children —
+   Chromium contenteditable miscomputes caret offsets (offset=0) on freshly split paragraphs. */
 
 .mote-prose h1 {
   font-size: 1.78em;

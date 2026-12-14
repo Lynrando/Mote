@@ -1,0 +1,432 @@
+import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const electronExecutablePath = require('electron') as string;
+const desktopRoot = path.resolve(__dirname, '..');
+
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
+  let app: ElectronApplication;
+  let page: Page;
+  let tmpRoot: string;
+  let vaultDir: string;
+  let userDataDir: string;
+  let apiBaseUrl = '';
+  const pageErrors: string[] = [];
+
+  test.beforeAll(async () => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-e2e-'));
+    vaultDir = path.join(tmpRoot, 'vault');
+    userDataDir = path.join(tmpRoot, 'userdata');
+    fs.mkdirSync(vaultDir, { recursive: true });
+    fs.mkdirSync(userDataDir, { recursive: true });
+
+    app = await electron.launch({
+      executablePath: electronExecutablePath,
+      args: [desktopRoot, `--data=${vaultDir}`, `--user-data-dir=${userDataDir}`],
+      env: {
+        ...process.env,
+        MOTE_ALLOW_MULTI_INSTANCE: '1',
+        MOTE_E2E: '1',
+        MOTE_NO_UPDATE_CHECK: '1',
+      },
+    });
+
+    page = await app.firstWindow();
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message || String(err));
+    });
+
+    await page.waitForLoadState('domcontentloaded');
+    // Fetch live sidecar base URL directly from preload bridge
+    const boot = await page.evaluate(async () => {
+      return await (window as unknown as { moteDesktop: { getBootstrap: () => Promise<{ apiBaseUrl: string; dataDir: string; sidecarPid: number | null }> } }).moteDesktop.getBootstrap();
+    });
+    apiBaseUrl = boot.apiBaseUrl;
+    expect(apiBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(boot.sidecarPid).toBeGreaterThan(0);
+  });
+
+  test.afterAll(async () => {
+    if (app) {
+      await app.close();
+    }
+    if (tmpRoot && fs.existsSync(tmpRoot)) {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('E2E-01: Cold boot, Go Sidecar health & 2-Step Onboarding flow', async () => {
+    // Onboarding Step 1 should appear automatically on a brand-new vault
+    await expect(page.getByText('Welcome to Mote')).toBeVisible();
+
+    // Switch theme card visually to Dark and back to System
+    await page.getByRole('button', { name: 'Dark' }).click();
+    await expect(page.locator('html')).toHaveClass(/dark/);
+    await page.getByRole('button', { name: 'Light' }).click();
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+
+    // Advance to Step 2
+    await page.getByRole('button', { name: /Continue/i }).click();
+    await expect(page.getByText('Sync & Import (Optional)')).toBeVisible();
+
+    // Complete onboarding (demo seed is enabled by default -> Home shows "Welcome to Mote" demo note)
+    await page.getByRole('button', { name: /Start Using Mote/i }).click();
+    await expect(page.getByText('Sync & Import (Optional)')).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Welcome to Mote' })).toBeVisible();
+
+    // Verify Go sidecar persisted onboarding_completed=true
+    const prefs = await page.evaluate(async (base) => {
+      const r = await fetch(`${base}/api/v1/ui-prefs`);
+      return await r.json();
+    }, apiBaseUrl);
+    expect(prefs.onboarding_completed).toBe(true);
+  });
+
+  test('E2E-02: Block Editor — Create, Type, Inline Math, Slash Callout, Tags & SQLite Persistence', async () => {
+    // Create a note via shortcut Cmd/Ctrl+N
+    await page.keyboard.press(`${MOD}+n`);
+    const titleInput = page.locator('input[placeholder="Untitled"]');
+    await expect(titleInput).toBeVisible();
+
+    await titleInput.fill('E2E Architecture Note');
+    await titleInput.press('Enter');
+
+    const prose = page.locator('.mote-prose');
+    await prose.click();
+    await page.keyboard.type('alpha beta alpha ');
+
+    // Inline math InputRule ($...$) -> KaTeX rendering
+    await page.keyboard.type('$E=mc^2$');
+    await expect(prose.locator('.katex')).toBeVisible();
+
+    // New line + Slash command (/callout)
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('/callout');
+    await expect(page.getByRole('button', { name: /Callout/i }).first()).toBeVisible();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Callout content verified');
+
+    // Add a tag chip
+    await page.getByRole('button', { name: 'Tag', exact: true }).click();
+    const tagInput = page.locator('input[placeholder="tag name…"]');
+    await tagInput.fill('e2e-tag');
+    await tagInput.press('Enter');
+    await expect(page.getByRole('button', { name: 'e2e-tag', exact: true })).toBeVisible();
+
+    // Force immediate save (Cmd/Ctrl+S) and verify persisted in Go SQLite sidecar
+    await page.keyboard.press(`${MOD}+s`);
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const ws = (await res.json()) as { notes: Array<{ title: string; tags: string[] }> };
+        const note = ws.notes.find((n) => n.title === 'E2E Architecture Note');
+        return note ? { title: note.title, hasTag: (note.tags || []).includes('e2e-tag') } : null;
+      })
+      .toEqual({ title: 'E2E Architecture Note', hasTag: true });
+  });
+
+  test('E2E-03: Block Editor — Find & Replace, Comments Drawer, Version History & Focus Mode', async () => {
+    // 1. Find & Replace (Cmd/Ctrl+F)
+    await page.keyboard.press(`${MOD}+f`);
+    const findInput = page.locator('input[placeholder="Find in note…"]');
+    await expect(findInput).toBeVisible();
+    await findInput.fill('alpha');
+    await expect(page.getByText('1 / 2')).toBeVisible();
+
+    // Expand Replace & Replace All
+    await page.getByRole('button', { name: 'Replace', exact: true }).click();
+    await page.locator('input[placeholder="Replace with…"]').fill('omega');
+    await page.getByRole('button', { name: 'Replace all', exact: true }).click();
+    await expect(page.locator('.mote-prose')).toContainText('omega beta omega');
+    await findInput.press('Escape');
+    await expect(findInput).toBeHidden();
+
+    // 2. Comments Drawer
+    await page.locator('button[title="Comments (⌘⇧M)"]').click();
+    await expect(page.getByText('Comments', { exact: true })).toBeVisible();
+    const commentBox = page.locator('textarea[placeholder*="Add a page comment"]');
+    await commentBox.fill('E2E comment verified');
+    await commentBox.press(`${MOD}+Enter`);
+    await expect(page.getByText('E2E comment verified')).toBeVisible();
+    // Close comments drawer cleanly with Escape
+    await page.keyboard.press('Escape');
+    await expect(commentBox).toBeHidden();
+
+    // 3. Version History via calm Document ⋯ Menu
+    await page.getByRole('button', { name: 'Document actions' }).click();
+    await page.getByRole('button', { name: /Version History/i }).click();
+    await expect(page.getByText('Version History')).toBeVisible();
+    await page.getByRole('button', { name: /Snapshot/i }).click();
+    await expect(page.getByText('Manual snapshot').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('Version History')).toBeHidden();
+
+    // 4. Focus Mode (Cmd/Ctrl+.)
+    await page.keyboard.press(`${MOD}+.`);
+    await expect(page.getByRole('button', { name: /Exit Focus/i })).toBeVisible();
+    await page.keyboard.press(`${MOD}+.`);
+    await expect(page.getByRole('button', { name: /Exit Focus/i })).toBeHidden();
+  });
+
+  test('E2E-04: Collections — Create, Saved Views, Inline Records & Side-Peek Drawer', async () => {
+    const beforeWs = (await (await fetch(`${apiBaseUrl}/api/v1/workspace`)).json()) as {
+      databases: Array<{ id: string }>;
+      notes: Array<{ database_id?: string | null }>;
+    };
+    const beforeCols = beforeWs.databases.length;
+    const beforeRecs = beforeWs.notes.filter((n) => Boolean(n.database_id)).length;
+
+    // Open Command Palette and create a new Collection
+    await page.keyboard.press(`${MOD}+k`);
+    const paletteInput = page.locator('input[placeholder*="Search notes"]');
+    await expect(paletteInput).toBeVisible();
+    await paletteInput.fill('>New Collection');
+    await paletteInput.press('Enter');
+
+    // Collection view should load with Table & Split "+ New" button
+    const newRecordBtn = page.locator('button[title="New record"]');
+    await expect(newRecordBtn).toBeVisible();
+
+    // Create a record -> automatically opens Record Side-Peek Drawer for immediate editing
+    await newRecordBtn.click();
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const ws = (await res.json()) as { databases: Array<{ id: string }>; notes: Array<{ database_id?: string | null }> };
+        return {
+          cols: ws.databases.length,
+          records: ws.notes.filter((n) => Boolean(n.database_id)).length,
+        };
+      })
+      .toEqual({ cols: beforeCols + 1, records: beforeRecs + 1 });
+
+    // Verify Side-Peek Drawer opened with record counter & closes cleanly on Escape
+    const closePeekBtn = page.getByRole('button', { name: 'Close side peek' });
+    await expect(closePeekBtn).toBeVisible();
+    await expect(page.getByText('1 / 1')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(closePeekBtn).toBeHidden();
+
+    // Create a saved Board view via "+ View" popover
+    await page.locator('button[title="Add saved view"]').click();
+    await expect(page.getByText('New Saved View')).toBeVisible();
+    await page.getByRole('button', { name: /Board/i }).first().click();
+    await page.getByRole('button', { name: /Create View/i }).click();
+
+    // Verify new Board view persisted in workspace views
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const ws = (await res.json()) as { views: Array<{ view_type: string }> };
+        return ws.views.some((v) => v.view_type === 'board');
+      })
+      .toBe(true);
+
+    // Switch back to Table view cleanly
+    await page.getByRole('button', { name: /Table/i }).first().click();
+  });
+
+  test('E2E-05: Infinite Canvas — Draw Shape, Selection Mini-Bar, Duplicate & Import Mermaid', async () => {
+    // Create a new Canvas via Command Palette
+    await page.keyboard.press(`${MOD}+k`);
+    const paletteInput = page.locator('input[placeholder*="Search notes"]');
+    await paletteInput.fill('>New Canvas');
+    await paletteInput.press('Enter');
+
+    const titleInput = page.locator('input[placeholder="Untitled Canvas"]');
+    await expect(titleInput).toBeVisible();
+
+    // Select Rectangle tool ('r') and drag on SVG canvas
+    const svg = page.locator('svg[data-mote-canvas="true"], main svg').first();
+    await expect(svg).toBeVisible();
+    await page.keyboard.press('r');
+    const box = await svg.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.mouse.move(box.x + 220, box.y + 180);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 360, box.y + 270, { steps: 6 });
+      await page.mouse.up();
+    }
+
+    // Duplicate selected shape (Cmd/Ctrl+D)
+    await page.keyboard.press(`${MOD}+d`);
+
+    // Import Mermaid diagram into canvas via topbar ⋯ menu
+    await page.getByRole('button', { name: 'Canvas options' }).click();
+    await page.getByRole('button', { name: /Import Mermaid/i }).click();
+    await expect(page.getByText('Import Mermaid Diagram')).toBeVisible();
+    await page.locator('textarea').last().fill('flowchart LR\n  A[Idea] --> B[Ship]');
+    await page.getByRole('button', { name: /Merge into Canvas|Replace Canvas/i }).click();
+
+    // Verify rendered Mermaid labels & persisted elements in Go sidecar
+    await expect(page.getByText('Idea').first()).toBeVisible();
+    await expect(page.getByText('Ship').first()).toBeVisible();
+    await page.keyboard.press(`${MOD}+s`);
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const ws = (await res.json()) as { whiteboards: Array<{ id: string; title: string; is_embedded?: boolean }> };
+        const wb = ws.whiteboards.find((w) => !w.is_embedded && w.title === 'Untitled Canvas') ?? ws.whiteboards[0];
+        if (!wb) return 0;
+        const det = (await (await fetch(`${apiBaseUrl}/api/v1/whiteboards/${wb.id}`)).json()) as {
+          scene_json?: { elements?: unknown[] };
+        };
+        return det.scene_json?.elements?.length ?? 0;
+      })
+      .toBeGreaterThanOrEqual(3);
+  });
+
+  test('E2E-06: Sidebar Tree, Folders, Knowledge Graph & Split View', async () => {
+    // Toggle docked Sidebar (Cmd/Ctrl+\)
+    await page.keyboard.press(`${MOD}+\\`);
+    await expect(page.locator('aside').first()).toBeVisible();
+
+    // Create a Folder via Command Palette
+    await page.keyboard.press(`${MOD}+k`);
+    const paletteInput = page.locator('input[placeholder*="Search notes"]');
+    await paletteInput.fill('>New Folder');
+    await paletteInput.press('Enter');
+    await expect(page.getByText('New Folder').first()).toBeVisible();
+
+    // Open Knowledge Graph
+    await page.keyboard.press(`${MOD}+k`);
+    await paletteInput.fill('>Open Knowledge Graph');
+    await paletteInput.press('Enter');
+    await expect(page.getByText('Knowledge Graph').first()).toBeVisible();
+
+    // Navigate to our E2E note via Command Palette (scoped inside palette dialog) and open Split View
+    await page.keyboard.press(`${MOD}+k`);
+    await paletteInput.fill('E2E Architecture Note');
+    const paletteHit = page.locator('div.fixed.inset-0').getByRole('button', { name: /E2E Architecture Note/i }).first();
+    await expect(paletteHit).toBeVisible();
+    await paletteHit.click();
+    await expect(page.locator('input[placeholder="Untitled"]')).toHaveValue('E2E Architecture Note');
+
+    await page.keyboard.press(`${MOD}+Alt+\\`);
+    await expect(page.locator('button[title="Swap left and right panes"]')).toBeVisible();
+    await page.locator('button[title="Close split view"]').click();
+    await expect(page.locator('button[title="Swap left and right panes"]')).toBeHidden();
+  });
+
+  test('E2E-07: Hidden Space Privacy Isolation & Unhide', async () => {
+    // Create a private note via Go sidecar API and verify foreground hides it while Hidden Space displays it
+    const created = await page.evaluate(async (base) => {
+      const r = await fetch(`${base}/api/v1/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Secret E2E Note', markdown: 'Top secret body', hidden: true }),
+      });
+      return await r.json();
+    }, apiBaseUrl);
+    expect(created.id).toBeTruthy();
+
+    // Go to Workspace Home: Secret E2E Note MUST NOT appear in foreground Home
+    await page.getByRole('button', { name: 'Workspace', exact: true }).first().click();
+    await page.waitForTimeout(300);
+    await expect(page.getByText('Secret E2E Note')).toHaveCount(0);
+
+    // Open Hidden Space (Cmd/Ctrl+Shift+H)
+    await page.keyboard.press(`${MOD}+Shift+h`);
+    await expect(page.getByText('Hidden Space').first()).toBeVisible();
+    await expect(page.getByText('Secret E2E Note')).toBeVisible();
+
+    // Unhide the note and verify it moves back out of Hidden Space
+    await page.getByRole('button', { name: /Unhide/i }).first().click();
+    await expect(page.getByText('Secret E2E Note')).toHaveCount(0);
+  });
+
+  test('E2E-08: Settings — Sync, Markdown Import, Trash & Software Updates UI', async () => {
+    await page.keyboard.press(`${MOD}+,`);
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
+    // Sync tab
+    await page.getByRole('button', { name: /Encrypted Sync/i }).click();
+    await expect(page.getByText('End-to-End Encrypted Cloud Folder Sync')).toBeVisible();
+
+    // Backup & Import tab (Markdown files + Markdown folder inputs present)
+    await page.getByRole('button', { name: /Backup & Import/i }).click();
+    await expect(page.getByText('Import Markdown Files…')).toBeVisible();
+    await expect(page.getByText('Import Markdown Folder…')).toBeVisible();
+
+    // About tab (Software Updates + Replay Welcome Setup)
+    await page.getByRole('button', { name: /^About$/i }).click();
+    await expect(page.getByText('Software Updates')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Check for Updates/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Replay welcome setup/i })).toBeVisible();
+  });
+
+  test('E2E-09: Real Secondary Window — Quick Note Floating Capture (Save & New + Tag Chips)', async () => {
+    const winPromise = app.waitForEvent('window');
+    await page.evaluate(async () => {
+      await (window as unknown as { moteDesktop: { openQuickNote: () => Promise<void> } }).moteDesktop.openQuickNote();
+    });
+    const qnWin = await winPromise;
+    await qnWin.waitForLoadState('domcontentloaded');
+
+    await expect(qnWin.getByText('Quick Note')).toBeVisible();
+    await qnWin.locator('input[placeholder="Title (optional)"]').fill('Quick E2E Capture');
+    await qnWin.locator('textarea').fill('Captured directly from Electron floating window');
+    const tagBox = qnWin.locator('input[placeholder*="tags"]');
+    await tagBox.fill('quickcap');
+    await tagBox.press('Enter');
+    await expect(qnWin.getByText('#quickcap')).toBeVisible();
+
+    // Click Save & New -> note persists in Go SQLite and form clears cleanly
+    await qnWin.getByRole('button', { name: /Save & New/i }).click();
+    await expect(qnWin.locator('input[placeholder="Title (optional)"]')).toHaveValue('');
+
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`);
+        const ws = (await res.json()) as { notes: Array<{ title: string; tags: string[] }> };
+        const hit = ws.notes.find((n) => n.title === 'Quick E2E Capture');
+        return hit ? (hit.tags || []).includes('quickcap') : false;
+      })
+      .toBe(true);
+
+    // Close Quick Note window via Escape
+    await qnWin.keyboard.press('Escape');
+  });
+
+  test('E2E-10: Real Secondary Window — External .md Editor (YAML Frontmatter + Rich Blocks + Disk Save)', async () => {
+    const extPath = path.join(tmpRoot, 'external-e2e.md');
+    const initialYaml = '---\ntitle: External E2E\ntags:\n  - yaml\n---\n';
+    fs.writeFileSync(extPath, `${initialYaml}\n# Hello Disk\n\nOriginal paragraph.\n`, 'utf8');
+
+    const winPromise = app.waitForEvent('window');
+    await page.evaluate(async (p) => {
+      await (window as unknown as { moteDesktop: { openExternalMarkdown: (fp: string) => Promise<string | null> } }).moteDesktop.openExternalMarkdown(p);
+    }, extPath);
+    const mdWin = await winPromise;
+    await mdWin.waitForLoadState('domcontentloaded');
+
+    await expect(mdWin.getByText('external-e2e.md')).toBeVisible();
+    await expect(mdWin.getByText('YAML', { exact: true })).toBeVisible();
+    const prose = mdWin.locator('.mote-prose');
+    await expect(prose).toContainText('Hello Disk');
+    await expect(prose).toContainText('Original paragraph.');
+
+    // Append text & save back to disk
+    await prose.click();
+    await mdWin.keyboard.press('End');
+    await mdWin.keyboard.type(' Edited in Mote.');
+    await mdWin.getByRole('button', { name: /^Save$/i }).click();
+    await expect(mdWin.getByText('Saved to disk')).toBeVisible();
+
+    // Verify disk file preserved exact YAML frontmatter AND saved edit
+    const savedRaw = fs.readFileSync(extPath, 'utf8');
+    expect(savedRaw.startsWith(initialYaml)).toBe(true);
+    expect(savedRaw).toContain('Edited in Mote.');
+
+    await mdWin.close();
+
+    // Global invariant: zero uncaught page errors across the entire E2E session
+    expect(pageErrors).toEqual([]);
+  });
+});
