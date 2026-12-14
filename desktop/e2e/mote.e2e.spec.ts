@@ -300,10 +300,10 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await paletteInput.press('Enter');
     await expect(page.getByText('Knowledge Graph').first()).toBeVisible();
 
-    // Navigate to our E2E note via Command Palette (scoped inside palette dialog) and open Split View
+    // Navigate to our E2E note via Command Palette (scoped inside cmdk listbox) and open Split View
     await page.keyboard.press(`${MOD}+k`);
     await paletteInput.fill('E2E Architecture Note');
-    const paletteHit = page.locator('div.fixed.inset-0').getByRole('button', { name: /E2E Architecture Note/i }).first();
+    const paletteHit = page.locator('div.fixed.inset-0').getByRole('option', { name: /E2E Architecture Note/i }).first();
     await expect(paletteHit).toBeVisible();
     await paletteHit.click();
     await expect(page.locator('input[placeholder="Untitled"]')).toHaveValue('E2E Architecture Note');

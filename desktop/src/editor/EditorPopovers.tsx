@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import type { FolderInfo, NoteDetail } from '../types/mote';
 import type { FindOptions } from './extensions/findReplace';
+import { FloatingPopover } from '../components/FloatingPopover';
 
 /* -------------------------------------------------------------------------- */
 /* Find & Replace Floating Bar (backed by ProseMirror FindReplaceExtension)   */
@@ -288,31 +289,11 @@ export function NoteDocumentMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
-  const ref = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-        setMoveOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        setMoveOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [open]);
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setMoveOpen(false);
+  };
 
   const runAndClose = (fn: () => void) => {
     setOpen(false);
@@ -321,21 +302,28 @@ export function NoteDocumentMenu({
   };
 
   return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        aria-label="Document actions"
-        title="More actions"
-        onClick={() => setOpen((v) => !v)}
-        className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer ${
-          open ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : ''
-        }`}
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-
-      {open && (
-        <div className="mote-glass absolute right-0 top-full z-50 mt-1.5 max-h-[78vh] w-64 overflow-y-auto rounded-xl p-1.5 text-xs shadow-2xl">
+    <FloatingPopover
+      open={open}
+      onOpenChange={handleOpenChange}
+      placement="bottom-end"
+      className="mote-glass max-h-[78vh] w-64 overflow-y-auto rounded-xl p-1.5 text-xs shadow-2xl"
+      trigger={({ ref, getReferenceProps }) => (
+        <button
+          ref={ref}
+          type="button"
+          aria-label="Document actions"
+          title="More actions"
+          {...getReferenceProps({
+            onClick: () => handleOpenChange(!open),
+          })}
+          className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer ${
+            open ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : ''
+          }`}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      )}
+    >
           {/* Visual Page Width miniature preview cards (UX Principle 1) */}
           <div className="px-2 pt-1 pb-2">
             <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
@@ -548,9 +536,7 @@ export function NoteDocumentMenu({
             <Trash2 className="h-3.5 w-3.5" />
             Move to Trash
           </button>
-        </div>
-      )}
-    </div>
+    </FloatingPopover>
   );
 }
 

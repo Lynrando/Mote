@@ -23,10 +23,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, arrayMove, rectSortingStrategy, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { useWorkspace } from '../state/useWorkspace';
 import { formatRelativeTime, tagColorClass } from '../utils/format';
 import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
+import { SortableSurface, useMoteDndSensors } from '../components/DndPrimitives';
 
 type BatchItemKey = `note:${string}` | `board:${string}` | `col:${string}` | `folder:${string}`;
 
@@ -61,7 +64,7 @@ export default function HomeView({
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
   const [cardMenu, setCardMenu] = useState<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string; label: string; pinned?: boolean } | null>(null);
   const [moveModal, setMoveModal] = useState<{ items: Array<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string }>; title: string } | null>(null);
-  const [dragNoteId, setDragNoteId] = useState<string | null>(null);
+  const dndSensors = useMoteDndSensors();
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const viewMode = prefs.home_view_mode || 'grid';
@@ -263,15 +266,14 @@ export default function HomeView({
     pushToast({ kind: 'success', message: `Moved ${items.length} item(s)` });
   };
 
-  const handleReorderManualNote = (fromId: string, toId: string) => {
-    if (fromId === toId) return;
+  const handleManualDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    if (!over || active.id === over.id) return;
     const ids = notes.map((n) => n.id);
-    const fi = ids.indexOf(fromId);
-    const ti = ids.indexOf(toId);
-    if (fi < 0 || ti < 0) return;
-    const next = [...ids];
-    const [moved] = next.splice(fi, 1);
-    next.splice(ti, 0, moved);
+    const oldIndex = ids.indexOf(String(active.id));
+    const newIndex = ids.indexOf(String(over.id));
+    if (oldIndex < 0 || newIndex < 0) return;
+    const next = arrayMove(ids, oldIndex, newIndex);
     void updatePrefs({ home_sort_mode: 'manual', manual_order: next });
   };
 
@@ -785,20 +787,16 @@ export default function HomeView({
                   </button>
                 </div>
               </div>
+              <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleManualDragEnd}>
+              <SortableContext items={notes.map((n) => n.id)} strategy={verticalListSortingStrategy}>
               <div className="divide-y divide-[var(--mote-border)]">
                 {notes.map((n) => {
                   const bKey: BatchItemKey = `note:${n.id}`;
                   const checked = selectedKeys.has(bKey);
                   return (
-                    <div
+                    <SortableSurface
                       key={n.id}
-                      draggable
-                      onDragStart={() => setDragNoteId(n.id)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => {
-                        if (dragNoteId) handleReorderManualNote(dragNoteId, n.id);
-                        setDragNoteId(null);
-                      }}
+                      id={n.id}
                       onMouseEnter={() => void prefetchNote(n.id)}
                       onClick={(e) => {
                         if (batchMode) toggleSelectKey(bKey);
@@ -840,26 +838,24 @@ export default function HomeView({
                           <MoreHorizontal className="h-4 w-4" />
                         </button>
                       </div>
-                    </div>
+                    </SortableSurface>
                   );
                 })}
               </div>
+              </SortableContext>
+              </DndContext>
             </div>
           ) : (
+            <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleManualDragEnd}>
+            <SortableContext items={notes.map((n) => n.id)} strategy={rectSortingStrategy}>
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {notes.map((n) => {
                 const bKey: BatchItemKey = `note:${n.id}`;
                 const checked = selectedKeys.has(bKey);
                 return (
-                  <div
+                  <SortableSurface
                     key={n.id}
-                    draggable
-                    onDragStart={() => setDragNoteId(n.id)}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => {
-                      if (dragNoteId) handleReorderManualNote(dragNoteId, n.id);
-                      setDragNoteId(null);
-                    }}
+                    id={n.id}
                     onMouseEnter={() => void prefetchNote(n.id)}
                     onClick={(e) => {
                       if (batchMode) toggleSelectKey(bKey);
@@ -908,10 +904,12 @@ export default function HomeView({
                         <span className="shrink-0 text-[11px] text-[var(--mote-muted)]">{formatRelativeTime(n.updated_at)}</span>
                       </div>
                     </div>
-                  </div>
+                  </SortableSurface>
                 );
               })}
             </div>
+            </SortableContext>
+            </DndContext>
           )}
         </section>
       </div>

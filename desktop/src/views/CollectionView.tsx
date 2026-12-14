@@ -20,8 +20,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { DndContext, DragOverlay, closestCorners, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
 import { useVirtualRows } from '../hooks/useVirtualRows';
+import { DraggableSurface, DroppableZone, useMoteDndSensors } from '../components/DndPrimitives';
 import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } from '../types/mote';
 import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
 import {
@@ -90,6 +92,8 @@ export default function CollectionView({
   embedded?: boolean;
 }) {
   const { api, workspace, refreshWorkspace, pushToast, navigate, prefetchNote } = useWorkspace();
+  const dndSensors = useMoteDndSensors();
+  const [draggingBoardRecId, setDraggingBoardRecId] = useState<string | null>(null);
 
   const collection = workspace?.databases.find((d) => d.id === collectionId && !d.deleted_at) ?? null;
   const props = useMemo(
@@ -1341,10 +1345,26 @@ export default function CollectionView({
         )}
 
         {/* ================================================================ */}
-        {/* BOARD VIEW (Group By, +Add Group, Column ⋯ Menu, Hide Empty)     */}
+        {/* BOARD VIEW (Group By, +Add Group, Column ⋯ Menu, @dnd-kit DnD)   */}
         {/* ================================================================ */}
         {activeViewType === 'board' && (
           <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
+            <DndContext
+              sensors={dndSensors}
+              collisionDetection={closestCorners}
+              onDragStart={(ev) => setDraggingBoardRecId(String(ev.active.id))}
+              onDragCancel={() => setDraggingBoardRecId(null)}
+              onDragEnd={(ev: DragEndEvent) => {
+                setDraggingBoardRecId(null);
+                if (!ev.over || !groupProp) return;
+                const recId = String(ev.active.id);
+                const rawOver = String(ev.over.id);
+                if (!rawOver.startsWith('board-col:')) return;
+                const bucketVal = rawOver.slice('board-col:'.length);
+                const nextVal = bucketVal === '__ungrouped' ? null : bucketVal;
+                void handleCellUpdate(recId, groupProp, nextVal);
+              }}
+            >
             <div className="flex gap-3.5 overflow-x-auto pb-4">
               {(() => {
                 const cfg = groupProp ? parsePropertyConfig(groupProp.config_json) : null;
@@ -1364,19 +1384,13 @@ export default function CollectionView({
                       if (filterConfig.hideEmptyGroups && items.length === 0) return null;
 
                       const dotCls = SEMANTIC_COLORS.find((c) => c.id === bucket.color)?.dot || 'bg-slate-400';
+                      const colDropId = `board-col:${bucket.id ?? '__ungrouped'}`;
 
                       return (
-                        <div
+                        <DroppableZone
                           key={bucket.id ?? '__ungrouped'}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            const droppedId = e.dataTransfer.getData('text/mote-record');
-                            if (droppedId && groupProp) {
-                              void handleCellUpdate(droppedId, groupProp, bucket.id);
-                            }
-                          }}
-                          className="mote-card flex w-72 shrink-0 flex-col rounded-2xl p-3"
+                          id={colDropId}
+                          className="mote-card flex w-72 shrink-0 flex-col rounded-2xl p-3 transition-shadow"
                         >
                           <div className="relative mb-2.5 flex items-center justify-between gap-2 text-xs font-semibold">
                             <div className="flex min-w-0 items-center gap-1.5">
@@ -1478,10 +1492,9 @@ export default function CollectionView({
 
                           <div className="space-y-2">
                             {items.map((rec) => (
-                              <div
+                              <DraggableSurface
                                 key={rec.id}
-                                draggable
-                                onDragStart={(e) => e.dataTransfer.setData('text/mote-record', rec.id)}
+                                id={rec.id}
                                 onMouseEnter={() => void prefetchNote(rec.id)}
                                 onClick={(e) => {
                                   if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
@@ -1504,7 +1517,7 @@ export default function CollectionView({
                                       )),
                                     )}
                                 </div>
-                              </div>
+                              </DraggableSurface>
                             ))}
                             <button
                               type="button"
@@ -1516,7 +1529,7 @@ export default function CollectionView({
                               <Plus className="h-3.5 w-3.5" /> Add card
                             </button>
                           </div>
-                        </div>
+                        </DroppableZone>
                       );
                     })}
 
@@ -1576,6 +1589,21 @@ export default function CollectionView({
                 );
               })()}
             </div>
+            <DragOverlay>
+              {draggingBoardRecId ? (() => {
+                const dragged = records.find((r) => r.id === draggingBoardRecId);
+                if (!dragged) return null;
+                return (
+                  <div className="w-64 rounded-xl border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] p-3 text-xs shadow-2xl">
+                    <div className="font-semibold">{dragged.title || 'Untitled'}</div>
+                    {dragged.excerpt && (
+                      <p className="mt-1 line-clamp-2 text-[11px] text-[var(--mote-muted)]">{dragged.excerpt}</p>
+                    )}
+                  </div>
+                );
+              })() : null}
+            </DragOverlay>
+            </DndContext>
           </div>
         )}
 

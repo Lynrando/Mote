@@ -21,8 +21,10 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import { DndContext, DragOverlay, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
 import { MoveToFolderModal } from './MoveToFolderModal';
+import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
 import { IS_MAC, modKey } from '../utils/format';
 
 type SidebarFilter = 'all' | 'notes' | 'collections' | 'canvases';
@@ -57,7 +59,8 @@ export function Sidebar({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefs.expanded_folder_ids || []));
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const [typeFilter, setTypeFilter] = useState<SidebarFilter>('all');
-  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [draggingItem, setDraggingItem] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
+  const dndSensors = useMoteDndSensors();
   const [rowMenu, setRowMenu] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
   const [renaming, setRenaming] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; draft: string } | null>(null);
   const [moveTarget, setMoveTarget] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string; currentFolderId?: string | null } | null>(null);
@@ -159,17 +162,15 @@ export function Sidebar({
     }
   };
 
-  const handleDropOnFolder = async (e: React.DragEvent, targetFolderId: string | null) => {
-    e.preventDefault();
-    setDragOverFolderId(null);
-    const raw = e.dataTransfer.getData('text/mote-sidebar-item');
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw) as { kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string };
-      await moveEntityToFolder(parsed.kind, parsed.id, targetFolderId);
-    } catch {
-      // ignore
-    }
+  const handleSidebarDragEnd = (ev: DragEndEvent) => {
+    setDraggingItem(null);
+    if (!ev.over) return;
+    const activeData = ev.active.data.current as { kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string } | undefined;
+    const overId = String(ev.over.id);
+    if (!activeData || !overId.startsWith('drop-folder:')) return;
+    const targetRaw = overId.slice('drop-folder:'.length);
+    const targetFolderId = targetRaw === '__root' ? null : targetRaw;
+    void moveEntityToFolder(activeData.kind, activeData.id, targetFolderId);
   };
 
   const deleteEntity = async (kind: 'folder' | 'note' | 'collection' | 'whiteboard', id: string, label: string) => {
@@ -236,30 +237,22 @@ export function Sidebar({
             boards.some((b) => b.folder_id === f.id);
           const isOpen = expanded.has(f.id);
           const active = route.kind === 'home' && route.folderId === f.id;
-          const isDropTarget = dragOverFolderId === f.id;
 
           return (
             <div key={f.id}>
-              <div
-                draggable
-                onDragStart={(e) => e.dataTransfer.setData('text/mote-sidebar-item', JSON.stringify({ kind: 'folder', id: f.id }))}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOverFolderId(f.id);
-                }}
-                onDragLeave={() => setDragOverFolderId((cur) => (cur === f.id ? null : cur))}
-                onDrop={(e) => void handleDropOnFolder(e, f.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'F2') setRenaming({ kind: 'folder', id: f.id, draft: f.name });
-                }}
+              <DroppableZone
+                id={`drop-folder:${f.id}`}
+                overClassName="rounded-lg bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
+              >
+              <DraggableSurface
+                id={`drag-folder:${f.id}`}
+                data={{ kind: 'folder', id: f.id, label: f.name }}
                 style={{ paddingLeft: `${depth * 12 + 6}px` }}
                 onClick={() => navigate({ kind: 'home', folderId: f.id })}
                 className={`group relative flex cursor-pointer items-center gap-1 rounded-lg py-1 pr-1.5 text-xs ${
-                  isDropTarget
-                    ? 'bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]'
-                    : active
-                      ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                      : 'hover:bg-zinc-500/8'
+                  active
+                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                    : 'hover:bg-zinc-500/8'
                 }`}
               >
                 <button
@@ -315,7 +308,8 @@ export function Sidebar({
                     <MoreHorizontal className="h-3 w-3" />
                   </button>
                 </div>
-              </div>
+              </DraggableSurface>
+              </DroppableZone>
 
               {isOpen && renderFolderTree(f.id, depth + 1)}
             </div>
@@ -324,10 +318,10 @@ export function Sidebar({
 
         {/* Child Collections inside expanded folder */}
         {childCols.map((c) => (
-          <div
+          <DraggableSurface
             key={c.id}
-            draggable
-            onDragStart={(e) => e.dataTransfer.setData('text/mote-sidebar-item', JSON.stringify({ kind: 'collection', id: c.id }))}
+            id={`drag-tree-col:${c.id}`}
+            data={{ kind: 'collection', id: c.id, label: c.name }}
             style={{ paddingLeft: `${depth * 12 + 22}px` }}
             onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
             className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
@@ -348,15 +342,15 @@ export function Sidebar({
             >
               <MoreHorizontal className="h-3 w-3" />
             </button>
-          </div>
+          </DraggableSurface>
         ))}
 
         {/* Child Canvases inside expanded folder */}
         {childBoards.map((b) => (
-          <div
+          <DraggableSurface
             key={b.id}
-            draggable
-            onDragStart={(e) => e.dataTransfer.setData('text/mote-sidebar-item', JSON.stringify({ kind: 'whiteboard', id: b.id }))}
+            id={`drag-tree-wb:${b.id}`}
+            data={{ kind: 'whiteboard', id: b.id, label: b.title }}
             style={{ paddingLeft: `${depth * 12 + 22}px` }}
             onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
             className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
@@ -377,15 +371,15 @@ export function Sidebar({
             >
               <MoreHorizontal className="h-3 w-3" />
             </button>
-          </div>
+          </DraggableSurface>
         ))}
 
         {/* Child Notes inside expanded folder */}
         {childNotes.map((n) => (
-          <div
+          <DraggableSurface
             key={n.id}
-            draggable
-            onDragStart={(e) => e.dataTransfer.setData('text/mote-sidebar-item', JSON.stringify({ kind: 'note', id: n.id }))}
+            id={`drag-tree-note:${n.id}`}
+            data={{ kind: 'note', id: n.id, label: n.title || 'Untitled' }}
             onMouseEnter={() => void prefetchNote(n.id)}
             style={{ paddingLeft: `${depth * 12 + 22}px` }}
             onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
@@ -422,7 +416,7 @@ export function Sidebar({
             >
               <MoreHorizontal className="h-3 w-3" />
             </button>
-          </div>
+          </DraggableSurface>
         ))}
       </>
     );
@@ -503,28 +497,34 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Primary Nav & Tree */}
+      {/* Primary Nav & Tree (@dnd-kit drag-to-folder) */}
+      <DndContext
+        sensors={dndSensors}
+        onDragStart={(ev) => {
+          const d = ev.active.data.current as { kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | undefined;
+          if (d) setDraggingItem(d);
+        }}
+        onDragCancel={() => setDraggingItem(null)}
+        onDragEnd={handleSidebarDragEnd}
+      >
       <div className="flex-1 space-y-4 overflow-y-auto px-2 py-1">
         <div className="space-y-0.5 text-xs">
+          <DroppableZone
+            id="drop-folder:__root"
+            overClassName="rounded-lg bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
+          >
           <button
             type="button"
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOverFolderId('__root');
-            }}
-            onDragLeave={() => setDragOverFolderId((cur) => (cur === '__root' ? null : cur))}
-            onDrop={(e) => void handleDropOnFolder(e, null)}
             onClick={() => navigate({ kind: 'home' })}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-              dragOverFolderId === '__root'
-                ? 'bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]'
-                : route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all')
-                  ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                  : 'hover:bg-zinc-500/8'
+              route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all')
+                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                : 'hover:bg-zinc-500/8'
             }`}
           >
             <Home className="h-3.5 w-3.5" /> Workspace
           </button>
+          </DroppableZone>
           <button
             type="button"
             onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
@@ -650,10 +650,10 @@ export function Sidebar({
               </button>
             </div>
             {collections.map((c) => (
-              <div
+              <DraggableSurface
                 key={c.id}
-                draggable
-                onDragStart={(e) => e.dataTransfer.setData('text/mote-sidebar-item', JSON.stringify({ kind: 'collection', id: c.id }))}
+                id={`drag-col:${c.id}`}
+                data={{ kind: 'collection', id: c.id, label: c.name }}
                 onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
                 className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
                   route.kind === 'collection' && route.collectionId === c.id
@@ -673,7 +673,7 @@ export function Sidebar({
                 >
                   <MoreHorizontal className="h-3 w-3" />
                 </button>
-              </div>
+              </DraggableSurface>
             ))}
           </div>
         )}
@@ -688,10 +688,10 @@ export function Sidebar({
               </button>
             </div>
             {boards.map((b) => (
-              <div
+              <DraggableSurface
                 key={b.id}
-                draggable
-                onDragStart={(e) => e.dataTransfer.setData('text/mote-sidebar-item', JSON.stringify({ kind: 'whiteboard', id: b.id }))}
+                id={`drag-wb:${b.id}`}
+                data={{ kind: 'whiteboard', id: b.id, label: b.title }}
                 onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
                 className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
                   route.kind === 'whiteboard' && route.whiteboardId === b.id
@@ -711,7 +711,7 @@ export function Sidebar({
                 >
                   <MoreHorizontal className="h-3 w-3" />
                 </button>
-              </div>
+              </DraggableSurface>
             ))}
           </div>
         )}
@@ -745,6 +745,14 @@ export function Sidebar({
           </div>
         )}
       </div>
+      <DragOverlay>
+        {draggingItem ? (
+          <div className="rounded-lg border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] px-2.5 py-1 text-xs font-medium shadow-xl">
+            {draggingItem.label}
+          </div>
+        ) : null}
+      </DragOverlay>
+      </DndContext>
 
       {/* Footer: New Note + Settings */}
       <div className="flex items-center justify-between border-t border-[var(--mote-border)] p-2.5 text-xs">

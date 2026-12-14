@@ -1,9 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  forceCenter,
+  forceCollide,
+  forceLink,
+  forceManyBody,
+  forceSimulation,
+  type Simulation,
+  type SimulationLinkDatum,
+  type SimulationNodeDatum,
+} from 'd3-force';
 import { Globe, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { GraphData } from '../types/mote';
 
-interface SimNode {
+interface SimNode extends SimulationNodeDatum {
   id: string;
   kind: 'note' | 'collection' | 'whiteboard';
   label: string;
@@ -14,6 +24,11 @@ interface SimNode {
   y: number;
   vx: number;
   vy: number;
+}
+
+interface SimLink extends SimulationLinkDatum<SimNode> {
+  source: string | SimNode;
+  target: string | SimNode;
 }
 
 type ColorBy = 'type' | 'folder' | 'tag';
@@ -40,6 +55,7 @@ export default function GraphView({ focusId }: { focusId?: string }) {
 
   const nodesRef = useRef<SimNode[]>([]);
   const edgesRef = useRef<GraphData['edges']>([]);
+  const simRef = useRef<Simulation<SimNode, SimLink> | null>(null);
   const vpRef = useRef({ x: 0, y: 0, zoom: 1 });
   const hoveredIdRef = useRef<string | null>(null);
   const draggingNodeRef = useRef<SimNode | null>(null);
@@ -227,70 +243,31 @@ export default function GraphView({ focusId }: { focusId?: string }) {
 
     renderRef.current = draw;
 
-    let rafId = 0;
-    let tick = 0;
-    const step = () => {
-      if (tick < 180) {
-        const restLen = 145;
-        for (let i = 0; i < nodes.length; i++) {
-          const a = nodes[i];
-          if (draggingNodeRef.current === a) continue;
-          a.vx += (w / 2 - a.x) * 0.0014;
-          a.vy += (h / 2 - a.y) * 0.0014;
-          for (let j = i + 1; j < nodes.length; j++) {
-            const b = nodes[j];
-            const dx = a.x - b.x;
-            const dy = a.y - b.y;
-            const d2 = Math.max(120, dx * dx + dy * dy);
-            const dist = Math.sqrt(d2);
-            const f = Math.min(24, 15000 / d2);
-            const nx = dx / dist;
-            const ny = dy / dist;
-            if (draggingNodeRef.current !== a) {
-              a.vx += nx * f;
-              a.vy += ny * f;
-            }
-            if (draggingNodeRef.current !== b) {
-              b.vx -= nx * f;
-              b.vy -= ny * f;
-            }
-          }
-        }
-        for (const e of subgraph.edges) {
-          const a = byId.get(e.source);
-          const b = byId.get(e.target);
-          if (!a || !b) continue;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-          const stretch = dist - restLen;
-          const pull = stretch * 0.009;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          if (draggingNodeRef.current !== a) {
-            a.vx += nx * pull;
-            a.vy += ny * pull;
-          }
-          if (draggingNodeRef.current !== b) {
-            b.vx -= nx * pull;
-            b.vy -= ny * pull;
-          }
-        }
-        for (const n of nodes) {
-          if (draggingNodeRef.current === n) continue;
-          n.vx *= 0.82;
-          n.vy *= 0.82;
-          n.x += n.vx;
-          n.y += n.vy;
-        }
-        tick++;
-      }
-      draw();
-      if (tick < 180) rafId = requestAnimationFrame(step);
-    };
+    const links: SimLink[] = subgraph.edges.map((e) => ({ source: e.source, target: e.target }));
+    const sim = forceSimulation<SimNode>(nodes)
+      .force(
+        'link',
+        forceLink<SimNode, SimLink>(links)
+          .id((d) => d.id)
+          .distance(140)
+          .strength(0.45),
+      )
+      .force('charge', forceManyBody<SimNode>().strength(-360).distanceMax(520))
+      .force('center', forceCenter(w / 2, h / 2).strength(0.08))
+      .force(
+        'collide',
+        forceCollide<SimNode>((n) => Math.min(14, 5.5 + n.degree * 1.1) + 28).iterations(2),
+      )
+      .alphaDecay(0.032)
+      .on('tick', draw);
 
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
+    simRef.current = sim;
+    draw();
+
+    return () => {
+      sim.stop();
+      if (simRef.current === sim) simRef.current = null;
+    };
   }, [canvasDim.h, canvasDim.w, colorBy, isDark, localCenterId, scope, subgraph]);
 
   // Cursor-centered wheel zoom
@@ -334,6 +311,8 @@ export default function GraphView({ focusId }: { focusId?: string }) {
     const hit = hitNode(wpt.x, wpt.y);
     if (hit) {
       draggingNodeRef.current = hit;
+      hit.fx = hit.x;
+      hit.fy = hit.y;
       panningRef.current = { startX: e.clientX, startY: e.clientY, origX: hit.x, origY: hit.y, moved: false };
     } else {
       panningRef.current = {
@@ -350,8 +329,13 @@ export default function GraphView({ focusId }: { focusId?: string }) {
     const wpt = toWorld(e.clientX, e.clientY);
     if (draggingNodeRef.current && panningRef.current) {
       if (Math.hypot(e.clientX - panningRef.current.startX, e.clientY - panningRef.current.startY) > 4) {
+        if (!panningRef.current.moved) {
+          simRef.current?.alphaTarget(0.25).restart();
+        }
         panningRef.current.moved = true;
       }
+      draggingNodeRef.current.fx = wpt.x;
+      draggingNodeRef.current.fy = wpt.y;
       draggingNodeRef.current.x = wpt.x;
       draggingNodeRef.current.y = wpt.y;
       renderRef.current();
@@ -376,6 +360,13 @@ export default function GraphView({ focusId }: { focusId?: string }) {
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const dragged = draggingNodeRef.current;
     const pan = panningRef.current;
+    if (dragged) {
+      dragged.fx = null;
+      dragged.fy = null;
+      if (pan?.moved) {
+        simRef.current?.alphaTarget(0);
+      }
+    }
     draggingNodeRef.current = null;
     panningRef.current = null;
     if (dragged && pan && !pan.moved) {

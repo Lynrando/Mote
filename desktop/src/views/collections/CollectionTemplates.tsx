@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, ChevronDown, Copy, Edit3, Files, MoreHorizontal, Plus, Star, Trash2, X } from 'lucide-react';
 import type { PropertyDefinition, Template } from '../../types/mote';
 import { resolveTemplateTitle, unwrapPropValue } from '../../utils/format';
 import { PropertyCellEditor, RecordTagsCell } from './CollectionCells';
 import type { SelectOption } from './collectionQuery';
 import { useWorkspace } from '../../state/useWorkspace';
+import { FloatingPopover } from '../../components/FloatingPopover';
 
 /* -------------------------------------------------------------------------- */
 /* Split "+ New ▾" Button with Templates Dropdown                             */
@@ -32,55 +33,41 @@ export function SplitNewRecordButton({
 }) {
   const [open, setOpen] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement | null>(null);
   const defaultTpl = templates.find((t) => t.is_default);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-        setMenuId(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        setMenuId(null);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [open]);
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setMenuId(null);
+  };
 
   return (
-    <div ref={ref} className="relative inline-flex items-stretch">
-      <button
-        type="button"
-        title={defaultTpl ? `New from default template "${defaultTpl.name}"` : 'New record'}
-        onClick={onNewDefault}
-        className="inline-flex items-center gap-1 rounded-l-xl bg-[var(--mote-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95 cursor-pointer"
-      >
-        <Plus className="h-3.5 w-3.5" />
-        New
-      </button>
-      <button
-        type="button"
-        aria-label="Collection templates"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center rounded-r-xl border-l border-white/20 bg-[var(--mote-accent)] px-1.5 py-1.5 text-white hover:opacity-95 cursor-pointer"
-      >
-        <ChevronDown className="h-3.5 w-3.5" />
-      </button>
-
-      {open && (
-        <div className="mote-glass absolute right-0 top-full z-50 mt-1.5 w-68 rounded-xl p-1.5 text-xs shadow-2xl">
+    <FloatingPopover
+      open={open}
+      onOpenChange={handleOpenChange}
+      placement="bottom-end"
+      className="mote-glass w-68 rounded-xl p-1.5 text-xs shadow-2xl"
+      trigger={({ ref, getReferenceProps }) => (
+        <div ref={ref} {...getReferenceProps()} className="inline-flex items-stretch">
+          <button
+            type="button"
+            title={defaultTpl ? `New from default template "${defaultTpl.name}"` : 'New record'}
+            onClick={onNewDefault}
+            className="inline-flex items-center gap-1 rounded-l-xl bg-[var(--mote-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New
+          </button>
+          <button
+            type="button"
+            aria-label="Collection templates"
+            onClick={() => handleOpenChange(!open)}
+            className="inline-flex items-center rounded-r-xl border-l border-white/20 bg-[var(--mote-accent)] px-1.5 py-1.5 text-white hover:opacity-95 cursor-pointer"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+    >
           <div className="mb-1 flex items-center justify-between px-2 py-1">
             <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               <Files className="h-3 w-3" /> Templates
@@ -196,9 +183,7 @@ export function SplitNewRecordButton({
               </div>
             ))}
           </div>
-        </div>
-      )}
-    </div>
+    </FloatingPopover>
   );
 }
 

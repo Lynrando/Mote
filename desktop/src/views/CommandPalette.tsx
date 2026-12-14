@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Command } from 'cmdk';
 import type { JSONContent } from '@tiptap/react';
 import {
   ArrowLeftRight,
@@ -141,12 +142,12 @@ export function CommandPalette() {
   const [query, setQuery] = useState(commandPaletteInitial);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [activeNoteHeadings, setActiveNoteHeadings] = useState<ExtractedHeading[]>([]);
-  const [sel, setSel] = useState(0);
+  const splitModRef = useRef(false);
 
   useEffect(() => {
     if (commandPaletteOpen) {
       setQuery(commandPaletteInitial);
-      setSel(0);
+      splitModRef.current = false;
     }
   }, [commandPaletteOpen, commandPaletteInitial]);
 
@@ -455,7 +456,6 @@ export function CommandPalette() {
   const entries: PaletteEntry[] = useMemo(() => {
     const trimmed = query.trim();
 
-    // Command mode (`>`)
     if (trimmed.startsWith('>')) {
       const cq = trimmed.slice(1).trim().toLowerCase();
       return commands.filter(
@@ -463,7 +463,6 @@ export function CommandPalette() {
       );
     }
 
-    // Heading jump mode (`#`)
     if (trimmed.startsWith('#')) {
       const hq = trimmed.slice(1).trim().toLowerCase();
       return activeNoteHeadings
@@ -479,7 +478,6 @@ export function CommandPalette() {
         }));
     }
 
-    // Empty query: Recent notes + primary commands
     if (!trimmed) {
       const recent: PaletteEntry[] = [];
       for (const rid of prefs.recent_note_ids || []) {
@@ -501,7 +499,6 @@ export function CommandPalette() {
     const qLower = trimmed.toLowerCase();
     const out: PaletteEntry[] = [];
 
-    // 1. Notes (hybrid search)
     for (const h of hits.slice(0, 8)) {
       out.push({
         id: `hit-${h.id}`,
@@ -513,7 +510,6 @@ export function CommandPalette() {
       });
     }
 
-    // 2. Headings across cached notes
     for (const h of activeNoteHeadings
       .filter((item) => item.text.toLowerCase().includes(qLower))
       .slice(0, 4)) {
@@ -527,7 +523,6 @@ export function CommandPalette() {
       });
     }
 
-    // 3. Collections
     for (const c of workspace?.databases || []) {
       if (!c.deleted_at && !c.hidden_at && c.name.toLowerCase().includes(qLower)) {
         out.push({
@@ -541,7 +536,6 @@ export function CommandPalette() {
       }
     }
 
-    // 4. Canvases
     for (const w of workspace?.whiteboards || []) {
       if (!w.deleted_at && !w.is_embedded && !w.hidden_at && w.title.toLowerCase().includes(qLower)) {
         out.push({
@@ -555,7 +549,6 @@ export function CommandPalette() {
       }
     }
 
-    // 5. Folders
     for (const f of workspace?.folders || []) {
       if (!f.deleted_at && !f.effective_hidden && f.name.toLowerCase().includes(qLower)) {
         out.push({
@@ -569,7 +562,6 @@ export function CommandPalette() {
       }
     }
 
-    // 6. Tags
     for (const t of workspace?.tags || []) {
       if (t.label.toLowerCase().includes(qLower)) {
         out.push({
@@ -583,7 +575,6 @@ export function CommandPalette() {
       }
     }
 
-    // 7. Matching Commands & Templates
     for (const cmd of commands) {
       if (cmd.label.toLowerCase().includes(qLower) || (cmd.subtitle || '').toLowerCase().includes(qLower)) {
         out.push(cmd);
@@ -593,9 +584,20 @@ export function CommandPalette() {
     return out.slice(0, 24);
   }, [activeNoteHeadings, commands, hits, navigate, prefs.recent_note_ids, query, workspace]);
 
-  useEffect(() => {
-    setSel(0);
-  }, [entries.length, query]);
+  const groupedSections = useMemo(() => {
+    const groups: Array<{ section: PaletteSection; items: PaletteEntry[] }> = [];
+    const byName = new Map<PaletteSection, PaletteEntry[]>();
+    for (const entry of entries) {
+      let arr = byName.get(entry.section);
+      if (!arr) {
+        arr = [];
+        byName.set(entry.section, arr);
+        groups.push({ section: entry.section, items: arr });
+      }
+      arr.push(entry);
+    }
+    return groups;
+  }, [entries]);
 
   if (!commandPaletteOpen) return null;
 
@@ -604,91 +606,78 @@ export function CommandPalette() {
       className="fixed inset-0 z-[65] flex items-start justify-center bg-black/35 pt-[12vh] backdrop-blur-[2px]"
       onClick={() => setCommandPaletteOpen(false)}
     >
-      <div
-        className="mote-glass w-[92vw] max-w-xl overflow-hidden rounded-2xl shadow-2xl"
+      <Command
+        shouldFilter={false}
+        loop
+        label="Command Palette"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          splitModRef.current = e.metaKey || e.ctrlKey;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            setCommandPaletteOpen(false);
+          }
+        }}
+        className="mote-glass w-[92vw] max-w-xl overflow-hidden rounded-2xl shadow-2xl"
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--mote-border)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--mote-muted)]" />
-          <input
+          <Command.Input
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                setCommandPaletteOpen(false);
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSel((i) => (entries.length ? (i + 1) % entries.length : 0));
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSel((i) => (entries.length ? (i - 1 + entries.length) % entries.length : 0));
-              } else if (e.key === 'Enter' && entries[sel]) {
-                e.preventDefault();
-                entries[sel].run(e.metaKey || e.ctrlKey);
-                setCommandPaletteOpen(false);
-              }
-            }}
+            onValueChange={setQuery}
             placeholder="Search notes, > commands, # headings, collections, templates…"
             className="flex-1 bg-transparent text-sm outline-none"
           />
           <kbd className="rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">ESC</kbd>
         </div>
 
-        <div className="max-h-96 overflow-y-auto p-1.5">
-          {entries.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--mote-muted)]">
-              {query.trim().startsWith('#')
-                ? 'No headings found in open or recent notes'
-                : 'No matching items'}
-            </div>
-          ) : (
-            entries.map((entry, idx) => {
-              const showSection = idx === 0 || entries[idx - 1].section !== entry.section;
-              return (
-                <React.Fragment key={entry.id}>
-                  {showSection && (
-                    <div
-                      className={`px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)] ${
-                        idx > 0 ? 'mt-2 border-t border-[var(--mote-border)] pt-2' : 'pt-1'
-                      }`}
-                    >
-                      {entry.section}
-                    </div>
-                  )}
-                  <button
-                    ref={(el) => {
-                      if (idx === sel && el) el.scrollIntoView({ block: 'nearest' });
-                    }}
-                    type="button"
-                    onMouseEnter={() => setSel(idx)}
-                    onClick={(e) => {
-                      entry.run(e.metaKey || e.ctrlKey);
-                      setCommandPaletteOpen(false);
-                    }}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left cursor-pointer ${
-                      idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
-                    }`}
-                  >
-                    {entry.icon}
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium">{entry.label}</div>
-                      {entry.subtitle && (
-                        <div className="truncate text-[11px] text-[var(--mote-muted)]">{entry.subtitle}</div>
-                      )}
-                    </div>
-                    {entry.shortcut && (
-                      <kbd className="shrink-0 rounded border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">
-                        {entry.shortcut}
-                      </kbd>
+        <Command.List className="max-h-96 overflow-y-auto p-1.5">
+          <Command.Empty className="py-10 text-center text-xs text-[var(--mote-muted)]">
+            {query.trim().startsWith('#')
+              ? 'No headings found in open or recent notes'
+              : 'No matching items'}
+          </Command.Empty>
+
+          {groupedSections.map((group, gIdx) => (
+            <Command.Group
+              key={group.section}
+              heading={group.section}
+              className={`[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider [&_[cmdk-group-heading]]:text-[var(--mote-muted)] ${
+                gIdx > 0 ? 'mt-2 border-t border-[var(--mote-border)] pt-2' : 'pt-1'
+              }`}
+            >
+              {group.items.map((entry) => (
+                <Command.Item
+                  key={entry.id}
+                  value={entry.id}
+                  onMouseDown={(e) => {
+                    splitModRef.current = e.metaKey || e.ctrlKey;
+                  }}
+                  onSelect={() => {
+                    entry.run(splitModRef.current);
+                    splitModRef.current = false;
+                    setCommandPaletteOpen(false);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left cursor-pointer data-[selected=true]:bg-[var(--mote-accent-soft)] data-[selected=true]:text-[var(--mote-accent)] hover:bg-zinc-500/8"
+                >
+                  {entry.icon}
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium">{entry.label}</div>
+                    {entry.subtitle && (
+                      <div className="truncate text-[11px] text-[var(--mote-muted)]">{entry.subtitle}</div>
                     )}
-                  </button>
-                </React.Fragment>
-              );
-            })
-          )}
-        </div>
+                  </div>
+                  {entry.shortcut && (
+                    <kbd className="shrink-0 rounded border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">
+                      {entry.shortcut}
+                    </kbd>
+                  )}
+                </Command.Item>
+              ))}
+            </Command.Group>
+          ))}
+        </Command.List>
 
         <div className="flex items-center justify-between border-t border-[var(--mote-border)] px-4 py-1.5 text-[10px] text-[var(--mote-muted)]">
           <div className="flex items-center gap-3">
@@ -703,7 +692,7 @@ export function CommandPalette() {
             <kbd className="font-mono">{modKey('CmdOrCtrl+↵')}</kbd> open in split
           </span>
         </div>
-      </div>
+      </Command>
     </div>
   );
 }

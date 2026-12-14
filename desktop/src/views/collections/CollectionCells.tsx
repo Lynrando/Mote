@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar as CalendarIcon, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Hash, Plus, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { DayPicker } from 'react-day-picker';
+import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Hash, Plus, Search, X } from 'lucide-react';
 import type { NoteSummary, PropertyDefinition } from '../../types/mote';
 import { formatRelativeTime, tagColorClass } from '../../utils/format';
 import {
@@ -10,16 +11,21 @@ import {
   type SelectOption,
 } from './collectionQuery';
 import { useWorkspace } from '../../state/useWorkspace';
+import { FloatingPopover } from '../../components/FloatingPopover';
 
-function clampPopupRect(anchor: DOMRect, width: number, height: number): { top: number; left: number } {
-  const spaceBelow = window.innerHeight - anchor.bottom - 12;
-  const top = spaceBelow >= height ? anchor.bottom + 4 : Math.max(52, anchor.top - height - 4);
-  const left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12));
-  return { top, left };
+function toIsoDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function parseIsoDate(value: string): Date | undefined {
+  if (!value || !/^\d{4}-\d{2}-\d{2}/.test(value)) return undefined;
+  const [y, m, d] = value.slice(0, 10).split('-').map(Number);
+  return new Date(y, m - 1, d);
 }
 
 /* -------------------------------------------------------------------------- */
-/* Visual Calendar Date Picker Popover (zero raw <input type="date">)         */
+/* Visual Calendar Date Picker Popover (react-day-picker + @floating-ui)      */
 /* -------------------------------------------------------------------------- */
 export function DatePickerCell({
   value,
@@ -31,67 +37,16 @@ export function DatePickerCell({
   onChange: (next: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 80, left: 80 });
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const popRef = useRef<HTMLDivElement | null>(null);
-
-  const parsedDate = useMemo(() => {
-    if (value && /^\d{4}-\d{2}-\d{2}/.test(value)) {
-      const [y, m, d] = value.slice(0, 10).split('-').map(Number);
-      return new Date(y, m - 1, d);
-    }
-    return new Date();
-  }, [value]);
-
-  const [viewYear, setViewYear] = useState(parsedDate.getFullYear());
-  const [viewMonth, setViewMonth] = useState(parsedDate.getMonth());
+  const selectedDate = useMemo(() => parseIsoDate(value), [value]);
+  const [month, setMonth] = useState<Date>(() => selectedDate ?? new Date());
 
   useEffect(() => {
     if (open) {
-      setViewYear(parsedDate.getFullYear());
-      setViewMonth(parsedDate.getMonth());
+      setMonth(selectedDate ?? new Date());
     }
-  }, [open, parsedDate]);
+  }, [open, selectedDate]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        popRef.current &&
-        !popRef.current.contains(e.target as Node) &&
-        btnRef.current &&
-        !btnRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [open]);
-
-  const firstDow = new Date(viewYear, viewMonth, 1).getDay();
-  const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const today = new Date();
-  const todayIso = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
-
-  const shiftMonth = (delta: number) => {
-    const d = new Date(viewYear, viewMonth + delta, 1);
-    setViewYear(d.getFullYear());
-    setViewMonth(d.getMonth());
-  };
-
+  const todayIso = toIsoDate(new Date());
   const displayLabel =
     value === '@Today' || value === '{{date}}'
       ? '@Today'
@@ -100,140 +55,122 @@ export function DatePickerCell({
         : '';
 
   return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          const rect = e.currentTarget.getBoundingClientRect();
-          setPos(clampPopupRect(rect, 248, 290));
-          setOpen((v) => !v);
-        }}
-        className="flex w-full items-center gap-1.5 truncate rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/10 cursor-pointer"
-      >
-        {displayLabel ? (
-          <span
-            className={`inline-flex items-center gap-1 ${
-              displayLabel === '@Today'
-                ? 'rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 font-medium text-[var(--mote-accent)]'
-                : ''
-            }`}
-          >
-            <CalendarIcon className="h-3 w-3 opacity-60" />
-            {displayLabel}
-          </span>
-        ) : (
-          <span className="text-[var(--mote-muted)]/45">—</span>
-        )}
-      </button>
-
-      {open && (
-        <div
-          ref={popRef}
-          data-mote-child-overlay="true"
-          style={{ top: pos.top, left: pos.left }}
-          onClick={(e) => e.stopPropagation()}
-          className="mote-glass fixed z-[70] w-62 rounded-xl p-3 text-xs shadow-2xl"
+    <FloatingPopover
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottom-start"
+      className="w-[264px] rounded-xl border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] p-3 text-xs shadow-2xl"
+      trigger={({ ref, getReferenceProps }) => (
+        <button
+          ref={ref}
+          type="button"
+          {...getReferenceProps({
+            onClick: (e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            },
+          })}
+          className="flex w-full items-center gap-1.5 truncate rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/10 cursor-pointer"
         >
-          <div className="mb-2 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => shiftMonth(-1)}
-              className="rounded p-1 hover:bg-zinc-500/10 cursor-pointer"
+          {displayLabel ? (
+            <span
+              className={`inline-flex items-center gap-1 ${
+                displayLabel === '@Today'
+                  ? 'rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 font-medium text-[var(--mote-accent)]'
+                  : ''
+              }`}
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <span className="font-semibold">
-              {new Date(viewYear, viewMonth, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+              <CalendarIcon className="h-3 w-3 opacity-60" />
+              {displayLabel}
             </span>
+          ) : (
+            <span className="text-[var(--mote-muted)]/45">—</span>
+          )}
+        </button>
+      )}
+    >
+      <DayPicker
+        mode="single"
+        month={month}
+        onMonthChange={setMonth}
+        selected={selectedDate}
+        onSelect={(d) => {
+          if (d) {
+            onChange(toIsoDate(d));
+            setOpen(false);
+          }
+        }}
+        showOutsideDays
+        classNames={{
+          root: 'relative select-none',
+          months: 'flex flex-col',
+          month: 'space-y-2',
+          month_caption: 'flex h-7 items-center justify-center font-semibold text-xs',
+          caption_label: 'text-xs font-semibold',
+          nav: 'absolute inset-x-0 top-0 flex h-7 items-center justify-between pointer-events-none',
+          button_previous:
+            'pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-zinc-500/12 hover:text-[var(--mote-fg)] cursor-pointer',
+          button_next:
+            'pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-zinc-500/12 hover:text-[var(--mote-fg)] cursor-pointer',
+          chevron: 'h-3.5 w-3.5 fill-current',
+          month_grid: 'w-full border-collapse',
+          weekdays: 'grid grid-cols-7 text-center',
+          weekday: 'py-0.5 text-[10px] font-semibold text-[var(--mote-muted)]',
+          weeks: 'space-y-0.5',
+          week: 'grid grid-cols-7 text-center',
+          day: 'p-0',
+          day_button:
+            'mx-auto flex h-7 w-7 items-center justify-center rounded-lg text-[11px] hover:bg-zinc-500/12 cursor-pointer',
+          selected: '[&>button]:bg-[var(--mote-accent)] [&>button]:font-semibold [&>button]:text-white [&>button]:hover:bg-[var(--mote-accent)]',
+          today: '[&>button]:border [&>button]:border-[var(--mote-accent)] [&>button]:font-semibold [&>button]:text-[var(--mote-accent)]',
+          outside: 'opacity-35',
+          disabled: 'opacity-25 pointer-events-none',
+        }}
+      />
+      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--mote-border)] pt-2 text-[11px]">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onChange(todayIso);
+              setOpen(false);
+            }}
+            className="rounded px-2 py-0.5 text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+          >
+            Today
+          </button>
+          {allowDynamicToday && (
             <button
               type="button"
-              onClick={() => shiftMonth(1)}
-              className="rounded p-1 hover:bg-zinc-500/10 cursor-pointer"
+              onClick={() => {
+                onChange('@Today');
+                setOpen(false);
+              }}
+              className="rounded bg-[var(--mote-accent-soft)] px-2 py-0.5 font-medium text-[var(--mote-accent)] cursor-pointer"
             >
-              <ChevronRight className="h-3.5 w-3.5" />
+              @Today
             </button>
-          </div>
-          <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-semibold text-[var(--mote-muted)]">
-            {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
-              <div key={d} className="py-0.5">{d}</div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7 gap-0.5 text-center">
-            {Array.from({ length: firstDow + daysInMonth }, (_, i) => {
-              if (i < firstDow) return <div key={`empty-${i}`} />;
-              const day = i - firstDow + 1;
-              const iso = `${viewYear}-${pad(viewMonth + 1)}-${pad(day)}`;
-              const isSelected = value.slice(0, 10) === iso;
-              const isToday = iso === todayIso;
-              return (
-                <button
-                  key={iso}
-                  type="button"
-                  onClick={() => {
-                    onChange(iso);
-                    setOpen(false);
-                  }}
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-[11px] cursor-pointer ${
-                    isSelected
-                      ? 'bg-[var(--mote-accent)] font-semibold text-white'
-                      : isToday
-                        ? 'border border-[var(--mote-accent)] font-semibold text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)]'
-                        : 'hover:bg-zinc-500/12'
-                  }`}
-                >
-                  {day}
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-2.5 flex items-center justify-between border-t border-[var(--mote-border)] pt-2 text-[11px]">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(todayIso);
-                  setOpen(false);
-                }}
-                className="rounded px-2 py-0.5 text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                Today
-              </button>
-              {allowDynamicToday && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChange('@Today');
-                    setOpen(false);
-                  }}
-                  className="rounded bg-[var(--mote-accent-soft)] px-2 py-0.5 font-medium text-[var(--mote-accent)] cursor-pointer"
-                >
-                  @Today
-                </button>
-              )}
-            </div>
-            {value && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(null);
-                  setOpen(false);
-                }}
-                className="rounded px-2 py-0.5 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
-              >
-                Clear
-              </button>
-            )}
-          </div>
+          )}
         </div>
-      )}
-    </>
+        {value && (
+          <button
+            type="button"
+            onClick={() => {
+              onChange(null);
+              setOpen(false);
+            }}
+            className="rounded px-2 py-0.5 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+    </FloatingPopover>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* Searchable Select / Status / Multi-Select Popover (+ Inline Create Option) */
+/* Searchable Select / Status / Multi-Select Popover (@floating-ui)           */
 /* -------------------------------------------------------------------------- */
 export function OptionPickerCell({
   prop,
@@ -251,9 +188,6 @@ export function OptionPickerCell({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [sel, setSel] = useState(0);
-  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 80, left: 80 });
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const popRef = useRef<HTMLDivElement | null>(null);
 
   const selectedIds = useMemo(() => {
     if (isMulti) {
@@ -279,33 +213,6 @@ export function OptionPickerCell({
   useEffect(() => {
     setSel(0);
   }, [query, filtered.length]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        popRef.current &&
-        !popRef.current.contains(e.target as Node) &&
-        btnRef.current &&
-        !btnRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [open]);
 
   const toggleOption = (optId: string) => {
     if (isMulti) {
@@ -333,136 +240,132 @@ export function OptionPickerCell({
   };
 
   return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          const rect = e.currentTarget.getBoundingClientRect();
-          setPos(clampPopupRect(rect, 224, 240));
-          setQuery('');
-          setOpen((v) => !v);
-        }}
-        className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/8 cursor-pointer"
-      >
-        {selectedIds.length === 0 ? (
-          <span className="text-[var(--mote-muted)]/45">—</span>
-        ) : (
-          selectedIds.map((id) => {
-            const opt = resolveOption(options, id);
-            const cls = OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate;
-            return (
-              <span key={id} className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>
-                {prop.type === 'status' && (
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      SEMANTIC_COLORS.find((c) => c.id === opt?.color)?.dot || 'bg-slate-400'
-                    }`}
-                  />
-                )}
-                <span className="truncate">{opt?.label ?? id}</span>
-              </span>
-            );
-          })
-        )}
-      </button>
-
-      {open && (
-        <div
-          ref={popRef}
-          data-mote-child-overlay="true"
-          style={{ top: pos.top, left: pos.left }}
-          onClick={(e) => e.stopPropagation()}
-          className="mote-glass fixed z-[70] w-56 rounded-xl p-1.5 text-xs shadow-2xl"
+    <FloatingPopover
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottom-start"
+      className="w-56 rounded-xl border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] p-1.5 text-xs shadow-2xl"
+      trigger={({ ref, getReferenceProps }) => (
+        <button
+          ref={ref}
+          type="button"
+          {...getReferenceProps({
+            onClick: (e) => {
+              e.stopPropagation();
+              setQuery('');
+              setOpen((v) => !v);
+            },
+          })}
+          className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/8 cursor-pointer"
         >
-          <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1">
-            <Search className="h-3 w-3 text-[var(--mote-muted)]" />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                const total = filtered.length + (canCreate ? 1 : 0);
-                if (e.key === 'ArrowDown' && total > 0) {
-                  e.preventDefault();
-                  setSel((i) => (i + 1) % total);
-                } else if (e.key === 'ArrowUp' && total > 0) {
-                  e.preventDefault();
-                  setSel((i) => (i - 1 + total) % total);
-                } else if (e.key === 'Enter') {
-                  e.preventDefault();
-                  if (sel < filtered.length && filtered[sel]) {
-                    toggleOption(filtered[sel].id);
-                  } else if (canCreate) {
-                    void handleCreate();
-                  }
-                }
-              }}
-              placeholder="Search or create option…"
-              className="w-full bg-transparent text-xs outline-none"
-            />
-          </div>
-
-          <div className="max-h-48 space-y-0.5 overflow-y-auto">
-            {filtered.map((opt, idx) => {
-              const active = selectedIds.includes(opt.id);
-              const cls = OPTION_COLOR_CLASSES[opt.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate;
+          {selectedIds.length === 0 ? (
+            <span className="text-[var(--mote-muted)]/45">—</span>
+          ) : (
+            selectedIds.map((id) => {
+              const opt = resolveOption(options, id);
+              const cls = OPTION_COLOR_CLASSES[opt?.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate;
               return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onMouseEnter={() => setSel(idx)}
-                  onClick={() => toggleOption(opt.id)}
-                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 cursor-pointer ${
-                    idx === sel ? 'bg-[var(--mote-accent-soft)]/70' : 'hover:bg-zinc-500/8'
-                  }`}
-                >
-                  <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ${cls}`}>
-                    {opt.label}
-                  </span>
-                  {active && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
-                </button>
+                <span key={id} className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>
+                  {prop.type === 'status' && (
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        SEMANTIC_COLORS.find((c) => c.id === opt?.color)?.dot || 'bg-slate-400'
+                      }`}
+                    />
+                  )}
+                  <span className="truncate">{opt?.label ?? id}</span>
+                </span>
               );
-            })}
-            {canCreate && (
-              <button
-                type="button"
-                onMouseEnter={() => setSel(filtered.length)}
-                onClick={() => void handleCreate()}
-                className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--mote-accent)] cursor-pointer ${
-                  sel === filtered.length ? 'bg-[var(--mote-accent-soft)]' : 'hover:bg-[var(--mote-accent-soft)]'
-                }`}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span className="truncate">Create “{query.trim()}”</span>
-              </button>
-            )}
-            {filtered.length === 0 && !canCreate && (
-              <div className="py-3 text-center text-[11px] text-[var(--mote-muted)]">No options</div>
-            )}
-          </div>
-
-          {!isMulti && selectedIds.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                onChange(null);
-                setOpen(false);
-              }}
-              className="mt-1 w-full rounded-lg border-t border-[var(--mote-border)] pt-1.5 pb-1 text-center text-[11px] text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
-            >
-              Clear value
-            </button>
+            })
           )}
-        </div>
+        </button>
       )}
-    </>
+    >
+      <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1">
+        <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+        <input
+          autoFocus
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            const total = filtered.length + (canCreate ? 1 : 0);
+            if (e.key === 'ArrowDown' && total > 0) {
+              e.preventDefault();
+              setSel((i) => (i + 1) % total);
+            } else if (e.key === 'ArrowUp' && total > 0) {
+              e.preventDefault();
+              setSel((i) => (i - 1 + total) % total);
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              if (sel < filtered.length && filtered[sel]) {
+                toggleOption(filtered[sel].id);
+              } else if (canCreate) {
+                void handleCreate();
+              }
+            }
+          }}
+          placeholder="Search or create option…"
+          className="w-full bg-transparent text-xs outline-none"
+        />
+      </div>
+
+      <div className="max-h-48 space-y-0.5 overflow-y-auto">
+        {filtered.map((opt, idx) => {
+          const active = selectedIds.includes(opt.id);
+          const cls = OPTION_COLOR_CLASSES[opt.color || 'slate'] ?? OPTION_COLOR_CLASSES.slate;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onMouseEnter={() => setSel(idx)}
+              onClick={() => toggleOption(opt.id)}
+              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 cursor-pointer ${
+                idx === sel ? 'bg-[var(--mote-accent-soft)]/70' : 'hover:bg-zinc-500/8'
+              }`}
+            >
+              <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ${cls}`}>
+                {opt.label}
+              </span>
+              {active && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+            </button>
+          );
+        })}
+        {canCreate && (
+          <button
+            type="button"
+            onMouseEnter={() => setSel(filtered.length)}
+            onClick={() => void handleCreate()}
+            className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--mote-accent)] cursor-pointer ${
+              sel === filtered.length ? 'bg-[var(--mote-accent-soft)]' : 'hover:bg-[var(--mote-accent-soft)]'
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span className="truncate">Create “{query.trim()}”</span>
+          </button>
+        )}
+        {filtered.length === 0 && !canCreate && (
+          <div className="py-3 text-center text-[11px] text-[var(--mote-muted)]">No options</div>
+        )}
+      </div>
+
+      {!isMulti && selectedIds.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            onChange(null);
+            setOpen(false);
+          }}
+          className="mt-1 w-full rounded-lg border-t border-[var(--mote-border)] pt-1.5 pb-1 text-center text-[11px] text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+        >
+          Clear value
+        </button>
+      )}
+    </FloatingPopover>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* Global #Tags Cell Popover                                                  */
+/* Global #Tags Cell Popover (@floating-ui)                                   */
 /* -------------------------------------------------------------------------- */
 export function RecordTagsCell({
   tags,
@@ -474,36 +377,6 @@ export function RecordTagsCell({
   const { workspace } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
-  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 80, left: 80 });
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const popRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        popRef.current &&
-        !popRef.current.contains(e.target as Node) &&
-        btnRef.current &&
-        !btnRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [open]);
 
   const suggestions = useMemo(() => {
     const q = input.trim().replace(/^#/, '').toLowerCase();
@@ -520,85 +393,81 @@ export function RecordTagsCell({
   };
 
   return (
-    <>
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          const rect = e.currentTarget.getBoundingClientRect();
-          setPos(clampPopupRect(rect, 224, 210));
-          setOpen((v) => !v);
-        }}
-        className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-zinc-500/8 cursor-pointer"
-      >
-        {tags.length === 0 ? (
-          <span className="text-xs text-[var(--mote-muted)]/45">—</span>
-        ) : (
-          tags.slice(0, 3).map((t) => (
-            <span key={t} className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[10px] font-medium ${tagColorClass(t)}`}>
-              #{t}
-            </span>
-          ))
-        )}
-      </button>
-
-      {open && (
-        <div
-          ref={popRef}
-          data-mote-child-overlay="true"
-          style={{ top: pos.top, left: pos.left }}
-          onClick={(e) => e.stopPropagation()}
-          className="mote-glass fixed z-[70] w-56 rounded-xl p-2 text-xs shadow-2xl"
+    <FloatingPopover
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottom-start"
+      className="w-56 rounded-xl border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] p-2 text-xs shadow-2xl"
+      trigger={({ ref, getReferenceProps }) => (
+        <button
+          ref={ref}
+          type="button"
+          {...getReferenceProps({
+            onClick: (e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            },
+          })}
+          className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-zinc-500/8 cursor-pointer"
         >
-          <div className="mb-1.5 flex flex-wrap gap-1">
-            {tags.map((t) => (
-              <span key={t} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${tagColorClass(t)}`}>
-                <Hash className="h-2.5 w-2.5" />
-                {t}
-                <button
-                  type="button"
-                  onClick={() => onChangeTags(tags.filter((x) => x !== t))}
-                  className="opacity-70 hover:opacity-100 cursor-pointer"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
+          {tags.length === 0 ? (
+            <span className="text-xs text-[var(--mote-muted)]/45">—</span>
+          ) : (
+            tags.slice(0, 3).map((t) => (
+              <span key={t} className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[10px] font-medium ${tagColorClass(t)}`}>
+                #{t}
               </span>
-            ))}
-          </div>
-          <input
-            autoFocus
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                addTag(input);
-              } else if (e.key === 'Backspace' && !input && tags.length > 0) {
-                onChangeTags(tags.slice(0, -1));
-              }
-            }}
-            placeholder="Add tag…"
-            className="w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
-          />
-          {suggestions.length > 0 && (
-            <div className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto">
-              {suggestions.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => addTag(s.label)}
-                  className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  <span className="truncate">#{s.label}</span>
-                  <span className="text-[10px] text-[var(--mote-muted)]">{s.count}</span>
-                </button>
-              ))}
-            </div>
+            ))
           )}
+        </button>
+      )}
+    >
+      <div className="mb-1.5 flex flex-wrap gap-1">
+        {tags.map((t) => (
+          <span key={t} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${tagColorClass(t)}`}>
+            <Hash className="h-2.5 w-2.5" />
+            {t}
+            <button
+              type="button"
+              onClick={() => onChangeTags(tags.filter((x) => x !== t))}
+              className="opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          </span>
+        ))}
+      </div>
+      <input
+        autoFocus
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            addTag(input);
+          } else if (e.key === 'Backspace' && !input && tags.length > 0) {
+            onChangeTags(tags.slice(0, -1));
+          }
+        }}
+        placeholder="Add tag…"
+        className="w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+      />
+      {suggestions.length > 0 && (
+        <div className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto">
+          {suggestions.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => addTag(s.label)}
+              className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <span className="truncate">#{s.label}</span>
+              <span className="text-[10px] text-[var(--mote-muted)]">{s.count}</span>
+            </button>
+          ))}
         </div>
       )}
-    </>
+    </FloatingPopover>
   );
 }
 
