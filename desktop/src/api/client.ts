@@ -406,7 +406,14 @@ export class MoteApiClient {
     return this.request('POST', `/api/v1/whiteboards/${encodeURIComponent(id)}/restore`);
   }
 
-  whiteboardFromMermaid(input: { title?: string; code: string; folder_id?: string | null; whiteboard_ref?: string }): Promise<WhiteboardDetail> {
+  whiteboardFromMermaid(input: {
+    title?: string;
+    code: string;
+    folder_id?: string | null;
+    whiteboard_ref?: string;
+    replace?: boolean;
+    is_embedded?: boolean;
+  }): Promise<WhiteboardDetail> {
     return this.request('POST', '/api/v1/whiteboards/from-mermaid', input);
   }
 
@@ -452,6 +459,10 @@ export class MoteApiClient {
     const fd = new FormData();
     fd.append('file', file, filename ?? (file instanceof File ? file.name : 'attachment'));
     return this.request('POST', '/api/v1/blobs', fd);
+  }
+
+  fetchBlobFromUrl(url: string): Promise<{ sha256: string; mime_type: string; size_bytes: number; width?: number; height?: number }> {
+    return this.request('POST', '/api/v1/blobs/fetch-url', { url });
   }
 
   // Markdown parse/stringify for external .md files

@@ -1,15 +1,28 @@
-import React, { useEffect, useState } from 'react';
-import { Mark, Node, mergeAttributes, NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Mark,
+  Node,
+  mergeAttributes,
+  NodeViewContent,
+  NodeViewWrapper,
+  ReactNodeViewRenderer,
+  type JSONContent,
+  type NodeViewProps,
+} from '@tiptap/react';
 import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
+  FilePlus2,
   FileText,
   FolderOpen,
   Image as ImageIcon,
   Layers,
   Paperclip,
+  RefreshCw,
   Shapes,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
@@ -45,7 +58,7 @@ export const CommentMarkExtension = Mark.create({
 });
 
 /* -------------------------------------------------------------------------- */
-/* Callout                                                                    */
+/* Callout (Popover with Variant + 6 Hue Swatches + 8 Quick Emojis)           */
 /* -------------------------------------------------------------------------- */
 const CALLOUT_STYLES: Record<string, string> = {
   info: 'border-blue-500/30 bg-blue-500/8',
@@ -65,29 +78,139 @@ const CALLOUT_HUE_STYLES: Record<string, string> = {
   slate: 'border-[var(--mote-border-strong)] bg-[var(--mote-card)]',
 };
 
-function CalloutView({ node, updateAttributes }: NodeViewProps) {
+const CALLOUT_HUE_DOTS: Array<{ id: string; label: string; dot: string }> = [
+  { id: 'blue', label: 'Blue', dot: 'bg-blue-500' },
+  { id: 'green', label: 'Green', dot: 'bg-emerald-500' },
+  { id: 'amber', label: 'Amber', dot: 'bg-amber-500' },
+  { id: 'purple', label: 'Purple', dot: 'bg-purple-500' },
+  { id: 'rose', label: 'Rose', dot: 'bg-rose-500' },
+  { id: 'slate', label: 'Slate', dot: 'bg-slate-400' },
+];
+
+const CALLOUT_VARIANTS: Array<{ id: string; label: string; emoji: string }> = [
+  { id: 'info', label: 'Info', emoji: '💡' },
+  { id: 'tip', label: 'Tip', emoji: '✅' },
+  { id: 'warn', label: 'Warn', emoji: '⚠️' },
+  { id: 'danger', label: 'Danger', emoji: '🔥' },
+  { id: 'note', label: 'Note', emoji: '📝' },
+];
+
+const QUICK_CALLOUT_EMOJIS = ['💡', '📝', '✅', '⚠️', '🔥', '📌', '🚀', '🎯'];
+
+function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
   const variant = String(node.attrs.variant || 'info');
   const hue = String(node.attrs.hue || '');
   const emoji = String(node.attrs.emoji || node.attrs.icon || '💡');
   const styleCls = (hue && CALLOUT_HUE_STYLES[hue]) || CALLOUT_STYLES[variant] || CALLOUT_STYLES.note;
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const popRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (popRef.current && !popRef.current.contains(e.target as globalThis.Node)) {
+        setPopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPopoverOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [popoverOpen]);
+
   return (
     <NodeViewWrapper
-      className={`my-3 flex items-start gap-3 rounded-xl border px-4 py-3 ${styleCls}`}
+      className={`relative my-3 flex items-start gap-3 rounded-xl border px-4 py-3 ${styleCls}`}
     >
-      <button
-        type="button"
-        contentEditable={false}
-        onClick={() => {
-          const variants = ['info', 'tip', 'warn', 'danger', 'note'];
-          const normalized = variant === 'warning' ? 'warn' : variant;
-          const next = variants[(variants.indexOf(normalized) + 1) % variants.length];
-          updateAttributes({ variant: next, hue: '' });
-        }}
-        title="Click to cycle callout style"
-        className="mt-0.5 select-none text-lg leading-none cursor-pointer"
-      >
-        {emoji}
-      </button>
+      <div ref={popRef} contentEditable={false} className="relative">
+        <button
+          type="button"
+          onClick={() => {
+            if (editor.isEditable) setPopoverOpen((v) => !v);
+          }}
+          title="Customize callout style and icon"
+          className="mt-0.5 rounded-md p-0.5 select-none text-lg leading-none hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+        >
+          {emoji}
+        </button>
+
+        {popoverOpen && (
+          <div className="mote-glass absolute left-0 top-full z-40 mt-1.5 w-56 rounded-xl p-2.5 shadow-xl">
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+              Style
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {CALLOUT_VARIANTS.map((v) => {
+                const active = !hue && (variant === v.id || (variant === 'warning' && v.id === 'warn'));
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      updateAttributes({ variant: v.id, hue: '', emoji: v.emoji });
+                    }}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                      active
+                        ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                        : 'text-[var(--mote-fg)] hover:bg-zinc-500/10'
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+              Tint
+            </div>
+            <div className="flex items-center gap-2">
+              {CALLOUT_HUE_DOTS.map((h) => (
+                <button
+                  key={h.id}
+                  type="button"
+                  title={h.label}
+                  onClick={() => updateAttributes({ hue: h.id })}
+                  className={`h-5 w-5 rounded-full ${h.dot} transition-transform hover:scale-110 cursor-pointer ${
+                    hue === h.id ? 'ring-2 ring-[var(--mote-fg)] ring-offset-2 ring-offset-[var(--mote-surface-solid)]' : ''
+                  }`}
+                />
+              ))}
+            </div>
+
+            <div className="mt-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+              Icon
+            </div>
+            <div className="grid grid-cols-8 gap-1">
+              {QUICK_CALLOUT_EMOJIS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => {
+                    updateAttributes({ emoji: em, icon: em });
+                    setPopoverOpen(false);
+                  }}
+                  className={`flex h-6 w-6 items-center justify-center rounded text-sm hover:bg-[var(--mote-accent-soft)] cursor-pointer ${
+                    emoji === em ? 'bg-[var(--mote-accent-soft)]' : ''
+                  }`}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="min-w-0 flex-1">
         <NodeViewContent />
       </div>
@@ -277,7 +400,7 @@ export const ToggleBlockExtension = Node.create({
 });
 
 /* -------------------------------------------------------------------------- */
-/* Multi-Column Layouts (columnList + column)                                 */
+/* Multi-Column Layouts (columnList + column with draggable resize dividers)  */
 /* -------------------------------------------------------------------------- */
 export const ColumnExtension = Node.create({
   name: 'column',
@@ -300,6 +423,113 @@ export const ColumnExtension = Node.create({
     ];
   },
 });
+
+function ColumnListView({ node, editor, getPos }: NodeViewProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [draggingDivider, setDraggingDivider] = useState<number | null>(null);
+
+  const count = Math.max(1, node.childCount);
+  const rawWidths: number[] = [];
+  node.forEach((child) => {
+    const w = Number(child.attrs?.width);
+    rawWidths.push(Number.isFinite(w) && w > 0 ? w : 0);
+  });
+  const hasCustom = rawWidths.length === count && rawWidths.every((w) => w > 0);
+  const normalized: number[] = hasCustom
+    ? (() => {
+        const sum = rawWidths.reduce((a, b) => a + b, 0);
+        return rawWidths.map((w) => (w / sum) * 100);
+      })()
+    : Array.from({ length: count }, () => 100 / count);
+
+  const template = normalized.map((pct) => `minmax(0, ${pct.toFixed(2)}fr)`).join(' ');
+
+  // Cumulative boundary percentages for divider handles between column i and i+1
+  const dividerLefts: number[] = [];
+  let acc = 0;
+  for (let i = 0; i < count - 1; i++) {
+    acc += normalized[i];
+    dividerLefts.push(acc);
+  }
+
+  const startResize = (e: React.MouseEvent, dividerIdx: number) => {
+    if (!editor.isEditable || !wrapRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = wrapRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+
+    const startX = e.clientX;
+    const base = [...normalized];
+    setDraggingDivider(dividerIdx);
+
+    const applyWidths = (nextPcts: number[]) => {
+      const pos = typeof getPos === 'function' ? getPos() : null;
+      if (typeof pos !== 'number') return;
+      const curNode = editor.state.doc.nodeAt(pos);
+      if (!curNode || curNode.type.name !== 'columnList') return;
+      let tr = editor.state.tr;
+      let offset = pos + 1;
+      curNode.forEach((child, _rel, idx) => {
+        const val = Number((nextPcts[idx] ?? 100 / curNode.childCount).toFixed(2));
+        tr = tr.setNodeMarkup(offset, undefined, { ...child.attrs, width: val });
+        offset += child.nodeSize;
+      });
+      editor.view.dispatch(tr);
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      const deltaPct = ((ev.clientX - startX) / rect.width) * 100;
+      const pairSum = base[dividerIdx] + base[dividerIdx + 1];
+      const minCol = 15;
+      const leftNext = Math.max(minCol, Math.min(pairSum - minCol, base[dividerIdx] + deltaPct));
+      const rightNext = pairSum - leftNext;
+      const next = [...base];
+      next[dividerIdx] = leftNext;
+      next[dividerIdx + 1] = rightNext;
+      applyWidths(next);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setDraggingDivider(null);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <NodeViewWrapper
+      ref={wrapRef}
+      data-mote-columns="true"
+      style={{ '--mote-col-template': template } as React.CSSProperties}
+      className="group/cols mote-columns-wrapper relative my-3"
+    >
+      <NodeViewContent className="mote-columns" />
+      {editor.isEditable &&
+        dividerLefts.map((leftPct, idx) => (
+          <div
+            key={idx}
+            contentEditable={false}
+            title="Drag to resize columns"
+            onMouseDown={(e) => startResize(e, idx)}
+            style={{ left: `calc(${leftPct.toFixed(2)}% - 4px)` }}
+            className={`mote-no-print absolute top-1 bottom-1 z-10 w-2 cursor-col-resize items-center justify-center hidden md:flex ${
+              draggingDivider === idx ? 'opacity-100' : 'opacity-0 group-hover/cols:opacity-100'
+            } transition-opacity`}
+          >
+            <span
+              className={`h-full w-0.5 rounded-full ${
+                draggingDivider === idx ? 'bg-[var(--mote-accent)]' : 'bg-[var(--mote-border-strong)] hover:bg-[var(--mote-accent)]'
+              }`}
+            />
+          </div>
+        ))}
+    </NodeViewWrapper>
+  );
+}
 
 export const ColumnListExtension = Node.create({
   name: 'columnList',
@@ -331,6 +561,9 @@ export const ColumnListExtension = Node.create({
       }),
       0,
     ];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ColumnListView);
   },
 });
 
@@ -422,75 +655,203 @@ export const NoteLinkExtension = Node.create({
 });
 
 /* -------------------------------------------------------------------------- */
-/* moteImage & moteAttachment                                                 */
+/* moteImage (1-step autoPick, hover pill, error fallback, Esc lightbox)      */
 /* -------------------------------------------------------------------------- */
-function MoteImageView({ node, updateAttributes }: NodeViewProps) {
+function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewProps) {
   const { api, pushToast } = useWorkspace();
   const sha = String(node.attrs.sha256 || '');
   const caption = String(node.attrs.caption || '');
+  const [captionDraft, setCaptionDraft] = useState(caption);
   const [lightbox, setLightbox] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const autoPickedRef = useRef(false);
+
+  useEffect(() => {
+    setCaptionDraft(caption);
+  }, [caption]);
+
+  // 1-step upload when inserted via /image
+  useEffect(() => {
+    if (!sha && node.attrs.autoPick && !autoPickedRef.current && editor.isEditable) {
+      autoPickedRef.current = true;
+      updateAttributes({ autoPick: false });
+      setTimeout(() => {
+        fileInputRef.current?.click();
+      }, 20);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Esc closes Lightbox
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setLightbox(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [lightbox]);
 
   const handleUpload = async (file: File) => {
     try {
       const up = await api.uploadBlob(file);
-      updateAttributes({ sha256: up.sha256, mimeType: up.mime_type });
+      setImgError(false);
+      updateAttributes({
+        sha256: up.sha256,
+        mimeType: up.mime_type,
+        width: up.width ?? null,
+        height: up.height ?? null,
+        autoPick: false,
+      });
     } catch (err) {
       pushToast({ kind: 'error', message: `Image upload failed: ${err instanceof Error ? err.message : String(err)}` });
     }
   };
 
+  const hiddenPicker = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept="image/*"
+      className="hidden"
+      onChange={(e) => {
+        const f = e.target.files?.[0];
+        if (f) void handleUpload(f);
+        e.target.value = '';
+      }}
+    />
+  );
+
   if (!sha) {
     return (
       <NodeViewWrapper className="my-3" contentEditable={false}>
-        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--mote-border-strong)] bg-[var(--mote-card)] py-7 text-sm text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-fg)]">
+        {hiddenPicker}
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--mote-border-strong)] bg-[var(--mote-card)] py-7 text-sm text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-fg)]"
+        >
           <ImageIcon className="h-4 w-4" />
-          <span>Click to upload an image</span>
-          <input
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleUpload(f);
-            }}
-          />
-        </label>
+          <span>Choose an image to upload</span>
+        </button>
       </NodeViewWrapper>
     );
   }
 
-  const src = api.blobUrl(sha);
+  const src = retryKey > 0 ? `${api.blobUrl(sha)}?r=${retryKey}` : api.blobUrl(sha);
 
   return (
-    <NodeViewWrapper className="group my-3 text-center" contentEditable={false}>
-      <img
-        src={src}
-        alt={caption || 'Note image'}
-        loading="lazy"
-        onClick={() => setLightbox(true)}
-        className="mx-auto max-h-[520px] max-w-full cursor-zoom-in rounded-xl border border-[var(--mote-border)] object-contain"
-      />
+    <NodeViewWrapper className="group relative my-3 text-center" contentEditable={false}>
+      {hiddenPicker}
+
+      <div className="relative inline-block max-w-full">
+        {/* Hover corner pill (calm at rest, 0pt layout jitter) */}
+        {editor.isEditable && (
+          <div className="mote-no-print absolute top-2 right-2 z-10 flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface)] px-1.5 py-1 text-[11px] text-[var(--mote-fg)] opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+            <button
+              type="button"
+              title="Replace image"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Replace
+            </button>
+            <button
+              type="button"
+              title="Delete image"
+              onClick={() => deleteNode()}
+              className="rounded p-1 text-red-500 hover:bg-red-500/12 cursor-pointer"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        {imgError ? (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-8 py-6 text-xs text-red-500">
+            <span>Image could not be loaded.</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setImgError(false);
+                  setRetryKey((k) => k + 1);
+                }}
+                className="rounded-md border border-red-500/35 px-2.5 py-1 text-[11px] hover:bg-red-500/10 cursor-pointer"
+              >
+                Retry
+              </button>
+              {editor.isEditable && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="rounded-md bg-[var(--mote-accent)] px-2.5 py-1 text-[11px] text-white cursor-pointer"
+                >
+                  Replace
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <img
+            src={src}
+            alt={caption || 'Note image'}
+            loading="lazy"
+            onError={() => setImgError(true)}
+            onClick={() => setLightbox(true)}
+            className="mx-auto max-h-[520px] max-w-full cursor-zoom-in rounded-xl border border-[var(--mote-border)] object-contain"
+          />
+        )}
+      </div>
+
       <input
-        value={caption}
-        onChange={(e) => updateAttributes({ caption: e.target.value })}
+        value={captionDraft}
+        onChange={(e) => {
+          setCaptionDraft(e.target.value);
+          updateAttributes({ caption: e.target.value });
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            setCaptionDraft(caption);
+            (e.currentTarget as HTMLInputElement).blur();
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            (e.currentTarget as HTMLInputElement).blur();
+          }
+        }}
         placeholder="Add caption…"
         className={`mt-1.5 w-full bg-transparent text-center text-xs text-[var(--mote-muted)] outline-none transition-opacity ${
-          caption ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+          captionDraft ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
         }`}
       />
+
       {lightbox && (
         <div
-          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-6"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
           onClick={() => setLightbox(false)}
         >
           <button
             type="button"
+            aria-label="Close image preview"
             onClick={() => setLightbox(false)}
             className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
-          <img src={src} alt={caption} className="max-h-[90vh] max-w-[92vw] rounded-xl object-contain" />
+          <img
+            src={src}
+            alt={caption}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] max-w-[92vw] rounded-xl object-contain"
+          />
         </div>
       )}
     </NodeViewWrapper>
@@ -507,7 +868,9 @@ export const MoteImageExtension = Node.create({
       sha256: { default: '' },
       caption: { default: '' },
       width: { default: null },
+      height: { default: null },
       mimeType: { default: '' },
+      autoPick: { default: false },
     };
   },
   parseHTML() {
@@ -521,6 +884,9 @@ export const MoteImageExtension = Node.create({
   },
 });
 
+/* -------------------------------------------------------------------------- */
+/* moteAttachment (1-step /file upload + in-app PDF Preview + Open/Reveal)    */
+/* -------------------------------------------------------------------------- */
 function friendlyMimeLabel(mime: string, filename: string): string {
   const m = mime.toLowerCase();
   if (m === 'application/pdf' || filename.toLowerCase().endsWith('.pdf')) return 'PDF';
@@ -536,7 +902,7 @@ function friendlyMimeLabel(mime: string, filename: string): string {
   return ext || 'File';
 }
 
-function MoteAttachmentView({ node }: NodeViewProps) {
+function MoteAttachmentView({ node, updateAttributes, editor }: NodeViewProps) {
   const { api, pushToast } = useWorkspace();
   const sha = String(node.attrs.sha256 || '');
   const filename = String(node.attrs.filename || 'Attachment');
@@ -544,7 +910,73 @@ function MoteAttachmentView({ node }: NodeViewProps) {
   const sizeBytes = Number(node.attrs.sizeBytes || 0);
   const url = sha ? api.blobUrl(sha) : '';
   const isAudio = mime.startsWith('audio/');
+  const isPdf = mime.toLowerCase() === 'application/pdf' || filename.toLowerCase().endsWith('.pdf');
   const label = friendlyMimeLabel(mime, filename);
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const autoPickedRef = useRef(false);
+
+  useEffect(() => {
+    if (!sha && node.attrs.autoPick && !autoPickedRef.current && editor.isEditable) {
+      autoPickedRef.current = true;
+      updateAttributes({ autoPick: false });
+      setTimeout(() => fileInputRef.current?.click(), 20);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!pdfPreviewOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPdfPreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [pdfPreviewOpen]);
+
+  const handleUpload = async (file: File) => {
+    try {
+      const up = await api.uploadBlob(file);
+      updateAttributes({
+        sha256: up.sha256,
+        filename: file.name,
+        mimeType: up.mime_type,
+        sizeBytes: up.size_bytes,
+        autoPick: false,
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Attachment upload failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  if (!sha) {
+    return (
+      <NodeViewWrapper className="my-2.5" contentEditable={false}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleUpload(f);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--mote-border-strong)] bg-[var(--mote-card)] py-5 text-sm text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-fg)]"
+        >
+          <Paperclip className="h-4 w-4" />
+          <span>Choose a file to attach</span>
+        </button>
+      </NodeViewWrapper>
+    );
+  }
 
   return (
     <NodeViewWrapper className="my-2.5" contentEditable={false}>
@@ -563,6 +995,16 @@ function MoteAttachmentView({ node }: NodeViewProps) {
         </div>
         {sha && (
           <div className="flex shrink-0 items-center gap-1.5">
+            {isPdf && url && (
+              <button
+                type="button"
+                onClick={() => setPdfPreviewOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Preview
+              </button>
+            )}
             {window.moteDesktop ? (
               <>
                 <button
@@ -603,6 +1045,32 @@ function MoteAttachmentView({ node }: NodeViewProps) {
           </div>
         )}
       </div>
+
+      {/* In-app PDF Preview Lightbox */}
+      {pdfPreviewOpen && url && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
+          onClick={() => setPdfPreviewOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-[88vh] w-[min(960px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-4 py-2.5">
+              <div className="truncate text-sm font-semibold">{filename}</div>
+              <button
+                type="button"
+                aria-label="Close PDF preview"
+                onClick={() => setPdfPreviewOpen(false)}
+                className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <iframe title={filename} src={url} className="h-full w-full flex-1 border-0 bg-white" />
+          </div>
+        </div>
+      )}
     </NodeViewWrapper>
   );
 }
@@ -617,6 +1085,7 @@ export const MoteAttachmentExtension = Node.create({
       filename: { default: '' },
       mimeType: { default: '' },
       sizeBytes: { default: 0 },
+      autoPick: { default: false },
     };
   },
   parseHTML() {
@@ -631,50 +1100,143 @@ export const MoteAttachmentExtension = Node.create({
 });
 
 /* -------------------------------------------------------------------------- */
-/* Embedded Blocks: moteEmbed (![[Note]]), moteCollection, moteWhiteboard     */
+/* Embedded Blocks: moteEmbed (![[Note#Heading]]), moteCollection, Whiteboard */
 /* -------------------------------------------------------------------------- */
-function MoteEmbedView({ node }: NodeViewProps) {
-  const { api, workspace, navigate } = useWorkspace();
+function extractJsonText(node: JSONContent): string {
+  if (typeof node.text === 'string') return node.text;
+  if (!Array.isArray(node.content)) return '';
+  return node.content.map(extractJsonText).join('');
+}
+
+function extractHeadingSectionText(doc: JSONContent | null, headingTarget: string): string | null {
+  if (!doc || !Array.isArray(doc.content) || !headingTarget.trim()) return null;
+  const want = headingTarget.trim().toLowerCase();
+  let capturing = false;
+  let startLevel = 6;
+  const lines: string[] = [];
+
+  for (const child of doc.content) {
+    if (child.type === 'heading') {
+      const hText = extractJsonText(child).trim();
+      const lvl = Number(child.attrs?.level || 2);
+      if (!capturing) {
+        if (hText.toLowerCase() === want || hText.toLowerCase().includes(want)) {
+          capturing = true;
+          startLevel = lvl;
+        }
+      } else if (lvl <= startLevel) {
+        break;
+      } else if (hText) {
+        lines.push(hText);
+      }
+    } else if (child.type === 'toggleHeading') {
+      const summaryNode = child.content?.[0];
+      const hText = summaryNode ? extractJsonText(summaryNode).trim() : '';
+      const lvl = Number(child.attrs?.level || 2);
+      if (!capturing) {
+        if (hText.toLowerCase() === want || hText.toLowerCase().includes(want)) {
+          const bodyNode = child.content?.[1];
+          return bodyNode ? extractJsonText(bodyNode).trim().slice(0, 480) : '';
+        }
+      } else if (lvl <= startLevel) {
+        break;
+      }
+    } else if (capturing) {
+      const t = extractJsonText(child).trim();
+      if (t) lines.push(t);
+      if (lines.join('\n').length >= 480) break;
+    }
+  }
+  return capturing ? lines.join('\n').slice(0, 480) : null;
+}
+
+function MoteEmbedView({ node, updateAttributes }: NodeViewProps) {
+  const { api, workspace, navigate, pushToast, refreshWorkspace } = useWorkspace();
   const target = String(node.attrs.target || '');
   const targetId = String(node.attrs.targetId || '');
   const heading = String(node.attrs.heading || '');
   const [excerpt, setExcerpt] = useState('');
+  const [creating, setCreating] = useState(false);
 
   const match = workspace?.notes.find(
-    (n) => !n.deleted_at && ((targetId && n.id === targetId) || n.title.toLowerCase() === target.toLowerCase()),
+    (n) => !n.deleted_at && ((targetId && n.id === targetId) || (target && n.title.toLowerCase() === target.toLowerCase())),
   );
 
   useEffect(() => {
-    if (!match) return;
+    if (!match) {
+      setExcerpt('');
+      return;
+    }
     let active = true;
-    void api.getNote(match.id).then((detail) => {
-      if (active) setExcerpt(detail.plain_text?.slice(0, 420) || detail.excerpt || '');
-    }).catch(() => {});
+    void api
+      .getNote(match.id)
+      .then((detail) => {
+        if (!active) return;
+        if (heading) {
+          const sec = extractHeadingSectionText(detail.content_json, heading);
+          if (sec !== null) {
+            setExcerpt(sec || '(Empty section)');
+            return;
+          }
+        }
+        setExcerpt(detail.plain_text?.slice(0, 420) || detail.excerpt || '');
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [api, match]);
+  }, [api, heading, match]);
+
+  const handleCreateMissing = async () => {
+    if (creating || !target.trim()) return;
+    setCreating(true);
+    try {
+      const created = await api.createNote({ title: target.trim() });
+      await refreshWorkspace();
+      updateAttributes({ targetId: created.id, target: created.title });
+      pushToast({ kind: 'success', message: `Created and linked "${created.title}"` });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Create note failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setCreating(false);
+    }
+  };
 
   return (
     <NodeViewWrapper className="my-3" contentEditable={false}>
-      <div className="rounded-xl border-l-3 border border-[var(--mote-border)] border-l-[var(--mote-accent)] bg-[var(--mote-card)] p-3.5">
+      <div className="rounded-xl border border-[var(--mote-border)] border-l-3 border-l-[var(--mote-accent)] bg-[var(--mote-card)] p-3.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--mote-accent)]">
             <FileText className="h-3.5 w-3.5" />
-            <span>{match?.title || target || 'Embedded Note'}{heading ? ` · #${heading}` : ''}</span>
+            <span>
+              {match?.title || target || 'Embedded Note'}
+              {heading ? ` · #${heading}` : ''}
+            </span>
           </div>
-          {match && (
+          {match ? (
             <button
               type="button"
-              onClick={() => navigate({ kind: 'note', noteId: match.id, heading: heading || undefined })}
+              onClick={(e) =>
+                navigate({ kind: 'note', noteId: match.id, heading: heading || undefined }, { split: e.metaKey || e.ctrlKey })
+              }
               className="inline-flex items-center gap-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               Open <ExternalLink className="h-3 w-3" />
             </button>
-          )}
+          ) : target.trim() ? (
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => void handleCreateMissing()}
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--mote-accent-soft)] px-2 py-0.5 text-xs font-medium text-[var(--mote-accent)] hover:opacity-85 disabled:opacity-50 cursor-pointer"
+            >
+              <FilePlus2 className="h-3 w-3" />
+              {creating ? 'Creating…' : 'Create & link'}
+            </button>
+          ) : null}
         </div>
         <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed text-[var(--mote-muted)]">
-          {excerpt || (match ? 'Empty note' : 'Target note not found')}
+          {excerpt || (match ? 'Empty note' : 'Target note does not exist yet')}
         </p>
       </div>
     </NodeViewWrapper>

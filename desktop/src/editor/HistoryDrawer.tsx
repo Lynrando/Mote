@@ -7,12 +7,16 @@ import { computeLineDiff, formatRelativeTime } from '../utils/format';
 export function HistoryDrawer({
   noteId,
   currentPlainText,
+  previewingRevisionId,
+  onPreviewRevision,
   onSaveSnapshot,
   onRestored,
   onClose,
 }: {
   noteId: string;
   currentPlainText: string;
+  previewingRevisionId?: string | null;
+  onPreviewRevision?: (rev: RevisionSummary | null) => void;
   onSaveSnapshot: () => Promise<void>;
   onRestored: () => Promise<void>;
   onClose: () => void;
@@ -34,34 +38,51 @@ export function HistoryDrawer({
   };
 
   useEffect(() => {
+    setSelected(null);
+    onPreviewRevision?.(null);
     void loadList();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId]);
 
   useEffect(() => {
+    if (previewingRevisionId === null) {
+      setSelected(null);
+    }
+  }, [previewingRevisionId]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (selected) {
+          setSelected(null);
+          onPreviewRevision?.(null);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, onPreviewRevision, selected]);
 
   const selectRev = async (rev: RevisionSummary) => {
     try {
       const full = await api.getRevision(noteId, rev.id);
       setSelected(full);
+      onPreviewRevision?.(full);
     } catch (err) {
       pushToast({ kind: 'error', message: `Failed to load snapshot: ${err instanceof Error ? err.message : String(err)}` });
       setSelected(rev);
+      onPreviewRevision?.(rev);
     }
   };
 
   const handleRestore = async (rev: RevisionSummary) => {
     try {
       const { backupRevisionId } = await api.restoreRevision(noteId, rev.id);
+      setSelected(null);
+      onPreviewRevision?.(null);
       await onRestored();
       await loadList();
       pushToast({
@@ -120,7 +141,10 @@ export function HistoryDrawer({
           <button
             type="button"
             aria-label="Close history"
-            onClick={onClose}
+            onClick={() => {
+              onPreviewRevision?.(null);
+              onClose();
+            }}
             className="rounded-md p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -128,7 +152,7 @@ export function HistoryDrawer({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-2">
+      <div className="flex-1 space-y-2 overflow-y-auto p-3">
         {loadError && (
           <div className="flex items-center justify-between rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
             <span className="truncate">{loadError}</span>
@@ -151,7 +175,7 @@ export function HistoryDrawer({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium truncate">{rev.title || 'Untitled'}</span>
+                <span className="truncate font-medium">{rev.title || 'Untitled'}</span>
                 <span className="shrink-0 text-[11px] text-[var(--mote-muted)]">{formatRelativeTime(rev.created_at)}</span>
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--mote-muted)]">

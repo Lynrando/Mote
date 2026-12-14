@@ -241,6 +241,7 @@ func (s *Server) handleWhiteboardFromMermaid(w http.ResponseWriter, r *http.Requ
 		FolderID      *string `json:"folder_id,omitempty"`
 		WhiteboardRef string  `json:"whiteboard_ref,omitempty"`
 		Replace       bool    `json:"replace,omitempty"`
+		IsEmbedded    bool    `json:"is_embedded,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -286,6 +287,7 @@ func (s *Server) handleWhiteboardFromMermaid(w http.ResponseWriter, r *http.Requ
 		FolderID:     req.FolderID,
 		SceneJSON:    sceneJSON,
 		ThumbnailSVG: thumbSVG,
+		IsEmbedded:   model.FlexBool(req.IsEmbedded),
 	})
 	if err != nil {
 		writeNoteOpsError(w, err)

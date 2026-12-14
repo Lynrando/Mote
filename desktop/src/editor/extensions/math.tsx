@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { InputRule, Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 
 let katexLoader: Promise<typeof import('katex')> | null = null;
 let katexModule: (typeof import('katex')) | null = null;
-const katexHtmlCache = new Map<string, string>();
+const katexHtmlCache = new Map<string, { html: string; err: string | null }>();
 const MAX_KATEX_CACHE = 256;
 
 function loadKatex(): Promise<typeof import('katex')> {
@@ -19,34 +19,35 @@ function loadKatex(): Promise<typeof import('katex')> {
   return katexLoader;
 }
 
-function renderLatexSync(latex: string, displayMode: boolean): string | null {
+function renderLatexSync(latex: string, displayMode: boolean): { html: string; err: string | null } | null {
   const key = `${displayMode ? 'D' : 'I'}:${latex}`;
   const cached = katexHtmlCache.get(key);
   if (cached !== undefined) return cached;
   if (!katexModule) return null;
   const katex = katexModule.default ?? katexModule;
-  const html = katex.renderToString(latex, {
-    displayMode,
-    throwOnError: false,
-    strict: false,
-  });
+  let result: { html: string; err: string | null };
+  try {
+    const html = katex.renderToString(latex, {
+      displayMode,
+      throwOnError: true,
+      strict: false,
+    });
+    result = { html, err: null };
+  } catch (e) {
+    result = { html: '', err: e instanceof Error ? e.message.replace(/^KaTeX parse error:\s*/i, '') : String(e) };
+  }
   if (katexHtmlCache.size >= MAX_KATEX_CACHE) {
     const firstKey = katexHtmlCache.keys().next().value;
     if (firstKey !== undefined) katexHtmlCache.delete(firstKey);
   }
-  katexHtmlCache.set(key, html);
-  return html;
+  katexHtmlCache.set(key, result);
+  return result;
 }
 
 function useRenderedLatex(latex: string, displayMode: boolean): { html: string; err: string | null } {
   const [state, setState] = useState<{ html: string; err: string | null }>(() => {
     if (!latex.trim()) return { html: '', err: null };
-    try {
-      const syncHtml = renderLatexSync(latex, displayMode);
-      return { html: syncHtml ?? '', err: null };
-    } catch (e) {
-      return { html: '', err: e instanceof Error ? e.message : String(e) };
-    }
+    return renderLatexSync(latex, displayMode) ?? { html: '', err: null };
   });
 
   useEffect(() => {
@@ -55,24 +56,15 @@ function useRenderedLatex(latex: string, displayMode: boolean): { html: string; 
       setState({ html: '', err: null });
       return;
     }
-    try {
-      const syncHtml = renderLatexSync(latex, displayMode);
-      if (syncHtml !== null) {
-        setState({ html: syncHtml, err: null });
-        return;
-      }
-    } catch (e) {
-      setState({ html: '', err: e instanceof Error ? e.message : String(e) });
+    const sync = renderLatexSync(latex, displayMode);
+    if (sync !== null) {
+      setState(sync);
       return;
     }
     void loadKatex().then(() => {
       if (!active) return;
-      try {
-        const html = renderLatexSync(latex, displayMode) ?? '';
-        setState({ html, err: null });
-      } catch (e) {
-        setState({ html: '', err: e instanceof Error ? e.message : String(e) });
-      }
+      const res = renderLatexSync(latex, displayMode);
+      if (res) setState(res);
     });
     return () => {
       active = false;
@@ -86,16 +78,21 @@ function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
   const latex = String(node.attrs.latex ?? '');
   const [editing, setEditing] = useState(!latex);
   const [draft, setDraft] = useState(latex);
-  const { html } = useRenderedLatex(latex, false);
+  const cancelledRef = useRef(false);
+  const { html, err } = useRenderedLatex(editing ? draft : latex, false);
 
   const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     updateAttributes({ latex: draft.trim() });
     setEditing(false);
   };
 
   if (editing && editor.isEditable) {
     return (
-      <NodeViewWrapper as="span" className="inline-flex items-center rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 align-baseline">
+      <NodeViewWrapper as="span" className="relative inline-flex items-center rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 align-baseline">
         <input
           autoFocus
           value={draft}
@@ -107,6 +104,8 @@ function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
               commit();
             } else if (e.key === 'Escape') {
               e.preventDefault();
+              e.stopPropagation();
+              cancelledRef.current = true;
               setDraft(latex);
               setEditing(false);
             }
@@ -114,6 +113,14 @@ function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
           placeholder="E = mc^2"
           className="w-36 bg-transparent font-mono text-xs outline-none"
         />
+        {err && (
+          <span
+            contentEditable={false}
+            className="mote-glass pointer-events-none absolute left-0 top-full z-40 mt-1 max-w-xs truncate rounded-md border border-red-500/35 px-2 py-0.5 font-mono text-[10px] text-red-500 shadow"
+          >
+            {err}
+          </span>
+        )}
       </NodeViewWrapper>
     );
   }
@@ -123,14 +130,20 @@ function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
       as="span"
       onClick={() => {
         if (editor.isEditable) {
+          cancelledRef.current = false;
           setDraft(latex);
           setEditing(true);
         }
       }}
-      className="mx-0.5 inline-block cursor-pointer rounded px-1 hover:bg-[var(--mote-accent-soft)]"
+      title={err ? `Math error: ${err}` : 'Click to edit inline equation'}
+      className={`mx-0.5 inline-block cursor-pointer rounded px-1 hover:bg-[var(--mote-accent-soft)] ${
+        err ? 'border border-red-500/40 bg-red-500/8 text-red-500' : ''
+      }`}
     >
       {html ? (
         <span dangerouslySetInnerHTML={{ __html: html }} />
+      ) : err ? (
+        <span className="font-mono text-xs text-red-500">{latex} (syntax error)</span>
       ) : (
         <span className="font-mono text-xs text-[var(--mote-muted)]">{latex || 'fx'}</span>
       )}
@@ -142,9 +155,14 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
   const latex = String(node.attrs.latex ?? '');
   const [editing, setEditing] = useState(!latex);
   const [draft, setDraft] = useState(latex);
+  const cancelledRef = useRef(false);
   const { html, err } = useRenderedLatex(editing ? draft : latex, true);
 
   const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     updateAttributes({ latex: draft.trim() });
     setEditing(false);
   };
@@ -158,12 +176,15 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
             rows={2}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
                 commit();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
+                cancelledRef.current = true;
                 setDraft(latex);
                 setEditing(false);
               }
@@ -172,23 +193,29 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
             className="w-full rounded-lg border border-[var(--mote-border-strong)] bg-[var(--mote-card)] p-2 font-mono text-xs outline-none focus:border-[var(--mote-accent)]"
           />
           <div className="flex items-center justify-between text-xs text-[var(--mote-muted)]">
-            <span>LaTeX block equation (⌘↵ to save)</span>
+            <span>LaTeX block equation (⌘↵ or click outside to save · Esc cancels)</span>
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={commit}
               className="rounded-md bg-[var(--mote-accent)] px-2.5 py-1 text-xs font-medium text-white cursor-pointer"
             >
               Done
             </button>
           </div>
-          {html && (
+          {err ? (
+            <div className="rounded-lg border border-red-500/35 bg-red-500/8 px-3 py-1.5 font-mono text-xs text-red-500">
+              KaTeX error: {err}
+            </div>
+          ) : html ? (
             <div className="overflow-x-auto py-2 text-center" dangerouslySetInnerHTML={{ __html: html }} />
-          )}
+          ) : null}
         </div>
       ) : (
         <div
           onClick={() => {
             if (editor.isEditable) {
+              cancelledRef.current = false;
               setDraft(latex);
               setEditing(true);
             }
@@ -197,9 +224,13 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
         >
           {html ? (
             <div dangerouslySetInnerHTML={{ __html: html }} />
+          ) : err ? (
+            <div className="rounded-lg border border-red-500/35 bg-red-500/8 px-3 py-2 font-mono text-xs text-red-500">
+              Math error: {err}
+            </div>
           ) : (
             <div className="font-mono text-sm text-[var(--mote-muted)]">
-              {err ? `Math error: ${err}` : latex || 'Click to edit equation'}
+              {latex || 'Click to edit equation'}
             </div>
           )}
         </div>
@@ -226,6 +257,39 @@ export const InlineMathExtension = Node.create({
     return ['span', mergeAttributes(HTMLAttributes, { 'data-inline-math': 'true' })];
   },
 
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /(?:^|[^$\\])\$([^$\n]+?)\$$/,
+        handler: ({ state, range, match }) => {
+          const expr = (match[1] || '').trim();
+          if (!expr) return;
+          const full = match[0];
+          const prefixLen = full.startsWith('$') ? 0 : 1;
+          const start = range.from + prefixLen;
+          const end = range.to;
+          const node = this.type.create({ latex: expr });
+          state.tr.replaceWith(start, end, node);
+        },
+      }),
+    ];
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      'Mod-Shift-e': () => {
+        const { from, to, empty } = this.editor.state.selection;
+        const selected = empty ? '' : this.editor.state.doc.textBetween(from, to, ' ').trim();
+        return this.editor
+          .chain()
+          .focus()
+          .deleteRange({ from, to })
+          .insertContent({ type: 'inlineMath', attrs: { latex: selected } })
+          .run();
+      },
+    };
+  },
+
   addNodeView() {
     return ReactNodeViewRenderer(InlineMathView);
   },
@@ -246,6 +310,20 @@ export const BlockMathExtension = Node.create({
 
   renderHTML({ HTMLAttributes }) {
     return ['div', mergeAttributes(HTMLAttributes, { 'data-block-math': 'true' })];
+  },
+
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^\$\$\s$/,
+        handler: ({ state, range }) => {
+          const $from = state.doc.resolve(range.from);
+          const blockStart = $from.before($from.depth);
+          const blockEnd = $from.after($from.depth);
+          state.tr.replaceWith(blockStart, blockEnd, this.type.create({ latex: '' }));
+        },
+      }),
+    ];
   },
 
   addNodeView() {

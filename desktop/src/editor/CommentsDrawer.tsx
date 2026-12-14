@@ -1,18 +1,31 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, MessageSquare, RotateCcw, Send, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Crosshair, MessageSquare, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { CommentThread } from '../types/mote';
 import { formatRelativeTime } from '../utils/format';
 
+export interface DraftCommentAnchor {
+  anchorType: 'inline' | 'block' | 'page';
+  quote?: string;
+  blockId?: string;
+  range?: { from: number; to: number };
+}
+
 export function CommentsDrawer({
   noteId,
   draftAnchor,
+  activeThreadId,
   onClearDraftAnchor,
+  onThreadCreated,
+  onJumpToThread,
   onClose,
 }: {
   noteId: string;
-  draftAnchor: { anchorType: 'inline' | 'block' | 'page'; quote?: string; blockId?: string } | null;
+  draftAnchor: DraftCommentAnchor | null;
+  activeThreadId?: string | null;
   onClearDraftAnchor: () => void;
+  onThreadCreated?: (thread: CommentThread, anchor: DraftCommentAnchor | null) => void;
+  onJumpToThread?: (thread: CommentThread) => void;
   onClose: () => void;
 }) {
   const { api, sseTick, pushToast } = useWorkspace();
@@ -22,6 +35,7 @@ export function CommentsDrawer({
   const [newBody, setNewBody] = useState('');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [editingMsg, setEditingMsg] = useState<{ id: string; body: string } | null>(null);
+  const threadRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const reload = async () => {
     try {
@@ -51,6 +65,18 @@ export function CommentsDrawer({
     };
   }, [api, noteId, sseTick]);
 
+  // Scroll clicked inline comment thread into view
+  useEffect(() => {
+    if (!activeThreadId) return;
+    const match = threads.find((t) => t.id === activeThreadId);
+    if (match?.resolved_at && !showResolved) {
+      setShowResolved(true);
+    }
+    setTimeout(() => {
+      threadRefs.current[activeThreadId]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 30);
+  }, [activeThreadId, showResolved, threads]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -70,16 +96,18 @@ export function CommentsDrawer({
   const submitNew = async () => {
     const body = newBody.trim();
     if (!body) return;
+    const anchorSnapshot = draftAnchor;
     try {
       const created = await api.createComment(noteId, {
         body,
-        scope: draftAnchor?.anchorType ?? 'page',
-        quote: draftAnchor?.quote,
-        block_id: draftAnchor?.blockId,
+        scope: anchorSnapshot?.anchorType ?? 'page',
+        quote: anchorSnapshot?.quote,
+        block_id: anchorSnapshot?.blockId,
         author: 'You',
       });
       setThreads((prev) => [created, ...prev]);
       setNewBody('');
+      onThreadCreated?.(created, anchorSnapshot);
       onClearDraftAnchor();
     } catch (err) {
       pushToast({ kind: 'error', message: `Failed to add comment: ${err instanceof Error ? err.message : String(err)}` });
@@ -138,6 +166,7 @@ export function CommentsDrawer({
   };
 
   const visible = threads.filter((t) => (showResolved ? true : !t.resolved_at));
+  const openCount = threads.filter((t) => !t.resolved_at).length;
 
   return (
     <aside className="mote-chrome flex h-full w-80 shrink-0 flex-col border-l border-[var(--mote-border)]">
@@ -146,7 +175,7 @@ export function CommentsDrawer({
           <MessageSquare className="h-4 w-4 text-[var(--mote-amber)]" />
           <span>Comments</span>
           <span className="rounded-full bg-[var(--mote-amber-soft)] px-1.5 py-0.5 text-[11px] text-[var(--mote-amber)]">
-            {threads.filter((t) => !t.resolved_at).length}
+            {openCount}
           </span>
         </div>
         <div className="flex items-center gap-1">
@@ -196,10 +225,17 @@ export function CommentsDrawer({
               void submitNew();
             }
           }}
-          placeholder="Add a comment… (⌘↵ to post)"
+          placeholder={draftAnchor ? 'Add a comment on selection… (⌘↵)' : 'Add a page comment… (⌘↵)'}
           className="w-full resize-none rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-2 text-xs outline-none focus:border-[var(--mote-accent)]"
         />
-        <div className="mt-1.5 flex justify-end">
+        <div className="mt-1.5 flex items-center justify-between">
+          <span className="text-[10px] uppercase tracking-wider text-[var(--mote-muted)]">
+            {draftAnchor?.anchorType === 'inline'
+              ? 'Inline'
+              : draftAnchor?.anchorType === 'block'
+                ? 'Block'
+                : 'Page comment'}
+          </span>
           <button
             type="button"
             disabled={!newBody.trim()}
@@ -227,98 +263,127 @@ export function CommentsDrawer({
             No {showResolved ? '' : 'open '}comments yet.
           </div>
         ) : (
-          visible.map((t) => (
-            <div
-              key={t.id}
-              className={`rounded-xl border p-2.5 text-xs ${
-                t.resolved_at
-                  ? 'border-[var(--mote-border)] opacity-65'
-                  : 'border-[var(--mote-border-strong)] bg-[var(--mote-card)]'
-              }`}
-            >
-              {t.quote_text && (
-                <div className="mb-1.5 truncate border-l-2 border-[var(--mote-amber)] pl-2 text-[11px] italic text-[var(--mote-muted)]">
-                  “{t.quote_text}”
+          visible.map((t) => {
+            const isHighlighted = activeThreadId === t.id;
+            const canJump = Boolean(onJumpToThread && (t.scope === 'inline' || t.scope === 'block' || t.quote_text));
+            return (
+              <div
+                key={t.id}
+                ref={(el) => {
+                  threadRefs.current[t.id] = el;
+                }}
+                className={`rounded-xl border p-2.5 text-xs transition-colors ${
+                  isHighlighted
+                    ? 'border-[var(--mote-amber)] bg-[var(--mote-amber-soft)]/50 ring-1 ring-[var(--mote-amber)]'
+                    : t.resolved_at
+                      ? 'border-[var(--mote-border)] opacity-65'
+                      : 'border-[var(--mote-border-strong)] bg-[var(--mote-card)]'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="rounded bg-zinc-500/10 px-1.5 py-0.5 text-[10px] font-medium capitalize text-[var(--mote-muted)]">
+                    {t.scope || 'page'}
+                  </span>
+                  {canJump && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToThread?.(t)}
+                      title="Jump to anchored text in document"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                      Jump
+                    </button>
+                  )}
                 </div>
-              )}
-              <div className="space-y-2">
-                {t.messages.map((m) => (
-                  <div key={m.id} className="group/msg">
-                    <div className="flex items-center justify-between text-[11px] text-[var(--mote-muted)]">
-                      <span className="font-semibold text-[var(--mote-fg)]">{m.author || 'You'}</span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingMsg({ id: m.id, body: m.body })}
-                          className="opacity-0 transition-opacity group-hover/msg:opacity-100 hover:text-[var(--mote-accent)] cursor-pointer"
-                        >
-                          Edit
-                        </button>
-                        <span>{formatRelativeTime(m.created_at)}</span>
-                      </div>
-                    </div>
-                    {editingMsg?.id === m.id ? (
-                      <div className="mt-1 space-y-1">
-                        <textarea
-                          autoFocus
-                          rows={2}
-                          value={editingMsg.body}
-                          onChange={(e) => setEditingMsg({ id: m.id, body: e.target.value })}
-                          onKeyDown={(e) => {
-                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                              e.preventDefault();
-                              void saveEditMessage();
-                            }
-                          }}
-                          className="w-full resize-none rounded border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] p-1.5 text-xs outline-none"
-                        />
-                        <div className="flex justify-end gap-1.5">
-                          <button type="button" onClick={() => setEditingMsg(null)} className="px-2 py-0.5 text-[11px] text-[var(--mote-muted)] cursor-pointer">
-                            Cancel
+                {t.quote_text && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToThread?.(t)}
+                    className="mb-1.5 block w-full truncate border-l-2 border-[var(--mote-amber)] pl-2 text-left text-[11px] italic text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    “{t.quote_text}”
+                  </button>
+                )}
+                <div className="space-y-2">
+                  {t.messages.map((m) => (
+                    <div key={m.id} className="group/msg">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--mote-muted)]">
+                        <span className="font-semibold text-[var(--mote-fg)]">{m.author || 'You'}</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingMsg({ id: m.id, body: m.body })}
+                            className="opacity-0 transition-opacity group-hover/msg:opacity-100 hover:text-[var(--mote-accent)] cursor-pointer"
+                          >
+                            Edit
                           </button>
-                          <button type="button" onClick={() => void saveEditMessage()} className="rounded bg-[var(--mote-accent)] px-2 py-0.5 text-[11px] text-white cursor-pointer">
-                            Save
-                          </button>
+                          <span>{formatRelativeTime(m.created_at)}</span>
                         </div>
                       </div>
-                    ) : (
-                      <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed">{m.body}</p>
-                    )}
-                  </div>
-                ))}
+                      {editingMsg?.id === m.id ? (
+                        <div className="mt-1 space-y-1">
+                          <textarea
+                            autoFocus
+                            rows={2}
+                            value={editingMsg.body}
+                            onChange={(e) => setEditingMsg({ id: m.id, body: e.target.value })}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                void saveEditMessage();
+                              }
+                            }}
+                            className="w-full resize-none rounded border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] p-1.5 text-xs outline-none"
+                          />
+                          <div className="flex justify-end gap-1.5">
+                            <button type="button" onClick={() => setEditingMsg(null)} className="px-2 py-0.5 text-[11px] text-[var(--mote-muted)] cursor-pointer">
+                              Cancel
+                            </button>
+                            <button type="button" onClick={() => void saveEditMessage()} className="rounded bg-[var(--mote-accent)] px-2 py-0.5 text-[11px] text-white cursor-pointer">
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed">{m.body}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    value={replyDrafts[t.id] || ''}
+                    onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void submitReply(t.id);
+                      }
+                    }}
+                    placeholder="Reply…"
+                    className="min-w-0 flex-1 rounded-md border border-[var(--mote-border)] bg-transparent px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+                  />
+                  <button
+                    type="button"
+                    title={t.resolved_at ? 'Reopen thread' : 'Resolve thread'}
+                    onClick={() => void toggleResolve(t)}
+                    className="rounded p-1 text-[var(--mote-muted)] hover:text-emerald-500 cursor-pointer"
+                  >
+                    {t.resolved_at ? <RotateCcw className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete thread"
+                    onClick={() => void deleteThread(t)}
+                    className="rounded p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="mt-2 flex items-center gap-1.5">
-                <input
-                  value={replyDrafts[t.id] || ''}
-                  onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void submitReply(t.id);
-                    }
-                  }}
-                  placeholder="Reply…"
-                  className="min-w-0 flex-1 rounded-md border border-[var(--mote-border)] bg-transparent px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
-                />
-                <button
-                  type="button"
-                  title={t.resolved_at ? 'Reopen thread' : 'Resolve thread'}
-                  onClick={() => void toggleResolve(t)}
-                  className="rounded p-1 text-[var(--mote-muted)] hover:text-emerald-500 cursor-pointer"
-                >
-                  {t.resolved_at ? <RotateCcw className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  title="Delete thread"
-                  onClick={() => void deleteThread(t)}
-                  className="rounded p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </aside>

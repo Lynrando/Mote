@@ -1,9 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import {
+  ChevronRight,
   Code,
   Columns2,
+  Columns3,
   FileCode,
+  FileText,
   Heading1,
   Heading2,
   Heading3,
@@ -14,14 +17,19 @@ import {
   ListTodo,
   MessageSquareQuote,
   Minus,
+  Paperclip,
+  Pilcrow,
   Quote,
   Shapes,
   Sigma,
   Table,
 } from 'lucide-react';
 
+export type SlashSection = 'Basic' | 'Lists & Quotes' | 'Layout & Data' | 'Diagrams & Media';
+
 export interface SlashCommandItem {
   id: string;
+  section: SlashSection;
   title: string;
   subtitle: string;
   keywords: string[];
@@ -33,11 +41,23 @@ export function buildSlashCommands(opts: {
   lastCodeLang?: string;
   onCreateEmbeddedCanvas?: () => void;
   onInsertCollection?: () => void;
+  onEmbedNote?: () => void;
 }): SlashCommandItem[] {
   const codeLang = opts.lastCodeLang || 'typescript';
   return [
+    // Basic
+    {
+      id: 'text',
+      section: 'Basic',
+      title: 'Text',
+      subtitle: 'Plain paragraph',
+      keywords: ['p', 'text', 'paragraph', 'wb', 'wenben', '文本', '段落'],
+      icon: <Pilcrow className="h-4 w-4" />,
+      run: (ed) => ed.chain().focus().setParagraph().run(),
+    },
     {
       id: 'h1',
+      section: 'Basic',
       title: 'Heading 1',
       subtitle: 'Large section title',
       keywords: ['h1', 'heading', 'title', 'bt', 'biaoti', '标题'],
@@ -46,6 +66,7 @@ export function buildSlashCommands(opts: {
     },
     {
       id: 'h2',
+      section: 'Basic',
       title: 'Heading 2',
       subtitle: 'Medium section title',
       keywords: ['h2', 'heading', 'bt2', '标题'],
@@ -54,6 +75,7 @@ export function buildSlashCommands(opts: {
     },
     {
       id: 'h3',
+      section: 'Basic',
       title: 'Heading 3',
       subtitle: 'Small section title',
       keywords: ['h3', 'heading', 'bt3', '标题'],
@@ -61,7 +83,73 @@ export function buildSlashCommands(opts: {
       run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
     },
     {
+      id: 'th1',
+      section: 'Basic',
+      title: 'Toggle Heading 1',
+      subtitle: 'Collapsible H1 section',
+      keywords: ['th1', 'toggle', 'heading', 'collapse', '折叠标题'],
+      icon: <ChevronRight className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'toggleHeading',
+            attrs: { level: 1, open: true },
+            content: [
+              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: 'Section title' }] },
+              { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
+            ],
+          })
+          .run(),
+    },
+    {
+      id: 'th2',
+      section: 'Basic',
+      title: 'Toggle Heading 2',
+      subtitle: 'Collapsible H2 section',
+      keywords: ['th2', 'toggle', 'heading', 'collapse', '折叠标题'],
+      icon: <ChevronRight className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'toggleHeading',
+            attrs: { level: 2, open: true },
+            content: [
+              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: 'Subsection' }] },
+              { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
+            ],
+          })
+          .run(),
+    },
+    {
+      id: 'th3',
+      section: 'Basic',
+      title: 'Toggle Heading 3',
+      subtitle: 'Collapsible H3 section',
+      keywords: ['th3', 'toggle', 'heading', 'collapse', '折叠标题'],
+      icon: <ChevronRight className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'toggleHeading',
+            attrs: { level: 3, open: true },
+            content: [
+              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: 'Details' }] },
+              { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
+            ],
+          })
+          .run(),
+    },
+
+    // Lists & Quotes
+    {
       id: 'bullet',
+      section: 'Lists & Quotes',
       title: 'Bullet List',
       subtitle: 'Unordered list',
       keywords: ['bullet', 'ul', 'list', 'lb', 'liebiao', '列表'],
@@ -70,6 +158,7 @@ export function buildSlashCommands(opts: {
     },
     {
       id: 'ordered',
+      section: 'Lists & Quotes',
       title: 'Numbered List',
       subtitle: 'Ordered list',
       keywords: ['numbered', 'ol', 'ordered', 'xuhao', '有序'],
@@ -78,6 +167,7 @@ export function buildSlashCommands(opts: {
     },
     {
       id: 'todo',
+      section: 'Lists & Quotes',
       title: 'Task List',
       subtitle: 'Checkboxes & todos',
       keywords: ['todo', 'task', 'check', 'daiban', '待办'],
@@ -86,35 +176,46 @@ export function buildSlashCommands(opts: {
     },
     {
       id: 'toggle',
+      section: 'Lists & Quotes',
       title: 'Toggle List',
       subtitle: 'Collapsible block',
       keywords: ['toggle', 'collapse', 'details', 'zd', 'zhedie', '折叠'],
-      icon: <List className="h-4 w-4" />,
+      icon: <ChevronRight className="h-4 w-4" />,
       run: (ed) =>
-        ed.chain().focus().insertContent({
-          type: 'toggleBlock',
-          attrs: { open: true },
-          content: [
-            { type: 'toggleBlockSummary', content: [{ type: 'text', text: 'Toggle title' }] },
-            { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
-          ],
-        }).run(),
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'toggleBlock',
+            attrs: { open: true },
+            content: [
+              { type: 'toggleBlockSummary', content: [{ type: 'text', text: 'Toggle title' }] },
+              { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
+            ],
+          })
+          .run(),
     },
     {
       id: 'callout',
+      section: 'Lists & Quotes',
       title: 'Callout',
       subtitle: 'Highlighted note box',
       keywords: ['callout', 'tip', 'info', 'ts', 'tishi', '提示'],
       icon: <MessageSquareQuote className="h-4 w-4" />,
       run: (ed) =>
-        ed.chain().focus().insertContent({
-          type: 'callout',
-          attrs: { variant: 'info', emoji: '💡' },
-          content: [{ type: 'paragraph' }],
-        }).run(),
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'callout',
+            attrs: { variant: 'info', emoji: '💡' },
+            content: [{ type: 'paragraph' }],
+          })
+          .run(),
     },
     {
       id: 'quote',
+      section: 'Lists & Quotes',
       title: 'Blockquote',
       subtitle: 'Quoted excerpt',
       keywords: ['quote', 'blockquote', 'yy', 'yinyong', '引用'],
@@ -122,105 +223,21 @@ export function buildSlashCommands(opts: {
       run: (ed) => ed.chain().focus().toggleBlockquote().run(),
     },
     {
-      id: 'code',
-      title: 'Code Block',
-      subtitle: `Syntax highlighted (${codeLang})`,
-      keywords: ['code', 'dm', 'daima', '代码'],
-      icon: <Code className="h-4 w-4" />,
-      run: (ed) => ed.chain().focus().setCodeBlock({ language: codeLang }).run(),
-    },
-    {
-      id: 'mermaid',
-      title: 'Mermaid Diagram',
-      subtitle: 'Flowchart, sequence, ER, mindmap',
-      keywords: ['mermaid', 'diagram', 'chart', 'lct', 'liuchengtu', '流程图'],
-      icon: <Shapes className="h-4 w-4" />,
-      run: (ed) =>
-        ed.chain().focus().insertContent({
-          type: 'codeBlock',
-          attrs: { language: 'mermaid' },
-          content: [{ type: 'text', text: 'flowchart LR\n  A[Idea] --> B[Mote]\n  B --> C[Action]' }],
-        }).run(),
-    },
-    {
-      id: 'html',
-      title: 'Live HTML Block',
-      subtitle: 'Sandboxed interactive widget',
-      keywords: ['html', 'widget', 'dashboard', 'card', '网页'],
-      icon: <FileCode className="h-4 w-4" />,
-      run: (ed) =>
-        ed.chain().focus().insertContent({
-          type: 'htmlBlock',
-          attrs: {
-            html: '<div style="padding:14px;border-radius:10px;background:var(--mote-surface);border:1px solid var(--mote-border)"><strong>Live HTML Block</strong><p style="margin:6px 0 0;font-size:13px;color:var(--mote-muted)">Interactive widget powered by window.mote</p></div>',
-            state: '{}',
-          },
-        }).run(),
-    },
-    {
-      id: 'math',
-      title: 'Block Equation',
-      subtitle: 'LaTeX math block',
-      keywords: ['math', 'latex', 'equation', 'gs', 'gongshi', '公式'],
-      icon: <Sigma className="h-4 w-4" />,
-      run: (ed) => ed.chain().focus().insertContent({ type: 'blockMath', attrs: { latex: '' } }).run(),
-    },
-    {
-      id: 'table',
-      title: 'Table',
-      subtitle: '3×3 GFM table',
-      keywords: ['table', 'bg', 'biaoge', '表格'],
-      icon: <Table className="h-4 w-4" />,
-      run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
-    },
-    {
-      id: 'columns',
-      title: '2 Columns',
-      subtitle: 'Side-by-side layout',
-      keywords: ['columns', 'col', 'fl', 'fenlan', '分栏'],
-      icon: <Columns2 className="h-4 w-4" />,
-      run: (ed) =>
-        ed.chain().focus().insertContent({
-          type: 'columnList',
-          attrs: { columns: 2 },
-          content: [
-            { type: 'column', content: [{ type: 'paragraph' }] },
-            { type: 'column', content: [{ type: 'paragraph' }] },
-          ],
-        }).run(),
-    },
-    {
-      id: 'image',
-      title: 'Image',
-      subtitle: 'Upload local image',
-      keywords: ['image', 'img', 'photo', 'tp', 'tupian', '图片'],
-      icon: <ImageIcon className="h-4 w-4" />,
-      run: (ed) => ed.chain().focus().insertContent({ type: 'moteImage', attrs: { sha256: '' } }).run(),
-    },
-    {
       id: 'divider',
+      section: 'Lists & Quotes',
       title: 'Divider',
       subtitle: 'Horizontal rule',
       keywords: ['divider', 'hr', 'line', 'fgx', '分割线'],
       icon: <Minus className="h-4 w-4" />,
       run: (ed) => ed.chain().focus().setHorizontalRule().run(),
     },
-    ...(opts.onCreateEmbeddedCanvas
-      ? [
-          {
-            id: 'canvas',
-            title: 'Embedded Canvas',
-            subtitle: 'Insert vector whiteboard',
-            keywords: ['canvas', 'whiteboard', 'board', 'hb', 'huaban', '画板'],
-            icon: <Shapes className="h-4 w-4" />,
-            run: () => opts.onCreateEmbeddedCanvas?.(),
-          },
-        ]
-      : []),
+
+    // Layout & Data
     ...(opts.onInsertCollection
       ? [
           {
             id: 'collection',
+            section: 'Layout & Data' as SlashSection,
             title: 'Embedded Collection',
             subtitle: 'Embed a multi-view database',
             keywords: ['collection', 'database', 'db', 'sjk', '集合'],
@@ -229,8 +246,164 @@ export function buildSlashCommands(opts: {
           },
         ]
       : []),
+    {
+      id: 'table',
+      section: 'Layout & Data',
+      title: 'Table',
+      subtitle: '3×3 GFM table',
+      keywords: ['table', 'bg', 'biaoge', '表格'],
+      icon: <Table className="h-4 w-4" />,
+      run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+    },
+    {
+      id: 'columns',
+      section: 'Layout & Data',
+      title: '2 Columns',
+      subtitle: 'Side-by-side layout',
+      keywords: ['columns', '2col', 'col', 'fl', 'fenlan', '分栏'],
+      icon: <Columns2 className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'columnList',
+            attrs: { columns: 2 },
+            content: [
+              { type: 'column', content: [{ type: 'paragraph' }] },
+              { type: 'column', content: [{ type: 'paragraph' }] },
+            ],
+          })
+          .run(),
+    },
+    {
+      id: 'columns3',
+      section: 'Layout & Data',
+      title: '3 Columns',
+      subtitle: 'Three-column layout',
+      keywords: ['3col', 'columns3', 'columns', 'three', 'sanlan', '三栏'],
+      icon: <Columns3 className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'columnList',
+            attrs: { columns: 3 },
+            content: [
+              { type: 'column', content: [{ type: 'paragraph' }] },
+              { type: 'column', content: [{ type: 'paragraph' }] },
+              { type: 'column', content: [{ type: 'paragraph' }] },
+            ],
+          })
+          .run(),
+    },
+    {
+      id: 'code',
+      section: 'Layout & Data',
+      title: 'Code Block',
+      subtitle: `Syntax highlighted (${codeLang})`,
+      keywords: ['code', 'dm', 'daima', '代码'],
+      icon: <Code className="h-4 w-4" />,
+      run: (ed) => ed.chain().focus().setCodeBlock({ language: codeLang }).run(),
+    },
+    {
+      id: 'math',
+      section: 'Layout & Data',
+      title: 'Block Equation',
+      subtitle: 'LaTeX math block',
+      keywords: ['math', 'latex', 'equation', 'gs', 'gongshi', '公式'],
+      icon: <Sigma className="h-4 w-4" />,
+      run: (ed) => ed.chain().focus().insertContent({ type: 'blockMath', attrs: { latex: '' } }).run(),
+    },
+    {
+      id: 'html',
+      section: 'Layout & Data',
+      title: 'Live HTML Block',
+      subtitle: 'Sandboxed interactive widget',
+      keywords: ['html', 'widget', 'dashboard', 'card', '网页'],
+      icon: <FileCode className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'htmlBlock',
+            attrs: {
+              html: '<div style="padding:14px;border-radius:10px;background:var(--mote-surface);border:1px solid var(--mote-border)"><strong>Live HTML Block</strong><p style="margin:6px 0 0;font-size:13px;color:var(--mote-muted)">Interactive widget powered by window.mote</p></div>',
+              state: '{}',
+            },
+          })
+          .run(),
+    },
+
+    // Diagrams & Media
+    {
+      id: 'mermaid',
+      section: 'Diagrams & Media',
+      title: 'Mermaid Diagram',
+      subtitle: 'Split editor & live diagram preview',
+      keywords: ['mermaid', 'diagram', 'chart', 'mmd', 'lct', 'liuchengtu', '流程图'],
+      icon: <Shapes className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'codeBlock',
+            attrs: { language: 'mermaid', initialMode: 'split' },
+            content: [{ type: 'text', text: 'flowchart LR\n  A[Idea] --> B[Mote]\n  B --> C[Action]' }],
+          })
+          .run(),
+    },
+    ...(opts.onCreateEmbeddedCanvas
+      ? [
+          {
+            id: 'canvas',
+            section: 'Diagrams & Media' as SlashSection,
+            title: 'Embedded Canvas',
+            subtitle: 'Insert vector whiteboard',
+            keywords: ['canvas', 'whiteboard', 'board', 'hb', 'huaban', '画板'],
+            icon: <Shapes className="h-4 w-4" />,
+            run: () => opts.onCreateEmbeddedCanvas?.(),
+          },
+        ]
+      : []),
+    {
+      id: 'image',
+      section: 'Diagrams & Media',
+      title: 'Image',
+      subtitle: 'Upload local image',
+      keywords: ['image', 'img', 'photo', 'tp', 'tupian', '图片'],
+      icon: <ImageIcon className="h-4 w-4" />,
+      run: (ed) => ed.chain().focus().insertContent({ type: 'moteImage', attrs: { sha256: '', autoPick: true } }).run(),
+    },
+    {
+      id: 'file',
+      section: 'Diagrams & Media',
+      title: 'File / Attachment',
+      subtitle: 'Attach PDF, audio, or document',
+      keywords: ['file', 'attachment', 'attach', 'pdf', 'fj', 'fujian', '附件'],
+      icon: <Paperclip className="h-4 w-4" />,
+      run: (ed) => ed.chain().focus().insertContent({ type: 'moteAttachment', attrs: { sha256: '', autoPick: true } }).run(),
+    },
+    ...(opts.onEmbedNote
+      ? [
+          {
+            id: 'embed',
+            section: 'Diagrams & Media' as SlashSection,
+            title: 'Embed Note',
+            subtitle: 'Transclude another note (![[Note]])',
+            keywords: ['embed', 'transclude', 'note', 'qr', 'qianru', '嵌入'],
+            icon: <FileText className="h-4 w-4" />,
+            run: () => opts.onEmbedNote?.(),
+          },
+        ]
+      : []),
   ];
 }
+
+const SECTION_ORDER: SlashSection[] = ['Basic', 'Lists & Quotes', 'Layout & Data', 'Diagrams & Media'];
 
 export function SlashCommandPopup({
   query,
@@ -246,20 +419,33 @@ export function SlashCommandPopup({
   onClose: () => void;
 }) {
   const q = query.trim().toLowerCase();
-  const filtered = q
-    ? items.filter(
-        (it) =>
-          it.title.toLowerCase().includes(q) ||
-          it.subtitle.toLowerCase().includes(q) ||
-          it.keywords.some((k) => k.includes(q)),
-      )
-    : items;
+
+  const filtered = useMemo(() => {
+    if (!q) return items;
+    const scored = items
+      .map((it) => {
+        const titleLower = it.title.toLowerCase();
+        let score = 0;
+        if (it.keywords.some((k) => k === q) || it.id === q) score = 100;
+        else if (titleLower.startsWith(q) || it.keywords.some((k) => k.startsWith(q))) score = 70;
+        else if (titleLower.includes(q) || it.subtitle.toLowerCase().includes(q) || it.keywords.some((k) => k.includes(q))) score = 40;
+        return { it, score };
+      })
+      .filter((x) => x.score > 0);
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((x) => x.it);
+  }, [items, q]);
 
   const [sel, setSel] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     setSel(0);
   }, [q]);
+
+  useEffect(() => {
+    itemRefs.current[sel]?.scrollIntoView({ block: 'nearest' });
+  }, [sel]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -283,34 +469,62 @@ export function SlashCommandPopup({
 
   if (filtered.length === 0) return null;
 
+  // Group when unfiltered (or keep section headers cleanly)
+  const grouped = useMemo(() => {
+    if (q) return [{ section: null as SlashSection | null, entries: filtered.map((item, idx) => ({ item, idx })) }];
+    const bySec = new Map<SlashSection, Array<{ item: SlashCommandItem; idx: number }>>();
+    filtered.forEach((item, idx) => {
+      const arr = bySec.get(item.section) || [];
+      arr.push({ item, idx });
+      bySec.set(item.section, arr);
+    });
+    return SECTION_ORDER.filter((s) => bySec.has(s)).map((s) => ({
+      section: s as SlashSection | null,
+      entries: bySec.get(s)!,
+    }));
+  }, [filtered, q]);
+
   return (
     <div
       style={{
-        top: Math.min(position.top, window.innerHeight - 320),
-        left: Math.min(position.left, window.innerWidth - 280),
+        top: Math.max(52, Math.min(position.top, window.innerHeight - 340)),
+        left: Math.max(12, Math.min(position.left, window.innerWidth - 280)),
       }}
-      className="mote-glass fixed z-50 max-h-72 w-64 overflow-y-auto rounded-xl p-1.5 shadow-xl"
+      className="mote-glass fixed z-50 max-h-80 w-68 overflow-y-auto rounded-xl p-1.5 shadow-xl"
     >
-      {filtered.map((item, idx) => (
-        <button
-          key={item.id}
-          type="button"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onSelect(item);
-          }}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm cursor-pointer ${
-            idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
-          }`}
-        >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]">
-            {item.icon}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium leading-tight">{item.title}</span>
-            <span className="block truncate text-[11px] text-[var(--mote-muted)]">{item.subtitle}</span>
-          </span>
-        </button>
+      {grouped.map((g, gIdx) => (
+        <div key={g.section ?? 'results'} className={gIdx > 0 ? 'mt-1.5 border-t border-[var(--mote-border)] pt-1.5' : ''}>
+          {g.section && (
+            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+              {g.section}
+            </div>
+          )}
+          {g.entries.map(({ item, idx }) => (
+            <button
+              key={item.id}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
+              type="button"
+              onMouseEnter={() => setSel(idx)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onSelect(item);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm cursor-pointer ${
+                idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
+              }`}
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]">
+                {item.icon}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium leading-tight">{item.title}</span>
+                <span className="block truncate text-[11px] text-[var(--mote-muted)]">{item.subtitle}</span>
+              </span>
+            </button>
+          ))}
+        </div>
       ))}
     </div>
   );
