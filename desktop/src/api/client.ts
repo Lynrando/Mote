@@ -20,6 +20,7 @@ import type {
   Template,
   UIPrefs,
   UnlinkedMention,
+  UpdateStatus,
   VaultsInfo,
   WhiteboardDetail,
   WorkspaceSnapshot,
@@ -590,8 +591,8 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/graph${includeHidden ? '?include_hidden=true' : ''}`);
   }
 
-  emptyTrash(): Promise<unknown> {
-    return this.request('DELETE', '/api/v1/trash');
+  emptyTrash(includeHidden = false): Promise<unknown> {
+    return this.request('DELETE', `/api/v1/trash${includeHidden ? '?include_hidden=1' : ''}`);
   }
 
   seedDemo(reset = false): Promise<unknown> {
@@ -692,5 +693,32 @@ export class MoteApiClient {
     const fd = new FormData();
     fd.append('file', file);
     return this.request('POST', '/api/v1/import/zip', fd);
+  }
+
+  importMarkdown(
+    files: Array<{ path: string; content: string }>,
+    folderId?: string | null,
+  ): Promise<{ folders_created: number; notes_created: number; blobs_created: number; links_resolved: number; note_ids: string[] }> {
+    return this.request('POST', '/api/v1/import/markdown', {
+      files,
+      folder_id: folderId || undefined,
+    });
+  }
+
+  // Software Updater
+  getUpdateStatus(): Promise<UpdateStatus> {
+    return this.request('GET', '/api/v1/update/status');
+  }
+
+  checkForUpdates(): Promise<UpdateStatus> {
+    return this.request('POST', '/api/v1/update/check', {});
+  }
+
+  downloadUpdate(): Promise<UpdateStatus> {
+    return this.request('POST', '/api/v1/update/download', {});
+  }
+
+  applyUpdate(): Promise<UpdateStatus> {
+    return this.request('POST', '/api/v1/update/apply', {});
   }
 }

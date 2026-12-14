@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, screen, shell, nativeTheme } from 'electron';
+import { app, BrowserWindow, dialog, screen, shell, nativeTheme } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP_ORIGIN } from './protocol';
@@ -146,6 +146,47 @@ export class WindowManager {
     });
   }
 
+  private boundsPath(): string {
+    return path.join(app.getPath('userData'), 'window-bounds.json');
+  }
+
+  private loadSavedMainBounds(): { x?: number; y?: number; width: number; height: number; maximized?: boolean } {
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const defW = Math.min(1360, Math.max(960, Math.round(workArea.width * 0.84)));
+    const defH = Math.min(880, Math.max(660, Math.round(workArea.height * 0.84)));
+    try {
+      const raw = fs.readFileSync(this.boundsPath(), 'utf8');
+      const parsed = JSON.parse(raw) as { x?: number; y?: number; width?: number; height?: number; maximized?: boolean };
+      const w = Math.max(760, Math.min(workArea.width, Number(parsed.width) || defW));
+      const h = Math.max(520, Math.min(workArea.height, Number(parsed.height) || defH));
+      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        const display = screen.getDisplayMatching({ x: parsed.x, y: parsed.y, width: w, height: h });
+        const area = display.workArea;
+        const clampedX = Math.max(area.x, Math.min(parsed.x, area.x + area.width - 200));
+        const clampedY = Math.max(area.y, Math.min(parsed.y, area.y + area.height - 160));
+        return { x: clampedX, y: clampedY, width: w, height: h, maximized: Boolean(parsed.maximized) };
+      }
+      return { width: w, height: h, maximized: Boolean(parsed.maximized) };
+    } catch {
+      return { width: defW, height: defH };
+    }
+  }
+
+  private saveMainBounds(win: BrowserWindow): void {
+    if (win.isDestroyed() || win.isMinimized()) return;
+    try {
+      const maximized = win.isMaximized();
+      const b = maximized ? win.getNormalBounds() : win.getBounds();
+      fs.writeFileSync(
+        this.boundsPath(),
+        JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height, maximized }),
+        'utf8',
+      );
+    } catch {
+      // ignore write failures
+    }
+  }
+
   createOrFocusMain(): BrowserWindow {
     if (this.mainWin && !this.mainWin.isDestroyed()) {
       if (this.mainWin.isMinimized()) this.mainWin.restore();
@@ -154,13 +195,13 @@ export class WindowManager {
       return this.mainWin;
     }
 
-    const workArea = screen.getPrimaryDisplay().workAreaSize;
-    const width = Math.min(1360, Math.max(960, Math.round(workArea.width * 0.84)));
-    const height = Math.min(880, Math.max(660, Math.round(workArea.height * 0.84)));
+    const saved = this.loadSavedMainBounds();
 
     const win = new BrowserWindow({
-      width,
-      height,
+      x: saved.x,
+      y: saved.y,
+      width: saved.width,
+      height: saved.height,
       minWidth: 760,
       minHeight: 520,
       show: false,
@@ -181,11 +222,25 @@ export class WindowManager {
     this.mainWin = win;
     this.wireSecurityAndExternalLinks(win);
 
+    let boundsTimer: NodeJS.Timeout | null = null;
+    const scheduleSaveBounds = () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(() => {
+        boundsTimer = null;
+        this.saveMainBounds(win);
+      }, 300);
+    };
+    win.on('resize', scheduleSaveBounds);
+    win.on('move', scheduleSaveBounds);
+
     win.once('ready-to-show', () => {
+      if (saved.maximized) win.maximize();
       win.show();
     });
 
     win.on('close', (event) => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      this.saveMainBounds(win);
       if (!this.quitting && this.opts.hideOnClose && process.platform === 'darwin') {
         event.preventDefault();
         win.hide();
@@ -193,6 +248,7 @@ export class WindowManager {
     });
 
     win.on('closed', () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
       this.mainWin = null;
     });
 

@@ -55,6 +55,8 @@ type Server struct {
 
 	serverInfoReadyOnce sync.Once
 	serverInfoReadyCh   chan struct{}
+
+	updater serverUpdaterState
 }
 
 // New constructs a configured local Server using Go 1.22+ standard net/http ServeMux.
@@ -303,6 +305,12 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/blobs", s.handleBlobUpload)
 	mux.HandleFunc("POST /api/v1/blobs/fetch-url", s.handleBlobFetchURL)
 	mux.HandleFunc("GET /api/v1/blobs/{sha256}", s.handleBlobGet)
+
+	// Software Updater
+	mux.HandleFunc("GET /api/v1/update/status", s.handleUpdateStatus)
+	mux.HandleFunc("POST /api/v1/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("POST /api/v1/update/download", s.handleUpdateDownload)
+	mux.HandleFunc("POST /api/v1/update/apply", s.handleUpdateApply)
 
 	// Streamable HTTP MCP endpoint
 	if s.mcpHandler != nil {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
@@ -7,9 +7,34 @@ import Highlight from '@tiptap/extension-highlight';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
-import { FolderInput, RefreshCw, Save } from 'lucide-react';
+import { FolderInput, RefreshCw, Save, Search } from 'lucide-react';
 import { MoteApiClient } from '../api/client';
 import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
+import { MoteCodeBlockExtension } from '../editor/extensions/codeBlock';
+import { BlockMathExtension, InlineMathExtension } from '../editor/extensions/math';
+import {
+  CalloutExtension,
+  ColumnExtension,
+  ColumnListExtension,
+  ToggleBlockContent,
+  ToggleBlockExtension,
+  ToggleBlockSummary,
+  ToggleHeadingContent,
+  ToggleHeadingExtension,
+  ToggleHeadingSummary,
+} from '../editor/extensions/richNodes';
+import {
+  FindReplaceExtension,
+  getFindState,
+  jumpToFindMatch,
+  replaceAllMatches,
+  replaceCurrentMatch,
+  updateFindState,
+  type FindOptions,
+} from '../editor/extensions/findReplace';
+import { FindReplaceBar } from '../editor/EditorPopovers';
+import { buildSlashCommands, SlashCommandPopup, type SlashCommandItem } from '../editor/SlashMenu';
+import { TableAndColumnControls } from '../editor/TableAndColumnControls';
 import { IS_MAC } from '../utils/format';
 
 function splitYamlFrontmatter(raw: string): { frontmatter: string; body: string } {
@@ -17,6 +42,8 @@ function splitYamlFrontmatter(raw: string): { frontmatter: string; body: string 
   if (!m) return { frontmatter: '', body: raw };
   return { frontmatter: m[1], body: raw.slice(m[1].length) };
 }
+
+const VAULT_ONLY_SLASH_IDS = new Set(['html', 'image', 'file', 'canvas', 'collection', 'embed']);
 
 export default function ExternalMDView({ filePath }: { filePath: string }) {
   const [api] = useState(() => new MoteApiClient());
@@ -30,28 +57,130 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
   const frontmatterRef = useRef('');
   const lastMtimeRef = useRef(0);
 
+  // Slash command popup state
+  const [slashState, setSlashState] = useState<{
+    query: string;
+    from: number;
+    to: number;
+    position: { top: number; left: number };
+  } | null>(null);
+
+  // Find & Replace bar state
+  const [findOpen, setFindOpen] = useState(false);
+  const [showReplace, setShowReplace] = useState(false);
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [findOptions, setFindOptions] = useState<FindOptions>({
+    query: '',
+    caseSensitive: false,
+    wholeWord: false,
+    useRegex: false,
+    activeIndex: 0,
+  });
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const [findRegexError, setFindRegexError] = useState<string | null>(null);
+
   useStandaloneTheme(api, bootReady);
 
   useEffect(() => {
     void window.moteDesktop?.setDocumentEdited(dirty);
   }, [dirty]);
 
+  const slashItems = useMemo(
+    () => buildSlashCommands({}).filter((item) => !VAULT_ONLY_SLASH_IDS.has(item.id)),
+    [],
+  );
+
   const editor = useEditor({
     extensions: [
-      StarterKit,
+      StarterKit.configure({ codeBlock: false }),
+      MoteCodeBlockExtension,
+      InlineMathExtension,
+      BlockMathExtension,
+      CalloutExtension,
+      ToggleHeadingSummary,
+      ToggleHeadingContent,
+      ToggleHeadingExtension,
+      ToggleBlockSummary,
+      ToggleBlockContent,
+      ToggleBlockExtension,
+      ColumnExtension,
+      ColumnListExtension,
+      FindReplaceExtension,
       Underline,
       Highlight.configure({ multicolor: true }),
       Link.configure({ openOnClick: false, autolink: true }),
       TaskList,
       TaskItem.configure({ nested: true }),
-      Table,
+      Table.configure({ resizable: true }),
       TableRow,
       TableHeader,
       TableCell,
     ],
     editorProps: { attributes: { class: 'mote-prose' } },
-    onUpdate: () => setDirty(true),
+    onUpdate: ({ editor: ed }) => {
+      setDirty(true);
+      const st = getFindState(ed);
+      if (st) {
+        setFindMatchCount(st.matches.length);
+        setFindRegexError(st.regexError);
+      }
+      // Detect `/` slash command at cursor
+      const { selection } = ed.state;
+      if (!selection.empty) {
+        setSlashState(null);
+        return;
+      }
+      const $from = selection.$from;
+      const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
+      const m = /(?:^|\s)\/([^\s/]*)$/.exec(textBefore);
+      if (m && $from.parent.type.name !== 'codeBlock') {
+        const slashLen = m[1].length + 1;
+        const from = selection.from - slashLen;
+        const coords = ed.view.coordsAtPos(selection.from);
+        setSlashState({
+          query: m[1],
+          from,
+          to: selection.from,
+          position: { top: coords.bottom + 6, left: coords.left },
+        });
+      } else {
+        setSlashState(null);
+      }
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      if (ed.state.selection.empty) return;
+      setSlashState(null);
+    },
   });
+
+  const applyFindPatch = useCallback(
+    (patch: Partial<FindOptions>) => {
+      setFindOptions((prev) => {
+        const next = { ...prev, ...patch };
+        if (editor) {
+          const st = updateFindState(editor, next);
+          if (st) {
+            setFindMatchCount(st.matches.length);
+            setFindRegexError(st.regexError);
+            next.activeIndex = st.options.activeIndex;
+          }
+        }
+        return next;
+      });
+    },
+    [editor],
+  );
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    setShowReplace(false);
+    if (editor) {
+      updateFindState(editor, { query: '', activeIndex: 0 });
+    }
+    setFindOptions((prev) => ({ ...prev, query: '', activeIndex: 0 }));
+    setFindMatchCount(0);
+    setFindRegexError(null);
+  }, [editor]);
 
   const loadFromDisk = useCallback(async () => {
     if (!window.moteDesktop) return;
@@ -133,9 +262,20 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void saveToDisk();
+      } else if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFindOpen(true);
+        if (e.altKey) setShowReplace(true);
+        const selected = editor && !editor.state.selection.empty
+          ? editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, ' ')
+          : '';
+        if (selected && selected.length <= 80 && !selected.includes('\n')) {
+          applyFindPatch({ query: selected, activeIndex: 0 });
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -146,7 +286,17 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
       window.removeEventListener('keydown', onKey);
       offCmd?.();
     };
-  }, [saveToDisk]);
+  }, [applyFindPatch, editor, saveToDisk]);
+
+  const handleSelectSlash = useCallback(
+    (item: SlashCommandItem) => {
+      if (!editor || !slashState) return;
+      editor.chain().focus().deleteRange({ from: slashState.from, to: slashState.to }).run();
+      setSlashState(null);
+      item.run(editor);
+    },
+    [editor, slashState],
+  );
 
   const filename = filePath.split(/[/\\]/).pop() || filePath;
 
@@ -165,6 +315,18 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
           <span className="text-[var(--mote-muted)]">{dirty ? '• Unsaved' : status}</span>
         </div>
         <div className="mote-no-drag flex items-center gap-1.5">
+          <button
+            type="button"
+            title="Find in file (⌘F)"
+            onClick={() => setFindOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 cursor-pointer ${
+              findOpen
+                ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                : 'border-[var(--mote-border)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => void loadFromDisk()}
@@ -229,10 +391,18 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
         <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/12 px-5 py-2 text-xs">
           <span>This file changed on disk outside Mote.</span>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setDiskChanged(false)} className="rounded-md border border-[var(--mote-border)] px-2 py-0.5 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setDiskChanged(false)}
+              className="rounded-md border border-[var(--mote-border)] px-2 py-0.5 cursor-pointer"
+            >
               Keep Mine
             </button>
-            <button type="button" onClick={() => void loadFromDisk()} className="rounded-md bg-amber-600 px-2.5 py-0.5 font-medium text-white cursor-pointer">
+            <button
+              type="button"
+              onClick={() => void loadFromDisk()}
+              className="rounded-md bg-amber-600 px-2.5 py-0.5 font-medium text-white cursor-pointer"
+            >
               Reload from Disk
             </button>
           </div>
@@ -241,9 +411,63 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
       <div className="flex-1 overflow-y-auto px-8 py-6">
         <div className="mx-auto max-w-3xl">
+          {findOpen && (
+            <FindReplaceBar
+              options={findOptions}
+              matchCount={findMatchCount}
+              regexError={findRegexError}
+              showReplace={showReplace}
+              replaceQuery={replaceQuery}
+              onChangeOptions={applyFindPatch}
+              onChangeReplace={setReplaceQuery}
+              onToggleReplace={() => setShowReplace((v) => !v)}
+              onPrev={() => {
+                if (!editor || findMatchCount === 0) return;
+                const st = jumpToFindMatch(editor, findOptions.activeIndex - 1);
+                if (st) setFindOptions(st.options);
+              }}
+              onNext={() => {
+                if (!editor || findMatchCount === 0) return;
+                const st = jumpToFindMatch(editor, findOptions.activeIndex + 1);
+                if (st) setFindOptions(st.options);
+              }}
+              onReplaceOne={() => {
+                if (!editor) return;
+                replaceCurrentMatch(editor, replaceQuery);
+                const st = getFindState(editor);
+                if (st) {
+                  setFindOptions(st.options);
+                  setFindMatchCount(st.matches.length);
+                }
+              }}
+              onReplaceAll={() => {
+                if (!editor) return;
+                replaceAllMatches(editor, replaceQuery);
+                const st = getFindState(editor);
+                if (st) {
+                  setFindOptions(st.options);
+                  setFindMatchCount(st.matches.length);
+                }
+              }}
+              onClose={closeFind}
+            />
+          )}
+
+          <TableAndColumnControls editor={editor} />
+
           <EditorContent editor={editor} />
         </div>
       </div>
+
+      {slashState && (
+        <SlashCommandPopup
+          query={slashState.query}
+          items={slashItems}
+          position={slashState.position}
+          onSelect={handleSelectSlash}
+          onClose={() => setSlashState(null)}
+        />
+      )}
     </div>
   );
 }

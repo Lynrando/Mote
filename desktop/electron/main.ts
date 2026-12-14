@@ -5,8 +5,10 @@ import {
   globalShortcut,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   shell,
+  Tray,
 } from 'electron';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -50,6 +52,7 @@ registerAppSchemePrivileges();
 
 const sidecar = new GoSidecar();
 let winMgr: WindowManager | null = null;
+let appTray: Tray | null = null;
 let activeQuickNoteHotkey = '';
 const pendingDeepLinks: string[] = [];
 const pendingExternalFiles: string[] = [];
@@ -566,6 +569,38 @@ if (!gotLock) {
     buildAppMenu();
     registerQuickNoteHotkey(hotkey);
 
+    // Lightweight System Tray / Menu Bar icon (skip during automated benchmark runs)
+    if (!process.env.MOTE_BENCH_OUT) {
+      try {
+        const trayIconCandidates = [
+          path.join(process.resourcesPath || '', 'mote-icon-256.png'),
+          iconCandidate,
+          path.join(app.getAppPath(), 'build', 'icons', 'mote-icon-256.png'),
+        ];
+        const trayImgPath = trayIconCandidates.find((p) => p && fs.existsSync(p));
+        let img = trayImgPath ? nativeImage.createFromPath(trayImgPath) : nativeImage.createEmpty();
+        if (!img.isEmpty()) {
+          img = img.resize({ width: 18, height: 18 });
+          if (process.platform === 'darwin') img.setTemplateImage(true);
+          appTray = new Tray(img);
+          appTray.setToolTip('Mote');
+          appTray.setContextMenu(
+            Menu.buildFromTemplate([
+              { label: 'Open Mote', click: () => winMgr?.createOrFocusMain() },
+              { label: 'Quick Note', click: () => winMgr?.toggleQuickNote() },
+              { type: 'separator' },
+              { label: 'Quit Mote', click: () => app.quit() },
+            ]),
+          );
+          appTray.on('click', () => {
+            if (process.platform !== 'darwin') winMgr?.createOrFocusMain();
+          });
+        }
+      } catch {
+        // Tray icon is optional; ignore on headless/non-tray hosts
+      }
+    }
+
     const allMd = [...pendingExternalFiles, ...cli.mdFiles];
     if (allMd.length > 0 && cli.deepLinks.length === 0) {
       for (const f of allMd) winMgr.openExternalMarkdown(f);
@@ -604,6 +639,10 @@ if (!gotLock) {
     }
     winMgr?.setQuitting(true);
     globalShortcut.unregisterAll();
+    if (appTray && !appTray.isDestroyed()) {
+      appTray.destroy();
+      appTray = null;
+    }
   });
 
   app.on('will-quit', (event) => {

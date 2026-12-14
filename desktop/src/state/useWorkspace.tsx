@@ -61,6 +61,8 @@ interface WorkspaceContextValue {
   navigate: (next: AppRoute, opts?: { split?: boolean }) => void;
   closeSplit: () => void;
   toggleSplit: () => void;
+  swapSplitPanes: () => void;
+  promoteSplitToPrimary: () => void;
   goBack: () => void;
   goForward: () => void;
   refreshWorkspace: () => Promise<void>;
@@ -90,12 +92,24 @@ export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boo
     const host = u.hostname.toLowerCase();
     const seg = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
     const split = u.searchParams.get('split') === '1' || u.searchParams.get('split') === 'true';
-    const heading = u.searchParams.get('heading') || undefined;
-    if (host === 'note' && seg) return { route: { kind: 'note', noteId: seg, heading }, split };
-    if ((host === 'collection' || host === 'db') && seg) return { route: { kind: 'collection', collectionId: seg }, split };
+    const hashFrag = u.hash ? decodeURIComponent(u.hash.replace(/^#/, '')) : '';
+    const heading = u.searchParams.get('heading') || hashFrag || undefined;
+    const blockId = u.searchParams.get('block') || undefined;
+    if (host === 'note' && seg) return { route: { kind: 'note', noteId: seg, heading, blockId }, split };
+    if ((host === 'collection' || host === 'db') && seg) {
+      return {
+        route: {
+          kind: 'collection',
+          collectionId: seg,
+          viewId: u.searchParams.get('view') || undefined,
+          recordId: u.searchParams.get('row') || u.searchParams.get('record') || undefined,
+        },
+        split,
+      };
+    }
     if ((host === 'board' || host === 'canvas' || host === 'whiteboard') && seg)
       return { route: { kind: 'whiteboard', whiteboardId: seg }, split };
-    if (host === 'graph') return { route: { kind: 'graph' }, split: false };
+    if (host === 'graph') return { route: { kind: 'graph', focusId: u.searchParams.get('note') || seg || undefined }, split: false };
     if (host === 'hidden') return { route: { kind: 'hidden' }, split: false };
     if (host === 'settings') return { route: { kind: 'settings' }, split: false };
     if (host === 'home') return { route: { kind: 'home' }, split: false };
@@ -318,8 +332,37 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const closeSplit = useCallback(() => setSplitRoute(null), []);
   const toggleSplit = useCallback(() => {
-    setSplitRoute((cur) => (cur ? null : route));
-  }, [route]);
+    setSplitRoute((cur) => {
+      if (cur) return null;
+      // Smart companion pick: open another recent note (different from current) or Home
+      const ws = workspaceRef.current;
+      if (route.kind === 'note' && ws) {
+        const otherId = (prefs.recent_note_ids || []).find(
+          (id) => id !== route.noteId && ws.notes.some((n) => !n.deleted_at && !n.effective_hidden && n.id === id),
+        );
+        if (otherId) return { kind: 'note', noteId: otherId };
+        const fallback = ws.notes.find((n) => !n.deleted_at && !n.effective_hidden && !n.database_id && n.id !== route.noteId);
+        if (fallback) return { kind: 'note', noteId: fallback.id };
+      }
+      return route;
+    });
+  }, [prefs.recent_note_ids, route]);
+
+  const swapSplitPanes = useCallback(() => {
+    setSplitRoute((curSplit) => {
+      if (!curSplit) return null;
+      const prevPrimary = route;
+      navigate(curSplit);
+      return prevPrimary;
+    });
+  }, [navigate, route]);
+
+  const promoteSplitToPrimary = useCallback(() => {
+    setSplitRoute((curSplit) => {
+      if (curSplit) navigate(curSplit);
+      return null;
+    });
+  }, [navigate]);
 
   const openDeepLink = useCallback(
     (rawUrl: string) => {
@@ -336,32 +379,51 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
         return;
       }
-      // Hidden Space anti-leak guard: refuse foreground deep-links to hidden items
+      // Hidden Space anti-leak guard + smart ID / short-ID / title resolution
       const ws = workspaceRef.current;
-      const targetRoute = parsed.route;
+      let targetRoute: AppRoute = parsed.route;
       if (targetRoute.kind === 'hidden') return;
       if (ws) {
         if (targetRoute.kind === 'note') {
-          const targetId = targetRoute.noteId;
-          const n = ws.notes.find((x) => x.id === targetId);
+          const ref = targetRoute.noteId;
+          const refLower = ref.toLowerCase();
+          const n =
+            ws.notes.find((x) => !x.deleted_at && x.id === ref) ??
+            ws.notes.find((x) => !x.deleted_at && x.id.startsWith(ref)) ??
+            ws.notes.find((x) => !x.deleted_at && (x.title || '').toLowerCase() === refLower);
           if (n?.effective_hidden) {
             pushToast({ kind: 'info', message: 'Item is in Hidden Space' });
             return;
           }
+          if (n) targetRoute = { ...targetRoute, noteId: n.id };
         } else if (targetRoute.kind === 'collection') {
-          const targetId = targetRoute.collectionId;
-          const c = ws.databases.find((x) => x.id === targetId);
+          const ref = targetRoute.collectionId;
+          const refLower = ref.toLowerCase();
+          const c =
+            ws.databases.find((x) => !x.deleted_at && x.id === ref) ??
+            ws.databases.find((x) => !x.deleted_at && x.id.startsWith(ref)) ??
+            ws.databases.find((x) => !x.deleted_at && x.name.toLowerCase() === refLower);
           if (c?.hidden_at) {
             pushToast({ kind: 'info', message: 'Item is in Hidden Space' });
             return;
           }
+          if (c) targetRoute = { ...targetRoute, collectionId: c.id };
         } else if (targetRoute.kind === 'whiteboard') {
-          const targetId = targetRoute.whiteboardId;
-          const w = ws.whiteboards.find((x) => x.id === targetId);
+          const ref = targetRoute.whiteboardId;
+          const refLower = ref.toLowerCase();
+          const w =
+            ws.whiteboards.find((x) => !x.deleted_at && x.id === ref) ??
+            ws.whiteboards.find((x) => !x.deleted_at && x.id.startsWith(ref)) ??
+            ws.whiteboards.find((x) => !x.deleted_at && x.title.toLowerCase() === refLower);
           if (w?.hidden_at) {
             pushToast({ kind: 'info', message: 'Item is in Hidden Space' });
             return;
           }
+          if (w) targetRoute = { ...targetRoute, whiteboardId: w.id };
+        } else if (targetRoute.kind === 'graph' && targetRoute.focusId) {
+          const ref = targetRoute.focusId;
+          const n = ws.notes.find((x) => !x.deleted_at && !x.effective_hidden && (x.id === ref || x.id.startsWith(ref)));
+          if (n) targetRoute = { kind: 'graph', focusId: n.id };
         }
       }
       navigate(targetRoute, { split: parsed.split });
@@ -729,6 +791,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     navigate,
     closeSplit,
     toggleSplit,
+    swapSplitPanes,
+    promoteSplitToPrimary,
     goBack,
     goForward,
     refreshWorkspace,
@@ -755,4 +819,8 @@ export function useWorkspace(): WorkspaceContextValue {
   const ctx = useContext(WorkspaceContext);
   if (!ctx) throw new Error('useWorkspace must be used inside WorkspaceProvider');
   return ctx;
+}
+
+export function useOptionalWorkspace(): WorkspaceContextValue | null {
+  return useContext(WorkspaceContext);
 }

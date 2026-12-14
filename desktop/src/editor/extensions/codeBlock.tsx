@@ -16,7 +16,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import { useWorkspace } from '../../state/useWorkspace';
+import { useOptionalWorkspace } from '../../state/useWorkspace';
 
 // Only register common 37 languages (saves ~1.2 MB vs lowlight/all)
 const lowlight = createLowlight(common);
@@ -82,7 +82,8 @@ function loadMermaid(dark: boolean): Promise<typeof import('mermaid')> {
 type MermaidMode = 'split' | 'preview' | 'code';
 
 function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
-  const { api, isDark, pushToast, refreshWorkspace, updatePrefs } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const isDark = ws ? ws.isDark : typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
   const language = resolveLanguageId(String(node.attrs.language || 'plaintext'));
   const isMermaid = language === 'mermaid';
   const showLineNumbers = Boolean(node.attrs.lineNumbers);
@@ -188,8 +189,8 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
     setLangQuery('');
     if (next === 'mermaid') {
       setMermaidMode('split');
-    } else if (next !== 'plaintext') {
-      void updatePrefs({ last_code_language: next });
+    } else if (next !== 'plaintext' && ws) {
+      void ws.updatePrefs({ last_code_language: next });
     }
   };
 
@@ -201,15 +202,15 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
 
   // Convert Mermaid in-place to an embedded Canvas node (undoable via Cmd+Z!)
   const handleConvertToCanvas = async () => {
-    if (converting || !codeText.trim()) return;
+    if (!ws || converting || !codeText.trim()) return;
     setConverting(true);
     try {
-      const created = await api.whiteboardFromMermaid({
+      const created = await ws.api.whiteboardFromMermaid({
         title: 'Mermaid Diagram',
         code: codeText,
         is_embedded: true,
       });
-      await refreshWorkspace();
+      await ws.refreshWorkspace();
       const pos = typeof getPos === 'function' ? getPos() : null;
       if (typeof pos === 'number' && editor) {
         editor
@@ -222,9 +223,9 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
           })
           .run();
       }
-      pushToast({ kind: 'success', message: 'Converted diagram to editable embedded Canvas' });
+      ws.pushToast({ kind: 'success', message: 'Converted diagram to editable embedded Canvas' });
     } catch (err) {
-      pushToast({ kind: 'error', message: `Convert failed: ${err instanceof Error ? err.message : String(err)}` });
+      ws.pushToast({ kind: 'error', message: `Convert failed: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
       setConverting(false);
     }
@@ -340,16 +341,18 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                   <Maximize2 className="h-3.5 w-3.5" />
                 </button>
               )}
-              <button
-                type="button"
-                disabled={converting}
-                onClick={() => void handleConvertToCanvas()}
-                title="Convert diagram in-place to editable Canvas"
-                className="inline-flex items-center gap-1 rounded px-2 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-50 cursor-pointer"
-              >
-                <Shapes className="h-3.5 w-3.5" />
-                {converting ? 'Converting…' : 'Canvas'}
-              </button>
+              {ws && (
+                <button
+                  type="button"
+                  disabled={converting}
+                  onClick={() => void handleConvertToCanvas()}
+                  title="Convert diagram in-place to editable Canvas"
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-50 cursor-pointer"
+                >
+                  <Shapes className="h-3.5 w-3.5" />
+                  {converting ? 'Converting…' : 'Canvas'}
+                </button>
+              )}
             </>
           ) : (
             <>

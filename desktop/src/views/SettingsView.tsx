@@ -1,11 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  ArrowDownToLine,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Cloud,
   Database,
   Download,
+  ExternalLink,
+  FileText,
   FolderOpen,
+  FolderUp,
+  KeyRound,
   Keyboard,
   Lock,
   LockOpen,
@@ -16,7 +25,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import type { SyncStatus } from '../types/mote';
+import type { SyncStatus, UpdateStatus } from '../types/mote';
 import { formatRelativeTime } from '../utils/format';
 
 type Tab = 'appearance' | 'workspace' | 'sync' | 'shortcuts' | 'trash' | 'data' | 'about';
@@ -53,6 +62,20 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
   } | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
 
+  // Sync passphrase rotation & GC state
+  const [showPassphraseChange, setShowPassphraseChange] = useState(false);
+  const [newPassphrase, setNewPassphrase] = useState('');
+  const [confirmNewPassphrase, setConfirmNewPassphrase] = useState('');
+  const [rotateRecovery, setRotateRecovery] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  // Markdown import busy state
+  const [importingMd, setImportingMd] = useState(false);
+
+  // Software updater state
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
+
   useEffect(() => {
     void api
       .getSyncStatus()
@@ -63,6 +86,62 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
       })
       .catch(() => {});
   }, [api]);
+
+  useEffect(() => {
+    if (tab !== 'about') return;
+    void api
+      .getUpdateStatus()
+      .then((st) => setUpdateStatus(st))
+      .catch(() => {});
+  }, [api, tab]);
+
+  // Poll download progress while an update is downloading
+  useEffect(() => {
+    if (updateStatus?.state !== 'downloading') return;
+    const timer = window.setInterval(() => {
+      void api
+        .getUpdateStatus()
+        .then((st) => setUpdateStatus(st))
+        .catch(() => {});
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [api, updateStatus?.state]);
+
+  const conflictNotes = useMemo(
+    () =>
+      (workspace?.notes || []).filter(
+        (n) => !n.deleted_at && /\bconflict\b/i.test(n.title || ''),
+      ),
+    [workspace?.notes],
+  );
+
+  const importMarkdownFileList = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setImportingMd(true);
+    try {
+      const files: Array<{ path: string; content: string }> = [];
+      for (const file of Array.from(fileList)) {
+        if (!/\.(md|markdown|txt)$/i.test(file.name)) continue;
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        const content = await file.text();
+        files.push({ path: rel, content });
+      }
+      if (files.length === 0) {
+        pushToast({ kind: 'info', message: 'No Markdown (.md / .markdown / .txt) files selected' });
+        return;
+      }
+      const res = await api.importMarkdown(files);
+      await refreshWorkspace();
+      const parts = [`Imported ${res.notes_created} note${res.notes_created === 1 ? '' : 's'}`];
+      if (res.folders_created > 0) parts.push(`${res.folders_created} folder${res.folders_created === 1 ? '' : 's'}`);
+      if (res.links_resolved > 0) parts.push(`${res.links_resolved} link${res.links_resolved === 1 ? '' : 's'} resolved`);
+      pushToast({ kind: 'success', message: parts.join(' · ') });
+    } catch (err) {
+      pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setImportingMd(false);
+    }
+  };
 
   // Global hotkey recorder (require at least one modifier key)
   useEffect(() => {
@@ -608,6 +687,176 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
                     )}
                   </div>
                 </div>
+
+                {/* Sync metadata, GC & Passphrase Rotation */}
+                {syncStatus?.enabled && (
+                  <div className="space-y-3 border-t border-[var(--mote-border)] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-2.5 text-[11px] text-[var(--mote-muted)]">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span>
+                          Last sync:{' '}
+                          <strong className="text-[var(--mote-fg)]">
+                            {syncStatus.last_sync_at ? formatRelativeTime(syncStatus.last_sync_at) : 'Never'}
+                          </strong>
+                        </span>
+                        {typeof syncStatus.pending_ops === 'number' && (
+                          <span>
+                            Pending ops: <strong className="text-[var(--mote-fg)]">{syncStatus.pending_ops}</strong>
+                          </span>
+                        )}
+                        {syncStatus.device_id && (
+                          <span className="font-mono">Device: {syncStatus.device_id.slice(0, 8)}</span>
+                        )}
+                      </div>
+                      {!syncStatus.locked && (
+                        <button
+                          type="button"
+                          disabled={syncBusy}
+                          onClick={async () => {
+                            setSyncBusy(true);
+                            try {
+                              await api.syncGC(false);
+                              const st = await api.getSyncStatus();
+                              setSyncStatus(st);
+                              pushToast({ kind: 'success', message: 'Sync history compacted (GC complete)' });
+                            } catch (err) {
+                              pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                            } finally {
+                              setSyncBusy(false);
+                            }
+                          }}
+                          className="rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-[var(--mote-fg)] hover:border-[var(--mote-accent)] disabled:opacity-50 cursor-pointer"
+                        >
+                          Compact / GC
+                        </button>
+                      )}
+                    </div>
+
+                    {!syncStatus.locked && (
+                      <div className="rounded-xl border border-[var(--mote-border)] p-3">
+                        <button
+                          type="button"
+                          onClick={() => setShowPassphraseChange((v) => !v)}
+                          className="flex w-full items-center justify-between text-left font-medium cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <KeyRound className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                            Change Passphrase / Rotate Recovery Key
+                          </span>
+                          {showPassphraseChange ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                          )}
+                        </button>
+                        {showPassphraseChange && (
+                          <div className="mt-3 space-y-2.5">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <input
+                                type="password"
+                                value={newPassphrase}
+                                onChange={(e) => setNewPassphrase(e.target.value)}
+                                placeholder="New passphrase (min 8 chars)"
+                                className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 outline-none"
+                              />
+                              <input
+                                type="password"
+                                value={confirmNewPassphrase}
+                                onChange={(e) => setConfirmNewPassphrase(e.target.value)}
+                                placeholder="Confirm new passphrase"
+                                className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 outline-none"
+                              />
+                            </div>
+                            <label className="flex items-center gap-2 text-[11px] text-[var(--mote-muted)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={rotateRecovery}
+                                onChange={(e) => setRotateRecovery(e.target.checked)}
+                                className="h-3.5 w-3.5 accent-[var(--mote-accent)]"
+                              />
+                              Also generate a new recovery key (invalidates the previous recovery key)
+                            </label>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={syncBusy}
+                                onClick={async () => {
+                                  if (newPassphrase.length < 8) {
+                                    pushToast({ kind: 'error', message: 'New passphrase must be at least 8 characters' });
+                                    return;
+                                  }
+                                  if (newPassphrase !== confirmNewPassphrase) {
+                                    pushToast({ kind: 'error', message: 'New passphrases do not match' });
+                                    return;
+                                  }
+                                  setSyncBusy(true);
+                                  try {
+                                    const resp = await api.changeSyncPassphrase(newPassphrase, rotateRecovery);
+                                    setSyncStatus(resp.status);
+                                    if (resp.recovery_key) setPendingRecoveryKey(resp.recovery_key);
+                                    setNewPassphrase('');
+                                    setConfirmNewPassphrase('');
+                                    setRotateRecovery(false);
+                                    setShowPassphraseChange(false);
+                                    pushToast({
+                                      kind: 'success',
+                                      message: resp.recovery_key
+                                        ? 'Passphrase updated and recovery key rotated — save it above'
+                                        : 'Sync passphrase updated',
+                                    });
+                                  } catch (err) {
+                                    pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                                  } finally {
+                                    setSyncBusy(false);
+                                  }
+                                }}
+                                className="rounded-lg bg-[var(--mote-accent)] px-3 py-1.5 font-medium text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                Update Passphrase
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowPassphraseChange(false);
+                                  setNewPassphrase('');
+                                  setConfirmNewPassphrase('');
+                                }}
+                                className="rounded-lg border border-[var(--mote-border)] px-3 py-1.5 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Recent Conflict Copies */}
+                    {conflictNotes.length > 0 && (
+                      <div className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3">
+                        <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          Recent Conflict Copies ({conflictNotes.length})
+                        </div>
+                        <div className="space-y-1">
+                          {conflictNotes.slice(0, 6).map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => navigate({ kind: 'note', noteId: n.id })}
+                              className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-left hover:bg-amber-500/12 cursor-pointer"
+                            >
+                              <span className="truncate font-medium">{n.title}</span>
+                              <span className="shrink-0 text-[10px] text-[var(--mote-muted)]">
+                                {formatRelativeTime(n.updated_at)}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -868,73 +1117,328 @@ export default function SettingsView({ initialTab = 'appearance' }: { initialTab
             )}
 
             {tab === 'data' && (
-              <div className="space-y-4 text-xs">
-                <h2 className="text-sm font-semibold">Backup & Import</h2>
-                <div className="flex flex-wrap gap-2.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const bytes = await api.exportZipBlob(false);
-                        const saved = await window.moteDesktop?.saveFile({
-                          title: 'Export Workspace Backup',
-                          defaultPath: 'mote-backup.zip',
-                          content: bytes,
-                          filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
-                        });
-                        if (saved) pushToast({ kind: 'success', message: 'Backup exported' });
-                      } catch (err) {
-                        pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 font-medium text-white cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Export Workspace (.zip)
-                  </button>
-
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--mote-border)] px-3.5 py-2 font-medium hover:border-[var(--mote-accent)]">
-                    <Upload className="h-3.5 w-3.5" />
-                    Import Backup (.zip)
-                    <input
-                      type="file"
-                      accept=".zip"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
+              <div className="space-y-5 text-xs">
+                <div>
+                  <h2 className="text-sm font-semibold">Workspace Archive (.zip)</h2>
+                  <p className="mt-0.5 text-[var(--mote-muted)]">
+                    Full lossless backup of all notes, collections, canvases, folders, and attachments.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
                         try {
-                          await api.importZip(f);
-                          await refreshWorkspace();
-                          pushToast({ kind: 'success', message: 'Backup imported' });
+                          const bytes = await api.exportZipBlob(false);
+                          const saved = await window.moteDesktop?.saveFile({
+                            title: 'Export Workspace Backup',
+                            defaultPath: 'mote-backup.zip',
+                            content: bytes,
+                            filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+                          });
+                          if (saved) pushToast({ kind: 'success', message: 'Backup exported' });
                         } catch (err) {
                           pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
                         }
                       }}
-                    />
-                  </label>
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 font-medium text-white cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export Workspace (.zip)
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.seedDemo(false);
-                      await refreshWorkspace();
-                      pushToast({ kind: 'success', message: 'Demo workspace loaded' });
-                    }}
-                    className="rounded-xl border border-[var(--mote-border)] px-3.5 py-2 cursor-pointer"
-                  >
-                    Load Demo Notes
-                  </button>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--mote-border)] px-3.5 py-2 font-medium hover:border-[var(--mote-accent)]">
+                      <Upload className="h-3.5 w-3.5" />
+                      Import Backup (.zip)
+                      <input
+                        type="file"
+                        accept=".zip"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!f) return;
+                          try {
+                            await api.importZip(f);
+                            await refreshWorkspace();
+                            pushToast({ kind: 'success', message: 'Backup imported' });
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--mote-border)] pt-4">
+                  <h2 className="text-sm font-semibold">Import Markdown</h2>
+                  <p className="mt-0.5 text-[var(--mote-muted)]">
+                    Copy-only import from Obsidian, Logseq, or plain Markdown folders. WikiLinks and nested subfolders are preserved without altering originals.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2.5">
+                    <label
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--mote-border)] px-3.5 py-2 font-medium hover:border-[var(--mote-accent)] ${
+                        importingMd ? 'pointer-events-none opacity-60' : ''
+                      }`}
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      {importingMd ? 'Importing…' : 'Import Markdown Files…'}
+                      <input
+                        type="file"
+                        multiple
+                        accept=".md,.markdown,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const files = e.target.files;
+                          void importMarkdownFileList(files).finally(() => {
+                            e.target.value = '';
+                          });
+                        }}
+                      />
+                    </label>
+
+                    <label
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--mote-border)] px-3.5 py-2 font-medium hover:border-[var(--mote-accent)] ${
+                        importingMd ? 'pointer-events-none opacity-60' : ''
+                      }`}
+                    >
+                      <FolderUp className="h-3.5 w-3.5" />
+                      Import Markdown Folder…
+                      <input
+                        type="file"
+                        multiple
+                        webkitdirectory=""
+                        className="hidden"
+                        onChange={(e) => {
+                          const files = e.target.files;
+                          void importMarkdownFileList(files).finally(() => {
+                            e.target.value = '';
+                          });
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--mote-border)] pt-4">
+                  <h2 className="text-sm font-semibold">Sample Content</h2>
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.seedDemo(false);
+                          await refreshWorkspace();
+                          pushToast({ kind: 'success', message: 'Demo workspace loaded' });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                        }
+                      }}
+                      className="rounded-xl border border-[var(--mote-border)] px-3.5 py-2 hover:border-[var(--mote-accent)] cursor-pointer"
+                    >
+                      Load Demo Notes
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
 
             {tab === 'about' && (
-              <div className="space-y-4 text-xs">
-                <div>
-                  <h2 className="text-base font-bold">Mote {version}</h2>
-                  <p className="mt-0.5 text-[var(--mote-muted)]">Local-first workspace for notes, collections, and infinite canvases.</p>
+              <div className="space-y-5 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold">Mote {version}</h2>
+                    <p className="mt-0.5 text-[var(--mote-muted)]">
+                      Local-first workspace for notes, collections, and infinite canvases.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent('mote:replay-onboarding'))}
+                    className="shrink-0 rounded-xl border border-[var(--mote-border)] px-3 py-1.5 font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                  >
+                    Replay welcome setup
+                  </button>
                 </div>
+
+                {/* Software Updates */}
+                <div className="space-y-3 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">Software Updates</div>
+                      <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">
+                        {updateStatus?.last_checked_at
+                          ? `Last checked ${formatRelativeTime(updateStatus.last_checked_at)}`
+                          : 'Check GitHub Releases for new versions'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {updateStatus?.state === 'up_to_date' && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3 w-3" /> Up to date
+                        </span>
+                      )}
+                      {updateStatus?.state === 'available' && updateStatus.latest_version && (
+                        <span className="rounded-full bg-[var(--mote-accent-soft)] px-2.5 py-0.5 font-medium text-[var(--mote-accent)]">
+                          Update available: {updateStatus.latest_version}
+                        </span>
+                      )}
+                      {updateStatus?.state === 'ready' && (
+                        <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-600 dark:text-emerald-400">
+                          Ready to install
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={updateStatus?.state === 'checking' || updateStatus?.state === 'downloading'}
+                        onClick={async () => {
+                          setUpdateStatus((prev) =>
+                            prev
+                              ? { ...prev, state: 'checking', error: undefined }
+                              : { state: 'checking', current_version: version, update_available: false },
+                          );
+                          try {
+                            const st = await api.checkForUpdates();
+                            setUpdateStatus(st);
+                            if (st.state === 'error' && st.error) {
+                              pushToast({ kind: 'error', message: st.error });
+                            } else if (st.update_available) {
+                              pushToast({ kind: 'info', message: `Mote ${st.latest_version || ''} is available` });
+                            } else {
+                              pushToast({ kind: 'success', message: 'Mote is up to date' });
+                            }
+                          } catch (err) {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            setUpdateStatus({
+                              state: 'error',
+                              current_version: version,
+                              update_available: false,
+                              error: msg,
+                            });
+                            pushToast({ kind: 'error', message: msg });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-3 py-1.5 font-medium hover:border-[var(--mote-accent)] disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${updateStatus?.state === 'checking' ? 'animate-spin' : ''}`}
+                        />
+                        {updateStatus?.state === 'checking' ? 'Checking…' : 'Check for Updates'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {updateStatus?.state === 'error' && updateStatus.error && (
+                    <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-red-600 dark:text-red-400">
+                      {updateStatus.error}
+                    </div>
+                  )}
+
+                  {updateStatus?.state === 'downloading' && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--mote-muted)]">
+                        <span>Downloading {updateStatus.asset_name || updateStatus.latest_version || 'update'}…</span>
+                        <span className="font-mono">{Math.round(updateStatus.percent || 0)}%</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-500/20">
+                        <div
+                          className="h-full rounded-full bg-[var(--mote-accent)] transition-all"
+                          style={{ width: `${Math.min(100, Math.max(4, updateStatus.percent || 0))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {(updateStatus?.state === 'available' || updateStatus?.state === 'ready') && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {updateStatus.state === 'available' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const st = await api.downloadUpdate();
+                                setUpdateStatus(st);
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--mote-accent)] px-3 py-1.5 font-medium text-white cursor-pointer"
+                          >
+                            <ArrowDownToLine className="h-3.5 w-3.5" />
+                            Download &amp; Install
+                          </button>
+                        )}
+                        {updateStatus.state === 'ready' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const st = await api.applyUpdate();
+                                setUpdateStatus(st);
+                                pushToast({
+                                  kind: 'success',
+                                  message: st.relaunch_needed
+                                    ? 'Update applied — please restart Mote to finish'
+                                    : 'Installer launched',
+                                });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white cursor-pointer"
+                          >
+                            Restart to Apply
+                          </button>
+                        )}
+                        {updateStatus.release_url && (
+                          <button
+                            type="button"
+                            onClick={() => void window.moteDesktop?.openExternalUrl(updateStatus.release_url!)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1.5 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <ExternalLink className="h-3 w-3" /> Release page
+                          </button>
+                        )}
+                        {updateStatus.release_notes && (
+                          <button
+                            type="button"
+                            onClick={() => setShowReleaseNotes((v) => !v)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1.5 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            {showReleaseNotes ? (
+                              <ChevronDown className="h-3 w-3" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" />
+                            )}
+                            Release notes
+                          </button>
+                        )}
+                      </div>
+                      {showReleaseNotes && updateStatus.release_notes && (
+                        <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] p-3 font-sans text-[11px] leading-relaxed text-[var(--mote-fg)]">
+                          {updateStatus.release_notes}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
+                  <label className="flex items-center justify-between border-t border-[var(--mote-border)] pt-3 cursor-pointer">
+                    <div>
+                      <div className="font-medium">Auto-check for updates</div>
+                      <div className="text-[11px] text-[var(--mote-muted)]">
+                        Check quietly on launch without interrupting your work
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(desktopSettings.auto_check_updates)}
+                      onChange={(e) => void updateDesktopSettings({ auto_check_updates: e.target.checked })}
+                      className="h-4 w-4 accent-[var(--mote-accent)]"
+                    />
+                  </label>
+                </div>
+
                 <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3.5">
                   <div className="font-medium">Active Vault</div>
                   <div className="mt-1 truncate font-mono text-[11px] text-[var(--mote-muted)]">{dataDir || '~/.mote'}</div>

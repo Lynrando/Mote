@@ -1,10 +1,12 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   Columns2,
   FilePlus,
   Layers,
+  Maximize2,
   PanelLeft,
   Plus,
   Search,
@@ -18,6 +20,7 @@ import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
 import { CommandPalette } from '../views/CommandPalette';
 import { ShortcutsModal } from '../views/ShortcutsModal';
+import { OnboardingView } from '../views/OnboardingView';
 import { IS_MAC, modKey } from '../utils/format';
 
 // Aggressive route-level lazy loading so initial Home load parses ZERO Editor/Canvas/Mermaid/KaTeX JS!
@@ -36,7 +39,7 @@ function RouteSurface({ r, scrollTarget = 'primary' }: { r: AppRoute; scrollTarg
       {r.kind === 'note' && <NoteEditor noteId={r.noteId} heading={r.heading} scrollTarget={scrollTarget} />}
       {r.kind === 'collection' && <CollectionView key={r.collectionId} collectionId={r.collectionId} initialRecordId={r.recordId} />}
       {r.kind === 'whiteboard' && <WhiteboardView key={r.whiteboardId} whiteboardId={r.whiteboardId} />}
-      {r.kind === 'graph' && <GraphView />}
+      {r.kind === 'graph' && <GraphView focusId={r.focusId} />}
       {r.kind === 'hidden' && <HiddenSpaceView />}
       {r.kind === 'settings' && <SettingsView initialTab={r.tab} />}
     </Suspense>
@@ -46,6 +49,7 @@ function RouteSurface({ r, scrollTarget = 'primary' }: { r: AppRoute; scrollTarg
 export function AppShell() {
   const {
     ready,
+    workspace,
     prefs,
     route,
     splitRoute,
@@ -58,6 +62,8 @@ export function AppShell() {
     goForward,
     toggleSplit,
     closeSplit,
+    swapSplitPanes,
+    promoteSplitToPrimary,
     commandPaletteOpen,
     shortcutsOpen,
     setCommandPaletteOpen,
@@ -70,6 +76,16 @@ export function AppShell() {
 
   const [hoverSidebar, setHoverSidebar] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [replayOnboarding, setReplayOnboarding] = useState(false);
+  const [splitRatio, setSplitRatio] = useState(50); // 32% - 68%
+  const [activePane, setActivePane] = useState<'primary' | 'secondary'>('primary');
+  const mainContainerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const onReplay = () => setReplayOnboarding(true);
+    window.addEventListener('mote:replay-onboarding', onReplay);
+    return () => window.removeEventListener('mote:replay-onboarding', onReplay);
+  }, []);
 
   // Global keyboard shortcuts & Electron native menu commands
   useEffect(() => {
@@ -90,6 +106,10 @@ export function AppShell() {
       if (!mod) return;
       const k = e.key.toLowerCase();
       if (k === 'k') {
+        // Don't hijack Cmd+K when text is actively selected inside editor (Link popover!)
+        const sel = window.getSelection();
+        const inProse = document.activeElement?.closest('.ProseMirror');
+        if (inProse && sel && !sel.isCollapsed) return;
         e.preventDefault();
         setCommandPaletteOpen(!commandPaletteOpen);
       } else if (k === '\\' && e.altKey) {
@@ -111,9 +131,11 @@ export function AppShell() {
         e.preventDefault();
         setShortcutsOpen(!shortcutsOpen);
       } else if (k === '[') {
+        if (route.kind === 'whiteboard') return;
         e.preventDefault();
         goBack();
       } else if (k === ']') {
+        if (route.kind === 'whiteboard') return;
         e.preventDefault();
         goForward();
       }
@@ -184,14 +206,42 @@ export function AppShell() {
     updatePrefs,
   ]);
 
+  const startSplitResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = mainContainerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const onMove = (ev: MouseEvent) => {
+      const pct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+      setSplitRatio(Math.max(32, Math.min(68, Math.round(pct * 10) / 10)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const routeLabel = (r: AppRoute): string => {
+    if (r.kind === 'note') return workspace?.notes.find((n) => n.id === r.noteId)?.title || 'Untitled Note';
+    if (r.kind === 'collection') return workspace?.databases.find((d) => d.id === r.collectionId)?.name || 'Collection';
+    if (r.kind === 'whiteboard') return workspace?.whiteboards.find((w) => w.id === r.whiteboardId)?.title || 'Canvas';
+    if (r.kind === 'graph') return 'Knowledge Graph';
+    if (r.kind === 'hidden') return 'Hidden Space';
+    if (r.kind === 'settings') return 'Settings';
+    return 'Workspace';
+  };
+
   const dockedSidebar = !prefs.sidebar_collapsed;
+  const showOnboarding = ready && (!prefs.onboarding_completed || replayOnboarding);
 
   return (
     <div className="mote-app-bg flex h-full w-full overflow-hidden">
       {/* Docked Sidebar */}
       {dockedSidebar && <Sidebar floating={false} />}
 
-      {/* Hover-revealed Floating Sidebar (click-outside + zero dead-gap dismiss) */}
+      {/* Hover-revealed Floating Sidebar */}
       {!dockedSidebar && hoverSidebar && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setHoverSidebar(false)} />
@@ -328,34 +378,79 @@ export function AppShell() {
           </div>
         </header>
 
-        {/* Primary & Optional Split View Body */}
+        {/* Primary & Draggable Split View Body */}
         {!ready ? (
           <div className="flex flex-1 items-center justify-center text-sm text-[var(--mote-muted)]">
             Starting Mote…
           </div>
         ) : (
-          <main className="flex min-h-0 flex-1 overflow-hidden">
-            <div className="min-w-0 flex-1 overflow-hidden">
+          <main ref={mainContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
+            <div
+              onMouseDown={() => setActivePane('primary')}
+              style={splitRoute ? { width: `${splitRatio}%` } : undefined}
+              className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0' : 'flex-1'} ${
+                splitRoute && activePane === 'primary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
+              }`}
+            >
               <RouteSurface r={route} scrollTarget="primary" />
             </div>
 
             {splitRoute && (
-              <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden border-l border-[var(--mote-border)]">
-                <button
-                  type="button"
-                  title="Close split view"
-                  onClick={closeSplit}
-                  className="mote-glass absolute top-2 right-3 z-20 rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              <>
+                {/* Draggable Split Divider (32%–68%) */}
+                <div
+                  onMouseDown={startSplitResize}
+                  title="Drag to resize split view"
+                  className="mote-no-print group flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-[var(--mote-border)] hover:bg-[var(--mote-accent)]/70 transition-colors"
+                />
+
+                <div
+                  onMouseDown={() => setActivePane('secondary')}
+                  className={`relative flex min-w-0 flex-1 flex-col overflow-hidden ${
+                    activePane === 'secondary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
+                  }`}
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-                <RouteSurface r={splitRoute} scrollTarget="secondary" />
-              </div>
+                  {/* Secondary Pane Header */}
+                  <div className="mote-chrome mote-no-print flex h-8 shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 text-[11px] text-[var(--mote-muted)]">
+                    <span className="truncate font-medium text-[var(--mote-fg)]">{routeLabel(splitRoute)}</span>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        title="Swap left and right panes"
+                        onClick={swapSplitPanes}
+                        className="rounded p-1 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Promote to full view"
+                        onClick={promoteSplitToPrimary}
+                        className="rounded p-1 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Close split view"
+                        onClick={closeSplit}
+                        className="rounded p-1 hover:bg-red-500/12 hover:text-red-500 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-hidden">
+                    <RouteSurface r={splitRoute} scrollTarget="secondary" />
+                  </div>
+                </div>
+              </>
             )}
           </main>
         )}
       </div>
 
+      {showOnboarding && <OnboardingView onComplete={() => setReplayOnboarding(false)} />}
       <CommandPalette />
       <ShortcutsModal />
       <ToastHost toasts={toasts} onDismiss={dismissToast} />

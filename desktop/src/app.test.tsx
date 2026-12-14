@@ -8,19 +8,23 @@ import { MoteApiClient } from './api/client';
 describe('Mote Electron Frontend Core', () => {
   it('parses mote:// deep links across all surfaces and split flag', () => {
     expect(parseMoteDeepLink('mote://note/abc123?split=1')).toEqual({
-      route: { kind: 'note', noteId: 'abc123', heading: undefined },
+      route: { kind: 'note', noteId: 'abc123', heading: undefined, blockId: undefined },
       split: true,
     });
-    expect(parseMoteDeepLink('mote://collection/col-1')).toEqual({
-      route: { kind: 'collection', collectionId: 'col-1' },
+    expect(parseMoteDeepLink('mote://note/abc123?block=blk-7#Architecture')).toEqual({
+      route: { kind: 'note', noteId: 'abc123', heading: 'Architecture', blockId: 'blk-7' },
+      split: false,
+    });
+    expect(parseMoteDeepLink('mote://collection/col-1?view=v2&row=r9')).toEqual({
+      route: { kind: 'collection', collectionId: 'col-1', viewId: 'v2', recordId: 'r9' },
       split: false,
     });
     expect(parseMoteDeepLink('mote://board/wb-9')).toEqual({
       route: { kind: 'whiteboard', whiteboardId: 'wb-9' },
       split: false,
     });
-    expect(parseMoteDeepLink('mote://graph')).toEqual({
-      route: { kind: 'graph' },
+    expect(parseMoteDeepLink('mote://graph?note=n42')).toEqual({
+      route: { kind: 'graph', focusId: 'n42' },
       split: false,
     });
     expect(parseMoteDeepLink('https://example.com')).toBeNull();

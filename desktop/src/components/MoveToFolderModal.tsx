@@ -1,0 +1,121 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Folder, FolderInput, Home, Search, X } from 'lucide-react';
+import { useWorkspace } from '../state/useWorkspace';
+
+export function MoveToFolderModal({
+  title,
+  currentFolderId,
+  excludeFolderId,
+  onSelectFolder,
+  onClose,
+}: {
+  title: string;
+  currentFolderId?: string | null;
+  excludeFolderId?: string | null;
+  onSelectFolder: (folderId: string | null) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { workspace } = useWorkspace();
+  const [query, setQuery] = useState('');
+  const [sel, setSel] = useState(0);
+
+  const options = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const folders = (workspace?.folders || []).filter(
+      (f) => !f.deleted_at && !f.effective_hidden && f.id !== excludeFolderId,
+    );
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    const fullPath = (id: string) => {
+      const parts: string[] = [];
+      let cur = byId.get(id);
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        parts.unshift(cur.name);
+        cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+      }
+      return parts.join(' / ');
+    };
+
+    const list: Array<{ id: string | null; label: string }> = [
+      { id: null, label: 'Workspace Root' },
+      ...folders.map((f) => ({ id: f.id, label: fullPath(f.id) })),
+    ];
+    return q ? list.filter((o) => o.label.toLowerCase().includes(q)) : list;
+  }, [excludeFolderId, query, workspace?.folders]);
+
+  useEffect(() => {
+    setSel(0);
+  }, [query]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === 'ArrowDown' && options.length > 0) {
+        e.preventDefault();
+        setSel((i) => (i + 1) % options.length);
+      } else if (e.key === 'ArrowUp' && options.length > 0) {
+        e.preventDefault();
+        setSel((i) => (i - 1 + options.length) % options.length);
+      } else if (e.key === 'Enter' && options[sel]) {
+        e.preventDefault();
+        void onSelectFolder(options[sel].id).then(onClose);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose, onSelectFolder, options, sel]);
+
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="mote-glass w-full max-w-sm rounded-2xl p-4 text-xs shadow-2xl">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <FolderInput className="h-4 w-4 text-[var(--mote-accent)]" />
+            <span className="truncate">{title}</span>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5">
+          <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter folders…"
+            className="w-full bg-transparent text-xs outline-none"
+          />
+        </div>
+
+        <div className="max-h-60 space-y-0.5 overflow-y-auto">
+          {options.map((opt, idx) => {
+            const isCurrent = (currentFolderId ?? null) === opt.id;
+            return (
+              <button
+                key={opt.id ?? '__root'}
+                type="button"
+                onMouseEnter={() => setSel(idx)}
+                onClick={() => void onSelectFolder(opt.id).then(onClose)}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left cursor-pointer ${
+                  idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium' : 'hover:bg-zinc-500/8'
+                }`}
+              >
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  {opt.id === null ? <Home className="h-3.5 w-3.5 shrink-0" /> : <Folder className="h-3.5 w-3.5 shrink-0" />}
+                  <span className="truncate">{opt.label}</span>
+                </span>
+                {isCurrent && <span className="text-[10px] opacity-65">Current</span>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

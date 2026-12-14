@@ -51,8 +51,8 @@ export interface SearchBenchResult {
 
 export type AppRoute =
   | { kind: 'home'; folderId?: string | null; tag?: string | null; filter?: 'all' | 'favorites' | 'tags' }
-  | { kind: 'note'; noteId: string; heading?: string }
-  | { kind: 'collection'; collectionId: string; recordId?: string }
+  | { kind: 'note'; noteId: string; heading?: string; blockId?: string }
+  | { kind: 'collection'; collectionId: string; recordId?: string; viewId?: string }
   | { kind: 'whiteboard'; whiteboardId: string }
   | { kind: 'graph'; focusId?: string }
   | { kind: 'hidden' }
@@ -432,6 +432,23 @@ export interface SidecarMetrics {
   num_gc: number;
   num_goroutines: number;
   go_version: string;
+}
+
+export interface UpdateStatus {
+  state: 'idle' | 'checking' | 'available' | 'up_to_date' | 'downloading' | 'ready' | 'error';
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  release_notes?: string;
+  release_url?: string;
+  asset_name?: string;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  percent?: number;
+  relaunch_needed?: boolean;
+  installer_path?: string;
+  error?: string;
+  last_checked_at?: number;
 }
 
 export interface ChangeEvent {
