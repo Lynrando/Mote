@@ -942,7 +942,7 @@ export default function HomeView({
 
                   {/* Frosted Liquid Glass Front Pocket (lower 54%, tucked in front of sheets) */}
                   <div
-                    className="relative z-20 flex h-[54%] flex-col justify-between rounded-[22px] border border-white/82 p-4 backdrop-blur-xl dark:border-white/14"
+                    className="relative z-20 flex h-[54%] flex-col justify-between rounded-[22px] border border-white/82 p-4 dark:border-white/14"
                     style={{
                       background: isDark
                         ? 'linear-gradient(180deg, rgba(28,38,60,0.92) 0%, rgba(19,27,44,0.96) 100%)'

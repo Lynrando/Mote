@@ -495,7 +495,7 @@ export function Sidebar({
       onMouseLeave={onMouseLeave}
       style={{ width: sidebarWidth }}
       className={`mote-glass-sidebar mote-no-print relative flex flex-col overflow-hidden rounded-[24px] select-none ${
-        floating ? 'fixed top-[62px] left-[10px] bottom-[10px] z-40' : 'h-full shrink-0'
+        floating ? 'mote-glass-sidebar-floating fixed top-[62px] left-[10px] bottom-[10px] z-40' : 'h-full shrink-0'
       }`}
     >
       {/* Top 46px Header Row (traffic-light safe on macOS docked island) */}
