@@ -109,7 +109,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
 
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-6 backdrop-blur-sm">
-      <div className="mote-glass w-full max-w-xl rounded-3xl p-7 shadow-2xl">
+      <div className="mote-glass-sheet w-full max-w-xl rounded-[26px] p-7">
         {/* Progress Dots */}
         <div className="mb-6 flex items-center justify-between text-xs text-[var(--mote-muted)]">
           <span className="font-semibold text-[var(--mote-fg)]">Welcome to Mote</span>

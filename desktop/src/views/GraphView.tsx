@@ -11,6 +11,7 @@ import {
 } from 'd3-force';
 import { Globe, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { TopbarLeft } from '../components/TopbarSlot';
 import type { GraphData } from '../types/mote';
 
 interface SimNode extends SimulationNodeDatum {
@@ -41,7 +42,7 @@ function hashColor(key: string): string {
   return COLOR_SWATCHES[h % COLOR_SWATCHES.length];
 }
 
-export default function GraphView({ focusId }: { focusId?: string }) {
+export default function GraphView({ focusId, useGlobalTopbar = false }: { focusId?: string; useGlobalTopbar?: boolean }) {
   const { api, workspace, isDark, navigate } = useWorkspace();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [data, setData] = useState<GraphData | null>(null);
@@ -398,8 +399,24 @@ export default function GraphView({ focusId }: { focusId?: string }) {
 
   return (
     <div className="relative h-full w-full overflow-hidden">
+      <TopbarLeft enabled={useGlobalTopbar}>
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[13px] text-[var(--mote-muted)]">
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home' })}
+            className="hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Workspace
+          </button>
+          <span className="opacity-45">›</span>
+          <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+          <span className="font-semibold text-[var(--mote-fg)]">Knowledge Graph</span>
+          <span className="text-[11px] tabular-nums opacity-65">· {subgraph.nodes.length}</span>
+        </div>
+      </TopbarLeft>
+
       {/* Top Controls Bar */}
-      <div className="mote-chrome absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs shadow-md">
+      <div className={`mote-glass-pill absolute left-4 z-10 flex flex-wrap items-center gap-2 rounded-full px-3.5 py-1.5 text-xs ${useGlobalTopbar ? 'top-[62px]' : 'top-4'}`}>
         <Globe className="h-4 w-4 text-[var(--mote-accent)]" />
         <span className="font-semibold">Knowledge Graph</span>
         <span className="text-[var(--mote-muted)]">
@@ -468,7 +485,7 @@ export default function GraphView({ focusId }: { focusId?: string }) {
       </div>
 
       {/* Legend Pill (bottom-left) */}
-      <div className="mote-chrome absolute bottom-4 left-4 z-10 flex items-center gap-3 rounded-xl border px-3 py-1.5 text-[11px] text-[var(--mote-muted)] shadow-sm">
+      <div className="mote-glass-pill absolute bottom-4 left-4 z-10 flex items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-[var(--mote-muted)]">
         <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-[#007aff]" /> Note</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rotate-45 bg-[#6366f1]" /> Collection</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-[2px] bg-[#10b981]" /> Canvas</span>
@@ -476,7 +493,7 @@ export default function GraphView({ focusId }: { focusId?: string }) {
       </div>
 
       {/* Zoom Controls (bottom-right) */}
-      <div className="mote-chrome absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-xl border px-1.5 py-1 text-xs shadow-sm">
+      <div className="mote-glass-pill absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full px-2 py-1 text-xs">
         <button type="button" title="Zoom out" onClick={() => stepZoom(0.85)} className="rounded p-1 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
           <ZoomOut className="h-3.5 w-3.5" />
         </button>

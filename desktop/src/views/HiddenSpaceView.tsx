@@ -14,10 +14,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { TopbarLeft } from '../components/TopbarSlot';
 
 type FilterKind = 'all' | 'notes' | 'folders' | 'collections' | 'canvases' | 'trash';
 
-export default function HiddenSpaceView() {
+export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
   const { api, workspace, navigate, refreshWorkspace, pushToast } = useWorkspace();
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [filterKind, setFilterKind] = useState<FilterKind>('all');
@@ -162,7 +163,21 @@ export default function HiddenSpaceView() {
     (showBoards ? hiddenBoards.length : 0);
 
   return (
-    <div data-mote-scroll="primary" className="h-full overflow-y-auto px-6 pb-16 pt-5 md:px-10">
+    <div data-mote-scroll="primary" className={`h-full overflow-y-auto px-6 pb-16 md:px-10 ${useGlobalTopbar ? 'pt-[72px]' : 'pt-5'}`}>
+      <TopbarLeft enabled={useGlobalTopbar}>
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[13px] text-[var(--mote-muted)]">
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home' })}
+            className="hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Workspace
+          </button>
+          <span className="opacity-45">›</span>
+          <EyeOff className="h-3.5 w-3.5 shrink-0" />
+          <span className="font-semibold text-[var(--mote-fg)]">{currentFolder ? currentFolder.name : 'Hidden Space'}</span>
+        </div>
+      </TopbarLeft>
       <div className="mx-auto max-w-4xl">
         {/* Header & Create Actions */}
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">

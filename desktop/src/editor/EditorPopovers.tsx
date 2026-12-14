@@ -46,6 +46,7 @@ export function FindReplaceBar({
   regexError,
   showReplace,
   replaceQuery,
+  topOffset = false,
   onChangeOptions,
   onChangeReplace,
   onToggleReplace,
@@ -60,6 +61,7 @@ export function FindReplaceBar({
   regexError: string | null;
   showReplace: boolean;
   replaceQuery: string;
+  topOffset?: boolean;
   onChangeOptions: (patch: Partial<FindOptions>) => void;
   onChangeReplace: (v: string) => void;
   onToggleReplace: () => void;
@@ -85,7 +87,7 @@ export function FindReplaceBar({
         : `${options.activeIndex + 1} / ${matchCount}`;
 
   return (
-    <div className="mote-glass mote-no-print sticky top-2 z-30 mx-auto mb-3 max-w-xl rounded-xl px-3 py-2 shadow-lg">
+    <div className={`mote-glass mote-no-print sticky z-30 mx-auto mb-3 max-w-xl rounded-[18px] px-3 py-2 ${topOffset ? 'top-[62px]' : 'top-2'}`}>
       <div className="flex flex-wrap items-center gap-1.5">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
         <input
@@ -306,7 +308,7 @@ export function NoteDocumentMenu({
       open={open}
       onOpenChange={handleOpenChange}
       placement="bottom-end"
-      className="mote-glass max-h-[78vh] w-64 overflow-y-auto rounded-xl p-1.5 text-xs shadow-2xl"
+      className="mote-glass max-h-[78vh] w-64 overflow-y-auto rounded-[18px] p-1.5 text-xs"
       trigger={({ ref, getReferenceProps }) => (
         <button
           ref={ref}
@@ -583,10 +585,10 @@ export function DocumentInfoModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass w-full max-w-sm rounded-2xl p-5 shadow-2xl"
+        className="mote-glass-sheet w-full max-w-sm rounded-[26px] p-5"
       >
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">

@@ -333,10 +333,11 @@ export function CanvasTopChrome({
   if (portalToTopbar) {
     return (
       <>
-        <TopbarLeft enabled>{leftControls}</TopbarLeft>
+        <TopbarLeft enabled>
+          <div className="mote-glass-pill inline-flex h-[34px] items-center rounded-full px-2.5">{leftControls}</div>
+        </TopbarLeft>
         <TopbarRight enabled>
-          {rightControls}
-          <div className="mx-1 h-4 w-px bg-[var(--mote-border)]" />
+          <div className="mote-glass-pill inline-flex h-[34px] items-center rounded-full px-1.5">{rightControls}</div>
         </TopbarRight>
       </>
     );
@@ -344,8 +345,8 @@ export function CanvasTopChrome({
 
   return (
     <>
-      <div className="mote-chrome absolute top-3 left-3 z-20 rounded-2xl border px-2 py-1 shadow-md">{leftControls}</div>
-      <div className="mote-chrome absolute top-3 right-3 z-20 rounded-2xl border px-2 py-1 shadow-md">{rightControls}</div>
+      <div className="mote-glass-pill absolute top-3 left-3 z-20 rounded-full px-2.5 py-1">{leftControls}</div>
+      <div className="mote-glass-pill absolute top-3 right-3 z-20 rounded-full px-2 py-1">{rightControls}</div>
     </>
   );
 }
@@ -379,7 +380,7 @@ export function CanvasBottomDock({
   }, [shapesOpen]);
 
   const btnCls = (active: boolean) =>
-    `group/tool relative rounded-xl p-2 transition-colors cursor-pointer ${
+    `group/tool relative inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
       active
         ? 'bg-[var(--mote-accent)] text-white shadow-sm'
         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)]'
@@ -387,7 +388,7 @@ export function CanvasBottomDock({
 
   const keyHint = (k: string, active: boolean) => (
     <span
-      className={`pointer-events-none absolute right-0.5 bottom-0.5 font-mono text-[8px] leading-none transition-opacity ${
+      className={`pointer-events-none absolute right-1 bottom-0.5 font-mono text-[7.5px] leading-none transition-opacity ${
         active ? 'text-white/80 opacity-100' : 'text-[var(--mote-muted)]/75 opacity-0 group-hover/tool:opacity-100'
       }`}
     >
@@ -396,7 +397,7 @@ export function CanvasBottomDock({
   );
 
   return (
-    <div className="mote-chrome absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-2xl border px-2 py-1.5 shadow-xl">
+    <div className="mote-glass-pill absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full px-2.5 py-1.5">
       {/* Group 1: Navigation */}
       <button type="button" title="Select (V)" onClick={() => onSelectTool('select')} className={btnCls(tool === 'select')}>
         <MousePointer2 className="h-4 w-4" />
@@ -763,7 +764,7 @@ export function CanvasZoomPill({
   const [helpOpen, setHelpOpen] = useState(false);
 
   return (
-    <div className="mote-chrome absolute bottom-4 left-4 z-20 flex items-center gap-0.5 rounded-xl border px-1.5 py-1 text-xs shadow-md">
+    <div className="mote-glass-pill absolute bottom-4 left-4 z-20 flex items-center gap-0.5 rounded-full px-2 py-1 text-xs">
       <button type="button" title="Zoom out" onClick={onZoomOut} className="rounded p-1 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
         <ZoomOut className="h-3.5 w-3.5" />
       </button>
@@ -855,7 +856,7 @@ export function PresentationPill({
   onExit: () => void;
 }) {
   return (
-    <div className="mote-glass fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl px-4 py-2 text-xs shadow-2xl">
+    <div className="mote-glass-pill fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-xs">
       <button type="button" onClick={onPrev} className="rounded-lg p-1 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
         <ArrowLeft className="h-4 w-4" />
       </button>
@@ -1014,8 +1015,8 @@ export function ImportMermaidModal({
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="mote-glass w-full max-w-lg rounded-2xl p-5 text-xs shadow-2xl">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet w-full max-w-lg rounded-[26px] p-5 text-xs">
         <div className="mb-3 flex items-center justify-between">
           <span className="text-sm font-semibold">Import Mermaid Diagram</span>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">

@@ -43,7 +43,7 @@ export function ShortcutsModal() {
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       onClick={() => setShortcutsOpen(false)}
     >
-      <div className="mote-glass w-full max-w-md rounded-2xl p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="mote-glass-sheet w-full max-w-md rounded-[26px] p-5" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Keyboard className="h-4 w-4 text-[var(--mote-accent)]" />

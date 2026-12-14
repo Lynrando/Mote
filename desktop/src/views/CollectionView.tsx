@@ -551,8 +551,8 @@ export default function CollectionView({
   };
 
   return (
-    <div className={`relative flex min-h-0 flex-1 overflow-hidden ${embedded ? 'rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-card)]' : 'h-full'}`}>
-      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : 'px-6 pt-5 md:px-8'}`}>
+    <div className={`relative flex min-h-0 flex-1 overflow-hidden ${embedded ? 'rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-card)]' : 'h-full'}`}>
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : useGlobalTopbar ? 'px-6 pt-[68px] md:px-8' : 'px-6 pt-5 md:px-8'}`}>
         {/* Collection Header (Inline Rename + Collection ⋯ Menu) */}
         <div className={`flex shrink-0 items-center justify-between gap-3 ${embedded ? 'mb-2' : 'mb-3'}`}>
           <div className="flex min-w-0 items-center gap-2.5">
@@ -715,21 +715,29 @@ export default function CollectionView({
           </div>
         </div>
 
-        {/* Unified Single-Row Topbar Context for Primary Non-Split Collection */}
+        {/* Unified Floating Liquid Glass Capsule Context for Primary Non-Split Collection */}
         <TopbarLeft enabled={useGlobalTopbar && !embedded}>
-          <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--mote-muted)]">
+          <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] max-w-full min-w-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] text-[var(--mote-muted)]">
+            <button
+              type="button"
+              onClick={() => navigate({ kind: 'home' })}
+              className="shrink-0 hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              Workspace
+            </button>
+            <span className="opacity-45">›</span>
             <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
             <span className="truncate font-semibold text-[var(--mote-fg)]">{collection.name}</span>
-            <span className="shrink-0 opacity-60">· {records.length}</span>
+            <span className="shrink-0 text-[11px] tabular-nums opacity-65">· {records.length}</span>
           </div>
         </TopbarLeft>
         <TopbarRight enabled={useGlobalTopbar && !embedded}>
-          <div ref={colMenuRef} className="relative">
+          <div ref={colMenuRef} className="mote-no-drag relative">
             <button
               type="button"
               aria-label="Collection actions"
               onClick={() => setColMenuOpen((v) => !v)}
-              className="rounded-lg p-1.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
@@ -1201,7 +1209,7 @@ export default function CollectionView({
         {/* TABLE VIEW (Virtualized, Column Resize, Multi-Select, Inline Edit) */}
         {/* ================================================================ */}
         {activeViewType === 'table' && (
-          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
+          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[22px] ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
             {/* Subtle Right-Edge Horizontal Overflow Fade Shadow */}
             {hScrollShadow.right && (
               <div
@@ -1566,7 +1574,7 @@ export default function CollectionView({
                         <DroppableZone
                           key={bucket.id ?? '__ungrouped'}
                           id={colDropId}
-                          className="mote-card flex w-72 shrink-0 flex-col rounded-2xl p-3 transition-shadow"
+                          className="mote-card flex w-72 shrink-0 flex-col rounded-[22px] p-3 transition-shadow"
                         >
                           <div className="relative mb-2.5 flex items-center justify-between gap-2 text-xs font-semibold">
                             <div className="flex min-w-0 items-center gap-1.5">

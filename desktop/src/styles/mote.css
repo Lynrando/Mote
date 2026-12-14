@@ -1,53 +1,89 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ============================================================================
+ * Mote Apple macOS 26 Tahoe Liquid Glass + Craft Design System (1:1 from main)
+ * Exact tokens ported from internal/design/glass.go, tokens.go & theme/palette.go
+ * ============================================================================ */
 :root {
   color-scheme: light;
-  --mote-bg: #f4f6fb;
-  --mote-surface: rgba(255, 255, 255, 0.82);
-  --mote-surface-solid: #ffffff;
-  --mote-card: rgba(255, 255, 255, 0.72);
-  --mote-sidebar: rgba(246, 248, 252, 0.78);
-  --mote-fg: #111827;
-  --mote-text: #111827;
-  --mote-muted: #64748b;
-  --mote-border: rgba(15, 23, 42, 0.09);
-  --mote-border-strong: rgba(15, 23, 42, 0.16);
+  --mote-bg: #cfe1f8;
+  --mote-canvas-veil: rgba(252, 254, 255, 0.76);
+  --mote-canvas-solid: #ffffff;
+  --mote-surface: rgba(255, 255, 255, 0.68);
+  --mote-surface-solid: #f9fcff;
+  --mote-card: rgba(255, 255, 255, 0.78);
+  --mote-sidebar: rgba(248, 252, 255, 0.56);
+  --mote-fg: #1f2225;
+  --mote-text: #1f2225;
+  --mote-muted: #737477;
+  --mote-placeholder: #9c9fa0;
+  --mote-border: rgba(15, 28, 56, 0.085);
+  --mote-border-strong: rgba(15, 28, 56, 0.14);
+  --mote-rim: rgba(255, 255, 255, 0.90);
   --mote-accent: #007aff;
+  --mote-accent-hover: #0066d6;
   --mote-accent-soft: rgba(0, 122, 255, 0.12);
+  --mote-wash-subtle: rgba(15, 28, 56, 0.045);
+  --mote-wash-hover: rgba(18, 42, 86, 0.065);
+  --mote-wash-active: rgba(18, 42, 86, 0.12);
   --mote-amber: #d97706;
   --mote-amber-soft: rgba(245, 158, 11, 0.14);
-  --mote-danger: #dc2626;
-  --mote-shadow: 0 8px 28px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.05);
-  --mote-glass-blur: blur(14px) saturate(135%);
+  --mote-danger: #e7000b;
+  --mote-shadow: 0 3px 12px -2px rgba(24, 52, 108, 0.075), 0 14px 36px -10px rgba(36, 70, 140, 0.13);
+  --mote-shadow-hover: 0 6px 18px -2px rgba(20, 62, 142, 0.12), 0 22px 48px -10px rgba(44, 92, 186, 0.20);
+  --mote-shadow-pill: 0 2px 8px -1px rgba(18, 42, 86, 0.08), 0 8px 22px -5px rgba(32, 68, 134, 0.12);
+  --mote-shadow-float: 0 4px 14px -2px rgba(18, 44, 94, 0.10), 0 14px 28px -6px rgba(28, 62, 132, 0.18);
+  --mote-shadow-sheet: 0 6px 18px -3px rgba(16, 42, 96, 0.12), 0 20px 38px -8px rgba(24, 58, 128, 0.24);
+  --mote-shadow-accent: 0 2px 6px -1px rgba(0, 108, 255, 0.22), 0 6px 14px -3px rgba(0, 122, 255, 0.28);
+  --mote-glass-blur: blur(22px) saturate(180%);
   --mote-font-scale: 1;
 }
 
 .dark {
   color-scheme: dark;
-  --mote-bg: #111318;
-  --mote-surface: rgba(26, 29, 36, 0.84);
-  --mote-surface-solid: #1a1d24;
-  --mote-card: rgba(31, 35, 44, 0.74);
-  --mote-sidebar: rgba(22, 25, 32, 0.82);
-  --mote-fg: #f1f5f9;
-  --mote-text: #f1f5f9;
-  --mote-muted: #94a3b8;
-  --mote-border: rgba(255, 255, 255, 0.09);
-  --mote-border-strong: rgba(255, 255, 255, 0.16);
-  --mote-accent: #3b9cff;
-  --mote-accent-soft: rgba(59, 156, 255, 0.16);
+  --mote-bg: #0d1220;
+  --mote-canvas-veil: rgba(12, 18, 34, 0.72);
+  --mote-canvas-solid: #151a26;
+  --mote-surface: rgba(24, 33, 53, 0.66);
+  --mote-surface-solid: #182032;
+  --mote-card: rgba(26, 35, 56, 0.72);
+  --mote-sidebar: rgba(20, 29, 50, 0.56);
+  --mote-fg: #fafafa;
+  --mote-text: #fafafa;
+  --mote-muted: #a1a1a1;
+  --mote-placeholder: #737780;
+  --mote-border: rgba(255, 255, 255, 0.11);
+  --mote-border-strong: rgba(255, 255, 255, 0.17);
+  --mote-rim: rgba(255, 255, 255, 0.16);
+  --mote-accent: #409cff;
+  --mote-accent-hover: #5cacff;
+  --mote-accent-soft: rgba(64, 156, 255, 0.22);
+  --mote-wash-subtle: rgba(255, 255, 255, 0.065);
+  --mote-wash-hover: rgba(255, 255, 255, 0.11);
+  --mote-wash-active: rgba(255, 255, 255, 0.20);
   --mote-amber: #fbbf24;
-  --mote-amber-soft: rgba(251, 191, 36, 0.15);
-  --mote-danger: #f87171;
-  --mote-shadow: 0 10px 32px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --mote-amber-soft: rgba(251, 191, 36, 0.18);
+  --mote-danger: #fb7185;
+  --mote-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.38), 0 16px 42px -8px rgba(2, 6, 20, 0.56);
+  --mote-shadow-hover: 0 6px 18px -2px rgba(0, 0, 0, 0.48), 0 24px 54px -8px rgba(32, 92, 220, 0.26);
+  --mote-shadow-pill: 0 2px 8px -1px rgba(0, 0, 0, 0.36), 0 10px 26px -4px rgba(2, 6, 18, 0.52);
+  --mote-shadow-float: 0 5px 16px -2px rgba(0, 0, 0, 0.48), 0 16px 32px -6px rgba(2, 6, 20, 0.66);
+  --mote-shadow-sheet: 0 8px 20px -3px rgba(0, 0, 0, 0.58), 0 22px 42px -8px rgba(1, 4, 16, 0.76);
+  --mote-shadow-accent: 0 2px 8px -1px rgba(48, 148, 255, 0.22), 0 7px 16px -3px rgba(32, 124, 255, 0.32);
+  --mote-glass-blur: blur(22px) saturate(185%);
 }
 
 [data-opaque="true"] {
+  --mote-canvas-veil: var(--mote-canvas-solid);
   --mote-surface: var(--mote-surface-solid);
   --mote-card: var(--mote-surface-solid);
-  --mote-sidebar: var(--mote-surface-solid);
+  --mote-sidebar: #e8f0fb;
   --mote-glass-blur: none;
+}
+
+.dark[data-opaque="true"] {
+  --mote-sidebar: #151e32;
 }
 
 [data-font-scale="small"] {
@@ -74,27 +110,190 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+/* Continuous Edge-to-Edge macOS 26 Tahoe 6-Layer Oklab Prism-Aurora Backdrop */
 .mote-app-bg {
   background:
-    radial-gradient(ellipse 70% 55% at 15% 0%, rgba(0, 122, 255, 0.08), transparent 60%),
-    radial-gradient(ellipse 60% 50% at 85% 10%, rgba(99, 102, 241, 0.06), transparent 60%),
-    var(--mote-bg);
+    radial-gradient(62% 62% at 12% 10%, rgba(72, 162, 255, 0.56) 0%, rgba(126, 194, 255, 0.24) 48%, transparent 100%),
+    radial-gradient(56% 56% at 86% 14%, rgba(176, 142, 255, 0.52) 0%, rgba(204, 182, 255, 0.20) 50%, transparent 100%),
+    radial-gradient(44% 44% at 49% 24%, rgba(255, 255, 255, 0.64) 0%, transparent 100%),
+    radial-gradient(58% 58% at 16% 90%, rgba(82, 222, 210, 0.48) 0%, rgba(138, 234, 224, 0.20) 52%, transparent 100%),
+    radial-gradient(52% 52% at 88% 86%, rgba(255, 190, 216, 0.42) 0%, transparent 100%),
+    linear-gradient(138deg, #b8d9fc 0%, #dfd8fb 48%, #bbece7 100%);
+}
+
+.dark .mote-app-bg {
+  background:
+    radial-gradient(62% 62% at 14% 12%, rgba(36, 134, 255, 0.48) 0%, rgba(28, 96, 224, 0.20) 48%, transparent 100%),
+    radial-gradient(56% 56% at 84% 16%, rgba(148, 86, 255, 0.40) 0%, rgba(104, 62, 208, 0.16) 50%, transparent 100%),
+    radial-gradient(46% 46% at 50% 26%, rgba(42, 198, 240, 0.24) 0%, transparent 100%),
+    radial-gradient(58% 58% at 18% 88%, rgba(22, 196, 188, 0.34) 0%, rgba(16, 132, 146, 0.12) 52%, transparent 100%),
+    radial-gradient(52% 52% at 86% 84%, rgba(186, 84, 214, 0.26) 0%, transparent 100%),
+    linear-gradient(138deg, #07132c 0%, #0d102a 46%, #051a27 100%);
 }
 
 [data-opaque="true"] .mote-app-bg {
   background: var(--mote-bg);
 }
 
-.mote-glass {
-  background: var(--mote-surface);
-  backdrop-filter: var(--mote-glass-blur);
-  -webkit-backdrop-filter: var(--mote-glass-blur);
-  border: 1px solid var(--mote-border);
+/* Route Stage Veil: transparent on Home/Graph/Settings, calm frosted veil on Note/Collection */
+.mote-stage-veil-prose {
+  background: var(--mote-canvas-veil);
+}
+.mote-stage-veil-canvas {
+  background: var(--mote-canvas-solid);
 }
 
-/* Persistent docked panels rely on native macOS window vibrancy without per-frame CSS backdrop readback */
+/* Tier 1: Floating Liquid Glass Capsule (Topbar breadcrumbs, Search pill, Tool clusters) */
+.mote-glass-pill {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: var(--mote-glass-blur);
+  -webkit-backdrop-filter: var(--mote-glass-blur);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    inset 0 -0.5px 0 rgba(15, 28, 56, 0.06),
+    var(--mote-shadow-pill);
+}
+.dark .mote-glass-pill {
+  background: rgba(30, 40, 62, 0.56);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    var(--mote-shadow-pill);
+}
+[data-opaque="true"] .mote-glass-pill {
+  background: #f1f6fe;
+  border-color: var(--mote-border);
+}
+.dark[data-opaque="true"] .mote-glass-pill {
+  background: #1e283e;
+  border-color: var(--mote-border);
+}
+
+/* Active Glass Bubble inside segmented Liquid Glass pills (All | Favorites, Grid | List) */
+.mote-glass-bubble {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 2px 8px -1px rgba(24, 56, 120, 0.14);
+}
+.dark .mote-glass-bubble {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 2px 8px -1px rgba(0, 0, 0, 0.40);
+}
+
+/* Tier 2: Freestanding 24px Rounded Liquid Glass Sidebar Island (Docked & Hover-Float) */
+.mote-glass-sidebar {
+  background: var(--mote-sidebar);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    var(--mote-shadow-float);
+}
+.dark .mote-glass-sidebar {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    var(--mote-shadow-float);
+}
+[data-opaque="true"] .mote-glass-sidebar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: var(--mote-border);
+}
+
+/* Tier 3: Liquid Glass Popover & Context Menus (18px radius) */
+.mote-glass {
+  background: rgba(252, 254, 255, 0.84);
+  backdrop-filter: var(--mote-glass-blur);
+  -webkit-backdrop-filter: var(--mote-glass-blur);
+  border: 1px solid rgba(255, 255, 255, 0.90);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    var(--mote-shadow-float);
+}
+.dark .mote-glass {
+  background: rgba(24, 33, 53, 0.84);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    var(--mote-shadow-float);
+}
+[data-opaque="true"] .mote-glass {
+  background: var(--mote-surface-solid);
+  border-color: var(--mote-border-strong);
+}
+
+/* Tier 4: Floating Inset Liquid Glass Drawers (24px radius: Side-Peek, Comments, History) */
+.mote-glass-drawer {
+  background: rgba(250, 253, 255, 0.90);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    var(--mote-shadow-float);
+}
+.dark .mote-glass-drawer {
+  background: rgba(22, 30, 48, 0.90);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    var(--mote-shadow-float);
+}
+[data-opaque="true"] .mote-glass-drawer {
+  background: var(--mote-surface-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: var(--mote-border-strong);
+}
+
+/* Tier 5: Elevated Liquid Glass Modal Sheet (26px radius: Command Palette, Onboarding) */
+.mote-glass-sheet {
+  background: rgba(252, 254, 255, 0.88);
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    var(--mote-shadow-sheet);
+}
+.dark .mote-glass-sheet {
+  background: rgba(22, 31, 50, 0.88);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    var(--mote-shadow-sheet);
+}
+[data-opaque="true"] .mote-glass-sheet {
+  background: var(--mote-surface-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Tier 6: Luminous Brand-Blue Liquid Glass Accent Pill */
+.mote-glass-accent {
+  background: linear-gradient(180deg, rgba(24, 138, 255, 0.95) 0%, rgba(0, 122, 255, 0.95) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    var(--mote-shadow-accent);
+  color: #ffffff;
+}
+.dark .mote-glass-accent {
+  background: linear-gradient(180deg, rgba(72, 166, 255, 0.94) 0%, rgba(46, 148, 255, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+/* Legacy chrome surface helper (used on secondary pane bars & standalone windows) */
 .mote-chrome {
   background: var(--mote-surface);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
   border-color: var(--mote-border);
 }
 
@@ -102,10 +301,36 @@ body,
   contain: layout style;
 }
 
+/* Refractive Liquid Glass Gallery & Settings Cards (22px squircle radius) */
 .mote-card {
   background: var(--mote-card);
-  border: 1px solid var(--mote-border);
-  box-shadow: var(--mote-shadow);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    var(--mote-shadow);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease;
+}
+.dark .mote-card {
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    var(--mote-shadow);
+}
+.mote-card-interactive:hover {
+  transform: translateY(-2.5px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    var(--mote-shadow-hover);
+}
+.dark .mote-card-interactive:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    var(--mote-shadow-hover);
+}
+[data-opaque="true"] .mote-card {
+  background: var(--mote-surface-solid);
+  border-color: var(--mote-border);
 }
 
 .mote-drag-region {

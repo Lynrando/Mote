@@ -494,74 +494,40 @@ export function Sidebar({
     <aside
       onMouseLeave={onMouseLeave}
       style={{ width: sidebarWidth }}
-      className={`mote-no-print relative flex flex-col select-none ${
-        floating
-          ? 'mote-glass fixed top-12 left-3 bottom-3 z-40 rounded-2xl shadow-2xl'
-          : `mote-chrome h-full shrink-0 border-r border-[var(--mote-border)] ${IS_MAC ? 'pt-10' : 'pt-2'}`
+      className={`mote-glass-sidebar mote-no-print relative flex flex-col overflow-hidden rounded-[24px] select-none ${
+        floating ? 'fixed top-[62px] left-[10px] bottom-[10px] z-40' : 'h-full shrink-0'
       }`}
     >
-      {/* Vault header & quick search */}
-      <div className="px-3 pt-2.5 pb-2">
-        <div className="relative flex items-center justify-between gap-1">
+      {/* Top 46px Header Row (traffic-light safe on macOS docked island) */}
+      {!floating && (
+        <div
+          className={`mote-drag-region flex h-[44px] shrink-0 items-center justify-end px-3 ${
+            IS_MAC ? 'pl-[72px]' : 'pl-3'
+          }`}
+        >
           <button
             type="button"
-            onClick={() => setVaultMenuOpen((v) => !v)}
-            className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs font-semibold hover:bg-zinc-500/8 cursor-pointer"
-          >
-            <span className="truncate">{vaults?.current_name || 'Mote Vault'}</span>
-          </button>
-          <button
-            type="button"
-            title={`Toggle sidebar (${modKey('CmdOrCtrl+\\')})`}
+            title={`Collapse sidebar (${modKey('CmdOrCtrl+\\')})`}
             onClick={() => void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed })}
-            className="rounded-lg p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+            className="mote-no-drag inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
-
-          {vaultMenuOpen && (
-            <div className="mote-glass absolute left-0 top-full z-50 mt-1 w-60 rounded-xl p-1.5 text-xs shadow-xl">
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-                Switch Vault
-              </div>
-              {(vaults?.recent || []).map((v) => (
-                <button
-                  key={v.path}
-                  type="button"
-                  onClick={() => {
-                    setVaultMenuOpen(false);
-                    void switchVault(v.path);
-                  }}
-                  className="block w-full truncate rounded-lg px-2 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  {v.name} {v.path === dataDir ? '✓' : ''}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={async () => {
-                  setVaultMenuOpen(false);
-                  const chosen = await window.moteDesktop?.pickFolder('Open or Create Vault');
-                  if (chosen) await switchVault(chosen);
-                }}
-                className="mt-1 block w-full rounded-lg border-t border-[var(--mote-border)] px-2 py-1.5 text-left text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                + Open Folder…
-              </button>
-            </div>
-          )}
         </div>
+      )}
 
+      {/* Search Trigger Capsule (recessed translucent glass inside sidebar island) */}
+      <div className={`px-3 pb-2 ${floating ? 'pt-3' : 'pt-0.5'}`}>
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="mt-2 flex w-full items-center justify-between rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/70 px-2.5 py-1.5 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] cursor-pointer"
+          className="flex w-full items-center justify-between rounded-full border border-[var(--mote-border)] bg-[var(--mote-wash-subtle)] px-3 py-1.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-2">
             <Search className="h-3.5 w-3.5" />
             Search…
           </span>
-          <kbd className="font-mono text-[10px]">{modKey('CmdOrCtrl+K')}</kbd>
+          <kbd className="font-mono text-[10px] opacity-75">{modKey('CmdOrCtrl+K')}</kbd>
         </button>
       </div>
 
@@ -816,29 +782,62 @@ export function Sidebar({
       </DragOverlay>
       </DndContext>
 
-      {/* Calm Footer: Subtle Quick Note Action + Settings (zero competing bright primary CTA) */}
-      <div className="flex items-center justify-between border-t border-[var(--mote-border)] px-2.5 py-2 text-xs">
-        <button
-          type="button"
-          title={`New Note (${modKey('CmdOrCtrl+N')})`}
-          onClick={() => void createAndOpenNote()}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>New Note</span>
-        </button>
+      {/* Bottom-Pinned 46px Single Settings + Vault Footer Row (1:1 main/sidebar.go) */}
+      <div className="relative flex h-[46px] shrink-0 items-center justify-between gap-1 border-t border-[var(--mote-border)] px-2.5 text-xs">
         <button
           type="button"
           title={`Settings (${modKey('CmdOrCtrl+,')})`}
           onClick={() => navigate({ kind: 'settings' })}
-          className={`rounded-lg p-1.5 cursor-pointer ${
+          className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-1.5 text-left cursor-pointer ${
             route.kind === 'settings'
-              ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-              : 'text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)]'
+              ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
           }`}
         >
-          <Settings className="h-4 w-4" />
+          <Settings className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Settings</span>
         </button>
+
+        <button
+          type="button"
+          title="Switch Vault"
+          onClick={() => setVaultMenuOpen((v) => !v)}
+          className="max-w-[96px] shrink-0 truncate rounded-full border border-[var(--mote-border)] bg-[var(--mote-wash-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+        >
+          {vaults?.current_name || 'Vault'}
+        </button>
+
+        {vaultMenuOpen && (
+          <div className="mote-glass mote-pop-in absolute right-2 bottom-full z-50 mb-2 w-60 rounded-[18px] p-1.5 text-xs">
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+              Switch Vault
+            </div>
+            {(vaults?.recent || []).map((v) => (
+              <button
+                key={v.path}
+                type="button"
+                onClick={() => {
+                  setVaultMenuOpen(false);
+                  void switchVault(v.path);
+                }}
+                className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              >
+                {v.name} {v.path === dataDir ? '✓' : ''}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={async () => {
+                setVaultMenuOpen(false);
+                const chosen = await window.moteDesktop?.pickFolder('Open or Create Vault');
+                if (chosen) await switchVault(chosen);
+              }}
+              className="mt-1 block w-full rounded-xl border-t border-[var(--mote-border)] px-2.5 py-1.5 text-left text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              + Open Folder…
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Sidebar Row Overflow Action Popover */}

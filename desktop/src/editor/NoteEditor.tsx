@@ -1449,24 +1449,39 @@ export default function NoteEditor({
 
   return (
     <div data-active-note-id={note?.id || ''} className="relative flex h-full min-h-0 flex-1 overflow-hidden">
-      {/* Unified Single-Row Topbar Integration for Primary Non-Split Note */}
-      <TopbarLeft enabled={useGlobalTopbar && !compact}>{noteHeaderLeft}</TopbarLeft>
+      {/* Floating Liquid Glass Topbar Capsules for Primary Non-Split Note (1:1 main/topbar.go) */}
+      <TopbarLeft enabled={useGlobalTopbar && !compact}>
+        <div className="mote-glass-pill inline-flex h-[34px] max-w-[460px] items-center gap-1.5 rounded-full px-3.5">
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home' })}
+            className="shrink-0 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Workspace
+          </button>
+          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--mote-muted)] opacity-45" />
+          {noteHeaderLeft}
+        </div>
+      </TopbarLeft>
       <TopbarRight enabled={useGlobalTopbar && !compact}>
-        <div className={`flex items-center transition-opacity ${focusMode ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
+        <div
+          className={`mote-glass-pill inline-flex h-[34px] items-center rounded-full px-1.5 transition-opacity ${
+            focusMode ? 'opacity-25 hover:opacity-100' : 'opacity-100'
+          }`}
+        >
           {noteHeaderActions}
         </div>
-        <div className="mx-1 h-4 w-px bg-[var(--mote-border)]" />
       </TopbarRight>
 
-      {/* Main document scroll area */}
+      {/* Main document scroll area (full-bleed beneath floating glass capsules) */}
       <div
         ref={scrollContainerRef}
         data-mote-scroll={scrollTarget}
-        className="relative flex-1 overflow-y-auto px-6 pb-28 pt-5 md:px-10"
+        className={`relative flex-1 overflow-y-auto px-6 pb-28 md:px-10 ${useGlobalTopbar && !compact ? 'pt-[74px]' : 'pt-5'}`}
       >
         {/* Full-canvas Version History Snapshot Preview Banner */}
         {previewRev && (
-          <div className="mote-glass mote-no-print sticky top-2 z-30 mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--mote-amber)]/45 bg-[var(--mote-amber-soft)] px-3.5 py-2 text-xs shadow-lg">
+          <div className={`mote-glass mote-no-print sticky z-30 mx-auto mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-[18px] border border-[var(--mote-amber)]/45 bg-[var(--mote-amber-soft)] px-3.5 py-2 text-xs ${!compact && useGlobalTopbar ? 'top-[62px]' : 'top-2'}`}>
             <div className="flex items-center gap-2 font-medium">
               <History className="h-4 w-4 text-[var(--mote-amber)]" />
               <span>
@@ -1523,6 +1538,7 @@ export default function NoteEditor({
             regexError={findRegexError}
             showReplace={showReplace}
             replaceQuery={replaceQuery}
+            topOffset={!compact && useGlobalTopbar}
             onChangeOptions={applyFindOptions}
             onChangeReplace={setReplaceQuery}
             onToggleReplace={() => setShowReplace((v) => !v)}
@@ -1539,7 +1555,7 @@ export default function NoteEditor({
 
         {/* Floating Outline TOC (anchored inside editor pane — never overlaps docked Sidebar) */}
         {tocOpen && headings.length > 0 && (
-          <div className="mote-glass mote-no-print sticky top-3 left-3 z-30 float-left mr-4 max-h-[60vh] w-56 overflow-y-auto rounded-xl p-2.5 shadow-lg">
+          <div className={`mote-glass mote-no-print sticky left-3 z-30 float-left mr-4 max-h-[60vh] w-56 overflow-y-auto rounded-[18px] p-2.5 ${!compact && useGlobalTopbar ? 'top-[68px]' : 'top-3'}`}>
             <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--mote-muted)]">
               <span>Outline</span>
               <button type="button" onClick={() => setTocOpen(false)} className="cursor-pointer">
@@ -1994,7 +2010,7 @@ export default function NoteEditor({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="mote-glass w-full max-w-md rounded-2xl p-5 text-xs shadow-2xl"
+            className="mote-glass-sheet w-full max-w-md rounded-[26px] p-5 text-xs"
           >
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">

@@ -618,7 +618,7 @@ export function CommandPalette() {
             setCommandPaletteOpen(false);
           }
         }}
-        className="mote-glass mote-pop-in w-[92vw] max-w-xl overflow-hidden rounded-2xl shadow-2xl"
+        className="mote-glass-sheet mote-pop-in w-[92vw] max-w-xl overflow-hidden rounded-[26px]"
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--mote-border)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--mote-muted)]" />

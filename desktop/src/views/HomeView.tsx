@@ -31,7 +31,7 @@ import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/for
 import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { SortableSurface, useMoteDndSensors } from '../components/DndPrimitives';
-import { TopbarLeft } from '../components/TopbarSlot';
+import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { SEMANTIC_COLORS, parsePropertyConfig, resolveOption } from './collections/collectionQuery';
 
 type BatchItemKey = `note:${string}` | `board:${string}` | `col:${string}` | `folder:${string}`;
@@ -310,153 +310,199 @@ export default function HomeView({
     return chain;
   }, [currentFolder, workspace]);
 
-  return (
-    <div data-mote-scroll="primary" className="h-full overflow-y-auto px-6 pb-24 pt-5 md:px-10">
-      <TopbarLeft enabled={useGlobalTopbar && Boolean(currentFolder || tag || filter !== 'all')}>
-        <div className="flex min-w-0 items-center gap-1 text-xs text-[var(--mote-muted)]">
+  const totalBrowseItems = subfolders.length + collections.length + whiteboards.length + notes.length;
+
+  const browseRightControls = (
+    <div className="mote-glass-pill inline-flex h-[34px] items-center gap-1 rounded-full px-1.5 text-xs">
+      <select
+        value={sortMode}
+        onChange={(e) => void updatePrefs({ home_sort_mode: e.target.value as 'updated' | 'created' | 'title' | 'manual' })}
+        className="h-[26px] rounded-full bg-transparent px-2 text-xs text-[var(--mote-fg)] outline-none hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+      >
+        <option value="updated">Updated</option>
+        <option value="created">Created</option>
+        <option value="title">Title</option>
+        <option value="manual">Manual</option>
+      </select>
+
+      <div className="h-3.5 w-px bg-[var(--mote-border)]" />
+
+      <div className="inline-flex h-[26px] items-center gap-0.5 rounded-full p-0.5">
+        <button
+          type="button"
+          title="Grid view"
+          onClick={() => void updatePrefs({ home_view_mode: 'grid' })}
+          className={`inline-flex h-[22px] w-[24px] items-center justify-center rounded-full cursor-pointer ${
+            viewMode === 'grid' ? 'mote-glass-bubble text-[var(--mote-fg)]' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+          }`}
+        >
+          <LayoutGrid className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="List view"
+          onClick={() => void updatePrefs({ home_view_mode: 'list' })}
+          className={`inline-flex h-[22px] w-[24px] items-center justify-center rounded-full cursor-pointer ${
+            viewMode === 'list' ? 'mote-glass-bubble text-[var(--mote-fg)]' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+          }`}
+        >
+          <List className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="h-3.5 w-px bg-[var(--mote-border)]" />
+
+      <button
+        type="button"
+        onClick={() => {
+          setBatchMode((v) => !v);
+          setSelectedKeys(new Set());
+        }}
+        className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2.5 text-xs cursor-pointer ${
+          batchMode
+            ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+            : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+        }`}
+      >
+        <CheckSquare className="h-3.5 w-3.5" />
+        <span>Select</span>
+      </button>
+
+      {noteTemplates.length > 0 && (
+        <div className="relative">
           <button
             type="button"
-            onClick={() => navigate({ kind: 'home' })}
-            className="shrink-0 rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+            aria-label="New note from template"
+            onClick={() => setTemplateMenuOpen((v) => !v)}
+            className="inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
-            Workspace
+            <Files className="h-3.5 w-3.5" />
+            <ChevronDown className="h-3 w-3 opacity-70" />
           </button>
-          {folderChain.map((f, idx) => (
-            <React.Fragment key={f.id}>
-              <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
-              <button
-                type="button"
-                onClick={() => navigate({ kind: 'home', folderId: f.id })}
-                className={`truncate rounded px-1.5 py-0.5 cursor-pointer ${
-                  idx === folderChain.length - 1
-                    ? 'font-medium text-[var(--mote-fg)]'
-                    : 'hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)]'
-                }`}
-              >
-                {f.name}
-              </button>
-            </React.Fragment>
-          ))}
-          {!currentFolder && (tag || filter !== 'all') && (
-            <>
-              <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
-              <span className="truncate font-medium text-[var(--mote-fg)]">{headingTitle}</span>
-            </>
+          {templateMenuOpen && (
+            <div className="mote-glass mote-pop-in absolute right-0 top-full z-40 mt-2 w-56 rounded-[18px] p-1.5 text-xs">
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+                Note Templates
+              </div>
+              {noteTemplates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={async () => {
+                    setTemplateMenuOpen(false);
+                    const created = await api.instantiateTemplate(tpl.id, { folder_id: folderId });
+                    await refreshWorkspace();
+                    navigate({ kind: 'note', noteId: created.id });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  <Files className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                  <span className="truncate">{tpl.name}</span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
-      </TopbarLeft>
+      )}
+    </div>
+  );
 
-      <div className="mx-auto max-w-6xl">
-        {/* Calm Header Bar (Zero Duplicate Primary CTAs — Creation Lives in Topbar +) */}
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            {currentFolder && (
-              <button
-                type="button"
-                onClick={() => navigate({ kind: 'home', folderId: currentFolder.parent_id ?? null })}
-                className="rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                ← Back
-              </button>
-            )}
-            <h1 className="text-2xl font-bold tracking-tight">{headingTitle}</h1>
-            {prefs.sidebar_collapsed && (filter !== 'all' || tag) && (
+  return (
+    <div
+      data-mote-scroll="primary"
+      className={`h-full overflow-y-auto px-8 pb-24 ${useGlobalTopbar ? 'pt-[74px]' : 'pt-4'}`}
+    >
+      {/* Floating Liquid Glass Left Topbar Capsule (1:1 main/topbar.go renderBrowseTopBar) */}
+      <TopbarLeft enabled={useGlobalTopbar}>
+        {!currentFolder && !tag && filter !== 'tags' ? (
+          <div className="mote-glass-pill inline-flex h-[34px] items-center gap-0.5 rounded-full p-[3px] text-xs">
+            <button
+              type="button"
+              onClick={() => navigate({ kind: 'home', filter: 'all' })}
+              className={`h-full rounded-full px-3.5 transition-all cursor-pointer ${
+                filter === 'all'
+                  ? 'mote-glass-bubble font-semibold text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+              }`}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
+              className={`h-full rounded-full px-3.5 transition-all cursor-pointer ${
+                filter === 'favorites'
+                  ? 'mote-glass-bubble font-semibold text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+              }`}
+            >
+              Favorites
+            </button>
+          </div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="mote-glass-pill inline-flex h-[34px] min-w-0 items-center gap-1 rounded-full px-3.5 text-xs text-[var(--mote-muted)]">
               <button
                 type="button"
                 onClick={() => navigate({ kind: 'home' })}
-                className="rounded-lg border border-[var(--mote-border)] px-2 py-0.5 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="shrink-0 rounded-full px-1 py-0.5 hover:text-[var(--mote-fg)] cursor-pointer"
               >
-                ← Workspace
+                Workspace
               </button>
+              {folderChain.map((f, idx) => (
+                <React.Fragment key={f.id}>
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />
+                  <button
+                    type="button"
+                    onClick={() => navigate({ kind: 'home', folderId: f.id })}
+                    className={`truncate rounded-full px-1 py-0.5 cursor-pointer ${
+                      idx === folderChain.length - 1
+                        ? 'font-semibold text-[var(--mote-fg)]'
+                        : 'hover:text-[var(--mote-fg)]'
+                    }`}
+                  >
+                    {f.name}
+                  </button>
+                </React.Fragment>
+              ))}
+              {!currentFolder && (tag || filter === 'tags') && (
+                <>
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />
+                  <span className="truncate font-semibold text-[var(--mote-fg)]">{headingTitle}</span>
+                </>
+              )}
+            </div>
+            {currentFolder && (
+              <span className="shrink-0 text-xs text-[var(--mote-muted)]">
+                {totalBrowseItems} {totalBrowseItems === 1 ? 'item' : 'items'}
+              </span>
             )}
           </div>
+        )}
+      </TopbarLeft>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              value={sortMode}
-              onChange={(e) => void updatePrefs({ home_sort_mode: e.target.value as 'updated' | 'created' | 'title' | 'manual' })}
-              className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs outline-none cursor-pointer"
-            >
-              <option value="updated">Sort: Updated</option>
-              <option value="created">Sort: Created</option>
-              <option value="title">Sort: Title</option>
-              <option value="manual">Sort: Manual</option>
-            </select>
+      {/* Floating Liquid Glass Right Topbar Capsule (Sort · Grid/List · Select) */}
+      <TopbarRight enabled={useGlobalTopbar}>{browseRightControls}</TopbarRight>
 
-            <div className="flex items-center rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] p-0.5">
-              <button
-                type="button"
-                title="Grid view"
-                onClick={() => void updatePrefs({ home_view_mode: 'grid' })}
-                className={`rounded-md p-1.5 cursor-pointer ${viewMode === 'grid' ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'}`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                title="List view"
-                onClick={() => void updatePrefs({ home_view_mode: 'list' })}
-                className={`rounded-md p-1.5 cursor-pointer ${viewMode === 'list' ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'}`}
-              >
-                <List className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setBatchMode((v) => !v);
-                setSelectedKeys(new Set());
-              }}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer ${
-                batchMode
-                  ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                  : 'border-[var(--mote-border)] bg-[var(--mote-card)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
-              }`}
-            >
-              <CheckSquare className="h-3.5 w-3.5" />
-              Select
-            </button>
-
-            {noteTemplates.length > 0 && (
-              <div className="relative">
+      <div className="mx-auto max-w-[1120px]">
+        {/* Compact fallback header only when inside Split View (not using global floating pills) */}
+        {!useGlobalTopbar && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {currentFolder && (
                 <button
                   type="button"
-                  aria-label="New note from template"
-                  onClick={() => setTemplateMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  onClick={() => navigate({ kind: 'home', folderId: currentFolder.parent_id ?? null })}
+                  className="rounded-full border border-[var(--mote-border)] px-2.5 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
                 >
-                  <Files className="h-3.5 w-3.5" />
-                  Templates
-                  <ChevronDown className="h-3 w-3 opacity-70" />
+                  ← Back
                 </button>
-                {templateMenuOpen && (
-                  <div className="mote-glass mote-pop-in absolute right-0 top-full z-40 mt-1.5 w-56 rounded-xl p-1 text-xs shadow-xl">
-                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-                      Note Templates
-                    </div>
-                    {noteTemplates.map((tpl) => (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={async () => {
-                          setTemplateMenuOpen(false);
-                          const created = await api.instantiateTemplate(tpl.id, { folder_id: folderId });
-                          await refreshWorkspace();
-                          navigate({ kind: 'note', noteId: created.id });
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                      >
-                        <Files className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
-                        <span className="truncate">{tpl.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+              <h1 className="text-xl font-bold tracking-tight">{headingTitle}</h1>
+            </div>
+            {browseRightControls}
           </div>
-        </div>
+        )}
 
         {/* Custom Home Note Pin Card */}
         {homeNote && (
@@ -589,13 +635,99 @@ export default function HomeView({
           </div>
         )}
 
-        {/* Frosted 3-Sheet Folder Pockets */}
-        {subfolders.length > 0 && (
-          <section className="mb-7">
-            <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Folders
+        {/* Unified 5:6 Liquid Glass Craft Gallery Grid (Folders, Collections, Canvases & Notes share 5:6 footprint) */}
+        {totalBrowseItems === 0 ? (
+          <div className="mote-card flex flex-col items-center justify-center rounded-[22px] py-16 text-center">
+            {filter === 'favorites' ? (
+              <>
+                <Star className="h-8 w-8 text-amber-500/45" />
+                <p className="mt-3 text-sm font-medium">No favorites yet</p>
+                <p className="mt-1 text-xs text-[var(--mote-muted)]">Star any note or canvas to keep it pinned here.</p>
+                <button
+                  type="button"
+                  onClick={() => navigate({ kind: 'home' })}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-4 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                >
+                  Browse Workspace
+                </button>
+              </>
+            ) : filter === 'tags' || tag ? (
+              <>
+                <Hash className="h-8 w-8 text-[var(--mote-muted)]/40" />
+                <p className="mt-3 text-sm font-medium">{tag ? `No notes tagged #${tag}` : 'No tagged notes yet'}</p>
+                <p className="mt-1 text-xs text-[var(--mote-muted)]">Add tags inside any note to group related ideas.</p>
+                <button
+                  type="button"
+                  onClick={() => void createAndOpenNote({ folderId })}
+                  className="mote-glass-accent mt-4 inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New Note
+                </button>
+              </>
+            ) : (
+              <>
+                <FileText className="h-8 w-8 text-[var(--mote-muted)]/40" />
+                <p className="mt-3 text-sm font-medium">
+                  {currentFolder ? `"${currentFolder.name}" is empty` : 'No notes here yet'}
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void createAndOpenNote({ folderId })}
+                    className="mote-glass-accent inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Note
+                  </button>
+                  {currentFolder ? (
+                    <button
+                      type="button"
+                      onClick={() => setCreatingFolder(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-4 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" /> New Subfolder
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void createAndOpenWhiteboard({ folderId })}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-4 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+                    >
+                      <Shapes className="h-3.5 w-3.5 text-emerald-500" /> New Canvas
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : viewMode === 'list' ? (
+          <div className="mote-card overflow-hidden rounded-[22px]">
+            {/* Clickable List Column Headers */}
+            <div className="flex items-center justify-between border-b border-[var(--mote-border)] bg-[var(--mote-wash-subtle)] px-4 py-2 text-[11px] font-semibold text-[var(--mote-muted)]">
+              <button
+                type="button"
+                onClick={() => void updatePrefs({ home_sort_mode: 'title' })}
+                className={`cursor-pointer hover:text-[var(--mote-fg)] ${sortMode === 'title' ? 'text-[var(--mote-accent)]' : ''}`}
+              >
+                Title
+              </button>
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => void updatePrefs({ home_sort_mode: 'created' })}
+                  className={`cursor-pointer hover:text-[var(--mote-fg)] ${sortMode === 'created' ? 'text-[var(--mote-accent)]' : ''}`}
+                >
+                  Created
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void updatePrefs({ home_sort_mode: 'updated' })}
+                  className={`w-16 text-right cursor-pointer hover:text-[var(--mote-fg)] ${sortMode === 'updated' ? 'text-[var(--mote-accent)]' : ''}`}
+                >
+                  Updated
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4">
+            <div className="divide-y divide-[var(--mote-border)]">
               {subfolders.map((f) => {
                 const count = folderItemCount(f.id);
                 const bKey: BatchItemKey = `folder:${f.id}`;
@@ -604,123 +736,57 @@ export default function HomeView({
                   <div
                     key={f.id}
                     onClick={() => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'home', folderId: f.id }))}
-                    className={`mote-card group relative cursor-pointer rounded-2xl p-4 transition-transform hover:-translate-y-0.5 ${
-                      checked ? 'ring-2 ring-[var(--mote-accent)]' : 'hover:border-[var(--mote-accent)]'
+                    className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 ${
+                      checked ? 'bg-[var(--mote-accent-soft)]/55' : 'hover:bg-[var(--mote-wash-hover)]'
                     }`}
                   >
-                    {/* Subtle 3-sheet pocket decorative top tab */}
-                    <div className="mb-3 flex items-start justify-between">
-                      <div className="relative flex h-10 w-12 items-end">
-                        <span className="absolute top-0 left-1 right-1 h-7 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/60" />
-                        <span className="absolute top-1 left-0.5 right-0.5 h-7 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/80" />
-                        <span className="relative flex h-8 w-12 items-center justify-center rounded-xl bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
-                          <Folder className="h-4 w-4" />
-                        </span>
-                      </div>
+                    <div className="flex min-w-0 items-center gap-3">
+                      {batchMode && <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
+                      <Folder className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
+                      <span className="truncate text-sm font-medium">{f.name}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
+                      <span>{count} items</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setCardMenu({ kind: 'folder', id: f.id, label: f.name });
                         }}
-                        className="rounded-md p-1 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
+                        className="rounded p-1 opacity-0 group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                     </div>
-                    <div className="truncate text-sm font-semibold">{f.name}</div>
-                    <div className="mt-0.5 text-xs text-[var(--mote-muted)]">
-                      {count} {count === 1 ? 'item' : 'items'}
-                    </div>
                   </div>
                 );
               })}
-            </div>
-          </section>
-        )}
-
-        {/* Collections & Canvases row */}
-        {(collections.length > 0 || whiteboards.length > 0) && (
-          <section className="mb-7">
-            <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Collections &amp; Canvases
-            </div>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {collections.map((c) => {
-                const colRecords = (workspace?.notes || [])
-                  .filter((n) => !n.deleted_at && n.database_id === c.id)
-                  .sort((a, b) => b.updated_at - a.updated_at);
-                const rowCount = colRecords.length;
-                const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id);
-                const statusProp = colProps.find((p) => p.type === 'status') ?? colProps.find((p) => p.type === 'select');
-                const statusOpts = statusProp ? parsePropertyConfig(statusProp.config_json).options : [];
-                const previewRows = colRecords.slice(0, 3);
+                const rowCount = (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === c.id).length;
                 const bKey: BatchItemKey = `col:${c.id}`;
                 const checked = selectedKeys.has(bKey);
                 return (
                   <div
                     key={c.id}
-                    onClick={(e) =>
-                      batchMode
-                        ? toggleSelectKey(bKey)
-                        : navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })
-                    }
-                    className={`mote-card group flex cursor-pointer flex-col justify-between overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 ${
-                      checked ? 'ring-2 ring-[var(--mote-accent)]' : 'hover:border-[var(--mote-accent)]'
+                    onClick={(e) => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey }))}
+                    className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 ${
+                      checked ? 'bg-[var(--mote-accent-soft)]/55' : 'hover:bg-[var(--mote-wash-hover)]'
                     }`}
                   >
-                    {/* Miniature Record Preview Surface (mirrors Canvas thumbnail balance) */}
-                    <div className="flex h-24 flex-col justify-center gap-1 border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-2">
-                      {previewRows.length > 0 ? (
-                        previewRows.map((rec) => {
-                          let dotCls = 'bg-indigo-400/70';
-                          if (statusProp) {
-                            const pv = (workspace?.property_values || []).find(
-                              (v) => !v.deleted_at && v.note_id === rec.id && v.property_id === statusProp.id,
-                            );
-                            const rawVal = unwrapPropValue(pv?.value_json);
-                            const opt = resolveOption(statusOpts, rawVal);
-                            const sem = SEMANTIC_COLORS.find((sc) => sc.id === opt?.color);
-                            if (sem) dotCls = sem.dot;
-                          }
-                          return (
-                            <div key={rec.id} className="flex items-center gap-2 text-[11px]">
-                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
-                              <span className="min-w-0 flex-1 truncate text-[var(--mote-fg)]/85">{rec.title || 'Untitled'}</span>
-                            </div>
-                          );
-                        })
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {colProps.slice(0, 4).map((p) => (
-                            <span key={p.id} className="rounded-md border border-[var(--mote-border)] px-1.5 py-0.5 text-[10px] text-[var(--mote-muted)]">
-                              {p.name}
-                            </span>
-                          ))}
-                          {colProps.length === 0 && <span className="text-[11px] text-[var(--mote-muted)]">Empty collection</span>}
-                        </div>
-                      )}
+                    <div className="flex min-w-0 items-center gap-3">
+                      {batchMode && <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
+                      <Layers className="h-4 w-4 shrink-0 text-indigo-500" />
+                      <span className="truncate text-sm font-medium">{c.name}</span>
                     </div>
-
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-500">
-                          <Layers className="h-3.5 w-3.5" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold">{c.name}</div>
-                          <div className="text-[11px] text-[var(--mote-muted)]">
-                            {rowCount} {rowCount === 1 ? 'record' : 'records'}
-                          </div>
-                        </div>
-                      </div>
+                    <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
+                      <span>{rowCount} records</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setCardMenu({ kind: 'col', id: c.id, label: c.name });
                         }}
-                        className="rounded-md p-1 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
+                        className="rounded p-1 opacity-0 group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
@@ -728,45 +794,32 @@ export default function HomeView({
                   </div>
                 );
               })}
-
               {whiteboards.map((w) => {
                 const bKey: BatchItemKey = `board:${w.id}`;
                 const checked = selectedKeys.has(bKey);
-                const adapted = w.thumbnail_svg ? adaptSvgForDarkMode(w.thumbnail_svg, isDark) : '';
                 return (
                   <div
                     key={w.id}
-                    onClick={(e) =>
-                      batchMode
-                        ? toggleSelectKey(bKey)
-                        : navigate({ kind: 'whiteboard', whiteboardId: w.id }, { split: e.metaKey || e.ctrlKey })
-                    }
-                    className={`mote-card group cursor-pointer overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 ${
-                      checked ? 'ring-2 ring-[var(--mote-accent)]' : 'hover:border-[var(--mote-accent)]'
+                    onClick={(e) => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'whiteboard', whiteboardId: w.id }, { split: e.metaKey || e.ctrlKey }))}
+                    className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 ${
+                      checked ? 'bg-[var(--mote-accent-soft)]/55' : 'hover:bg-[var(--mote-wash-hover)]'
                     }`}
                   >
-                    <div className="flex h-24 items-center justify-center border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-2">
-                      {adapted ? (
-                        <div className="h-full w-full [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: adapted }} />
-                      ) : (
-                        <Shapes className="h-7 w-7 text-[var(--mote-muted)]/40" />
-                      )}
+                    <div className="flex min-w-0 items-center gap-3">
+                      {batchMode && <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
+                      <Shapes className="h-4 w-4 shrink-0 text-emerald-500" />
+                      <span className="truncate text-sm font-medium">{w.title}</span>
+                      {w.pinned && <Star className="h-3.5 w-3.5 shrink-0 text-amber-500" fill="currentColor" />}
                     </div>
-                    <div className="flex items-center justify-between px-3.5 py-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold">{w.title}</span>
-                          {w.pinned && <Star className="h-3 w-3 shrink-0 text-amber-500" fill="currentColor" />}
-                        </div>
-                        <div className="text-[11px] text-[var(--mote-muted)]">{w.element_count} elements</div>
-                      </div>
+                    <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
+                      <span>{w.element_count} elements</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setCardMenu({ kind: 'board', id: w.id, label: w.title, pinned: Boolean(w.pinned) });
                         }}
-                        className="rounded-md p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
+                        className="rounded p-1 opacity-0 group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
@@ -774,169 +827,8 @@ export default function HomeView({
                   </div>
                 );
               })}
-            </div>
-          </section>
-        )}
-
-        {/* Notes Grid / List */}
-        <section>
-          <div className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-            Notes ({notes.length})
-          </div>
-
-          {notes.length === 0 ? (
-            <div className="mote-card flex flex-col items-center justify-center rounded-2xl py-14 text-center">
-              {filter === 'favorites' ? (
-                <>
-                  <Star className="h-8 w-8 text-amber-500/45" />
-                  <p className="mt-3 text-sm font-medium">No favorites yet</p>
-                  <p className="mt-1 text-xs text-[var(--mote-muted)]">Star any note or canvas to keep it pinned here.</p>
-                  <button
-                    type="button"
-                    onClick={() => navigate({ kind: 'home' })}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
-                  >
-                    Browse Workspace
-                  </button>
-                </>
-              ) : filter === 'tags' || tag ? (
-                <>
-                  <Hash className="h-8 w-8 text-[var(--mote-muted)]/40" />
-                  <p className="mt-3 text-sm font-medium">{tag ? `No notes tagged #${tag}` : 'No tagged notes yet'}</p>
-                  <p className="mt-1 text-xs text-[var(--mote-muted)]">Add tags inside any note to group related ideas.</p>
-                  <button
-                    type="button"
-                    onClick={() => void createAndOpenNote({ folderId })}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> New Note
-                  </button>
-                </>
-              ) : (
-                <>
-                  <FileText className="h-8 w-8 text-[var(--mote-muted)]/40" />
-                  <p className="mt-3 text-sm font-medium">
-                    {currentFolder ? `"${currentFolder.name}" is empty` : 'No notes here yet'}
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void createAndOpenNote({ folderId })}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> New Note
-                    </button>
-                    {currentFolder ? (
-                      <button
-                        type="button"
-                        onClick={() => setCreatingFolder(true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
-                      >
-                        <FolderPlus className="h-3.5 w-3.5" /> New Subfolder
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void createAndOpenWhiteboard({ folderId })}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3.5 py-1.5 text-xs font-medium hover:border-[var(--mote-accent)] cursor-pointer"
-                      >
-                        <Shapes className="h-3.5 w-3.5 text-emerald-500" /> New Canvas
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : viewMode === 'list' ? (
-            <div className="mote-card overflow-hidden rounded-2xl">
-              {/* Clickable List Column Headers (UX Principle 2) */}
-              <div className="flex items-center justify-between border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/60 px-4 py-2 text-[11px] font-semibold text-[var(--mote-muted)]">
-                <button
-                  type="button"
-                  onClick={() => void updatePrefs({ home_sort_mode: 'title' })}
-                  className={`cursor-pointer hover:text-[var(--mote-fg)] ${sortMode === 'title' ? 'text-[var(--mote-accent)]' : ''}`}
-                >
-                  Title
-                </button>
-                <div className="flex items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() => void updatePrefs({ home_sort_mode: 'created' })}
-                    className={`cursor-pointer hover:text-[var(--mote-fg)] ${sortMode === 'created' ? 'text-[var(--mote-accent)]' : ''}`}
-                  >
-                    Created
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void updatePrefs({ home_sort_mode: 'updated' })}
-                    className={`w-16 text-right cursor-pointer hover:text-[var(--mote-fg)] ${sortMode === 'updated' ? 'text-[var(--mote-accent)]' : ''}`}
-                  >
-                    Updated
-                  </button>
-                </div>
-              </div>
               <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleManualDragEnd}>
               <SortableContext items={notes.map((n) => n.id)} strategy={verticalListSortingStrategy}>
-              <div className="divide-y divide-[var(--mote-border)]">
-                {notes.map((n) => {
-                  const bKey: BatchItemKey = `note:${n.id}`;
-                  const checked = selectedKeys.has(bKey);
-                  return (
-                    <SortableSurface
-                      key={n.id}
-                      id={n.id}
-                      onMouseEnter={() => void prefetchNote(n.id)}
-                      onClick={(e) => {
-                        if (batchMode) toggleSelectKey(bKey);
-                        else navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
-                      }}
-                      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 56px' }}
-                      className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-3 ${
-                        checked ? 'bg-[var(--mote-accent-soft)]/55' : 'hover:bg-[var(--mote-accent-soft)]/40'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        {batchMode && (
-                          <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />
-                        )}
-                        <FileText className="h-4 w-4 shrink-0 text-[var(--mote-muted)]" />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-medium">{n.title || 'Untitled'}</span>
-                            {n.pinned && <Star className="h-3.5 w-3.5 shrink-0 text-amber-500" fill="currentColor" />}
-                          </div>
-                          {n.excerpt && <div className="truncate text-xs text-[var(--mote-muted)]">{n.excerpt}</div>}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {n.tags?.slice(0, 2).map((t) => (
-                          <span key={t} className={`rounded-full border px-2 py-0.5 text-[11px] ${tagColorClass(t)}`}>
-                            #{t}
-                          </span>
-                        ))}
-                        <span className="w-16 text-right text-xs text-[var(--mote-muted)]">{formatRelativeTime(n.updated_at)}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setCardMenu({ kind: 'note', id: n.id, label: n.title || 'Untitled', pinned: n.pinned });
-                          }}
-                          className="rounded p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
-                        >
-                          <MoreHorizontal className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </SortableSurface>
-                  );
-                })}
-              </div>
-              </SortableContext>
-              </DndContext>
-            </div>
-          ) : (
-            <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleManualDragEnd}>
-            <SortableContext items={notes.map((n) => n.id)} strategy={rectSortingStrategy}>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {notes.map((n) => {
                 const bKey: BatchItemKey = `note:${n.id}`;
                 const checked = selectedKeys.has(bKey);
@@ -949,57 +841,353 @@ export default function HomeView({
                       if (batchMode) toggleSelectKey(bKey);
                       else navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
                     }}
-                    style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 188px' }}
-                    className={`mote-card group relative flex h-48 cursor-pointer flex-col justify-between overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 ${
-                      checked ? 'ring-2 ring-[var(--mote-accent)]' : 'hover:border-[var(--mote-accent)]'
+                    style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 52px' }}
+                    className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 ${
+                      checked ? 'bg-[var(--mote-accent-soft)]/55' : 'hover:bg-[var(--mote-wash-hover)]'
                     }`}
                   >
-                    {n.cover_blob_hash && (
-                      <div className="h-20 w-full shrink-0 overflow-hidden border-b border-[var(--mote-border)]">
-                        <img src={api.blobUrl(n.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                      </div>
-                    )}
-                    <div className="flex min-h-0 flex-1 flex-col justify-between p-4">
-                      <div className="min-h-0 flex-1 overflow-hidden">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="line-clamp-1 text-sm font-semibold">{n.title || 'Untitled'}</h3>
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            {n.pinned && <Star className="h-3.5 w-3.5 text-amber-500" fill="currentColor" />}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setCardMenu({ kind: 'note', id: n.id, label: n.title || 'Untitled', pinned: n.pinned });
-                              }}
-                              className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-500/10 cursor-pointer"
-                            >
-                              <MoreHorizontal className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                    <div className="flex min-w-0 items-center gap-3">
+                      {batchMode && <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
+                      <FileText className="h-4 w-4 shrink-0 text-[var(--mote-muted)]" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-medium">{n.title || 'Untitled'}</span>
+                          {n.pinned && <Star className="h-3.5 w-3.5 shrink-0 text-amber-500" fill="currentColor" />}
                         </div>
-                        <p className={`mt-1 text-xs leading-relaxed text-[var(--mote-muted)] ${n.cover_blob_hash ? 'line-clamp-2' : 'line-clamp-4'}`}>
-                          {n.excerpt || 'Empty note'}
-                        </p>
+                        {n.excerpt && <div className="truncate text-xs text-[var(--mote-muted)]">{n.excerpt}</div>}
                       </div>
-                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--mote-border)] pt-2">
-                        <div className="flex items-center gap-1 overflow-hidden">
-                          {n.tags?.slice(0, 2).map((t) => (
-                            <span key={t} className={`truncate rounded-full border px-1.5 py-0.5 text-[10px] ${tagColorClass(t)}`}>
-                              #{t}
-                            </span>
-                          ))}
-                        </div>
-                        <span className="shrink-0 text-[11px] text-[var(--mote-muted)]">{formatRelativeTime(n.updated_at)}</span>
-                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {n.tags?.slice(0, 2).map((t) => (
+                        <span key={t} className={`rounded-full border px-2 py-0.5 text-[11px] ${tagColorClass(t)}`}>
+                          #{t}
+                        </span>
+                      ))}
+                      <span className="w-16 text-right text-xs text-[var(--mote-muted)]">{formatRelativeTime(n.updated_at)}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCardMenu({ kind: 'note', id: n.id, label: n.title || 'Untitled', pinned: n.pinned });
+                        }}
+                        className="rounded p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
                     </div>
                   </SortableSurface>
                 );
               })}
+              </SortableContext>
+              </DndContext>
             </div>
-            </SortableContext>
-            </DndContext>
-          )}
-        </section>
+          </div>
+        ) : (
+          /* Exact 1:1 Craft Unified 5:6 Portrait Gallery Grid (max 4 cols, 20px gap) */
+          <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleManualDragEnd}>
+          <SortableContext items={notes.map((n) => n.id)} strategy={rectSortingStrategy}>
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4">
+            {/* 1. 3-Sheet Frosted Glass Folder Pockets (5:6 aspect ratio) */}
+            {subfolders.map((f) => {
+              const count = folderItemCount(f.id);
+              const peekDocs = (workspace?.notes || [])
+                .filter((n) => !n.deleted_at && !n.effective_hidden && !n.database_id && n.folder_id === f.id)
+                .slice(0, 3);
+              const bKey: BatchItemKey = `folder:${f.id}`;
+              const checked = selectedKeys.has(bKey);
+              return (
+                <div
+                  key={f.id}
+                  onClick={() => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'home', folderId: f.id }))}
+                  className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[22px] transition-transform duration-200 hover:-translate-y-0.5 ${
+                    checked ? 'ring-2 ring-[var(--mote-accent)]' : ''
+                  }`}
+                >
+                  {/* Seamless Folder Back-Plate + Signature Top-Left Ear Tab (zero double seam) */}
+                  <svg
+                    aria-hidden
+                    viewBox="0 0 250 300"
+                    preserveAspectRatio="none"
+                    className="pointer-events-none absolute inset-0 h-full w-full drop-shadow-[0_10px_24px_rgba(14,32,68,0.12)]"
+                  >
+                    <defs>
+                      <linearGradient id={`folder-bg-${f.id}`} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={isDark ? 'rgba(64,126,228,0.44)' : 'rgba(166,204,252,0.82)'} />
+                        <stop offset="100%" stopColor={isDark ? 'rgba(24,40,74,0.68)' : 'rgba(198,224,254,0.62)'} />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M 18 1 H 88 C 98 1 103 18 114 18 H 228 C 240 18 249 27 249 39 V 277 C 249 289 240 299 228 299 H 22 C 10 299 1 289 1 277 V 18 C 1 8 8 1 18 1 Z"
+                      fill={`url(#folder-bg-${f.id})`}
+                      stroke={isDark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.78)'}
+                      strokeWidth="1.25"
+                    />
+                  </svg>
+
+                  {/* 3 Staggered Peeking Paper Sheets tucked cleanly inside the lower frosted glass pocket */}
+                  <div className="pointer-events-none absolute inset-x-4 top-[13%] bottom-[44%] z-10 overflow-visible">
+                    <div className="absolute inset-x-3 top-0 bottom-0 origin-bottom -rotate-3 rounded-[12px] border border-black/8 bg-white/88 shadow-sm transition-transform duration-300 ease-out group-hover:-translate-y-2.5 group-hover:-rotate-5 dark:border-white/12 dark:bg-[#232d45]" />
+                    <div className="absolute inset-x-1.5 top-2 bottom-0 origin-bottom rotate-2 rounded-[12px] border border-black/8 bg-white/94 shadow-sm transition-transform duration-250 ease-out group-hover:-translate-y-2 group-hover:rotate-4 dark:border-white/14 dark:bg-[#28344f]" />
+                    <div className="absolute inset-x-0 top-4 bottom-0 rounded-[12px] border border-black/8 bg-white p-2.5 shadow-md transition-transform duration-200 ease-out group-hover:-translate-y-1.5 dark:border-white/16 dark:bg-[#1e273d]">
+                      <div className="truncate text-[10px] font-semibold text-[var(--mote-fg)]">
+                        {peekDocs[0]?.title || f.name}
+                      </div>
+                      <div className="mt-1.5 space-y-1 opacity-55">
+                        <div className="h-1.5 w-4/5 rounded-full bg-[var(--mote-muted)]/35" />
+                        <div className="h-1.5 w-3/5 rounded-full bg-[var(--mote-muted)]/25" />
+                        <div className="h-1.5 w-2/3 rounded-full bg-[var(--mote-muted)]/20" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Frosted Liquid Glass Front Pocket (lower 54%, tucked in front of sheets) */}
+                  <div
+                    className="relative z-20 flex h-[54%] flex-col justify-between rounded-[22px] border border-white/82 p-4 backdrop-blur-xl dark:border-white/14"
+                    style={{
+                      background: isDark
+                        ? 'linear-gradient(180deg, rgba(28,38,60,0.92) 0%, rgba(19,27,44,0.96) 100%)'
+                        : 'linear-gradient(180deg, rgba(255,255,255,0.93) 0%, rgba(246,250,255,0.95) 100%)',
+                      boxShadow: isDark
+                        ? 'inset 0 1px 0 rgba(255,255,255,0.14), 0 -4px 12px rgba(0,0,0,0.22)'
+                        : 'inset 0 1px 0 rgba(255,255,255,0.96), 0 -4px 14px rgba(14,32,68,0.06)',
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
+                        <Folder className="h-3.5 w-3.5" />
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCardMenu({ kind: 'folder', id: f.id, label: f.name });
+                        }}
+                        className="rounded-full p-1 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div>
+                      <div className="truncate text-[14px] font-semibold leading-snug">{f.name}</div>
+                      <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">
+                        {count} {count === 1 ? 'item' : 'items'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 2. 5:6 Portrait Collection Liquid Glass Cards */}
+            {collections.map((c) => {
+              const colRecords = (workspace?.notes || [])
+                .filter((n) => !n.deleted_at && n.database_id === c.id)
+                .sort((a, b) => b.updated_at - a.updated_at);
+              const rowCount = colRecords.length;
+              const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id);
+              const statusProp = colProps.find((p) => p.type === 'status') ?? colProps.find((p) => p.type === 'select');
+              const statusOpts = statusProp ? parsePropertyConfig(statusProp.config_json).options : [];
+              const previewRows = colRecords.slice(0, 6);
+              const bKey: BatchItemKey = `col:${c.id}`;
+              const checked = selectedKeys.has(bKey);
+              return (
+                <div
+                  key={c.id}
+                  onClick={(e) =>
+                    batchMode
+                      ? toggleSelectKey(bKey)
+                      : navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })
+                  }
+                  className={`mote-card mote-card-interactive group relative flex aspect-[5/6] cursor-pointer flex-col justify-between overflow-hidden rounded-[22px] p-4 ${
+                    checked ? 'ring-2 ring-[var(--mote-accent)]' : ''
+                  }`}
+                >
+                  <div className="min-h-0 flex-1 overflow-hidden">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
+                          <Layers className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0 truncate text-[13.5px] font-semibold leading-[18px]">{c.name}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCardMenu({ kind: 'col', id: c.id, label: c.name });
+                        }}
+                        className="rounded-full p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Miniature Portrait Record Rows */}
+                    <div className="mt-3 space-y-1.5">
+                      {previewRows.length > 0 ? (
+                        previewRows.map((rec) => {
+                          let dotCls = 'bg-blue-500';
+                          if (statusProp) {
+                            const pv = (workspace?.property_values || []).find(
+                              (v) => !v.deleted_at && v.note_id === rec.id && v.property_id === statusProp.id,
+                            );
+                            const rawVal = unwrapPropValue(pv?.value_json);
+                            const opt = resolveOption(statusOpts, rawVal);
+                            const sem = SEMANTIC_COLORS.find((sc) => sc.id === opt?.color);
+                            if (sem) dotCls = sem.dot;
+                          }
+                          return (
+                            <div
+                              key={rec.id}
+                              className="flex items-center gap-2 rounded-lg bg-[var(--mote-wash-subtle)] px-2 py-1 text-[10.5px]"
+                            >
+                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
+                              <span className="min-w-0 flex-1 truncate text-[var(--mote-fg)]/85">{rec.title || 'Untitled'}</span>
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div className="flex flex-wrap gap-1 pt-2">
+                          {colProps.slice(0, 4).map((p) => (
+                            <span key={p.id} className="rounded-md bg-[var(--mote-wash-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--mote-muted)]">
+                              {p.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between border-t border-[var(--mote-border)] pt-2 text-[11px] text-[var(--mote-muted)]">
+                    <span>Collection</span>
+                    <span>
+                      {rowCount} {rowCount === 1 ? 'record' : 'records'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 3. 5:6 Portrait Canvas Liquid Glass Cards */}
+            {whiteboards.map((w) => {
+              const bKey: BatchItemKey = `board:${w.id}`;
+              const checked = selectedKeys.has(bKey);
+              const adapted = w.thumbnail_svg ? adaptSvgForDarkMode(w.thumbnail_svg, isDark) : '';
+              return (
+                <div
+                  key={w.id}
+                  onClick={(e) =>
+                    batchMode
+                      ? toggleSelectKey(bKey)
+                      : navigate({ kind: 'whiteboard', whiteboardId: w.id }, { split: e.metaKey || e.ctrlKey })
+                  }
+                  className={`mote-card mote-card-interactive group relative flex aspect-[5/6] cursor-pointer flex-col overflow-hidden rounded-[22px] ${
+                    checked ? 'ring-2 ring-[var(--mote-accent)]' : ''
+                  }`}
+                >
+                  <div className="flex min-h-0 flex-1 items-center justify-center border-b border-[var(--mote-border)] bg-[var(--mote-canvas-solid)]/80 p-3">
+                    {adapted ? (
+                      <div className="h-full w-full [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: adapted }} />
+                    ) : (
+                      <Shapes className="h-9 w-9 text-[var(--mote-muted)]/35" />
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between px-3.5 py-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[13.5px] font-semibold">{w.title}</span>
+                        {w.pinned && <Star className="h-3 w-3 shrink-0 text-amber-500" fill="currentColor" />}
+                      </div>
+                      <div className="text-[11px] text-[var(--mote-muted)]">{w.element_count} elements</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCardMenu({ kind: 'board', id: w.id, label: w.title, pinned: Boolean(w.pinned) });
+                      }}
+                      className="rounded-full p-1 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 4. 5:6 Craft Miniature Content Preview Note Cards */}
+            {notes.map((n) => {
+              const bKey: BatchItemKey = `note:${n.id}`;
+              const checked = selectedKeys.has(bKey);
+              return (
+                <SortableSurface
+                  key={n.id}
+                  id={n.id}
+                  onMouseEnter={() => void prefetchNote(n.id)}
+                  onClick={(e) => {
+                    if (batchMode) toggleSelectKey(bKey);
+                    else navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
+                  }}
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }}
+                  className={`mote-card mote-card-interactive group relative flex aspect-[5/6] cursor-pointer flex-col justify-between overflow-hidden rounded-[22px] ${
+                    checked ? 'ring-2 ring-[var(--mote-accent)]' : ''
+                  }`}
+                >
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 pb-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="line-clamp-2 text-[13.5px] font-semibold leading-[18px]">{n.title || 'Untitled'}</h3>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {n.pinned && <Star className="h-3.5 w-3.5 text-amber-500" fill="currentColor" />}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCardMenu({ kind: 'note', id: n.id, label: n.title || 'Untitled', pinned: n.pinned });
+                          }}
+                          className="rounded-full p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {n.cover_blob_hash && (
+                      <div className="mt-2 h-16 w-full shrink-0 overflow-hidden rounded-xl border border-[var(--mote-border)]">
+                        <img src={api.blobUrl(n.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                      </div>
+                    )}
+
+                    {/* Miniature Craft Page Preview Body with Soft Bottom Fade */}
+                    <div
+                      className="mt-2 min-h-0 flex-1 overflow-hidden text-[10.5px] leading-[15.5px] text-[var(--mote-muted)]"
+                      style={{ maskImage: 'linear-gradient(to bottom, #000 72%, transparent 100%)', WebkitMaskImage: 'linear-gradient(to bottom, #000 72%, transparent 100%)' }}
+                    >
+                      {n.excerpt ? (
+                        <p className="whitespace-pre-line">{n.excerpt}</p>
+                      ) : (
+                        <span className="opacity-50">Empty note</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Dedicated Footer Strip (zero overlap with content fade) */}
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--mote-border)]/70 px-4 py-2.5">
+                    <div className="flex items-center gap-1 overflow-hidden">
+                      {n.tags?.slice(0, 2).map((t) => (
+                        <span key={t} className={`truncate rounded-full border px-1.5 py-0.5 text-[10px] ${tagColorClass(t)}`}>
+                          #{t}
+                        </span>
+                      ))}
+                    </div>
+                    <span className="shrink-0 text-[10.5px] text-[var(--mote-muted)]">{formatRelativeTime(n.updated_at)}</span>
+                  </div>
+                </SortableSurface>
+              );
+            })}
+          </div>
+          </SortableContext>
+          </DndContext>
+        )}
       </div>
 
       {/* Card ⋯ Overflow Action Menu */}

@@ -205,9 +205,17 @@ export default function SettingsView({
   ];
 
   return (
-    <div data-mote-scroll="primary" className="h-full overflow-y-auto px-6 pb-20 pt-5 md:px-10">
+    <div data-mote-scroll="primary" className={`h-full overflow-y-auto px-6 pb-20 md:px-10 ${useGlobalTopbar ? 'pt-[72px]' : 'pt-5'}`}>
       <TopbarLeft enabled={useGlobalTopbar}>
-        <div className="flex items-center gap-1.5 text-xs text-[var(--mote-muted)]">
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[13px] text-[var(--mote-muted)]">
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home' })}
+            className="hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Workspace
+          </button>
+          <ChevronRight className="h-3 w-3 opacity-50" />
           <span className="font-semibold text-[var(--mote-fg)]">Settings</span>
           <ChevronRight className="h-3 w-3 opacity-50" />
           <span className="capitalize">{navItems.find(([id]) => id === tab)?.[1] || tab}</span>
@@ -247,7 +255,7 @@ export default function SettingsView({
           </nav>
 
           {/* Right Pane */}
-          <div className="mote-card rounded-2xl p-6 space-y-6">
+          <div className="mote-card rounded-[22px] p-6 space-y-6">
             {tab === 'appearance' && (
               <>
                 <div>
