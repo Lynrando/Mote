@@ -139,7 +139,9 @@ export default function WhiteboardView({
         viewportGRef.current.setAttribute('transform', `translate(${vp.x}, ${vp.y}) scale(${vp.zoom})`);
       }
       if (gridPatternRef.current) {
-        const step = 24 * vp.zoom;
+        let step = 16 * vp.zoom;
+        while (step < 16) step *= 2;
+        while (step >= 32) step /= 2;
         gridPatternRef.current.setAttribute('width', String(step));
         gridPatternRef.current.setAttribute('height', String(step));
         gridPatternRef.current.setAttribute('x', String(vp.x % step));
@@ -1615,6 +1617,7 @@ export default function WhiteboardView({
             }}
             onAutoLayout={runAutoLayout}
             onStartPresent={() => jumpToFrame(0)}
+            layoutableCount={scene.elements.filter((e) => e.type !== 'arrow' && e.type !== 'line' && e.type !== 'pen').length}
             onUndo={undo}
             onRedo={redo}
             onCloseModal={
@@ -1643,9 +1646,13 @@ export default function WhiteboardView({
 
           <CanvasBottomDock
             tool={tool}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
             onSelectTool={setTool}
             onPickImage={() => imageInputRef.current?.click()}
             onOpenNoteCardPicker={() => setNotePickerOpen(true)}
+            onUndo={undo}
+            onRedo={redo}
           />
 
           <CanvasZoomPill
@@ -1687,17 +1694,24 @@ export default function WhiteboardView({
         className={`h-full w-full flex-1 ${activeCursor}`}
       >
         <defs>
-          <pattern
-            ref={gridPatternRef}
-            id={`mote-grid-${whiteboardId}`}
-            width={24 * scene.viewport.zoom}
-            height={24 * scene.viewport.zoom}
-            patternUnits="userSpaceOnUse"
-            x={scene.viewport.x % (24 * scene.viewport.zoom)}
-            y={scene.viewport.y % (24 * scene.viewport.zoom)}
-          >
-            <circle cx={1.5} cy={1.5} r={1} fill={isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)'} />
-          </pattern>
+          {(() => {
+            let spacing = 16 * scene.viewport.zoom;
+            while (spacing < 16) spacing *= 2;
+            while (spacing >= 32) spacing /= 2;
+            return (
+              <pattern
+                ref={gridPatternRef}
+                id={`mote-grid-${whiteboardId}`}
+                width={spacing}
+                height={spacing}
+                patternUnits="userSpaceOnUse"
+                x={scene.viewport.x % spacing}
+                y={scene.viewport.y % spacing}
+              >
+                <circle cx={1.5} cy={1.5} r={1.25} fill={isDark ? 'rgba(250,250,250,0.12)' : '#e5e5e5'} />
+              </pattern>
+            );
+          })()}
           <marker id={`mote-arrow-${whiteboardId}`} markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
             <path d="M 0 1 L 9 5 L 0 9 z" fill={isDark ? '#e2e8f0' : '#1e293b'} />
           </marker>

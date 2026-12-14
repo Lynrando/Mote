@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronRight,
   ChevronsDownUp,
@@ -6,32 +7,47 @@ import {
   FileText,
   Folder,
   FolderInput,
-  FolderPlus,
-  Globe,
+  FolderOpen,
   Hash,
   Home,
   Layers,
+  ListFilter,
   MoreHorizontal,
-  PanelLeftClose,
+  PanelLeft,
   Pencil,
   Plus,
   Search,
   Settings,
   Shapes,
+  Share2,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DndContext, DragOverlay, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
 import { MoveToFolderModal } from './MoveToFolderModal';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
+import { QuickCreateMenu } from './QuickCreateMenu';
 import { IS_MAC, modKey } from '../utils/format';
+
+type SidebarFilter = 'all' | 'notes' | 'collections' | 'canvases' | 'folders';
+
+interface RowMenuState {
+  kind: 'folder' | 'note' | 'collection' | 'whiteboard';
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+}
 
 export function Sidebar({
   floating,
+  onMouseEnter,
   onMouseLeave,
 }: {
   floating: boolean;
+  onMouseEnter?: () => void;
   onMouseLeave?: () => void;
 }) {
   const {
@@ -48,35 +64,47 @@ export function Sidebar({
     pushToast,
     setCommandPaletteOpen,
     createAndOpenNote,
-    createAndOpenCollection,
-    createAndOpenWhiteboard,
     switchVault,
     prefetchNote,
   } = useWorkspace();
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefs.expanded_folder_ids || []));
-  const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [vaultQuery, setVaultQuery] = useState('');
+  const [treeFilter, setTreeFilter] = useState<SidebarFilter>('all');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [wsCreateOpen, setWsCreateOpen] = useState(false);
   const [draggingItem, setDraggingItem] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
   const dndSensors = useMoteDndSensors();
-  const [rowMenu, setRowMenu] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
+  const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [renaming, setRenaming] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; draft: string } | null>(null);
-  const [moveTarget, setMoveTarget] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string; currentFolderId?: string | null } | null>(null);
+  const [moveTarget, setMoveTarget] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
-  const sidebarWidth = liveWidth ?? prefs.sidebar_width ?? 232;
+  const sidebarWidth = liveWidth ?? prefs.sidebar_width ?? 220;
   const menuRef = useRef<HTMLDivElement | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
+  const wsCreateRef = useRef<HTMLDivElement | null>(null);
+  const filterRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (rowMenu && menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setRowMenu(null);
       }
+      if (wsCreateOpen && wsCreateRef.current && !wsCreateRef.current.contains(e.target as Node)) {
+        setWsCreateOpen(false);
+      }
+      if (filterOpen && filterRef.current && !filterRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (vaultMenuOpen) setVaultMenuOpen(false);
+        if (vaultModalOpen) setVaultModalOpen(false);
         if (rowMenu) setRowMenu(null);
         if (renaming) setRenaming(null);
+        if (wsCreateOpen) setWsCreateOpen(false);
+        if (filterOpen) setFilterOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -85,7 +113,7 @@ export function Sidebar({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [renaming, rowMenu, vaultMenuOpen]);
+  }, [filterOpen, renaming, rowMenu, vaultModalOpen, wsCreateOpen]);
 
   const folders = useMemo(
     () => (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden),
@@ -103,28 +131,59 @@ export function Sidebar({
     () => (workspace?.whiteboards || []).filter((w) => !w.deleted_at && !w.is_embedded && !w.hidden_at),
     [workspace?.whiteboards],
   );
+
+  const activeTagsCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of notes) {
+      for (const t of n.tags || []) set.add(t.toLowerCase());
+    }
+    return set.size;
+  }, [notes]);
+
+  const trashCount = useMemo(() => {
+    const n = (workspace?.notes || []).filter((x) => x.deleted_at && !x.effective_hidden).length;
+    const f = (workspace?.folders || []).filter((x) => x.deleted_at && !x.effective_hidden).length;
+    const d = (workspace?.databases || []).filter((x) => x.deleted_at && !x.hidden_at).length;
+    const wSeen = new Set<string>();
+    const w = [...(workspace?.deleted_whiteboards || []), ...(workspace?.whiteboards || [])].filter((x) => {
+      if (!x.deleted_at || x.hidden_at || wSeen.has(x.id)) return false;
+      wSeen.add(x.id);
+      return true;
+    }).length;
+    return n + f + d + w;
+  }, [workspace]);
+
+  const homeNote = useMemo(
+    () => (prefs.home_note_id ? notes.find((n) => n.id === prefs.home_note_id) ?? null : null),
+    [notes, prefs.home_note_id],
+  );
+
   const favoriteItems = useMemo(() => {
     const favNotes = notes.filter((n) => n.pinned).map((n) => ({ kind: 'note' as const, id: n.id, label: n.title || 'Untitled' }));
     const favBoards = boards.filter((b) => b.pinned).map((b) => ({ kind: 'whiteboard' as const, id: b.id, label: b.title || 'Untitled Canvas' }));
-    return [...favNotes, ...favBoards].slice(0, 10);
+    return [...favNotes, ...favBoards].slice(0, 12);
   }, [boards, notes]);
 
-  // Resolve recent items cleanly across notes & canvases so empty RECENT headers never render
-  const recentItems = useMemo(() => {
-    const out: Array<{ kind: 'note' | 'whiteboard'; id: string; label: string }> = [];
-    for (const rid of (prefs.recent_note_ids || []).slice(0, 8)) {
-      const n = notes.find((x) => x.id === rid);
-      if (n) {
-        out.push({ kind: 'note', id: n.id, label: n.title || 'Untitled' });
-        continue;
-      }
-      const b = boards.find((x) => x.id === rid);
-      if (b) {
-        out.push({ kind: 'whiteboard', id: b.id, label: b.title || 'Untitled Canvas' });
-      }
-    }
-    return out.slice(0, 6);
-  }, [boards, notes, prefs.recent_note_ids]);
+  const folderItemCount = (fid: string) =>
+    folders.filter((k) => k.parent_id === fid).length +
+    notes.filter((n) => n.folder_id === fid).length +
+    collections.filter((c) => c.folder_id === fid).length +
+    boards.filter((b) => b.folder_id === fid).length;
+
+  const collectionRecordCount = (cid: string) =>
+    (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === cid).length;
+
+  const openAnchoredMenu = (e: React.MouseEvent, kind: RowMenuState['kind'], id: string, label: string) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setRowMenu({
+      kind,
+      id,
+      label,
+      x: Math.min(rect.right + 6, window.innerWidth - 200),
+      y: Math.min(rect.top, window.innerHeight - 210),
+    });
+  };
 
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (renaming) return;
@@ -139,21 +198,16 @@ export function Sidebar({
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      const next = items[(idx + 1) % items.length];
-      next?.focus();
+      items[(idx + 1) % items.length]?.focus();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      const prev = items[(idx - 1 + items.length) % items.length];
-      prev?.focus();
+      items[(idx - 1 + items.length) % items.length]?.focus();
     } else if (e.key === 'ArrowRight' && curEl) {
       const fid = curEl.dataset.folderId;
       if (fid && curEl.dataset.folderHasKids === 'true') {
         e.preventDefault();
-        if (curEl.dataset.folderOpen !== 'true') {
-          toggleExpand(fid);
-        } else if (idx >= 0 && idx + 1 < items.length) {
-          items[idx + 1].focus();
-        }
+        if (curEl.dataset.folderOpen !== 'true') toggleExpand(fid);
+        else if (idx >= 0 && idx + 1 < items.length) items[idx + 1].focus();
       }
     } else if (e.key === 'ArrowLeft' && curEl) {
       const fid = curEl.dataset.folderId;
@@ -164,8 +218,7 @@ export function Sidebar({
         const parentId = curEl.dataset.parentFolderId;
         if (parentId) {
           e.preventDefault();
-          const parentEl = container.querySelector<HTMLElement>(`[data-sidebar-item="true"][data-folder-id="${CSS.escape(parentId)}"]`);
-          parentEl?.focus();
+          container.querySelector<HTMLElement>(`[data-sidebar-item="true"][data-folder-id="${CSS.escape(parentId)}"]`)?.focus();
         }
       }
     } else if (e.key === 'Enter' && curEl && curEl.tagName !== 'BUTTON') {
@@ -232,8 +285,7 @@ export function Sidebar({
     const overId = String(ev.over.id);
     if (!activeData || !overId.startsWith('drop-folder:')) return;
     const targetRaw = overId.slice('drop-folder:'.length);
-    const targetFolderId = targetRaw === '__root' ? null : targetRaw;
-    void moveEntityToFolder(activeData.kind, activeData.id, targetFolderId);
+    void moveEntityToFolder(activeData.kind, activeData.id, targetRaw === '__root' ? null : targetRaw);
   };
 
   const deleteEntity = async (kind: 'folder' | 'note' | 'collection' | 'whiteboard', id: string, label: string) => {
@@ -263,9 +315,10 @@ export function Sidebar({
     e.preventDefault();
     const startX = e.clientX;
     const startW = sidebarWidth;
+    const maxW = Math.min(400, Math.max(220, window.innerWidth - 540));
     let finalW = startW;
     const onMove = (ev: MouseEvent) => {
-      finalW = Math.max(180, Math.min(360, Math.round(startW + (ev.clientX - startX))));
+      finalW = Math.max(180, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
       setLiveWidth(finalW);
     };
     const onUp = () => {
@@ -278,20 +331,31 @@ export function Sidebar({
     window.addEventListener('mouseup', onUp);
   };
 
-  const renderFolderTree = (parentId: string | null, depth: number) => {
-    const subFolders = folders.filter((f) => (f.parent_id ?? null) === parentId);
-    const childNotes = parentId ? notes.filter((n) => n.folder_id === parentId) : [];
-    const childCols = parentId ? collections.filter((c) => c.folder_id === parentId) : [];
-    const childBoards = parentId ? boards.filter((b) => b.folder_id === parentId) : [];
+  const rowCls = (active: boolean) =>
+    `group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] px-[8px] text-[13px] leading-[20px] transition-colors ${
+      active
+        ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+        : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+    }`;
+
+  // Unified Workspace Tree (1:1 main/sidebar.go — Folders + Collections + Canvases + Notes in one calm tree)
+  const renderWorkspaceTree = (parentId: string | null, depth: number) => {
+    const showFolders = treeFilter === 'all' || treeFilter === 'folders';
+    const showCols = treeFilter === 'all' || treeFilter === 'collections';
+    const showBoards = treeFilter === 'all' || treeFilter === 'canvases';
+    const showNotes = treeFilter === 'all' || treeFilter === 'notes';
+
+    const subFolders = showFolders ? folders.filter((f) => (f.parent_id ?? null) === parentId) : [];
+    const childCols = showCols ? collections.filter((c) => (c.folder_id ?? null) === parentId) : [];
+    const childBoards = showBoards ? boards.filter((b) => (b.folder_id ?? null) === parentId) : [];
+    const childNotes = showNotes ? notes.filter((n) => (n.folder_id ?? null) === parentId) : [];
+    const baseIndent = depth * 14;
 
     return (
       <>
         {subFolders.map((f) => {
-          const hasKids =
-            folders.some((k) => k.parent_id === f.id) ||
-            notes.some((n) => n.folder_id === f.id) ||
-            collections.some((c) => c.folder_id === f.id) ||
-            boards.some((b) => b.folder_id === f.id);
+          const count = folderItemCount(f.id);
+          const hasKids = count > 0;
           const isOpen = expanded.has(f.id);
           const active = route.kind === 'home' && route.folderId === f.id;
 
@@ -299,239 +363,313 @@ export function Sidebar({
             <div key={f.id}>
               <DroppableZone
                 id={`drop-folder:${f.id}`}
-                overClassName="rounded-lg bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
+                overClassName="rounded-[9px] bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
               >
-              <DraggableSurface
-                id={`drag-folder:${f.id}`}
-                data={{ kind: 'folder', id: f.id, label: f.name }}
-                data-sidebar-item="true"
-                data-folder-id={f.id}
-                data-folder-open={isOpen ? 'true' : 'false'}
-                data-folder-has-kids={hasKids ? 'true' : 'false'}
-                data-parent-folder-id={parentId || undefined}
-                style={{ paddingLeft: `${depth * 12 + 6}px` }}
-                onClick={() => navigate({ kind: 'home', folderId: f.id })}
-                className={`group relative flex cursor-pointer items-center gap-1 rounded-lg py-1 pr-1.5 text-xs ${
-                  active
-                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                    : 'hover:bg-zinc-500/8'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleExpand(f.id);
-                  }}
-                  className={`rounded p-0.5 text-[var(--mote-muted)] ${hasKids ? 'visible' : 'invisible'}`}
+                <DraggableSurface
+                  id={`drag-folder:${f.id}`}
+                  data={{ kind: 'folder', id: f.id, label: f.name }}
+                  data-sidebar-item="true"
+                  data-folder-id={f.id}
+                  data-folder-open={isOpen ? 'true' : 'false'}
+                  data-folder-has-kids={hasKids ? 'true' : 'false'}
+                  data-parent-folder-id={parentId || undefined}
+                  style={{ paddingLeft: `${baseIndent + 6}px` }}
+                  onClick={() => navigate({ kind: 'home', folderId: f.id })}
+                  className={`group relative flex h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
+                    active
+                      ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                      : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                  }`}
                 >
-                  <ChevronRight className={`h-3 w-3 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
-                </button>
-                <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
-
-                {renaming?.kind === 'folder' && renaming.id === f.id ? (
-                  <input
-                    autoFocus
-                    value={renaming.draft}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
-                    onBlur={() => void commitRename()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void commitRename();
-                      else if (e.key === 'Escape') setRenaming(null);
-                    }}
-                    className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-xs outline-none"
-                  />
-                ) : (
-                  <span className="min-w-0 flex-1 truncate">{f.name}</span>
-                )}
-
-                <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
                   <button
                     type="button"
-                    title="New note in folder"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void createAndOpenNote({ folderId: f.id });
+                      toggleExpand(f.id);
                     }}
-                    className="rounded p-0.5 text-[var(--mote-muted)] hover:text-[var(--mote-accent)] cursor-pointer"
+                    className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
                   >
-                    <Plus className="h-3 w-3" />
+                    <ChevronRight className={`h-3 w-3 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
                   </button>
-                  <button
-                    type="button"
-                    title="Folder options"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRowMenu({ kind: 'folder', id: f.id, label: f.name });
-                    }}
-                    className="rounded p-0.5 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-                  >
-                    <MoreHorizontal className="h-3 w-3" />
-                  </button>
-                </div>
-              </DraggableSurface>
+                  {isOpen ? (
+                    <FolderOpen className="h-[14.5px] w-[14.5px] shrink-0 text-[var(--mote-fg)] opacity-80 dark:text-[var(--mote-muted)]" />
+                  ) : (
+                    <Folder className="h-[14.5px] w-[14.5px] shrink-0 text-[var(--mote-fg)] opacity-80 dark:text-[var(--mote-muted)]" />
+                  )}
+
+                  {renaming?.kind === 'folder' && renaming.id === f.id ? (
+                    <input
+                      autoFocus
+                      value={renaming.draft}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
+                      onBlur={() => void commitRename()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitRename();
+                        else if (e.key === 'Escape') setRenaming(null);
+                      }}
+                      className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                    />
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                  )}
+
+                  {/* Fixed 24px right-rail: item count at rest, crossfades to hover + / ⋯ at 0pt reflow */}
+                  <div className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center">
+                    {count > 0 && (
+                      <span className="text-[11px] tabular-nums text-[var(--mote-muted)] transition-opacity group-hover:opacity-0">
+                        {count}
+                      </span>
+                    )}
+                    <div className="absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                      <button
+                        type="button"
+                        title="New note in folder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void createAndOpenNote({ folderId: f.id });
+                        }}
+                        className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="More actions"
+                        onClick={(e) => openAnchoredMenu(e, 'folder', f.id, f.name)}
+                        className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </DraggableSurface>
               </DroppableZone>
-
-              {isOpen && renderFolderTree(f.id, depth + 1)}
+              {isOpen && renderWorkspaceTree(f.id, depth + 1)}
             </div>
           );
         })}
 
-        {/* Child Collections inside expanded folder */}
-        {childCols.map((c) => (
-          <DraggableSurface
-            key={c.id}
-            id={`drag-tree-col:${c.id}`}
-            data={{ kind: 'collection', id: c.id, label: c.name }}
-            data-sidebar-item="true"
-            data-parent-folder-id={parentId || undefined}
-            style={{ paddingLeft: `${depth * 12 + 22}px` }}
-            onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
-            className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
-              route.kind === 'collection' && route.collectionId === c.id
-                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <Layers className="h-3 w-3 shrink-0 text-indigo-500" />
-            <span className="min-w-0 flex-1 truncate">{c.name}</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRowMenu({ kind: 'collection', id: c.id, label: c.name });
-              }}
-              className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
+        {childCols.map((c) => {
+          const active = route.kind === 'collection' && route.collectionId === c.id;
+          const recCount = collectionRecordCount(c.id);
+          return (
+            <DraggableSurface
+              key={c.id}
+              id={`drag-tree-col:${c.id}`}
+              data={{ kind: 'collection', id: c.id, label: c.name }}
+              data-sidebar-item="true"
+              data-parent-folder-id={parentId || undefined}
+              style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
+              onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
+              className={`group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
+                active
+                  ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              }`}
             >
-              <MoreHorizontal className="h-3 w-3" />
-            </button>
-          </DraggableSurface>
-        ))}
-
-        {/* Child Canvases inside expanded folder */}
-        {childBoards.map((b) => (
-          <DraggableSurface
-            key={b.id}
-            id={`drag-tree-wb:${b.id}`}
-            data={{ kind: 'whiteboard', id: b.id, label: b.title }}
-            data-sidebar-item="true"
-            data-parent-folder-id={parentId || undefined}
-            style={{ paddingLeft: `${depth * 12 + 22}px` }}
-            onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
-            className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
-              route.kind === 'whiteboard' && route.whiteboardId === b.id
-                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <Shapes className="h-3 w-3 shrink-0 text-emerald-500" />
-            <span className="min-w-0 flex-1 truncate">{b.title}</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRowMenu({ kind: 'whiteboard', id: b.id, label: b.title });
-              }}
-              className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <MoreHorizontal className="h-3 w-3" />
-            </button>
-          </DraggableSurface>
-        ))}
-
-        {/* Child Notes inside expanded folder */}
-        {childNotes.map((n) => (
-          <DraggableSurface
-            key={n.id}
-            id={`drag-tree-note:${n.id}`}
-            data={{ kind: 'note', id: n.id, label: n.title || 'Untitled' }}
-            data-sidebar-item="true"
-            data-parent-folder-id={parentId || undefined}
-            onMouseEnter={() => void prefetchNote(n.id)}
-            style={{ paddingLeft: `${depth * 12 + 22}px` }}
-            onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
-            className={`group flex cursor-pointer items-center gap-1.5 rounded-lg py-1 pr-1.5 text-xs ${
-              route.kind === 'note' && route.noteId === n.id
-                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <FileText className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
-            {renaming?.kind === 'note' && renaming.id === n.id ? (
-              <input
-                autoFocus
-                value={renaming.draft}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
-                onBlur={() => void commitRename()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void commitRename();
-                  else if (e.key === 'Escape') setRenaming(null);
-                }}
-                className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-xs outline-none"
+              <Layers
+                className={`h-[14.5px] w-[14.5px] shrink-0 ${
+                  active ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)] opacity-75 dark:text-[var(--mote-muted)]'
+                }`}
               />
-            ) : (
-              <span className="min-w-0 flex-1 truncate">{n.title || 'Untitled'}</span>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRowMenu({ kind: 'note', id: n.id, label: n.title || 'Untitled' });
-              }}
-              className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
+              {renaming?.kind === 'collection' && renaming.id === c.id ? (
+                <input
+                  autoFocus
+                  value={renaming.draft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
+                  onBlur={() => void commitRename()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void commitRename();
+                    else if (e.key === 'Escape') setRenaming(null);
+                  }}
+                  className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                />
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{c.name}</span>
+              )}
+              <div className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center">
+                {recCount > 0 && (
+                  <span className="text-[11px] tabular-nums text-[var(--mote-muted)] transition-opacity group-hover:opacity-0">
+                    {recCount}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => openAnchoredMenu(e, 'collection', c.id, c.name)}
+                  className="absolute inset-0 inline-flex items-center justify-center rounded-md text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </DraggableSurface>
+          );
+        })}
+
+        {childBoards.map((b) => {
+          const active = route.kind === 'whiteboard' && route.whiteboardId === b.id;
+          return (
+            <DraggableSurface
+              key={b.id}
+              id={`drag-tree-wb:${b.id}`}
+              data={{ kind: 'whiteboard', id: b.id, label: b.title }}
+              data-sidebar-item="true"
+              data-parent-folder-id={parentId || undefined}
+              style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
+              onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
+              className={`group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
+                active
+                  ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              }`}
             >
-              <MoreHorizontal className="h-3 w-3" />
-            </button>
-          </DraggableSurface>
-        ))}
+              <Shapes className="h-[14.5px] w-[14.5px] shrink-0 text-[var(--mote-fg)] opacity-75 dark:text-[var(--mote-muted)]" />
+              {renaming?.kind === 'whiteboard' && renaming.id === b.id ? (
+                <input
+                  autoFocus
+                  value={renaming.draft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
+                  onBlur={() => void commitRename()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void commitRename();
+                    else if (e.key === 'Escape') setRenaming(null);
+                  }}
+                  className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                />
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{b.title}</span>
+              )}
+              <div className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center">
+                {b.pinned && (
+                  <Star
+                    className="h-[11px] w-[11px] text-amber-500 transition-opacity group-hover:opacity-0"
+                    fill="currentColor"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => openAnchoredMenu(e, 'whiteboard', b.id, b.title)}
+                  className="absolute inset-0 inline-flex items-center justify-center rounded-md text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </DraggableSurface>
+          );
+        })}
+
+        {childNotes.map((n) => {
+          const active = route.kind === 'note' && route.noteId === n.id;
+          return (
+            <DraggableSurface
+              key={n.id}
+              id={`drag-tree-note:${n.id}`}
+              data={{ kind: 'note', id: n.id, label: n.title || 'Untitled' }}
+              data-sidebar-item="true"
+              data-parent-folder-id={parentId || undefined}
+              onMouseEnter={() => void prefetchNote(n.id)}
+              style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
+              onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
+              className={`group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
+                active
+                  ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              }`}
+            >
+              <FileText className="h-[14.5px] w-[14.5px] shrink-0 text-[var(--mote-fg)] opacity-75 dark:text-[var(--mote-muted)]" />
+              {renaming?.kind === 'note' && renaming.id === n.id ? (
+                <input
+                  autoFocus
+                  value={renaming.draft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
+                  onBlur={() => void commitRename()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void commitRename();
+                    else if (e.key === 'Escape') setRenaming(null);
+                  }}
+                  className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                />
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{n.title || 'Untitled'}</span>
+              )}
+              <div className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center">
+                {n.pinned && (
+                  <Star
+                    className="h-[11px] w-[11px] text-amber-500 transition-opacity group-hover:opacity-0"
+                    fill="currentColor"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => openAnchoredMenu(e, 'note', n.id, n.title || 'Untitled')}
+                  className="absolute inset-0 inline-flex items-center justify-center rounded-md text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </DraggableSurface>
+          );
+        })}
       </>
     );
   };
 
+  const isWorkspaceRootActive =
+    route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all');
+  const isDefaultVault = !vaults?.current_name || vaults.current_name === 'vault' || vaults.current_name === '.mote';
+  const filteredVaults = (vaults?.recent || []).filter(
+    (v) =>
+      !vaultQuery.trim() ||
+      v.name.toLowerCase().includes(vaultQuery.trim().toLowerCase()) ||
+      v.path.toLowerCase().includes(vaultQuery.trim().toLowerCase()),
+  );
+
   return (
     <aside
+      onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       style={{ width: sidebarWidth }}
       className={`mote-glass-sidebar mote-no-print relative flex flex-col overflow-hidden rounded-[24px] select-none ${
-        floating ? 'mote-glass-sidebar-floating fixed top-[62px] left-[10px] bottom-[10px] z-40' : 'h-full shrink-0'
+        floating ? 'mote-glass-sidebar-floating fixed top-[67px] left-[14px] bottom-[14px] z-40' : 'h-full shrink-0'
       }`}
     >
-      {/* Top 46px Header Row (traffic-light safe on macOS docked island) */}
+      {/* Top 54px Header Row (traffic-light safe on macOS docked island, 1:1 main HeaderH = 54pt) */}
       {!floating && (
         <div
-          className={`mote-drag-region flex h-[44px] shrink-0 items-center justify-end px-3 ${
-            IS_MAC ? 'pl-[72px]' : 'pl-3'
+          className={`mote-drag-region flex h-[54px] shrink-0 items-center justify-end pr-[12px] ${
+            IS_MAC ? 'pl-[82px]' : 'pl-[12px]'
           }`}
         >
           <button
             type="button"
             title={`Collapse sidebar (${modKey('CmdOrCtrl+\\')})`}
             onClick={() => void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed })}
-            className="mote-no-drag inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="mote-no-drag inline-flex h-[28px] w-[28px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
-            <PanelLeftClose className="h-3.5 w-3.5" />
+            <PanelLeft className="h-[15px] w-[15px]" />
           </button>
         </div>
       )}
 
-      {/* Search Trigger Capsule (recessed translucent glass inside sidebar island) */}
-      <div className={`px-3 pb-2 ${floating ? 'pt-3' : 'pt-0.5'}`}>
+      {/* Search Trigger Capsule (33px tall, luminous glass fill, UI sans shortcut — 1:1 main) */}
+      <div className={`px-[10px] pb-[6px] ${floating ? 'pt-[12px]' : 'pt-0'}`}>
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex w-full items-center justify-between rounded-full border border-[var(--mote-border)] bg-[var(--mote-wash-subtle)] px-3 py-1.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          className="flex h-[33px] w-full items-center justify-between rounded-full border-[0.75px] border-white/80 bg-white/44 px-[11px] text-[12.5px] text-[var(--mote-muted)] transition-colors hover:bg-white/80 hover:text-[var(--mote-fg)] dark:border-white/14 dark:bg-white/10 dark:hover:bg-white/20 cursor-pointer"
         >
-          <span className="inline-flex items-center gap-2">
-            <Search className="h-3.5 w-3.5" />
-            Search…
+          <span className="inline-flex items-center gap-[7px]">
+            <Search className="h-[13.5px] w-[13.5px]" />
+            <span>Search…</span>
           </span>
-          <kbd className="font-mono text-[10px] opacity-75">{modKey('CmdOrCtrl+K')}</kbd>
+          <span className="text-[10.5px] font-medium opacity-70">{modKey('CmdOrCtrl+K')}</span>
         </button>
       </div>
 
-      {/* Primary Nav & Tree (@dnd-kit drag-to-folder) */}
+      {/* Primary Nav + 2 Scrollable Sections (Favorites & unified Workspace Tree — 1:1 main) */}
       <DndContext
         sensors={dndSensors}
         onDragStart={(ev) => {
@@ -541,364 +679,443 @@ export function Sidebar({
         onDragCancel={() => setDraggingItem(null)}
         onDragEnd={handleSidebarDragEnd}
       >
-      <div ref={treeRef} onKeyDown={handleTreeKeyDown} className="flex-1 space-y-4 overflow-y-auto px-2 py-1">
-        <div className="space-y-0.5 text-xs">
-          <DroppableZone
-            id="drop-folder:__root"
-            overClassName="rounded-lg bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
-          >
-          <button
-            type="button"
-            data-sidebar-item="true"
-            onClick={() => navigate({ kind: 'home' })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-              route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all')
-                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <Home className="h-3.5 w-3.5" /> Workspace
-          </button>
-          </DroppableZone>
-          <button
-            type="button"
-            data-sidebar-item="true"
-            onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-              route.kind === 'home' && route.filter === 'favorites'
-                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <Star className="h-3.5 w-3.5" /> Favorites
-          </button>
-          <button
-            type="button"
-            data-sidebar-item="true"
-            onClick={() => navigate({ kind: 'home', filter: 'tags' })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-              route.kind === 'home' && route.filter === 'tags'
-                ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <Hash className="h-3.5 w-3.5" /> Tags
-          </button>
-          <button
-            type="button"
-            data-sidebar-item="true"
-            onClick={() => navigate({ kind: 'graph' })}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-              route.kind === 'graph' ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
-            }`}
-          >
-            <Globe className="h-3.5 w-3.5" /> Knowledge Graph
-          </button>
-          {desktopSettings.show_hidden_in_sidebar && (
+        <div ref={treeRef} onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[10px] py-1">
+          {/* Primary Navigation (Home if pinned, Tags with count, Graph) */}
+          <div className="space-y-[2px]">
+            {homeNote && (
+              <button
+                type="button"
+                data-sidebar-item="true"
+                onClick={() => navigate({ kind: 'note', noteId: homeNote.id })}
+                className={rowCls(route.kind === 'note' && route.noteId === homeNote.id)}
+              >
+                <Home className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+                <span className="min-w-0 flex-1 truncate text-left">Home</span>
+              </button>
+            )}
             <button
               type="button"
               data-sidebar-item="true"
-              onClick={() => navigate({ kind: 'hidden' })}
-              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 cursor-pointer ${
-                route.kind === 'hidden' ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
-              }`}
+              onClick={() => navigate({ kind: 'home', filter: 'tags' })}
+              className={rowCls(route.kind === 'home' && route.filter === 'tags')}
             >
-              <EyeOff className="h-3.5 w-3.5" /> Hidden Space
-            </button>
-          )}
-        </div>
-
-        {/* Favorites Quick Access */}
-        {favoriteItems.length > 0 && (
-          <div>
-            <div className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Favorites
-            </div>
-            {favoriteItems.map((it) => (
-              <button
-                key={`${it.kind}-${it.id}`}
-                type="button"
-                data-sidebar-item="true"
-                onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
-                onClick={(e) =>
-                  it.kind === 'note'
-                    ? navigate({ kind: 'note', noteId: it.id }, { split: e.metaKey || e.ctrlKey })
-                    : navigate({ kind: 'whiteboard', whiteboardId: it.id }, { split: e.metaKey || e.ctrlKey })
-                }
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-left text-xs hover:bg-zinc-500/8 cursor-pointer"
-              >
-                <Star className="h-3 w-3 shrink-0 text-amber-500" fill="currentColor" />
-                <span className="truncate">{it.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Folders Tree (clean hierarchy with keyboard ↑/↓/←/→ navigation) */}
-        <div>
-          <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-            <span>Folders</span>
-            <div className="flex items-center gap-1">
-              {expanded.size > 0 && (
-                <button type="button" title="Collapse all folders" onClick={collapseAllFolders} className="hover:text-[var(--mote-fg)] cursor-pointer">
-                  <ChevronsDownUp className="h-3 w-3" />
-                </button>
+              <Hash className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+              <span className="min-w-0 flex-1 truncate text-left">Tags</span>
+              {activeTagsCount > 0 && (
+                <span className="pr-1 text-[12px] tabular-nums text-[var(--mote-muted)]">{activeTagsCount}</span>
               )}
-              <button
-                type="button"
-                title="New folder"
-                onClick={async () => {
-                  const created = await api.createFolder({ name: 'New Folder' });
-                  await refreshWorkspace();
-                  setRenaming({ kind: 'folder', id: created.id, draft: created.name });
-                }}
-                className="hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <FolderPlus className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-
-          {renderFolderTree(null, 0)}
-        </div>
-
-        {/* Collections */}
-        <div>
-          <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-            <span>Collections</span>
-            <button type="button" title="New collection" onClick={() => void createAndOpenCollection()} className="hover:text-[var(--mote-fg)] cursor-pointer">
-              <Plus className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-sidebar-item="true"
+              onClick={() => navigate({ kind: 'graph' })}
+              className={rowCls(route.kind === 'graph')}
+            >
+              <Share2 className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+              <span className="min-w-0 flex-1 truncate text-left">Graph</span>
             </button>
           </div>
-          {collections.map((c) => (
-            <DraggableSurface
-              key={c.id}
-              id={`drag-col:${c.id}`}
-              data={{ kind: 'collection', id: c.id, label: c.name }}
-              data-sidebar-item="true"
-              onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
-              className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                route.kind === 'collection' && route.collectionId === c.id
-                  ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                  : 'hover:bg-zinc-500/8'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-              <span className="min-w-0 flex-1 truncate">{c.name}</span>
+
+          {/* Section 1: Favorites (title-case clickable 26px header, 0pt when empty) */}
+          {favoriteItems.length > 0 && (
+            <div className="space-y-[2px]">
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRowMenu({ kind: 'collection', id: c.id, label: c.name });
-                }}
-                className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
+                onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
+                className={`flex h-[26px] w-full items-center rounded-[8px] px-[8px] text-left text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  route.kind === 'home' && route.filter === 'favorites'
+                    ? 'mote-glass-bubble text-[var(--mote-fg)]'
+                    : 'text-[#333739] hover:bg-[var(--mote-wash-hover)] dark:text-[#fafafa]/80'
+                }`}
               >
-                <MoreHorizontal className="h-3 w-3" />
+                Favorites
               </button>
-            </DraggableSurface>
-          ))}
-        </div>
-
-        {/* Canvases */}
-        <div>
-          <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-            <span>Canvases</span>
-            <button type="button" title="New canvas" onClick={() => void createAndOpenWhiteboard()} className="hover:text-[var(--mote-fg)] cursor-pointer">
-              <Plus className="h-3 w-3" />
-            </button>
-          </div>
-          {boards.map((b) => (
-            <DraggableSurface
-              key={b.id}
-              id={`drag-wb:${b.id}`}
-              data={{ kind: 'whiteboard', id: b.id, label: b.title }}
-              data-sidebar-item="true"
-              onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
-              className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                route.kind === 'whiteboard' && route.whiteboardId === b.id
-                  ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                  : 'hover:bg-zinc-500/8'
-              }`}
-            >
-              <Shapes className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-              <span className="min-w-0 flex-1 truncate">{b.title}</span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRowMenu({ kind: 'whiteboard', id: b.id, label: b.title });
-                }}
-                className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <MoreHorizontal className="h-3 w-3" />
-              </button>
-            </DraggableSurface>
-          ))}
-        </div>
-
-        {/* Recent (only rendered when at least one active note/canvas resolves) */}
-        {recentItems.length > 0 && (
-          <div>
-            <div className="mb-1 px-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Recent
+              {favoriteItems.map((it) => {
+                const active =
+                  (it.kind === 'note' && route.kind === 'note' && route.noteId === it.id) ||
+                  (it.kind === 'whiteboard' && route.kind === 'whiteboard' && route.whiteboardId === it.id);
+                return (
+                  <div
+                    key={`fav-${it.kind}-${it.id}`}
+                    data-sidebar-item="true"
+                    tabIndex={0}
+                    onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
+                    onClick={(e) =>
+                      it.kind === 'note'
+                        ? navigate({ kind: 'note', noteId: it.id }, { split: e.metaKey || e.ctrlKey })
+                        : navigate({ kind: 'whiteboard', whiteboardId: it.id }, { split: e.metaKey || e.ctrlKey })
+                    }
+                    className={`group flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] px-[8px] text-[12.5px] transition-colors ${
+                      active
+                        ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                        : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                    }`}
+                  >
+                    {it.kind === 'whiteboard' ? (
+                      <Shapes className="h-[14px] w-[14px] shrink-0 opacity-75" />
+                    ) : (
+                      <FileText className="h-[14px] w-[14px] shrink-0 opacity-75" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                    <button
+                      type="button"
+                      title="Remove from Favorites"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        if (it.kind === 'note') await api.updateNote(it.id, { pinned: false });
+                        else await api.updateWhiteboard(it.id, { pinned: false });
+                        await refreshWorkspace();
+                      }}
+                      className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-md text-amber-500 hover:bg-[var(--mote-wash-active)] cursor-pointer"
+                    >
+                      <Star className="h-[11px] w-[11px]" fill="currentColor" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-            {recentItems.map((it) => {
-              const isActive =
-                (it.kind === 'note' && route.kind === 'note' && route.noteId === it.id) ||
-                (it.kind === 'whiteboard' && route.kind === 'whiteboard' && route.whiteboardId === it.id);
-              return (
+          )}
+
+          {/* Section 2: Unified Workspace Tree (title-case clickable 28px header + Filter & + New) */}
+          <div className="space-y-[2px]">
+            <DroppableZone
+              id="drop-folder:__root"
+              overClassName="rounded-[9px] bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
+            >
+              <div
+                className={`flex h-[28px] items-center justify-between rounded-[9px] pr-[4px] pl-[8px] transition-colors ${
+                  isWorkspaceRootActive ? 'mote-glass-bubble' : 'hover:bg-[var(--mote-wash-hover)]'
+                }`}
+              >
                 <button
-                  key={`${it.kind}-${it.id}`}
                   type="button"
                   data-sidebar-item="true"
-                  onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
-                  onClick={(e) =>
-                    it.kind === 'note'
-                      ? navigate({ kind: 'note', noteId: it.id }, { split: e.metaKey || e.ctrlKey })
-                      : navigate({ kind: 'whiteboard', whiteboardId: it.id }, { split: e.metaKey || e.ctrlKey })
-                  }
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs cursor-pointer ${
-                    isActive ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
-                  }`}
+                  onClick={() => navigate({ kind: 'home' })}
+                  className="min-w-0 flex-1 truncate text-left text-[11.5px] font-medium text-[#333739] dark:text-[#fafafa]/85 cursor-pointer"
                 >
-                  {it.kind === 'whiteboard' ? (
-                    <Shapes className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
-                  )}
-                  <span className="truncate">{it.label}</span>
+                  Workspace
                 </button>
-              );
-            })}
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {expanded.size > 0 && (
+                    <button
+                      type="button"
+                      title="Collapse all folders"
+                      onClick={collapseAllFolders}
+                      className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                    >
+                      <ChevronsDownUp className="h-3 w-3" />
+                    </button>
+                  )}
+
+                  {/* Type Filter Popover */}
+                  <div ref={filterRef} className="relative">
+                    <button
+                      type="button"
+                      title="Filter workspace tree"
+                      onClick={() => setFilterOpen((v) => !v)}
+                      className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-md cursor-pointer ${
+                        treeFilter !== 'all'
+                          ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                          : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)]'
+                      }`}
+                    >
+                      <ListFilter className="h-3 w-3" />
+                    </button>
+                    {filterOpen && (
+                      <div className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1 w-36 rounded-[14px] p-1 text-[12px]">
+                        {(
+                          [
+                            ['all', 'All items'],
+                            ['folders', 'Folders'],
+                            ['notes', 'Notes'],
+                            ['collections', 'Collections'],
+                            ['canvases', 'Canvases'],
+                          ] as const
+                        ).map(([id, lbl]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => {
+                              setTreeFilter(id);
+                              setFilterOpen(false);
+                            }}
+                            className={`block w-full rounded-[8px] px-2 py-1 text-left cursor-pointer ${
+                              treeFilter === id
+                                ? 'bg-[var(--mote-wash-active)] font-medium text-[var(--mote-fg)]'
+                                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Quick Create "+" Popover */}
+                  <div ref={wsCreateRef} className="relative">
+                    <button
+                      type="button"
+                      title="New item"
+                      onClick={() => setWsCreateOpen((v) => !v)}
+                      className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                    {wsCreateOpen && <QuickCreateMenu onClose={() => setWsCreateOpen(false)} />}
+                  </div>
+                </div>
+              </div>
+            </DroppableZone>
+
+            {treeFilter !== 'all' && (
+              <div className="flex items-center justify-between px-2 py-0.5 text-[11px] text-[var(--mote-accent)]">
+                <span className="capitalize">Showing: {treeFilter}</span>
+                <button type="button" onClick={() => setTreeFilter('all')} className="hover:underline cursor-pointer">
+                  Clear
+                </button>
+              </div>
+            )}
+
+            {renderWorkspaceTree(null, 0)}
           </div>
-        )}
-      </div>
-      <DragOverlay>
-        {draggingItem ? (
-          <div className="rounded-lg border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] px-2.5 py-1 text-xs font-medium shadow-xl">
-            {draggingItem.label}
-          </div>
-        ) : null}
-      </DragOverlay>
+        </div>
+
+        <DragOverlay>
+          {draggingItem ? (
+            <div className="mote-glass rounded-[10px] px-2.5 py-1 text-xs font-medium">
+              {draggingItem.label}
+            </div>
+          ) : null}
+        </DragOverlay>
       </DndContext>
 
-      {/* Bottom-Pinned 46px Single Settings + Vault Footer Row (1:1 main/sidebar.go) */}
-      <div className="relative flex h-[46px] shrink-0 items-center justify-between gap-1 border-t border-[var(--mote-border)] px-2.5 text-xs">
+      {/* Bottom-Pinned Hidden Utility Row (directly above footer divider — 1:1 main) */}
+      {desktopSettings.show_hidden_in_sidebar && (
+        <div className="shrink-0 px-[10px] pb-1">
+          <button
+            type="button"
+            data-sidebar-item="true"
+            onClick={() => navigate({ kind: 'hidden' })}
+            className={rowCls(route.kind === 'hidden')}
+          >
+            <EyeOff className="h-[14.5px] w-[14.5px] shrink-0 opacity-75" />
+            <span className="min-w-0 flex-1 truncate text-left">Hidden</span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom 46px Footer: Settings + Switch Vault (icon/name) + Trash (with badge) — 1:1 main */}
+      <div className="flex h-[46px] shrink-0 items-center gap-[4px] border-t border-[var(--mote-border)] px-[10px] text-[13px]">
         <button
           type="button"
           title={`Settings (${modKey('CmdOrCtrl+,')})`}
           onClick={() => navigate({ kind: 'settings' })}
-          className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-1.5 text-left cursor-pointer ${
-            route.kind === 'settings'
-              ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+          className={`flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[9px] px-[8px] text-left transition-colors cursor-pointer ${
+            route.kind === 'settings' && route.tab !== 'trash'
+              ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
               : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
           }`}
         >
-          <Settings className="h-3.5 w-3.5 shrink-0" />
+          <Settings className="h-[14.5px] w-[14.5px] shrink-0" />
           <span className="truncate">Settings</span>
         </button>
 
         <button
           type="button"
-          title="Switch Vault"
-          onClick={() => setVaultMenuOpen((v) => !v)}
-          className="max-w-[96px] shrink-0 truncate rounded-full border border-[var(--mote-border)] bg-[var(--mote-wash-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          title={`Switch vault (${vaults?.current_name || 'Default'})`}
+          onClick={() => {
+            setVaultQuery('');
+            setVaultModalOpen(true);
+          }}
+          className={`inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[9px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer ${
+            isDefaultVault ? 'w-[28px]' : 'max-w-[84px] px-2'
+          }`}
         >
-          {vaults?.current_name || 'Vault'}
+          <FolderOpen className="h-[14.5px] w-[14.5px] shrink-0" />
+          {!isDefaultVault && <span className="truncate text-[12px]">{vaults?.current_name}</span>}
         </button>
 
-        {vaultMenuOpen && (
-          <div className="mote-glass mote-pop-in absolute right-2 bottom-full z-50 mb-2 w-60 rounded-[18px] p-1.5 text-xs">
-            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Switch Vault
+        <button
+          type="button"
+          title={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
+          onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
+          className={`inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] transition-colors cursor-pointer ${
+            trashCount > 0 ? 'px-2' : 'w-[28px]'
+          } ${
+            route.kind === 'settings' && route.tab === 'trash'
+              ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+          }`}
+        >
+          <Trash2 className="h-[14.5px] w-[14.5px] shrink-0" />
+          {trashCount > 0 && (
+            <span className="text-[11px] font-medium tabular-nums">{trashCount > 99 ? '99+' : trashCount}</span>
+          )}
+        </button>
+      </div>
+
+      {/* Anchored Row Overflow Menu (Portal to body so never clipped by sidebar bounds) */}
+      {rowMenu &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{ left: rowMenu.x, top: rowMenu.y }}
+            className="mote-glass mote-pop-in fixed z-[65] w-[196px] rounded-[18px] p-1.5 text-[12.5px]"
+          >
+            <div className="truncate border-b border-[var(--mote-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--mote-muted)]">
+              {rowMenu.label}
             </div>
-            {(vaults?.recent || []).map((v) => (
-              <button
-                key={v.path}
-                type="button"
-                onClick={() => {
-                  setVaultMenuOpen(false);
-                  void switchVault(v.path);
-                }}
-                className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                {v.name} {v.path === dataDir ? '✓' : ''}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setRenaming({ kind: rowMenu.kind, id: rowMenu.id, draft: rowMenu.label });
+                setRowMenu(null);
+              }}
+              className="mt-1 flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Rename
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoveTarget({ kind: rowMenu.kind, id: rowMenu.id, label: rowMenu.label });
+                setRowMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+            >
+              <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to…
+            </button>
             <button
               type="button"
               onClick={async () => {
-                setVaultMenuOpen(false);
-                const chosen = await window.moteDesktop?.pickFolder('Open or Create Vault');
-                if (chosen) await switchVault(chosen);
+                const { kind, id, label } = rowMenu;
+                setRowMenu(null);
+                if (kind === 'folder') await api.updateFolder(id, { hidden: true });
+                else if (kind === 'note') await api.updateNote(id, { hidden: true });
+                else if (kind === 'collection') await api.updateCollection(id, { hidden: true });
+                else await api.updateWhiteboard(id, { hidden: true });
+                await refreshWorkspace();
+                pushToast({ kind: 'info', message: `Moved "${label}" to Hidden` });
               }}
-              className="mt-1 block w-full rounded-xl border-t border-[var(--mote-border)] px-2.5 py-1.5 text-left text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
             >
-              + Open Folder…
+              <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Hide
             </button>
-          </div>
+            <div className="my-1 border-t border-[var(--mote-border)]" />
+            <button
+              type="button"
+              onClick={() => {
+                const { kind, id, label } = rowMenu;
+                setRowMenu(null);
+                void deleteEntity(kind, id, label);
+              }}
+              className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-[var(--mote-danger)] hover:bg-red-500/10 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+            </button>
+          </div>,
+          document.body,
         )}
-      </div>
 
-      {/* Sidebar Row Overflow Action Popover */}
-      {rowMenu && (
-        <div
-          ref={menuRef}
-          className="mote-glass fixed left-14 top-1/3 z-50 w-44 rounded-xl p-1 text-xs shadow-2xl"
-        >
-          <div className="truncate border-b border-[var(--mote-border)] px-2.5 py-1 text-[10px] font-semibold text-[var(--mote-muted)]">
-            {rowMenu.label}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setRenaming({ kind: rowMenu.kind, id: rowMenu.id, draft: rowMenu.label });
-              setRowMenu(null);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+      {/* Centered 468px GlassSheet Vault Switcher Modal (1:1 main/vault_switcher.go) */}
+      {vaultModalOpen &&
+        createPortal(
+          <div
+            className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4"
+            onClick={() => setVaultModalOpen(false)}
           >
-            <Pencil className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Rename
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMoveTarget({ kind: rowMenu.kind, id: rowMenu.id, label: rowMenu.label });
-              setRowMenu(null);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-          >
-            <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              const { kind, id, label } = rowMenu;
-              setRowMenu(null);
-              if (kind === 'folder') await api.updateFolder(id, { hidden: true });
-              else if (kind === 'note') await api.updateNote(id, { hidden: true });
-              else if (kind === 'collection') await api.updateCollection(id, { hidden: true });
-              else await api.updateWhiteboard(id, { hidden: true });
-              await refreshWorkspace();
-              pushToast({ kind: 'info', message: `Moved "${label}" to Hidden Space` });
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-          >
-            <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Hide
-          </button>
-          <div className="my-1 border-t border-[var(--mote-border)]" />
-          <button
-            type="button"
-            onClick={() => {
-              const { kind, id, label } = rowMenu;
-              setRowMenu(null);
-              void deleteEntity(kind, id, label);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" /> Move to Trash
-          </button>
-        </div>
-      )}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="mote-glass-sheet mote-pop-in w-full max-w-[468px] overflow-hidden rounded-[26px] p-5"
+            >
+              <div className="mb-3 flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[var(--mote-fg)]">Switch vault</h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--mote-muted)]">
+                    Each vault stores its own local SQLite database, notes, and attachments.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVaultModalOpen(false)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mb-3 flex items-center gap-2 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-3 py-1.5 text-[13px]">
+                <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                <input
+                  autoFocus
+                  value={vaultQuery}
+                  onChange={(e) => setVaultQuery(e.target.value)}
+                  placeholder="Filter vaults…"
+                  className="flex-1 bg-transparent outline-none"
+                />
+                {vaultQuery && (
+                  <button type="button" onClick={() => setVaultQuery('')} className="text-[var(--mote-muted)] cursor-pointer">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-60 space-y-1 overflow-y-auto">
+                {filteredVaults.map((v) => {
+                  const isCurrent = v.path === dataDir;
+                  return (
+                    <button
+                      key={v.path}
+                      type="button"
+                      onClick={() => {
+                        setVaultModalOpen(false);
+                        if (!isCurrent) void switchVault(v.path);
+                      }}
+                      className={`flex h-[46px] w-full items-center justify-between gap-3 rounded-[12px] px-3 text-left transition-colors cursor-pointer ${
+                        isCurrent ? 'bg-[var(--mote-wash-active)]' : 'hover:bg-[var(--mote-wash-hover)]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[13px] font-medium text-[var(--mote-fg)]">{v.name}</span>
+                          {isCurrent && (
+                            <span className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--mote-accent)]">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-[var(--mote-muted)]">{v.path}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 flex items-center justify-between border-t border-[var(--mote-border)] pt-3">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setVaultModalOpen(false);
+                    const chosen = await window.moteDesktop?.pickFolder('Open or Create Vault');
+                    if (chosen) await switchVault(chosen);
+                  }}
+                  className="inline-flex h-[32px] items-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] px-3 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" /> Open Folder…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVaultModalOpen(false)}
+                  className="inline-flex h-[32px] items-center rounded-[10px] px-3 text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Move to Folder Modal */}
       {moveTarget && (
@@ -910,13 +1127,15 @@ export function Sidebar({
         />
       )}
 
-      {/* Draggable Right-Edge Sidebar Resizer (docked mode only) */}
+      {/* Draggable Right-Edge Sidebar Resizer (inset 24px from top/bottom to respect rounded corners) */}
       {!floating && (
         <div
           onMouseDown={startResize}
           title="Drag to resize sidebar"
-          className="absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[var(--mote-accent)]/50 transition-colors"
-        />
+          className="group absolute top-[24px] right-0 bottom-[24px] flex w-[10px] cursor-col-resize items-center justify-end"
+        >
+          <div className="h-full w-[2px] rounded-full bg-transparent transition-colors group-hover:bg-[var(--mote-accent)]/60" />
+        </div>
       )}
     </aside>
   );

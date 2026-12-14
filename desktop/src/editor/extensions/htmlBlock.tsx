@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
-import { Maximize2, MessageSquare, X } from 'lucide-react';
+import { Code, Maximize2, MessageSquare, X } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
 
 export interface HtmlBlockContextCallbacks {
@@ -164,6 +165,8 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
   const stateJson = String(node.attrs.state ?? '{}');
   const blockId = String(node.attrs.id ?? '');
   const [height, setHeight] = useState(140);
+  const [lightboxHeight, setLightboxHeight] = useState<number | null>(null);
+  const [hovered, setHovered] = useState(false);
   const [lightbox, setLightbox] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lightboxIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -219,6 +222,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
       const replyTarget = (ev.source as Window | null) ?? iframeRef.current?.contentWindow;
       if (d.op === 'resize' && typeof d.height === 'number' && d.height >= 40) {
         if (ev.source === iframeRef.current?.contentWindow) setHeight(d.height);
+        else if (ev.source === lightboxIframeRef.current?.contentWindow) setLightboxHeight(d.height);
       } else if (d.op === 'setState' && typeof d.state === 'string' && new TextEncoder().encode(d.state).length <= MAX_STATE_BYTES) {
         updateAttributes({ state: d.state });
       } else if (d.op === 'navigate' && typeof d.target === 'string') {
@@ -288,18 +292,32 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
   }, [api, navigate, openDeepLink, updateAttributes, workspace]);
 
   const onComment = (editor.storage as unknown as { htmlBlock?: HtmlBlockContextCallbacks }).htmlBlock?.onCommentBlock;
+  const htmlTitle = useMemo(() => {
+    const m = /<title[^>]*>([^<]+)<\/title>/i.exec(rawHTML || '');
+    return m?.[1]?.trim() || 'HTML preview';
+  }, [rawHTML]);
 
   return (
-    <NodeViewWrapper className="group relative my-3" contentEditable={false}>
-      <div className="relative overflow-hidden rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] transition-colors hover:border-[var(--mote-border-strong)]">
-        {/* Subtle hover-only controls (zero prose competition, zero layout jitter) */}
-        <div className="mote-no-print pointer-events-none absolute top-2 right-2 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100">
+    <NodeViewWrapper className="relative my-3" contentEditable={false}>
+      {/* Pure-preview borderless HTML block (1:1 main/blocks_code_math.go — zero permanent header chrome) */}
+      <div
+        data-mote-html-block="true"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        className="group relative rounded-[22px] border border-transparent transition-colors hover:border-[var(--mote-border)]"
+      >
+        {/* Hover-only floating Liquid Glass corner pill (top-2 right-2, r=18px) */}
+        <div
+          className={`mote-glass mote-no-print absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[18px] p-[3px] transition-opacity duration-150 ${
+            hovered ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 hover:opacity-100'
+          }`}
+        >
           {onComment && (
             <button
               type="button"
               title="Comment on HTML block"
               onClick={() => onComment(blockId || 'htmlBlock')}
-              className="mote-chrome flex h-7 w-7 items-center justify-center rounded-lg border text-[var(--mote-muted)] shadow-sm hover:text-[var(--mote-amber)] cursor-pointer"
+              className="flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <MessageSquare className="h-3.5 w-3.5" />
             </button>
@@ -308,7 +326,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
             type="button"
             title="Expand preview"
             onClick={() => setLightbox(true)}
-            className="mote-chrome flex h-7 w-7 items-center justify-center rounded-lg border text-[var(--mote-muted)] shadow-sm hover:text-[var(--mote-fg)] cursor-pointer"
+            className="flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
@@ -320,39 +338,50 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
           sandbox="allow-scripts"
           srcDoc={srcDoc}
           style={{ height: `${height}px` }}
-          className="block w-full border-0 bg-transparent"
+          className="block w-full rounded-[20px] border-0 bg-transparent"
         />
       </div>
 
-      {lightbox && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-6 backdrop-blur-sm"
-          onClick={() => setLightbox(false)}
-        >
+      {/* Exact 1:1 main HTML Preview GlassSheet Lightbox (26px radius, 44px header, muted <> icon + title + X only) */}
+      {lightbox &&
+        createPortal(
           <div
-            className="mote-glass relative flex h-[84vh] w-[88vw] max-w-5xl flex-col overflow-hidden rounded-2xl p-4"
-            onClick={(e) => e.stopPropagation()}
+            className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-12"
+            onClick={() => setLightbox(false)}
           >
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--mote-muted)]">Live HTML Block Preview</span>
-              <button
-                type="button"
-                onClick={() => setLightbox(false)}
-                className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            <div
+              className="mote-glass-sheet mote-pop-in relative flex max-h-[calc(100vh-96px)] w-[min(1120px,calc(100vw-96px))] flex-col overflow-hidden rounded-[26px]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--mote-border)] px-[14px]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Code className="h-[15px] w-[15px] shrink-0 text-[var(--mote-muted)]" />
+                  <span className="truncate text-[14px] font-semibold text-[var(--mote-fg)]">{htmlTitle}</span>
+                </div>
+                <button
+                  type="button"
+                  title="Close (Esc)"
+                  aria-label="Close HTML preview"
+                  onClick={() => setLightbox(false)}
+                  className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto px-[16px] pt-[12px] pb-[16px]">
+                <iframe
+                  ref={lightboxIframeRef}
+                  title="Mote Live HTML Block Expanded"
+                  sandbox="allow-scripts"
+                  srcDoc={lightboxSrcDoc}
+                  style={{ height: `${Math.min(Math.max((lightboxHeight ?? height) + 12, 120), window.innerHeight - 176)}px` }}
+                  className="block w-full rounded-[14px] border-0 bg-transparent"
+                />
+              </div>
             </div>
-            <iframe
-              ref={lightboxIframeRef}
-              title="Mote Live HTML Block Expanded"
-              sandbox="allow-scripts"
-              srcDoc={lightboxSrcDoc}
-              className="h-full w-full flex-1 rounded-xl border border-[var(--mote-border)] bg-transparent"
-            />
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </NodeViewWrapper>
   );
 }

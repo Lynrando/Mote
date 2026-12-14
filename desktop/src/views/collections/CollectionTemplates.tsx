@@ -45,14 +45,14 @@ export function SplitNewRecordButton({
       open={open}
       onOpenChange={handleOpenChange}
       placement="bottom-end"
-      className="mote-glass w-68 rounded-xl p-1.5 text-xs shadow-2xl"
+      className="mote-glass w-68 rounded-[18px] p-1.5 text-xs"
       trigger={({ ref, getReferenceProps }) => (
-        <div ref={ref} {...getReferenceProps()} className="inline-flex items-stretch">
+        <div ref={ref} {...getReferenceProps()} className="mote-glass-accent inline-flex h-[32px] items-stretch overflow-hidden rounded-full">
           <button
             type="button"
             title={defaultTpl ? `New from default template "${defaultTpl.name}"` : 'New record'}
             onClick={onNewDefault}
-            className="inline-flex items-center gap-1 rounded-l-xl bg-[var(--mote-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-95 cursor-pointer"
+            className="inline-flex items-center gap-1 pr-2.5 pl-3 text-[13px] font-medium text-white hover:brightness-105 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
             New
@@ -61,7 +61,7 @@ export function SplitNewRecordButton({
             type="button"
             aria-label="Collection templates"
             onClick={() => handleOpenChange(!open)}
-            className="inline-flex items-center rounded-r-xl border-l border-white/20 bg-[var(--mote-accent)] px-1.5 py-1.5 text-white hover:opacity-95 cursor-pointer"
+            className="inline-flex w-[26px] items-center justify-center border-l border-white/25 text-white hover:brightness-105 cursor-pointer"
           >
             <ChevronDown className="h-3.5 w-3.5" />
           </button>

@@ -307,7 +307,7 @@ export class WindowManager {
       ...(process.platform === 'darwin'
         ? {
             titleBarStyle: 'hiddenInset' as const,
-            trafficLightPosition: { x: 18, y: 18 },
+            trafficLightPosition: { x: 26, y: 31 },
             vibrancy: this.opts.opaqueWindow ? undefined : ('under-window' as const),
             visualEffectState: 'active' as const,
           }
@@ -367,11 +367,10 @@ export class WindowManager {
 
     const win = new BrowserWindow({
       width: 560,
-      height: 360,
+      height: 480,
       minWidth: 420,
-      minHeight: 260,
+      minHeight: 340,
       show: false,
-      frame: false,
       resizable: true,
       alwaysOnTop: true,
       skipTaskbar: true,
@@ -379,10 +378,12 @@ export class WindowManager {
       backgroundColor: this.windowBackgroundColor(),
       ...(process.platform === 'darwin'
         ? {
+            titleBarStyle: 'hiddenInset' as const,
+            trafficLightPosition: { x: 16, y: 18 },
             vibrancy: this.opts.opaqueWindow ? undefined : ('popover' as const),
             visualEffectState: 'active' as const,
           }
-        : {}),
+        : { frame: false }),
       webPreferences: this.sharedWebPreferences(),
     });
 

@@ -3,15 +3,16 @@ import {
   ArrowDownUp,
   Calendar as CalendarIcon,
   ChevronDown,
+  Columns2,
   Columns3,
   ExternalLink,
   EyeOff,
-  Filter,
   FolderInput,
   Layers,
   LayoutGrid,
   Link2,
   List,
+  ListFilter,
   MoreHorizontal,
   Plus,
   Search,
@@ -62,11 +63,12 @@ import {
   ViewOptionsPopover,
 } from './collections/CollectionPopovers';
 import { CollectionTemplateEditorDrawer, SplitNewRecordButton } from './collections/CollectionTemplates';
-import { RecordSidePeekDrawer } from './collections/RecordPropertiesPanel';
+import { PropertyTypeIcon, RecordSidePeekDrawer } from './collections/RecordPropertiesPanel';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
+import { QuickCreateMenu } from '../components/QuickCreateMenu';
 
 const TABLE_ROW_HEIGHT = 40;
-const LIST_ROW_HEIGHT = 44;
+const LIST_ROW_HEIGHT = 38;
 
 function viewIcon(type: CollectionViewDef['view_type']) {
   switch (type) {
@@ -94,7 +96,9 @@ export default function CollectionView({
   embedded?: boolean;
   useGlobalTopbar?: boolean;
 }) {
-  const { api, workspace, refreshWorkspace, pushToast, navigate, prefetchNote } = useWorkspace();
+  const { api, workspace, prefs, refreshWorkspace, pushToast, navigate, toggleSplit, splitRoute, setCommandPaletteOpen, prefetchNote } = useWorkspace();
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const quickCreateRef = useRef<HTMLDivElement | null>(null);
   const dndSensors = useMoteDndSensors();
   const [draggingBoardRecId, setDraggingBoardRecId] = useState<string | null>(null);
   const tableHScrollRef = useRef<HTMLDivElement | null>(null);
@@ -552,13 +556,11 @@ export default function CollectionView({
 
   return (
     <div className={`relative flex min-h-0 flex-1 overflow-hidden ${embedded ? 'rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-card)]' : 'h-full'}`}>
-      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : useGlobalTopbar ? 'px-6 pt-[68px] md:px-8' : 'px-6 pt-5 md:px-8'}`}>
-        {/* Collection Header (Inline Rename + Collection ⋯ Menu) */}
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : useGlobalTopbar ? 'px-[28px] pt-[78px]' : 'px-6 pt-5'}`}>
+        {/* Clean Borderless 28px Bold Collection Title (1:1 main — no icon square, no description clutter) */}
         <div className={`flex shrink-0 items-center justify-between gap-3 ${embedded ? 'mb-2' : 'mb-3'}`}>
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className={`flex shrink-0 items-center justify-center rounded-xl bg-indigo-500/14 text-indigo-500 ${embedded ? 'h-7 w-7' : 'h-9 w-9'}`}>
-              <Layers className={embedded ? 'h-4 w-4' : 'h-5 w-5'} />
-            </div>
+          <div className="flex min-w-0 items-center gap-2">
+            {embedded && <Layers className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />}
             <div className="min-w-0">
               {editingTitle && !embedded ? (
                 <input
@@ -575,19 +577,16 @@ export default function CollectionView({
                       setEditingTitle(false);
                     }
                   }}
-                  className="rounded-lg border border-[var(--mote-accent)] bg-transparent px-1.5 text-xl font-bold tracking-tight outline-none"
+                  className="rounded-lg border border-[var(--mote-accent)] bg-transparent px-1.5 text-[28px] font-bold leading-tight tracking-tight outline-none"
                 />
               ) : (
                 <h1
                   onClick={() => !embedded && setEditingTitle(true)}
                   title={embedded ? collection.name : 'Click to rename Collection'}
-                  className={`truncate font-bold tracking-tight ${embedded ? 'text-sm' : 'cursor-text text-xl hover:opacity-85'}`}
+                  className={`truncate font-bold tracking-tight text-[var(--mote-fg)] ${embedded ? 'text-sm' : 'cursor-text text-[28px] leading-tight hover:opacity-85'}`}
                 >
                   {collection.name}
                 </h1>
-              )}
-              {!embedded && collection.description && (
-                <p className="truncate text-xs text-[var(--mote-muted)]">{collection.description}</p>
               )}
             </div>
           </div>
@@ -715,9 +714,9 @@ export default function CollectionView({
           </div>
         </div>
 
-        {/* Unified Floating Liquid Glass Capsule Context for Primary Non-Split Collection */}
+        {/* Unified Floating Liquid Glass Capsule Context for Primary Non-Split Collection (1:1 main) */}
         <TopbarLeft enabled={useGlobalTopbar && !embedded}>
-          <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] max-w-full min-w-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] text-[var(--mote-muted)]">
+          <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] max-w-full min-w-0 items-center gap-1.5 rounded-full px-[12px] text-[12.5px] text-[var(--mote-muted)]">
             <button
               type="button"
               onClick={() => navigate({ kind: 'home' })}
@@ -726,21 +725,54 @@ export default function CollectionView({
               Workspace
             </button>
             <span className="opacity-45">›</span>
-            <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+            <Layers className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
             <span className="truncate font-semibold text-[var(--mote-fg)]">{collection.name}</span>
-            <span className="shrink-0 text-[11px] tabular-nums opacity-65">· {records.length}</span>
           </div>
         </TopbarLeft>
         <TopbarRight enabled={useGlobalTopbar && !embedded}>
-          <div ref={colMenuRef} className="mote-no-drag relative">
+          <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-[4px] rounded-full px-[4px] text-[var(--mote-fg)]">
+            {prefs.sidebar_collapsed && (
+              <>
+                <div ref={quickCreateRef} className="relative">
+                  <button
+                    type="button"
+                    title="Create"
+                    onClick={() => setQuickCreateOpen((v) => !v)}
+                    className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                  >
+                    <Plus className="h-[15px] w-[15px]" />
+                  </button>
+                  {quickCreateOpen && <QuickCreateMenu onClose={() => setQuickCreateOpen(false)} />}
+                </div>
+                <button
+                  type="button"
+                  title="Search"
+                  onClick={() => setCommandPaletteOpen(true)}
+                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                >
+                  <Search className="h-[14.5px] w-[14.5px]" />
+                </button>
+              </>
+            )}
             <button
               type="button"
-              aria-label="Collection actions"
-              onClick={() => setColMenuOpen((v) => !v)}
-              className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              title="Toggle Split View"
+              onClick={toggleSplit}
+              className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
+                splitRoute ? 'text-[var(--mote-accent)]' : ''
+              }`}
             >
-              <MoreHorizontal className="h-4 w-4" />
+              <Columns2 className="h-[15px] w-[15px]" />
             </button>
+            <div ref={colMenuRef} className="relative">
+              <button
+                type="button"
+                aria-label="Collection actions"
+                onClick={() => setColMenuOpen((v) => !v)}
+                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
             {colMenuOpen && (
               <div className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-xl p-1 text-xs shadow-2xl">
                 <button
@@ -837,8 +869,9 @@ export default function CollectionView({
                 >
                   <Trash2 className="h-3.5 w-3.5" /> Move to Trash
                 </button>
-              </div>
-            )}
+                </div>
+              )}
+            </div>
           </div>
         </TopbarRight>
 
@@ -861,16 +894,15 @@ export default function CollectionView({
                         setViewOptsOpenId(null);
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+                    className={`group/tab inline-flex h-[28px] items-center gap-1.5 rounded-[14px] pr-[8px] pl-[10px] text-[12px] transition-colors cursor-pointer ${
                       isActive
-                        ? 'bg-[var(--mote-accent-soft)] font-semibold text-[var(--mote-accent)]'
-                        : 'text-[var(--mote-muted)] hover:bg-zinc-500/8 hover:text-[var(--mote-fg)]'
+                        ? 'bg-[var(--mote-wash-hover)] font-medium text-[var(--mote-fg)]'
+                        : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />
                     <span>{v.name}</span>
-                    {/* Reserved chevron geometry for 0pt hover jitter */}
-                    <ChevronDown className={`h-3 w-3 transition-opacity ${isActive ? 'opacity-75' : 'opacity-0'}`} />
+                    <ChevronDown className={`h-[11px] w-[11px] transition-opacity ${isActive ? 'opacity-0 group-hover/tab:opacity-75' : 'opacity-0'}`} />
                   </button>
 
                   {viewOptsOpenId === v.id && (
@@ -935,16 +967,16 @@ export default function CollectionView({
               );
             })}
 
-            {/* + Add View button */}
+            {/* Icon-only 26×26 + Add View button (1:1 main) */}
             <div className="relative">
               <button
                 type="button"
                 title="Add saved view"
+                aria-label="Add saved view"
                 onClick={() => setAddViewOpen((o) => !o)}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--mote-muted)] hover:bg-zinc-500/8 hover:text-[var(--mote-fg)] cursor-pointer"
+                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
-                {!embedded && <span>View</span>}
               </button>
               {addViewOpen && (
                 <AddViewPopover
@@ -963,9 +995,25 @@ export default function CollectionView({
             </div>
           </div>
 
-          {/* Right Toolbar Controls: Filter, Sort, Properties, Search, Split +New ▾ */}
+          {/* Right Toolbar Controls: Exact main order: Search Pill -> Borderless Filter/Sort/Properties -> Full-Pill +New ▾ */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Filter */}
+            {/* Quick Search Full Pill (142×26px) */}
+            <div className="flex h-[26px] w-[142px] items-center gap-1.5 rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-2.5 focus-within:border-[var(--mote-accent)]">
+              <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search…"
+                className="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+              />
+              {search && (
+                <button type="button" onClick={() => setSearch('')} className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Borderless Ghost Filter */}
             <div className="relative">
               <button
                 type="button"
@@ -974,13 +1022,13 @@ export default function CollectionView({
                   setSortOpen(false);
                   setPropsPopOpen(false);
                 }}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs cursor-pointer ${
+                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] transition-colors cursor-pointer ${
                   filterConfig.rules.length > 0
-                    ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
-                    : 'border-[var(--mote-border)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                    : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
-                <Filter className="h-3.5 w-3.5" />
+                <ListFilter className="h-3.5 w-3.5" />
                 <span>Filter{filterConfig.rules.length > 0 ? ` (${filterConfig.rules.length})` : ''}</span>
               </button>
               {filterOpen && (
@@ -993,7 +1041,7 @@ export default function CollectionView({
               )}
             </div>
 
-            {/* Sort */}
+            {/* Borderless Ghost Sort */}
             <div className="relative">
               <button
                 type="button"
@@ -1002,10 +1050,10 @@ export default function CollectionView({
                   setFilterOpen(false);
                   setPropsPopOpen(false);
                 }}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs cursor-pointer ${
+                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] transition-colors cursor-pointer ${
                   sortRules.length > 0
-                    ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
-                    : 'border-[var(--mote-border)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                    : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
                 <ArrowDownUp className="h-3.5 w-3.5" />
@@ -1021,7 +1069,7 @@ export default function CollectionView({
               )}
             </div>
 
-            {/* Properties Visibility & Reorder */}
+            {/* Borderless Ghost Properties */}
             <div className="relative">
               <button
                 type="button"
@@ -1030,7 +1078,7 @@ export default function CollectionView({
                   setFilterOpen(false);
                   setSortOpen(false);
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 {!embedded && <span>Properties</span>}
@@ -1044,22 +1092,6 @@ export default function CollectionView({
                   onAddProperty={() => setAddingProp(true)}
                   onClose={() => setPropsPopOpen(false)}
                 />
-              )}
-            </div>
-
-            {/* Quick Search */}
-            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/60 px-2 py-1">
-              <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search…"
-                className="w-24 bg-transparent text-xs outline-none focus:w-36 transition-all"
-              />
-              {search && (
-                <button type="button" onClick={() => setSearch('')} className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
-                  <X className="h-3 w-3" />
-                </button>
               )}
             </div>
 
@@ -1208,13 +1240,14 @@ export default function CollectionView({
         {/* ================================================================ */}
         {/* TABLE VIEW (Virtualized, Column Resize, Multi-Select, Inline Edit) */}
         {/* ================================================================ */}
+        {/* Flush Edge-to-Edge Table View directly on prose veil (1:1 main — NO opaque outer card box!) */}
         {activeViewType === 'table' && (
-          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[22px] ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
+          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
             {/* Subtle Right-Edge Horizontal Overflow Fade Shadow */}
             {hScrollShadow.right && (
               <div
                 aria-hidden
-                className="pointer-events-none absolute top-0 right-0 bottom-0 z-20 w-7 bg-gradient-to-l from-[var(--mote-surface-solid)] to-transparent"
+                className="pointer-events-none absolute top-0 right-0 bottom-0 z-20 w-7 bg-gradient-to-l from-[var(--mote-canvas-veil)] to-transparent"
               />
             )}
             <div
@@ -1226,12 +1259,12 @@ export default function CollectionView({
               className="flex min-h-0 flex-1 flex-col overflow-x-auto"
             >
               <div className="flex min-h-0 flex-1 flex-col" style={{ minWidth: tableMinWidth }}>
-                {/* Pinned Header Row (Sticky Checkbox + Title on Left) */}
+                {/* Pinned Header Row (36px, Name + Property-Type Icons + Sort Arrows) */}
                 <div
                   style={{ gridTemplateColumns: tableGridCols }}
-                  className="grid shrink-0 items-center border-b border-[var(--mote-border)] bg-[var(--mote-surface-solid)] text-left text-xs"
+                  className="grid h-[36px] shrink-0 items-center border-b border-[var(--mote-border)] text-left text-[12px]"
                 >
-                  <div className="sticky left-0 z-10 flex items-center justify-center bg-[var(--mote-surface-solid)] py-2.5">
+                  <div className="sticky left-0 z-10 flex h-full items-center justify-center">
                     <input
                       type="checkbox"
                       aria-label="Select all records"
@@ -1240,14 +1273,14 @@ export default function CollectionView({
                         if (e.target.checked) setSelectedIds(new Set(records.map((r) => r.id)));
                         else setSelectedIds(new Set());
                       }}
-                      className="h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer"
+                      className="h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer opacity-65 hover:opacity-100"
                     />
                   </div>
 
-                  {/* Sticky Title Column Header + Resize Handle */}
+                  {/* Sticky Name Column Header + Resize Handle */}
                   <div
-                    className={`sticky left-[36px] z-10 flex items-center bg-[var(--mote-surface-solid)] ${
-                      hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] shadow-[4px_0_8px_-4px_rgba(0,0,0,0.18)]' : ''
+                    className={`sticky left-[34px] z-10 flex h-full items-center ${
+                      hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] bg-[var(--mote-canvas-veil)]' : ''
                     }`}
                   >
                     <button
@@ -1260,9 +1293,9 @@ export default function CollectionView({
                             : [{ prop: SYS_PROP_TITLE, dir: 'asc' }];
                         void persistViewPatch({ sort_json: next });
                       }}
-                      className="flex-1 cursor-pointer truncate px-3 py-2.5 text-left font-semibold text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                      className="flex-1 cursor-pointer truncate px-3 py-2 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
                     >
-                      Title
+                      Name
                     </button>
                     <div
                       onMouseDown={(e) => startColumnResize(e, SYS_PROP_TITLE, getColWidth(SYS_PROP_TITLE, 230))}
@@ -1270,18 +1303,26 @@ export default function CollectionView({
                     />
                   </div>
 
-                  {/* Dynamic Property Column Headers */}
-                  {orderedVisibleProps.map((p) => (
-                    <div key={p.id} className="relative flex items-center">
+                  {/* Dynamic Property Column Headers with 13px property-type icons & accent sort arrows */}
+                  {orderedVisibleProps.map((p) => {
+                    const activeSort = sortRules.find((s) => s.prop === p.id);
+                    return (
+                    <div key={p.id} className="relative flex h-full items-center">
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setHeaderMenuPropId((cur) => (cur === p.id ? null : p.id));
                         }}
-                        className="flex-1 cursor-pointer truncate px-3 py-2.5 text-left font-semibold text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                        className="flex flex-1 cursor-pointer items-center gap-1.5 truncate px-3 py-2 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
                       >
-                        {p.name}
+                        <PropertyTypeIcon type={p.type} className="h-[13px] w-[13px] shrink-0 opacity-75" />
+                        <span className="truncate">{p.name}</span>
+                        {activeSort && (
+                          <span className="shrink-0 text-[11px] font-semibold text-[var(--mote-accent)]">
+                            {activeSort.dir === 'asc' ? '↑' : '↓'}
+                          </span>
+                        )}
                       </button>
                       <div
                         onMouseDown={(e) => startColumnResize(e, p.id, getColWidth(p.id, 150))}
@@ -1337,10 +1378,11 @@ export default function CollectionView({
                         </div>
                       )}
                     </div>
-                  ))}
+                  );
+                  })}
 
-                  {/* Global #Tags Header */}
-                  <div className="px-3 py-2.5 font-semibold text-[var(--mote-muted)]">#Tags</div>
+                  {/* Global Tags Header */}
+                  <div className="px-3 py-2 font-medium text-[var(--mote-muted)]">Tags</div>
 
                   {/* + Add Property Quick Column */}
                   <div className="flex items-center justify-center py-2">
@@ -1361,7 +1403,7 @@ export default function CollectionView({
                   onScroll={tableVirtual.onScroll}
                   data-mote-scroll={embedded ? undefined : 'primary'}
                   style={{ contain: 'strict' }}
-                  className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--mote-surface-solid)]"
+                  className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
                 >
                   {records.length === 0 && rawRecords.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--mote-muted)]">
@@ -1388,17 +1430,22 @@ export default function CollectionView({
                         {records.slice(tableVirtual.virtual.startIndex, tableVirtual.virtual.endIndex).map((rec, relIdx) => {
                           const absIdx = tableVirtual.virtual.startIndex + relIdx;
                           const isChecked = selectedIds.has(rec.id);
+                          const isActivePeek = sidePeekNoteId === rec.id;
                           const isEditingRow = editingRowTitleId === rec.id;
                           return (
                             <div
                               key={rec.id}
                               style={{ gridTemplateColumns: tableGridCols, height: TABLE_ROW_HEIGHT }}
                               onMouseEnter={() => void prefetchNote(rec.id)}
-                              className={`group grid items-center border-b border-[var(--mote-border)] text-xs ${
-                                isChecked ? 'bg-[var(--mote-accent-soft)]/50' : 'hover:bg-[var(--mote-accent-soft)]/30'
+                              className={`group relative grid items-center border-b border-[var(--mote-border)]/75 text-[13px] transition-colors ${
+                                isActivePeek
+                                  ? 'bg-[var(--mote-accent-soft)] shadow-[inset_2.5px_0_0_var(--mote-accent)]'
+                                  : isChecked
+                                    ? 'bg-[var(--mote-accent-soft)]/50'
+                                    : 'hover:bg-[var(--mote-wash-hover)]'
                               }`}
                             >
-                              <div className="sticky left-0 z-10 flex h-full items-center justify-center bg-[var(--mote-surface-solid)]">
+                              <div className="sticky left-0 z-10 flex h-full items-center justify-center">
                                 <input
                                   type="checkbox"
                                   checked={isChecked}
@@ -1410,10 +1457,10 @@ export default function CollectionView({
                                 />
                               </div>
 
-                              {/* Sticky Title cell: double-click inline rename + hover Open pill */}
+                              {/* Sticky Name cell: 14px medium title + hover Open pill */}
                               <div
-                                className={`sticky left-[36px] z-10 flex h-full min-w-0 items-center justify-between gap-1 bg-[var(--mote-surface-solid)] px-3 font-medium ${
-                                  hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] shadow-[4px_0_8px_-4px_rgba(0,0,0,0.18)]' : ''
+                                className={`sticky left-[34px] z-10 flex h-full min-w-0 items-center justify-between gap-1 px-3 text-[14px] font-medium ${
+                                  hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] bg-[var(--mote-canvas-veil)]' : ''
                                 }`}
                               >
                                 {isEditingRow ? (
@@ -1805,30 +1852,32 @@ export default function CollectionView({
                     if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
                     else setSidePeekNoteId(rec.id);
                   }}
-                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 200px' }}
-                  className="mote-card flex cursor-pointer flex-col overflow-hidden rounded-2xl transition-transform hover:-translate-y-0.5 hover:border-[var(--mote-accent)]"
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' }}
+                  className="mote-card mote-card-interactive flex cursor-pointer flex-col overflow-hidden rounded-[22px]"
                 >
-                  <div className="h-28 bg-gradient-to-br from-blue-500/12 to-indigo-500/12">
-                    {rec.cover_blob_hash ? (
+                  {/* Cover image ONLY when record explicitly has a cover (1:1 main — NO forced blue gradient!) */}
+                  {rec.cover_blob_hash && (
+                    <div className="h-[112px] overflow-hidden border-b border-[var(--mote-border)]">
                       <img src={api.blobUrl(rec.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                    ) : rec.excerpt ? (
-                      <div className="p-3 text-[11px] leading-relaxed text-[var(--mote-muted)] line-clamp-4">{rec.excerpt}</div>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-1 flex-col justify-between p-3.5">
+                    </div>
+                  )}
+                  <div className="flex flex-1 flex-col justify-between px-[16px] py-[14px]">
                     <div>
-                      <div className="truncate text-sm font-semibold">{rec.title || 'Untitled'}</div>
-                      <div className="mt-1.5 flex flex-wrap gap-1">
+                      <div className="truncate text-[14px] font-semibold text-[var(--mote-fg)]">{rec.title || 'Untitled'}</div>
+                      {!rec.cover_blob_hash && rec.excerpt && (
+                        <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--mote-muted)]">{rec.excerpt}</p>
+                      )}
+                      <div className="mt-2 flex flex-wrap gap-1">
                         {orderedVisibleProps.slice(0, 3).flatMap((p) =>
                           formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
-                            <span key={`${p.id}-${i}`} className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${b.colorClass}`}>
+                            <span key={`${p.id}-${i}`} className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${b.colorClass}`}>
                               {b.label}
                             </span>
                           )),
                         )}
                       </div>
                     </div>
-                    <div className="mt-2.5 flex items-center justify-between text-[10px] text-[var(--mote-muted)]">
+                    <div className="mt-2.5 flex items-center justify-between text-[10.5px] text-[var(--mote-muted)]">
                       <span className="truncate">{rec.tags.slice(0, 2).map((t) => `#${t}`).join(' ')}</span>
                       <span>{formatRelativeTime(rec.updated_at)}</span>
                     </div>
@@ -1840,26 +1889,26 @@ export default function CollectionView({
               <button
                 type="button"
                 onClick={() => void handleCreateRecord()}
-                className="flex min-h-[168px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--mote-border-strong)] text-xs text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
+                className="flex min-h-[88px] flex-col items-center justify-center gap-1.5 rounded-[22px] border border-dashed border-[var(--mote-border-strong)] text-xs text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
               >
-                <Plus className="h-5 w-5" />
-                <span>New record</span>
+                <Plus className="h-4 w-4" />
+                <span>New</span>
               </button>
             </div>
           </div>
         )}
 
         {/* ================================================================ */}
-        {/* LIST VIEW (Virtualized, Multi-Select, #Tags, Timestamps)         */}
+        {/* LIST VIEW (Flush Frameless — 1:1 main/collection_gallery_list)   */}
         {/* ================================================================ */}
         {activeViewType === 'list' && (
-          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl ${embedded ? 'max-h-[420px] border border-[var(--mote-border)]' : 'mote-card mb-5'}`}>
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
             <div
               ref={listVirtual.containerRef}
               onScroll={listVirtual.onScroll}
               data-mote-scroll={embedded ? undefined : 'primary'}
               style={{ contain: 'strict' }}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--mote-surface-solid)]"
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
             >
               <div style={{ height: listVirtual.virtual.totalHeight, position: 'relative' }}>
                 <div

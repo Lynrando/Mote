@@ -74,22 +74,22 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
   test('E2E-01: Cold boot, Go Sidecar health & 2-Step Onboarding flow', async () => {
     // Onboarding Step 1 should appear automatically on a brand-new vault
-    await expect(page.getByText('Welcome to Mote')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Mote' })).toBeVisible();
 
-    // Switch theme card visually to Dark and back to System
+    // Switch theme card visually to Dark and back to Light
     await page.getByRole('button', { name: 'Dark' }).click();
     await expect(page.locator('html')).toHaveClass(/dark/);
     await page.getByRole('button', { name: 'Light' }).click();
     await expect(page.locator('html')).not.toHaveClass(/dark/);
 
     // Advance to Step 2
-    await page.getByRole('button', { name: /Continue/i }).click();
-    await expect(page.getByText('Sync & Import (Optional)')).toBeVisible();
+    await page.getByRole('button', { name: /Next/i }).click();
+    await expect(page.getByRole('heading', { name: 'Bring your existing notes' })).toBeVisible();
 
     // Complete onboarding (demo seed is enabled by default -> Home shows "Welcome to Mote" demo note)
-    await page.getByRole('button', { name: /Start Using Mote/i }).click();
-    await expect(page.getByText('Sync & Import (Optional)')).toBeHidden();
-    await expect(page.getByRole('heading', { name: 'Welcome to Mote' })).toBeVisible();
+    await page.getByRole('button', { name: /Get started/i }).click();
+    await expect(page.getByRole('heading', { name: 'Bring your existing notes' })).toBeHidden();
+    await expect(page.getByText('Welcome to Mote').first()).toBeVisible();
 
     // Verify Go sidecar persisted onboarding_completed=true
     const prefs = await page.evaluate(
@@ -174,18 +174,18 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
     // 3. Version History via calm Document ⋯ Menu
     await page.getByRole('button', { name: 'Document actions' }).click();
-    await page.getByRole('button', { name: /Version History/i }).click();
-    await expect(page.getByText('Version History')).toBeVisible();
-    await page.getByRole('button', { name: /Snapshot/i }).click();
-    await expect(page.getByText('Manual snapshot').first()).toBeVisible();
+    await page.getByRole('button', { name: /Version history/i }).click();
+    await expect(page.getByText('Version history')).toBeVisible();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Manual').first()).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(page.getByText('Version History')).toBeHidden();
+    await expect(page.getByText('Version history')).toBeHidden();
 
     // 4. Focus Mode (Cmd/Ctrl+.)
     await page.keyboard.press(`${MOD}+.`);
-    await expect(page.getByRole('button', { name: /Exit Focus/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Exit focus/i })).toBeVisible();
     await page.keyboard.press(`${MOD}+.`);
-    await expect(page.getByRole('button', { name: /Exit Focus/i })).toBeHidden();
+    await expect(page.getByRole('button', { name: /Exit focus/i })).toBeHidden();
   });
 
   test('E2E-04: Collections — Create, Saved Views, Inline Records & Side-Peek Drawer', async () => {
@@ -220,10 +220,10 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
       })
       .toEqual({ cols: beforeCols + 1, records: beforeRecs + 1 });
 
-    // Verify Side-Peek Drawer opened with record counter & closes cleanly on Escape
+    // Verify Side-Peek Drawer opened with record title input & closes cleanly on Escape
     const closePeekBtn = page.getByRole('button', { name: 'Close side peek' });
     await expect(closePeekBtn).toBeVisible();
-    await expect(page.getByText('1 / 1')).toBeVisible();
+    await expect(page.locator('textarea[placeholder="Untitled"], input[placeholder="Untitled"]').first()).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(closePeekBtn).toBeHidden();
 
@@ -311,9 +311,9 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
     // Open Knowledge Graph
     await page.keyboard.press(`${MOD}+k`);
-    await paletteInput.fill('>Open Knowledge Graph');
+    await paletteInput.fill('>Open Graph');
     await paletteInput.press('Enter');
-    await expect(page.getByText('Knowledge Graph').first()).toBeVisible();
+    await expect(page.getByText('Graph', { exact: true }).first()).toBeVisible();
 
     // Navigate to our E2E note via Command Palette (scoped inside cmdk listbox) and open Split View
     await page.keyboard.press(`${MOD}+k`);
@@ -351,30 +351,25 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
     // Open Hidden Space (Cmd/Ctrl+Shift+H)
     await page.keyboard.press(`${MOD}+Shift+h`);
-    await expect(page.getByText('Hidden Space').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Hidden' })).toBeVisible();
     await expect(page.getByText('Secret E2E Note')).toBeVisible();
 
-    // Unhide the note and verify it moves back out of Hidden Space
+    // Unhide the note and verify it moves out of Hidden Space and appears in Sidebar Workspace tree
     await page.getByRole('button', { name: /Unhide/i }).first().click();
-    await expect(page.getByText('Secret E2E Note')).toHaveCount(0);
+    await expect(page.locator('main').getByText('Secret E2E Note')).toHaveCount(0);
+    await expect(page.locator('aside').getByText('Secret E2E Note')).toBeVisible();
   });
 
   test('E2E-08: Settings — Sync, Markdown Import, Trash & Software Updates UI', async () => {
     await page.keyboard.press(`${MOD}+,`);
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 
-    // Sync tab
-    await page.getByRole('button', { name: /Encrypted Sync/i }).click();
+    // Sync & Data tab (Encrypted Sync + Backup & Import + Software Updates)
+    await page.getByRole('button', { name: /Sync & Data/i }).click();
     await expect(page.getByText('End-to-End Encrypted Cloud Folder Sync')).toBeVisible();
-
-    // Backup & Import tab (Markdown files + Markdown folder inputs present)
-    await page.getByRole('button', { name: /Backup & Import/i }).click();
     await expect(page.getByText('Import Markdown Files…')).toBeVisible();
     await expect(page.getByText('Import Markdown Folder…')).toBeVisible();
-
-    // About tab (Software Updates + Replay Welcome Setup)
-    await page.getByRole('button', { name: /^About$/i }).click();
-    await expect(page.getByText('Software Updates')).toBeVisible();
+    await expect(page.getByText(/Software Updates/)).toBeVisible();
     await expect(page.getByRole('button', { name: /Check for Updates/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Replay welcome setup/i })).toBeVisible();
   });
@@ -387,17 +382,19 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const qnWin = await winPromise;
     await qnWin.waitForLoadState('domcontentloaded');
 
-    await expect(qnWin.getByText('Quick Note')).toBeVisible();
-    await qnWin.locator('input[placeholder="Title (optional)"]').fill('Quick E2E Capture');
+    const titleField = qnWin.locator('input[placeholder="Untitled"]');
+    await expect(titleField).toBeVisible();
+    await titleField.fill('Quick E2E Capture');
     await qnWin.locator('textarea').fill('Captured directly from Electron floating window');
-    const tagBox = qnWin.locator('input[placeholder*="tags"]');
+    await qnWin.getByRole('button', { name: 'Tag', exact: true }).click();
+    const tagBox = qnWin.locator('input[placeholder="Tag name…"]');
     await tagBox.fill('quickcap');
     await tagBox.press('Enter');
     await expect(qnWin.getByText('#quickcap')).toBeVisible();
 
     // Click Save & New -> note persists in Go SQLite and form clears cleanly
     await qnWin.getByRole('button', { name: /Save & New/i }).click();
-    await expect(qnWin.locator('input[placeholder="Title (optional)"]')).toHaveValue('');
+    await expect(titleField).toHaveValue('');
 
     await expect
       .poll(async () => {

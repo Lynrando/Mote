@@ -1,9 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, Hash, Pin, Plus, RotateCcw, Send, Star, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Folder,
+  Hash,
+  Home,
+  Layers,
+  Pin,
+  Plus,
+  RotateCcw,
+  Search,
+  Star,
+  X,
+} from 'lucide-react';
 import { MoteApiClient } from '../api/client';
 import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
 import type { Database, FolderInfo, TagInfo } from '../types/mote';
-import { modKey } from '../utils/format';
+import { modKey, tagColorClass } from '../utils/format';
 
 const DRAFT_STORAGE_KEY = 'mote:quicknote:draft:v1';
 
@@ -50,8 +63,11 @@ export default function QuickNoteView() {
   const [body, setBody] = useState(initial.body);
   const [tags, setTags] = useState<string[]>(initial.tags);
   const [tagInput, setTagInput] = useState('');
+  const [addingTag, setAddingTag] = useState(false);
   const [tagMenuOpen, setTagMenuOpen] = useState(false);
   const [dest, setDest] = useState<string>(initial.dest); // "" | "folder:<id>" | "col:<id>"
+  const [destOpen, setDestOpen] = useState(false);
+  const [destQuery, setDestQuery] = useState('');
   const [favorite, setFavorite] = useState(initial.favorite);
   const [pinOnSave, setPinOnSave] = useState(initial.pinOnSave);
   const [folders, setFolders] = useState<FolderInfo[]>([]);
@@ -60,7 +76,9 @@ export default function QuickNoteView() {
   const [status, setStatus] = useState<string>('');
   const [discardedDraft, setDiscardedDraft] = useState<QuickDraft | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const tagInputRef = useRef<HTMLInputElement | null>(null);
   const tagBoxRef = useRef<HTMLDivElement | null>(null);
+  const destRef = useRef<HTMLDivElement | null>(null);
 
   useStandaloneTheme(api, bootReady);
 
@@ -97,17 +115,22 @@ export default function QuickNoteView() {
     }
   }, [body, dest, favorite, pinOnSave, tags, title]);
 
-  // Close tag autocomplete popover on outside click
+  // Close popovers on outside click
   useEffect(() => {
-    if (!tagMenuOpen) return;
+    if (!tagMenuOpen && !destOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (tagBoxRef.current && !tagBoxRef.current.contains(e.target as Node)) {
+      if (tagMenuOpen && tagBoxRef.current && !tagBoxRef.current.contains(e.target as Node)) {
         setTagMenuOpen(false);
+        if (!tagInput.trim()) setAddingTag(false);
+      }
+      if (destOpen && destRef.current && !destRef.current.contains(e.target as Node)) {
+        setDestOpen(false);
+        setDestQuery('');
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [tagMenuOpen]);
+  }, [destOpen, tagInput, tagMenuOpen]);
 
   const addTag = useCallback((raw: string) => {
     const clean = raw.replace(/^#/, '').trim();
@@ -133,6 +156,30 @@ export default function QuickNoteView() {
     const words = full ? full.split(/\s+/).filter(Boolean).length : 0;
     return { chars, words };
   }, [body, title]);
+
+  const destDisplay = useMemo(() => {
+    if (dest.startsWith('folder:')) {
+      const id = dest.slice('folder:'.length);
+      const found = folders.find((f) => f.id === id);
+      return { kind: 'folder' as const, label: found?.name || 'Folder' };
+    }
+    if (dest.startsWith('col:')) {
+      const id = dest.slice('col:'.length);
+      const found = collections.find((c) => c.id === id);
+      return { kind: 'collection' as const, label: found?.name || 'Collection' };
+    }
+    return { kind: 'root' as const, label: 'Workspace' };
+  }, [collections, dest, folders]);
+
+  const filteredFolders = useMemo(() => {
+    const q = destQuery.trim().toLowerCase();
+    return folders.filter((f) => !q || f.name.toLowerCase().includes(q));
+  }, [destQuery, folders]);
+
+  const filteredCols = useMemo(() => {
+    const q = destQuery.trim().toLowerCase();
+    return collections.filter((c) => !q || c.name.toLowerCase().includes(q));
+  }, [collections, destQuery]);
 
   const save = useCallback(
     async (keepOpen = false) => {
@@ -164,6 +211,7 @@ export default function QuickNoteView() {
         setBody('');
         setTags([]);
         setTagInput('');
+        setAddingTag(false);
         setFavorite(false);
         setPinOnSave(false);
         setDiscardedDraft(null);
@@ -194,6 +242,7 @@ export default function QuickNoteView() {
     setBody('');
     setTags([]);
     setTagInput('');
+    setAddingTag(false);
     setFavorite(false);
     setPinOnSave(false);
     try {
@@ -222,14 +271,22 @@ export default function QuickNoteView() {
   }, [save]);
 
   const hasContent = Boolean(title.trim() || body.trim() || tags.length > 0);
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
 
   return (
     <div
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
-          if (tagMenuOpen) {
+          if (destOpen) {
+            e.preventDefault();
+            setDestOpen(false);
+            setDestQuery('');
+            return;
+          }
+          if (tagMenuOpen || addingTag) {
             e.preventDefault();
             setTagMenuOpen(false);
+            setAddingTag(false);
             return;
           }
           e.preventDefault();
@@ -242,190 +299,292 @@ export default function QuickNoteView() {
           void save(false);
         }
       }}
-      className="mote-app-bg flex h-full flex-col p-4"
+      className="mote-app-bg flex h-full flex-col overflow-hidden"
     >
-      {/* Top Drag Header */}
-      <div className="mote-drag-region mb-2 flex items-center justify-between gap-2 text-xs text-[var(--mote-muted)]">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-[var(--mote-fg)]">Quick Note</span>
-          {counts.chars > 0 && (
-            <span className="text-[11px]">
-              {counts.words}w · {counts.chars}c
-            </span>
+      {/* 46px Top Drag Header (macOS traffic-light clearance + 26px Destination Pill + Circular Star/Pin) */}
+      <header
+        className={`mote-drag-region flex h-[46px] shrink-0 items-center justify-between gap-2 pr-3.5 ${
+          isMac ? 'pl-[74px]' : 'pl-3.5'
+        }`}
+      >
+        {/* 26px Searchable Destination Selector Pill */}
+        <div ref={destRef} className="mote-no-drag relative">
+          <button
+            type="button"
+            onClick={() => setDestOpen((v) => !v)}
+            className="mote-glass-pill inline-flex h-[26px] max-w-[210px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
+          >
+            {destDisplay.kind === 'folder' ? (
+              <Folder className="h-3 w-3 shrink-0 text-[var(--mote-accent)]" />
+            ) : destDisplay.kind === 'collection' ? (
+              <Layers className="h-3 w-3 shrink-0 text-purple-500" />
+            ) : (
+              <Home className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+            )}
+            <span className="truncate">{destDisplay.label}</span>
+            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+          </button>
+
+          {destOpen && (
+            <div className="mote-glass-popover mote-pop-in absolute top-full left-0 z-40 mt-1.5 w-[236px] overflow-hidden rounded-[16px] p-1.5 text-[12px]">
+              <div className="mb-1 flex items-center gap-1.5 rounded-[10px] bg-black/[0.04] px-2 py-1 dark:bg-white/[0.06]">
+                <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+                <input
+                  autoFocus
+                  value={destQuery}
+                  onChange={(e) => setDestQuery(e.target.value)}
+                  placeholder="Filter destination…"
+                  className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none"
+                />
+              </div>
+              <div className="max-h-[210px] overflow-y-auto space-y-0.5">
+                {(!destQuery.trim() || 'workspace'.includes(destQuery.trim().toLowerCase())) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDest('');
+                      setDestOpen(false);
+                      setDestQuery('');
+                    }}
+                    className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Home className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                      <span>Workspace</span>
+                    </span>
+                    {dest === '' && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+                  </button>
+                )}
+
+                {filteredFolders.length > 0 && (
+                  <>
+                    <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-[var(--mote-muted)]">Folders</div>
+                    {filteredFolders.map((f) => {
+                      const val = `folder:${f.id}`;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            setDest(val);
+                            setDestOpen(false);
+                            setDestQuery('');
+                          }}
+                          className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+                            <span className="truncate">{f.name}</span>
+                          </span>
+                          {dest === val && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+
+                {filteredCols.length > 0 && (
+                  <>
+                    <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-[var(--mote-muted)]">Collections</div>
+                    {filteredCols.map((c) => {
+                      const val = `col:${c.id}`;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setDest(val);
+                            setDestOpen(false);
+                            setDestQuery('');
+                          }}
+                          className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <Layers className="h-3.5 w-3.5 shrink-0 text-purple-500" />
+                            <span className="truncate">{c.name}</span>
+                          </span>
+                          {dest === val && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+            </div>
           )}
         </div>
-        <div className="mote-no-drag flex items-center gap-1">
+
+        {/* Circular 26×26 Star & Pin buttons */}
+        <div className="mote-no-drag flex items-center gap-1.5">
           <button
             type="button"
             title={favorite ? 'Unmark favorite' : 'Mark as favorite'}
             onClick={() => setFavorite((v) => !v)}
-            className={`rounded-md p-1 transition-colors cursor-pointer ${
-              favorite
-                ? 'bg-amber-500/15 text-amber-500'
-                : 'text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)]'
+            className={`mote-glass-pill inline-flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors cursor-pointer ${
+              favorite ? 'text-amber-500' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
-            <Star className={`h-3.5 w-3.5 ${favorite ? 'fill-amber-400' : ''}`} />
+            <Star className={`h-[13px] w-[13px] ${favorite ? 'fill-amber-400' : ''}`} />
           </button>
           <button
             type="button"
             title={pinOnSave ? 'Will open pinned on save' : 'Pin floating window after saving'}
             onClick={() => setPinOnSave((v) => !v)}
-            className={`rounded-md p-1 transition-colors cursor-pointer ${
-              pinOnSave
-                ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                : 'text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)]'
+            className={`mote-glass-pill inline-flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors cursor-pointer ${
+              pinOnSave ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
-            <Pin className="h-3.5 w-3.5" />
+            <Pin className="h-[13px] w-[13px]" />
           </button>
-          {hasContent && (
-            <button
-              type="button"
-              title="Discard draft"
-              onClick={handleDiscard}
-              className="rounded-md p-1 text-[var(--mote-muted)] hover:bg-red-500/12 hover:text-red-500 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <span className="ml-1 text-[11px]">{status || `${modKey('CmdOrCtrl+↵')} save`}</span>
         </div>
-      </div>
+      </header>
 
-      {/* Undo Discard Banner */}
-      {discardedDraft && (
-        <div className="mb-2 flex items-center justify-between rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-3 py-1.5 text-xs">
-          <span className="text-[var(--mote-muted)]">Draft discarded</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleUndoDiscard}
-              className="inline-flex items-center gap-1 font-medium text-[var(--mote-accent)] hover:underline cursor-pointer"
-            >
-              <RotateCcw className="h-3 w-3" /> Undo
-            </button>
-            <button
-              type="button"
-              onClick={() => setDiscardedDraft(null)}
-              className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-            </button>
+      {/* Frameless Writing Area */}
+      <div className="flex min-h-0 flex-1 flex-col px-5 pt-2 pb-3">
+        {discardedDraft && (
+          <div className="mote-glass-pill mb-2.5 flex items-center justify-between rounded-full px-3.5 py-1.5 text-xs">
+            <span className="text-[var(--mote-muted)]">Draft discarded</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleUndoDiscard}
+                className="inline-flex items-center gap-1 font-medium text-[var(--mote-accent)] hover:underline cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" /> Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => setDiscardedDraft(null)}
+                className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <input
-        ref={titleInputRef}
-        autoFocus
-        value={title}
-        onChange={(e) => {
-          setTitle(e.target.value);
-          if (discardedDraft) setDiscardedDraft(null);
-        }}
-        placeholder="Title (optional)"
-        className="mb-2 bg-transparent text-base font-semibold outline-none placeholder:text-[var(--mote-muted)]/50"
-      />
+        {/* Frameless 22px Bold "Untitled" Title */}
+        <input
+          ref={titleInputRef}
+          autoFocus
+          value={title}
+          onChange={(e) => {
+            setTitle(e.target.value);
+            if (discardedDraft) setDiscardedDraft(null);
+          }}
+          placeholder="Untitled"
+          className="mb-2 bg-transparent text-[22px] font-bold tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/45"
+        />
 
-      <textarea
-        value={body}
-        onChange={(e) => {
-          setBody(e.target.value);
-          if (discardedDraft) setDiscardedDraft(null);
-        }}
-        placeholder="Capture an idea, checklist, or Markdown snippet…"
-        className="min-h-0 flex-1 resize-none rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-3 text-sm leading-relaxed outline-none focus:border-[var(--mote-accent)]"
-      />
+        {/* Borderless Writing Canvas */}
+        <textarea
+          value={body}
+          onChange={(e) => {
+            setBody(e.target.value);
+            if (discardedDraft) setDiscardedDraft(null);
+          }}
+          placeholder="Capture an idea, checklist, or Markdown snippet…"
+          className="min-h-0 flex-1 resize-none border-0 bg-transparent text-[14.5px] leading-[1.58] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/55"
+        />
 
-      {/* Interactive Tag Chips + Autocomplete */}
-      <div ref={tagBoxRef} className="relative mt-2">
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2 py-1 text-xs">
-          <Hash className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+        {/* Borderless Inline Chromatic Tag Bar — collapses to quiet `+ Tag` pill */}
+        <div ref={tagBoxRef} className="relative mt-2 flex flex-wrap items-center gap-1.5">
           {tags.map((t) => (
             <span
               key={t}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--mote-accent)]"
+              className={`inline-flex h-[24px] items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium ${tagColorClass(t)}`}
             >
-              #{t}
+              <span>#{t}</span>
               <button
                 type="button"
+                aria-label={`Remove tag ${t}`}
                 onClick={() => removeTag(t)}
-                className="hover:opacity-70 cursor-pointer"
+                className="opacity-70 hover:opacity-100 cursor-pointer"
               >
                 <X className="h-2.5 w-2.5" />
               </button>
             </span>
           ))}
-          <input
-            value={tagInput}
-            onFocus={() => setTagMenuOpen(true)}
-            onChange={(e) => {
-              setTagInput(e.target.value);
-              setTagMenuOpen(true);
-            }}
-            onKeyDown={(e) => {
-              if ((e.key === 'Enter' || e.key === ',' || e.key === 'Tab') && tagInput.trim()) {
-                e.preventDefault();
-                addTag(tagInput);
-              } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
-                removeTag(tags[tags.length - 1]);
-              }
-            }}
-            placeholder={tags.length ? 'Add tag…' : 'Add #tags…'}
-            className="min-w-[80px] flex-1 bg-transparent outline-none"
-          />
-        </div>
 
-        {tagMenuOpen && tagSuggestions.length > 0 && (
-          <div className="mote-glass absolute bottom-full left-0 z-30 mb-1 max-h-40 w-60 overflow-y-auto rounded-xl p-1 shadow-xl">
-            {tagSuggestions.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  addTag(t.label);
+          {addingTag ? (
+            <div className="inline-flex h-[24px] items-center gap-1 rounded-full border border-[var(--mote-accent)]/50 bg-[var(--mote-surface-solid)]/80 px-2.5 text-[11.5px]">
+              <Hash className="h-3 w-3 text-[var(--mote-muted)]" />
+              <input
+                ref={tagInputRef}
+                autoFocus
+                value={tagInput}
+                onFocus={() => setTagMenuOpen(true)}
+                onChange={(e) => {
+                  setTagInput(e.target.value);
+                  setTagMenuOpen(true);
                 }}
-                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-left text-xs hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
-              >
-                <span>#{t.label}</span>
-                <span className="text-[10px] text-[var(--mote-muted)]">{t.count}</span>
-              </button>
-            ))}
-          </div>
-        )}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ',' || e.key === 'Tab') && tagInput.trim()) {
+                    e.preventDefault();
+                    addTag(tagInput);
+                  } else if (e.key === 'Enter' && !tagInput.trim()) {
+                    e.preventDefault();
+                    setAddingTag(false);
+                    setTagMenuOpen(false);
+                  } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
+                    removeTag(tags[tags.length - 1]);
+                  }
+                }}
+                placeholder="Tag name…"
+                className="w-[92px] bg-transparent text-[11.5px] outline-none"
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setAddingTag(true);
+                setTagMenuOpen(true);
+                setTimeout(() => tagInputRef.current?.focus(), 0);
+              }}
+              className="inline-flex h-[24px] items-center gap-1 rounded-full border border-[var(--mote-border)] px-2.5 text-[11.5px] text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Tag</span>
+            </button>
+          )}
+
+          {addingTag && tagMenuOpen && tagSuggestions.length > 0 && (
+            <div className="mote-glass-popover absolute bottom-full left-0 z-30 mb-1.5 max-h-40 w-52 overflow-y-auto rounded-[14px] p-1">
+              {tagSuggestions.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    addTag(t.label);
+                  }}
+                  className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-1 text-left text-xs hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                >
+                  <span>#{t.label}</span>
+                  <span className="text-[10.5px] tabular-nums text-[var(--mote-muted)]">{t.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Bottom Destination & Action Bar */}
-      <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-        <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2 py-1">
-          <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
-          <select
-            value={dest}
-            onChange={(e) => setDest(e.target.value)}
-            className="w-full truncate bg-transparent outline-none cursor-pointer"
-          >
-            <option value="">Workspace Root</option>
-            {folders.length > 0 && (
-              <optgroup label="Folders">
-                {folders.map((f) => (
-                  <option key={f.id} value={`folder:${f.id}`}>
-                    {f.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {collections.length > 0 && (
-              <optgroup label="Collections">
-                {collections.map((c) => (
-                  <option key={c.id} value={`col:${c.id}`}>
-                    {c.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+      {/* Dedicated 44px Frosted Footer */}
+      <footer className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-t border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/55 px-4 text-[12px] backdrop-blur-md">
+        <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--mote-muted)]">
+          <span className="tabular-nums">
+            {status || `${counts.words} ${counts.words === 1 ? 'word' : 'words'} · ${counts.chars} ${counts.chars === 1 ? 'char' : 'chars'}`}
+          </span>
+          {hasContent && (
+            <button
+              type="button"
+              onClick={handleDiscard}
+              className="rounded-full px-2 py-0.5 text-[11.5px] text-[var(--mote-muted)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+            >
+              Discard
+            </button>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -433,21 +592,22 @@ export default function QuickNoteView() {
             type="button"
             title={`Save and start another (${modKey('CmdOrCtrl+Shift+↵')})`}
             onClick={() => void save(true)}
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 font-medium hover:border-[var(--mote-accent)] cursor-pointer"
+            className="mote-glass-pill h-[28px] rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
           >
-            <Plus className="h-3.5 w-3.5" />
             Save &amp; New
           </button>
           <button
             type="button"
             onClick={() => void save(false)}
-            className="inline-flex items-center gap-1 rounded-xl bg-[var(--mote-accent)] px-3.5 py-1.5 font-medium text-white cursor-pointer"
+            className={`mote-glass-accent inline-flex h-[28px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-opacity cursor-pointer ${
+              hasContent ? 'opacity-100' : 'opacity-50'
+            }`}
           >
-            <Send className="h-3.5 w-3.5" />
-            Save
+            <span>Save</span>
+            <span className="text-[10.5px] opacity-80">{modKey('CmdOrCtrl+↵')}</span>
           </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

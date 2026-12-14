@@ -1,6 +1,98 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Cloud, FolderOpen, Keyboard, Lock, Upload } from 'lucide-react';
+import {
+  Check,
+  Cloud,
+  FileText,
+  FolderOpen,
+  FolderUp,
+  Keyboard,
+  Layers,
+  Shapes,
+  Upload,
+} from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+
+function MoteLogoMark({ size }: { size: number }) {
+  const radius = Math.round(size * 0.25);
+  return (
+    <div
+      style={{ width: size, height: size, borderRadius: radius }}
+      className="mx-auto flex items-center justify-center bg-gradient-to-br from-[#2b8cff] via-[#007aff] to-[#0057d9] shadow-[0_8px_22px_rgba(0,122,255,0.28),inset_0_1px_0_rgba(255,255,255,0.4)]"
+    >
+      <svg
+        width={Math.round(size * 0.56)}
+        height={Math.round(size * 0.56)}
+        viewBox="0 0 28 28"
+        fill="none"
+        aria-hidden
+      >
+        <rect x="3" y="4" width="4" height="20" rx="2" fill="white" />
+        <rect x="9.5" y="8" width="4" height="16" rx="2" fill="white" fillOpacity="0.88" />
+        <rect x="16" y="6" width="4" height="18" rx="2" fill="white" fillOpacity="0.94" />
+        <rect x="22.5" y="10" width="4" height="14" rx="2" fill="white" fillOpacity="0.82" />
+      </svg>
+    </div>
+  );
+}
+
+function OnboardingThemePreview({ mode }: { mode: 'system' | 'light' | 'dark' }) {
+  const renderMini = (dark: boolean) => (
+    <div
+      className={`absolute inset-0 flex gap-[4px] p-[6px] ${
+        dark
+          ? 'bg-gradient-to-br from-[#0e1526] via-[#131a2a] to-[#1a1628]'
+          : 'bg-gradient-to-br from-[#eef4fc] via-[#f5f7fc] to-[#f8f0fa]'
+      }`}
+    >
+      <div
+        className={`flex w-[31%] flex-col gap-[3.5px] rounded-[6px] p-[4px] ${
+          dark ? 'bg-white/[0.08]' : 'bg-white/75'
+        }`}
+      >
+        <div className="flex items-center gap-[2px] pb-[1px]">
+          <span className="h-[3.5px] w-[3.5px] rounded-full bg-[#ff5f57]" />
+          <span className="h-[3.5px] w-[3.5px] rounded-full bg-[#febc2e]" />
+          <span className="h-[3.5px] w-[3.5px] rounded-full bg-[#28c840]" />
+        </div>
+        <div className={`h-[3px] w-full rounded-full ${dark ? 'bg-white/22' : 'bg-black/14'}`} />
+        <div className={`h-[3px] w-4/5 rounded-full ${dark ? 'bg-white/12' : 'bg-black/8'}`} />
+        <div className={`h-[3px] w-3/4 rounded-full ${dark ? 'bg-white/12' : 'bg-black/8'}`} />
+      </div>
+      <div
+        className={`flex flex-1 flex-col gap-[4px] rounded-[6px] p-[6px] ${
+          dark ? 'bg-white/[0.06]' : 'bg-white/88'
+        }`}
+      >
+        <div className={`h-[4px] w-[55%] rounded-full ${dark ? 'bg-white/42' : 'bg-black/30'}`} />
+        <div className={`h-[3px] w-[92%] rounded-full ${dark ? 'bg-white/18' : 'bg-black/12'}`} />
+        <div className={`h-[3px] w-[80%] rounded-full ${dark ? 'bg-white/16' : 'bg-black/10'}`} />
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="relative h-[82px] w-full overflow-hidden rounded-[10px] border border-black/10 dark:border-white/12">
+      {mode === 'system' ? (
+        <>
+          {renderMini(false)}
+          <div className="absolute inset-0" style={{ clipPath: 'polygon(100% 0, 100% 100%, 0 100%)' }}>
+            {renderMini(true)}
+          </div>
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(to bottom right, transparent calc(50% - 0.5px), rgba(148,163,184,0.45) 50%, transparent calc(50% + 0.5px))',
+            }}
+          />
+        </>
+      ) : (
+        renderMini(mode === 'dark')
+      )}
+    </div>
+  );
+}
 
 export function OnboardingView({ onComplete }: { onComplete: () => void }) {
   const {
@@ -108,254 +200,342 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
   };
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-6 backdrop-blur-sm">
-      <div className="mote-glass-sheet w-full max-w-xl rounded-[26px] p-7">
-        {/* Progress Dots */}
-        <div className="mb-6 flex items-center justify-between text-xs text-[var(--mote-muted)]">
-          <span className="font-semibold text-[var(--mote-fg)]">Welcome to Mote</span>
+    /* 1:1 main: full-screen Tahoe aurora stage (.mote-app-bg), no dimmed workspace behind */
+    <div className="mote-app-bg fixed inset-0 z-[90] flex items-center justify-center p-6">
+      <div className="mote-glass-sheet flex w-[min(604px,94vw)] flex-col overflow-hidden rounded-[26px]">
+        {/* Header: animated pill progress bars left + Skip right */}
+        <div className="flex items-center justify-between px-6 pt-5 pb-1">
           <div className="flex items-center gap-1.5">
-            <span className={`h-2 w-6 rounded-full ${step === 1 ? 'bg-[var(--mote-accent)]' : 'bg-[var(--mote-border-strong)]'}`} />
-            <span className={`h-2 w-6 rounded-full ${step === 2 ? 'bg-[var(--mote-accent)]' : 'bg-[var(--mote-border-strong)]'}`} />
+            <span
+              className={`h-[4px] rounded-full transition-all duration-200 ${
+                step === 1 ? 'w-[28px] bg-[var(--mote-accent)]' : 'w-[18px] bg-zinc-500/25'
+              }`}
+            />
+            <span
+              className={`h-[4px] rounded-full transition-all duration-200 ${
+                step === 2 ? 'w-[28px] bg-[var(--mote-accent)]' : 'w-[18px] bg-zinc-500/25'
+              }`}
+            />
           </div>
+          {!syncRecoveryKey && (
+            <button
+              type="button"
+              onClick={() => {
+                void updatePrefs({ onboarding_completed: true });
+                onComplete();
+              }}
+              className="rounded-full px-2.5 py-1 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-black/[0.05] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+            >
+              Skip
+            </button>
+          )}
         </div>
 
-        {syncRecoveryKey ? (
-          <div className="space-y-4 text-xs">
-            <h2 className="text-lg font-bold">Save Your Recovery Key</h2>
-            <p className="text-[var(--mote-muted)]">
-              Store this key somewhere safe. It is shown once and unlocks your encrypted sync folder if you forget your passphrase.
-            </p>
-            <div className="select-all rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 font-mono text-sm">
-              {syncRecoveryKey}
-            </div>
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(syncRecoveryKey);
-                  pushToast({ kind: 'success', message: 'Recovery key copied' });
-                }}
-                className="rounded-xl border border-[var(--mote-border)] px-3.5 py-2 cursor-pointer"
-              >
-                Copy Key
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.ackSyncRecovery().catch(() => {});
-                  if (loadDemo) await api.seedDemo(false).catch(() => {});
-                  await updatePrefs({ onboarding_completed: true });
-                  await refreshWorkspace();
-                  onComplete();
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-4 py-2 font-medium text-white cursor-pointer"
-              >
-                <Check className="h-4 w-4" /> I&apos;ve Saved It — Enter Mote
-              </button>
-            </div>
-          </div>
-        ) : step === 1 ? (
-          <div className="space-y-6">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Make Mote feel like home</h1>
-              <p className="mt-1 text-xs text-[var(--mote-muted)]">
-                Your local-first workspace for notes, collections, and infinite canvases.
-              </p>
-            </div>
-
-            {/* Visual Theme Cards (UX Principle 1) */}
-            <div>
-              <div className="mb-2 text-xs font-semibold">Appearance</div>
-              <div className="grid grid-cols-3 gap-3">
-                {(
-                  [
-                    ['system', 'System', 'bg-gradient-to-br from-white via-zinc-200 to-slate-900'],
-                    ['light', 'Light', 'bg-gradient-to-br from-white to-slate-100'],
-                    ['dark', 'Dark', 'bg-gradient-to-br from-slate-900 to-zinc-950'],
-                  ] as const
-                ).map(([mode, label, cls]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => void updatePrefs({ theme_mode: mode })}
-                    className={`rounded-2xl border p-2.5 text-left transition-all cursor-pointer ${
-                      prefs.theme_mode === mode
-                        ? 'border-[var(--mote-accent)] ring-2 ring-[var(--mote-accent)]/25'
-                        : 'border-[var(--mote-border)] hover:border-[var(--mote-border-strong)]'
-                    }`}
-                  >
-                    <div className={`h-14 w-full rounded-xl border border-black/10 ${cls}`} />
-                    <div className="mt-2 text-xs font-medium">{label}</div>
-                  </button>
-                ))}
+        {/* Body */}
+        <div className="px-7 pt-3 pb-6">
+          {syncRecoveryKey ? (
+            <div className="space-y-4 text-xs">
+              <div className="text-center">
+                <MoteLogoMark size={44} />
+                <h2 className="mt-3 text-[20px] font-bold tracking-tight">Save Your Recovery Key</h2>
+                <p className="mt-1 text-[12.5px] text-[var(--mote-muted)]">
+                  Store this key somewhere safe. It is shown once and unlocks your encrypted sync folder if you forget your passphrase.
+                </p>
               </div>
-            </div>
-
-            {/* Quick Note Global Hotkey */}
-            <div className="flex items-center justify-between rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-card)] px-4 py-3 text-xs">
-              <div className="flex items-center gap-2.5">
-                <Keyboard className="h-4 w-4 text-[var(--mote-accent)]" />
-                <div>
-                  <div className="font-semibold">Quick Note Shortcut</div>
-                  <div className="text-[var(--mote-muted)]">Capture thoughts from anywhere</div>
-                </div>
+              <div className="select-all rounded-[14px] border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-center font-mono text-sm">
+                {syncRecoveryKey}
               </div>
-              <button
-                type="button"
-                onClick={() => setRecordingHotkey(true)}
-                className={`rounded-xl border px-3 py-1.5 font-mono font-medium cursor-pointer ${
-                  recordingHotkey
-                    ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                    : 'border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)]'
-                }`}
-              >
-                {recordingHotkey ? 'Press keys…' : desktopSettings.quicknote_hotkey || 'Alt+Space'}
-              </button>
-            </div>
-
-            {/* Demo Workspace Toggle */}
-            <label className="flex items-center justify-between rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-card)] px-4 py-3 text-xs cursor-pointer">
-              <div>
-                <div className="font-semibold">Include starter workspace</div>
-                <div className="text-[var(--mote-muted)]">Add example notes, a Collection, and a Canvas to explore</div>
-              </div>
-              <input
-                type="checkbox"
-                checked={loadDemo}
-                onChange={(e) => setLoadDemo(e.target.checked)}
-                className="h-4 w-4 accent-[var(--mote-accent)]"
-              />
-            </label>
-
-            <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void updatePrefs({ onboarding_completed: true });
-                  onComplete();
-                }}
-                className="text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                Skip setup
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(2)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-4 py-2 text-xs font-medium text-white cursor-pointer"
-              >
-                Continue <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-5 text-xs">
-            <div>
-              <h2 className="text-xl font-bold tracking-tight">Sync &amp; Import (Optional)</h2>
-              <p className="mt-1 text-[var(--mote-muted)]">
-                Everything stays private on your device. Connect an encrypted cloud folder or bring existing Markdown notes.
-              </p>
-            </div>
-
-            {/* Optional Encrypted Sync */}
-            <div className="space-y-2.5 rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-4">
-              <div className="flex items-center gap-2 font-semibold">
-                <Cloud className="h-4 w-4 text-[var(--mote-accent)]" />
-                <span>Encrypted Cloud Folder Sync</span>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={syncDir}
-                  onChange={(e) => setSyncDir(e.target.value)}
-                  placeholder="Optional iCloud / Dropbox / Google Drive folder…"
-                  className="min-w-0 flex-1 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-1.5 font-mono text-[11px] outline-none"
-                />
+              <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
                   onClick={async () => {
-                    const chosen = await window.moteDesktop?.pickFolder('Choose Sync Folder');
-                    if (chosen) setSyncDir(chosen);
+                    await navigator.clipboard.writeText(syncRecoveryKey);
+                    pushToast({ kind: 'success', message: 'Recovery key copied' });
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--mote-border)] px-3 py-1.5 cursor-pointer"
+                  className="mote-glass-pill rounded-full px-4 py-2 text-[12.5px] font-medium cursor-pointer"
                 >
-                  <FolderOpen className="h-3.5 w-3.5" /> Browse…
+                  Copy Key
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.ackSyncRecovery().catch(() => {});
+                    if (loadDemo) await api.seedDemo(false).catch(() => {});
+                    await updatePrefs({ onboarding_completed: true });
+                    await refreshWorkspace();
+                    onComplete();
+                  }}
+                  className="mote-glass-accent inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-medium cursor-pointer"
+                >
+                  <Check className="h-4 w-4" /> I&apos;ve Saved It — Get started
                 </button>
               </div>
-              {syncDir.trim() && (
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <input
-                    type="password"
-                    value={passphrase}
-                    onChange={(e) => setPassphrase(e.target.value)}
-                    placeholder="Passphrase (min 8 chars)"
-                    className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-1.5 outline-none"
-                  />
-                  <input
-                    type="password"
-                    value={confirmPassphrase}
-                    onChange={(e) => setConfirmPassphrase(e.target.value)}
-                    placeholder="Confirm passphrase"
-                    className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-1.5 outline-none"
-                  />
+            </div>
+          ) : step === 1 ? (
+            <div className="space-y-5">
+              {/* Centered Mote 60×60 squircle logo + Title */}
+              <div className="text-center">
+                <MoteLogoMark size={60} />
+                <h1 className="mt-3.5 text-[24px] font-bold tracking-[-0.02em] text-[var(--mote-fg)]">Mote</h1>
+                <p className="mt-1 text-[13px] text-[var(--mote-muted)]">
+                  Your calm, local-first workspace for notes, collections, and canvases.
+                </p>
+              </div>
+
+              {/* Grouped 14px Sync Folder + Quick Note panel */}
+              <div className="divide-y divide-[var(--mote-border)] overflow-hidden rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/65 text-[12.5px]">
+                <div className="space-y-2 px-4 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Cloud className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--mote-fg)]">Encrypted Sync Folder</div>
+                        <div className="truncate text-[11.5px] text-[var(--mote-muted)]">
+                          {syncDir ? syncDir : 'Optional iCloud, Dropbox, or Google Drive folder'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const chosen = await window.moteDesktop?.pickFolder('Choose Sync Folder');
+                        if (chosen) setSyncDir(chosen);
+                      }}
+                      className="mote-glass-pill inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {syncDir ? 'Change…' : 'Choose…'}
+                    </button>
+                  </div>
+                  {syncDir.trim() && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <input
+                        type="password"
+                        value={passphrase}
+                        onChange={(e) => setPassphrase(e.target.value)}
+                        placeholder="Passphrase (min 8 chars)"
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+                      />
+                      <input
+                        type="password"
+                        value={confirmPassphrase}
+                        onChange={(e) => setConfirmPassphrase(e.target.value)}
+                        placeholder="Confirm passphrase"
+                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
-              <div className="flex items-center gap-1.5 text-[11px] text-[var(--mote-muted)]">
-                <Lock className="h-3 w-3" /> End-to-end encrypted locally before any cloud provider sees your notes.
+
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    <Keyboard className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
+                    <div>
+                      <div className="font-semibold text-[var(--mote-fg)]">Quick Note</div>
+                      <div className="text-[11.5px] text-[var(--mote-muted)]">Capture thoughts from anywhere</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRecordingHotkey(true)}
+                    className={`rounded-full border px-3 py-1 font-mono text-[11.5px] font-medium cursor-pointer ${
+                      recordingHotkey
+                        ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                        : 'border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] text-[var(--mote-fg)]'
+                    }`}
+                  >
+                    {recordingHotkey ? 'Press keys…' : desktopSettings.quicknote_hotkey || 'Alt+Space'}
+                  </button>
+                </div>
+              </div>
+
+              {/* 82px Miniature macOS Window Appearance Previews */}
+              <div>
+                <div className="mb-2 text-[12px] font-semibold text-[var(--mote-muted)]">Appearance</div>
+                <div className="grid grid-cols-3 gap-3">
+                  {(
+                    [
+                      ['system', 'System'],
+                      ['light', 'Light'],
+                      ['dark', 'Dark'],
+                    ] as const
+                  ).map(([mode, label]) => {
+                    const selected = prefs.theme_mode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => void updatePrefs({ theme_mode: mode })}
+                        className={`flex flex-col gap-1.5 rounded-[14px] border p-1.5 text-left transition-all cursor-pointer ${
+                          selected
+                            ? 'border-[var(--mote-accent)] bg-[var(--mote-accent)]/[0.06] ring-2 ring-[var(--mote-accent)]/20'
+                            : 'border-[var(--mote-border)] hover:border-[var(--mote-border-strong)]'
+                        }`}
+                      >
+                        <OnboardingThemePreview mode={mode} />
+                        <div className="flex items-center justify-between px-1 pb-0.5">
+                          <span className="text-[12px] font-medium text-[var(--mote-fg)]">{label}</span>
+                          {selected && (
+                            <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--mote-accent)] text-white">
+                              <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
+          ) : (
+            <div className="space-y-5">
+              {/* Centered 44×44 logo + Step 2 heading */}
+              <div className="text-center">
+                <MoteLogoMark size={44} />
+                <h2 className="mt-3 text-[21px] font-bold tracking-[-0.02em] text-[var(--mote-fg)]">
+                  Bring your existing notes
+                </h2>
+                <p className="mt-1 text-[12.5px] text-[var(--mote-muted)]">
+                  Copy in Markdown folders safely without touching originals, or start fresh.
+                </p>
+              </div>
 
-            {/* Copy-only Markdown / Zip Import */}
-            <div className="space-y-2.5 rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-4">
-              <div className="font-semibold">Import Existing Notes (Copy-Only)</div>
-              <div className="flex flex-wrap gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-1.5 hover:border-[var(--mote-accent)]">
-                  <Upload className="h-3.5 w-3.5" /> Import Markdown Files…
-                  <input
-                    type="file"
-                    multiple
-                    accept=".md,.markdown,.txt"
-                    className="hidden"
-                    onChange={(e) => void handleImportMarkdownFiles(e.target.files)}
-                  />
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-1.5 hover:border-[var(--mote-accent)]">
-                  <Upload className="h-3.5 w-3.5" /> Import Backup (.zip)…
-                  <input
-                    type="file"
-                    accept=".zip"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) return;
-                      try {
-                        await api.importZip(f);
-                        await refreshWorkspace();
-                        pushToast({ kind: 'success', message: 'Backup imported' });
-                      } catch (err) {
-                        pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                      }
-                    }}
-                  />
-                </label>
+              {/* Grouped 14px Markdown Import + Demo Workspace Switch */}
+              <div className="divide-y divide-[var(--mote-border)] overflow-hidden rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/65 text-[12.5px]">
+                <div className="space-y-2.5 px-4 py-3.5">
+                  <div className="font-semibold text-[var(--mote-fg)]">Import Markdown or Backup</div>
+                  <div className="flex flex-wrap gap-2">
+                    <label className="mote-glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium">
+                      <FolderUp className="h-3.5 w-3.5" /> Markdown Folder…
+                      <input
+                        type="file"
+                        multiple
+                        webkitdirectory=""
+                        className="hidden"
+                        onChange={(e) => void handleImportMarkdownFiles(e.target.files)}
+                      />
+                    </label>
+                    <label className="mote-glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium">
+                      <Upload className="h-3.5 w-3.5" /> Markdown Files…
+                      <input
+                        type="file"
+                        multiple
+                        accept=".md,.markdown,.txt"
+                        className="hidden"
+                        onChange={(e) => void handleImportMarkdownFiles(e.target.files)}
+                      />
+                    </label>
+                    <label className="mote-glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium">
+                      <Upload className="h-3.5 w-3.5" /> Backup (.zip)…
+                      <input
+                        type="file"
+                        accept=".zip"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          try {
+                            await api.importZip(f);
+                            await refreshWorkspace();
+                            pushToast({ kind: 'success', message: 'Backup imported' });
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 px-4 py-3">
+                  <div>
+                    <div className="font-semibold text-[var(--mote-fg)]">Include starter workspace</div>
+                    <div className="text-[11.5px] text-[var(--mote-muted)]">
+                      Sample notes, a Collection, and a Canvas to explore
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={loadDemo}
+                    aria-label="Include starter workspace"
+                    onClick={() => setLoadDemo((v) => !v)}
+                    className={`relative inline-flex h-[18.4px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer ${
+                      loadDemo ? 'bg-[var(--mote-accent)]' : 'bg-zinc-500/28 dark:bg-white/18'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[14.4px] w-[14.4px] rounded-full bg-white shadow-[0_1px_2.5px_rgba(0,0,0,0.28)] transition-transform duration-150 ${
+                        loadDemo ? 'translate-x-[15.6px]' : 'translate-x-[2px]'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* 3-Column Capability Strip: Notes | Collections | Canvases */}
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/50 px-3 py-3">
+                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-[8px] bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                    <FileText className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Notes</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">Rich prose, links &amp; code</div>
+                </div>
+                <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/50 px-3 py-3">
+                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-[8px] bg-purple-500/12 text-purple-600 dark:text-purple-400">
+                    <Layers className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Collections</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">Tables, boards &amp; calendars</div>
+                </div>
+                <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/50 px-3 py-3">
+                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-[8px] bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                    <Shapes className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Canvases</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">Infinite spatial boards</div>
+                </div>
               </div>
             </div>
+          )}
+        </div>
 
-            <div className="flex items-center justify-between pt-2">
+        {/* 0.5px Hairline Footer */}
+        {!syncRecoveryKey && (
+          <div className="flex items-center justify-between border-t border-[var(--mote-border)] px-6 py-4">
+            {step === 2 ? (
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="inline-flex items-center gap-1 rounded-xl border border-[var(--mote-border)] px-3.5 py-2 cursor-pointer"
+                className="mote-glass-pill rounded-full px-4 py-1.5 text-[12.5px] font-medium text-[var(--mote-fg)] cursor-pointer"
               >
-                <ArrowLeft className="h-3.5 w-3.5" /> Back
+                Back
               </button>
+            ) : (
+              <span />
+            )}
+
+            {step === 1 ? (
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className="mote-glass-accent inline-flex items-center gap-1.5 rounded-full px-5 py-1.5 text-[13px] font-medium cursor-pointer"
+              >
+                <span>Next</span>
+                <span className="opacity-75">↵</span>
+              </button>
+            ) : (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void finishOnboarding()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mote-accent)] px-4 py-2 font-medium text-white disabled:opacity-50 cursor-pointer"
+                className="mote-glass-accent inline-flex items-center gap-1.5 rounded-full px-5 py-1.5 text-[13px] font-medium disabled:opacity-50 cursor-pointer"
               >
-                <Check className="h-4 w-4" /> {busy ? 'Finishing…' : 'Start Using Mote'}
+                <span>{busy ? 'Setting up…' : 'Get started'}</span>
+                {!busy && <span className="opacity-75">↵</span>}
               </button>
-            </div>
+            )}
           </div>
         )}
       </div>

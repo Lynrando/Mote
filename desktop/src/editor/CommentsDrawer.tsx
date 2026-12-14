@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Crosshair, MessageSquare, RotateCcw, Send, Trash2, X } from 'lucide-react';
+import { ArrowUp, CheckCircle2, MessageSquare, RotateCcw, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { CommentThread } from '../types/mote';
 import { formatRelativeTime } from '../utils/format';
@@ -169,89 +169,75 @@ export function CommentsDrawer({
   const openCount = threads.filter((t) => !t.resolved_at).length;
 
   return (
-    <aside className="mote-glass-drawer mote-slide-in-right fixed top-[62px] right-[14px] bottom-[14px] z-30 flex w-80 flex-col overflow-hidden rounded-[24px]">
-      <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-3.5 py-2.5">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <MessageSquare className="h-4 w-4 text-[var(--mote-amber)]" />
+    <aside className="mote-glass-drawer mote-slide-in-right fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px]">
+      <div className="flex items-center justify-between border-b border-[var(--mote-border)] py-[10px] pr-[12px] pl-[14px]">
+        <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--mote-fg)]">
+          <MessageSquare className="h-[15px] w-[15px]" />
           <span>Comments</span>
-          <span className="rounded-full bg-[var(--mote-amber-soft)] px-1.5 py-0.5 text-[11px] text-[var(--mote-amber)]">
-            {openCount}
-          </span>
+          {openCount > 0 && (
+            <span className="rounded-full bg-[var(--mote-wash-subtle)] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[var(--mote-muted)]">
+              {openCount}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowResolved((v) => !v)}
-            className="rounded-md px-2 py-0.5 text-[11px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-          >
-            {showResolved ? 'Open only' : 'Show resolved'}
-          </button>
-          <button
-            type="button"
-            aria-label="Close comments"
-            onClick={onClose}
-            className="rounded-md p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <button
+          type="button"
+          aria-label="Close comments"
+          onClick={onClose}
+          className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
       </div>
 
-      {/* New comment composer */}
-      <div className="border-b border-[var(--mote-border)] p-3">
+      {/* Compact single-row composer with circular 24x24 blue ↑ send button (1:1 main/comments_drawer.go) */}
+      <div className="border-b border-[var(--mote-border)] px-[12px] py-[10px]">
         {draftAnchor?.quote && (
-          <div className="mb-2 flex items-start justify-between gap-2 rounded-lg border-l-2 border-[var(--mote-amber)] bg-[var(--mote-amber-soft)] px-2.5 py-1.5 text-xs">
-            <span className="line-clamp-2 italic">“{draftAnchor.quote}”</span>
+          <div className="mb-2 flex items-start justify-between gap-2 rounded-[8px] border-l-2 border-[var(--mote-comment-stroke)] bg-[var(--mote-comment-fill)] px-2.5 py-1.5 text-[11.5px]">
+            <span className="line-clamp-2 text-[var(--mote-fg)]">“{draftAnchor.quote}”</span>
             <button type="button" onClick={onClearDraftAnchor} className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
               <X className="h-3 w-3" />
             </button>
           </div>
         )}
         {draftAnchor?.blockId && !draftAnchor.quote && (
-          <div className="mb-2 flex items-center justify-between rounded-lg bg-[var(--mote-amber-soft)] px-2.5 py-1 text-xs text-[var(--mote-amber)]">
-            <span>Block comment ({draftAnchor.blockId})</span>
+          <div className="mb-2 flex items-center justify-between rounded-[8px] bg-[var(--mote-comment-fill)] px-2.5 py-1 text-[11.5px] text-[var(--mote-fg)]">
+            <span>Block comment</span>
             <button type="button" onClick={onClearDraftAnchor} className="cursor-pointer">
               <X className="h-3 w-3" />
             </button>
           </div>
         )}
-        <textarea
-          rows={2}
-          value={newBody}
-          onChange={(e) => setNewBody(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault();
-              void submitNew();
-            }
-          }}
-          placeholder={draftAnchor ? 'Add a comment on selection… (⌘↵)' : 'Add a page comment… (⌘↵)'}
-          className="w-full resize-none rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-2 text-xs outline-none focus:border-[var(--mote-accent)]"
-        />
-        <div className="mt-1.5 flex items-center justify-between">
-          <span className="text-[10px] uppercase tracking-wider text-[var(--mote-muted)]">
-            {draftAnchor?.anchorType === 'inline'
-              ? 'Inline'
-              : draftAnchor?.anchorType === 'block'
-                ? 'Block'
-                : 'Page comment'}
-          </span>
+        <div className="flex items-end gap-1.5 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] py-1.5 pr-1.5 pl-2.5 focus-within:border-[var(--mote-accent)]">
+          <textarea
+            rows={1}
+            value={newBody}
+            onChange={(e) => setNewBody(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void submitNew();
+              }
+            }}
+            placeholder={draftAnchor ? 'Add a comment on selection…' : 'Add a page comment…'}
+            className="min-h-[24px] max-h-24 flex-1 resize-none bg-transparent py-0.5 text-[12.5px] leading-[18px] outline-none"
+          />
           <button
             type="button"
+            aria-label="Send comment"
             disabled={!newBody.trim()}
             onClick={() => void submitNew()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent)] px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
+            className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-accent)] text-white disabled:opacity-35 cursor-pointer"
           >
-            <Send className="h-3 w-3" />
-            Comment
+            <ArrowUp className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
       {/* Threads */}
-      <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+      <div className="flex-1 space-y-2 overflow-y-auto p-[12px]">
         {loadError && (
-          <div className="flex items-center justify-between rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
+          <div className="flex items-center justify-between rounded-[9px] border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
             <span className="truncate">{loadError}</span>
             <button type="button" onClick={() => void reload()} className="ml-2 underline cursor-pointer">
               Retry
@@ -259,51 +245,36 @@ export function CommentsDrawer({
           </div>
         )}
         {visible.length === 0 ? (
-          <div className="py-10 text-center text-xs text-[var(--mote-muted)]">
-            No {showResolved ? '' : 'open '}comments yet.
+          <div className="py-10 text-center text-[12px] text-[var(--mote-muted)]">
+            No comments yet.
           </div>
         ) : (
           visible.map((t) => {
             const isHighlighted = activeThreadId === t.id;
-            const canJump = Boolean(onJumpToThread && (t.scope === 'inline' || t.scope === 'block' || t.quote_text));
             return (
               <div
                 key={t.id}
                 ref={(el) => {
                   threadRefs.current[t.id] = el;
                 }}
-                className={`rounded-xl border p-2.5 text-xs transition-colors ${
+                onClick={() => onJumpToThread?.(t)}
+                className={`cursor-pointer rounded-[9px] border p-[10px] text-[12.5px] transition-colors ${
                   isHighlighted
-                    ? 'border-[var(--mote-amber)] bg-[var(--mote-amber-soft)]/50 ring-1 ring-[var(--mote-amber)]'
+                    ? 'border-[var(--mote-comment-stroke)] bg-[var(--mote-comment-fill)]'
                     : t.resolved_at
-                      ? 'border-[var(--mote-border)] opacity-65'
-                      : 'border-[var(--mote-border-strong)] bg-[var(--mote-card)]'
+                      ? 'border-[var(--mote-border)] opacity-60'
+                      : 'border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-comment-stroke)]'
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="rounded bg-zinc-500/10 px-1.5 py-0.5 text-[10px] font-medium capitalize text-[var(--mote-muted)]">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="rounded-full bg-[var(--mote-wash-subtle)] px-1.5 py-0.5 text-[10px] font-medium capitalize text-[var(--mote-muted)]">
                     {t.scope || 'page'}
                   </span>
-                  {canJump && (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToThread?.(t)}
-                      title="Jump to anchored text in document"
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                    >
-                      <Crosshair className="h-3 w-3" />
-                      Jump
-                    </button>
-                  )}
                 </div>
                 {t.quote_text && (
-                  <button
-                    type="button"
-                    onClick={() => onJumpToThread?.(t)}
-                    className="mb-1.5 block w-full truncate border-l-2 border-[var(--mote-amber)] pl-2 text-left text-[11px] italic text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-                  >
+                  <div className="mb-1.5 truncate border-l-2 border-[var(--mote-comment-stroke)] pl-2 text-[11.5px] text-[var(--mote-muted)]">
                     “{t.quote_text}”
-                  </button>
+                  </div>
                 )}
                 <div className="space-y-2">
                   {t.messages.map((m) => (

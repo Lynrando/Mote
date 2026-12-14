@@ -1,8 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { History, RotateCcw, Save, X } from 'lucide-react';
+import { Bookmark, History, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { RevisionSummary } from '../types/mote';
-import { computeLineDiff, formatRelativeTime } from '../utils/format';
+
+function dayBucketLabel(ms: number): string {
+  const d = new Date(ms > 1e12 ? ms : ms * 1000);
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - targetStart) / 86_400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function formatClock(ms: number): string {
+  const d = new Date(ms > 1e12 ? ms : ms * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function wordCount(text?: string): number {
+  const t = (text || '').trim();
+  if (!t) return 0;
+  return t.split(/\s+/).filter(Boolean).length;
+}
 
 export function HistoryDrawer({
   noteId,
@@ -10,7 +31,6 @@ export function HistoryDrawer({
   previewingRevisionId,
   onPreviewRevision,
   onSaveSnapshot,
-  onRestored,
   onClose,
 }: {
   noteId: string;
@@ -18,14 +38,13 @@ export function HistoryDrawer({
   previewingRevisionId?: string | null;
   onPreviewRevision?: (rev: RevisionSummary | null) => void;
   onSaveSnapshot: () => Promise<void>;
-  onRestored: () => Promise<void>;
+  onRestored?: () => Promise<void>;
   onClose: () => void;
 }) {
   const { api, pushToast } = useWorkspace();
   const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
   const [selected, setSelected] = useState<RevisionSummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [showDiff, setShowDiff] = useState(true);
 
   const loadList = async () => {
     try {
@@ -45,9 +64,7 @@ export function HistoryDrawer({
   }, [noteId]);
 
   useEffect(() => {
-    if (previewingRevisionId === null) {
-      setSelected(null);
-    }
+    if (previewingRevisionId === null) setSelected(null);
   }, [previewingRevisionId]);
 
   useEffect(() => {
@@ -78,47 +95,42 @@ export function HistoryDrawer({
     }
   };
 
-  const handleRestore = async (rev: RevisionSummary) => {
-    try {
-      const { backupRevisionId } = await api.restoreRevision(noteId, rev.id);
-      setSelected(null);
-      onPreviewRevision?.(null);
-      await onRestored();
-      await loadList();
-      pushToast({
-        kind: backupRevisionId ? 'undo' : 'success',
-        message: 'Restored revision',
-        onUndo: backupRevisionId
-          ? async () => {
-              await api.restoreRevision(noteId, backupRevisionId);
-              await onRestored();
-              await loadList();
-            }
-          : undefined,
-      });
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Restore failed: ${err instanceof Error ? err.message : String(err)}` });
+  const notableBadge = (reason?: string) => {
+    if (reason === 'manual') return { label: 'Manual', cls: 'bg-[var(--mote-wash-subtle)] text-[var(--mote-muted)]' };
+    if (reason === 'before_restore') return { label: 'Before restore', cls: 'bg-[var(--mote-wash-subtle)] text-[var(--mote-muted)]' };
+    if (reason === 'sync_conflict') return { label: 'Sync conflict', cls: 'bg-[var(--mote-amber-soft)] text-[var(--mote-amber)]' };
+    return null;
+  };
+
+  const curWords = useMemo(() => wordCount(currentPlainText), [currentPlainText]);
+
+  const grouped = useMemo(() => {
+    const groups: Array<{ day: string; items: RevisionSummary[] }> = [];
+    const byDay = new Map<string, RevisionSummary[]>();
+    for (const r of revisions) {
+      const day = dayBucketLabel(r.created_at);
+      let arr = byDay.get(day);
+      if (!arr) {
+        arr = [];
+        byDay.set(day, arr);
+        groups.push({ day, items: arr });
+      }
+      arr.push(r);
     }
-  };
-
-  const reasonLabel = (reason?: string) => {
-    if (reason === 'manual') return 'Manual snapshot';
-    if (reason === 'before_restore') return 'Before restore';
-    if (reason === 'sync_conflict') return 'Sync conflict';
-    return 'Auto snapshot';
-  };
-
-  const diffLines = useMemo(() => {
-    if (!selected) return [];
-    return computeLineDiff(selected.plain_text || '', currentPlainText || '');
-  }, [selected, currentPlainText]);
+    return groups;
+  }, [revisions]);
 
   return (
-    <aside className="mote-glass-drawer mote-slide-in-right fixed top-[62px] right-[14px] bottom-[14px] z-30 flex w-84 flex-col overflow-hidden rounded-[24px]">
-      <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-3.5 py-2.5">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <History className="h-4 w-4 text-[var(--mote-accent)]" />
-          <span>Version History</span>
+    <aside className="mote-glass-drawer mote-slide-in-right fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px]">
+      <div className="flex items-center justify-between border-b border-[var(--mote-border)] py-[10px] pr-[12px] pl-[14px]">
+        <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--mote-fg)]">
+          <History className="h-[15px] w-[15px]" />
+          <span>Version history</span>
+          {revisions.length > 0 && (
+            <span className="rounded-full bg-[var(--mote-wash-subtle)] px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[var(--mote-muted)]">
+              {revisions.length}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -133,10 +145,10 @@ export function HistoryDrawer({
                 pushToast({ kind: 'error', message: `Snapshot failed: ${err instanceof Error ? err.message : String(err)}` });
               }
             }}
-            className="inline-flex items-center gap-1 rounded-md bg-[var(--mote-accent-soft)] px-2 py-1 text-xs font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
+            className="inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
-            <Save className="h-3 w-3" />
-            Snapshot
+            <Bookmark className="h-3 w-3" />
+            Save
           </button>
           <button
             type="button"
@@ -145,16 +157,17 @@ export function HistoryDrawer({
               onPreviewRevision?.(null);
               onClose();
             }}
-            className="rounded-md p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
       </div>
 
-      <div className="flex-1 space-y-2 overflow-y-auto p-3">
+      {/* Day-grouped frameless timeline rows (preview renders cleanly on main editor canvas — 1:1 main) */}
+      <div className="flex-1 space-y-4 overflow-y-auto p-[12px]">
         {loadError && (
-          <div className="flex items-center justify-between rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
+          <div className="flex items-center justify-between rounded-[9px] border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
             <span className="truncate">{loadError}</span>
             <button type="button" onClick={() => void loadList()} className="ml-2 underline cursor-pointer">
               Retry
@@ -162,74 +175,55 @@ export function HistoryDrawer({
           </div>
         )}
         {revisions.length === 0 ? (
-          <div className="py-10 text-center text-xs text-[var(--mote-muted)]">No snapshots recorded yet.</div>
+          <div className="py-10 text-center text-[12px] text-[var(--mote-muted)]">No snapshots recorded yet.</div>
         ) : (
-          revisions.map((rev) => (
-            <div
-              key={rev.id}
-              onClick={() => void selectRev(rev)}
-              className={`cursor-pointer rounded-xl border p-2.5 text-xs transition-colors ${
-                selected?.id === rev.id
-                  ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)]'
-                  : 'border-[var(--mote-border)] bg-[var(--mote-card)] hover:border-[var(--mote-border-strong)]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-medium">{rev.title || 'Untitled'}</span>
-                <span className="shrink-0 text-[11px] text-[var(--mote-muted)]">{formatRelativeTime(rev.created_at)}</span>
-              </div>
-              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--mote-muted)]">
-                <span className="rounded bg-zinc-500/12 px-1.5 py-0.5">{reasonLabel(rev.reason)}</span>
-                {rev.excerpt && <span className="truncate">{rev.excerpt}</span>}
-              </div>
-              {selected?.id === rev.id && (
-                <div className="mt-2 space-y-2 border-t border-[var(--mote-border)] pt-2">
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowDiff((v) => !v);
-                      }}
-                      className="text-[11px] text-[var(--mote-accent)] hover:underline cursor-pointer"
-                    >
-                      {showDiff ? 'Show plain snapshot' : 'Show diff vs current'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleRestore(rev);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md bg-[var(--mote-accent)] px-2 py-0.5 text-[11px] font-medium text-white cursor-pointer"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Restore
-                    </button>
-                  </div>
-                  <div className="max-h-48 overflow-y-auto rounded-lg bg-[var(--mote-surface-solid)] p-2 font-mono text-[11px] leading-relaxed">
-                    {showDiff ? (
-                      diffLines.slice(0, 80).map((d, i) => (
-                        <div
-                          key={i}
-                          className={
-                            d.kind === 'add'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : d.kind === 'del'
-                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                                : 'text-[var(--mote-muted)]'
-                          }
-                        >
-                          {d.kind === 'add' ? '+ ' : d.kind === 'del' ? '- ' : '  '}
-                          {d.text}
-                        </div>
-                      ))
-                    ) : (
-                      <pre className="whitespace-pre-wrap">{selected.plain_text || '(empty)'}</pre>
+          grouped.map((g) => (
+            <div key={g.day} className="space-y-0.5">
+              <div className="px-[10px] pb-1 text-[12px] font-medium text-[var(--mote-muted)]">{g.day}</div>
+              {g.items.map((rev) => {
+                const badge = notableBadge(rev.reason);
+                const revWords = wordCount(rev.plain_text || rev.excerpt);
+                const delta = revWords - curWords;
+                const isSel = selected?.id === rev.id;
+                return (
+                  <button
+                    key={rev.id}
+                    type="button"
+                    onClick={() => void selectRev(rev)}
+                    className={`block w-full cursor-pointer rounded-[8px] px-[10px] py-[8px] text-left transition-colors ${
+                      isSel ? 'bg-[var(--mote-wash-active)]' : 'hover:bg-[var(--mote-wash-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[13.5px] font-medium tabular-nums text-[var(--mote-fg)]">
+                          {formatClock(rev.created_at)}
+                        </span>
+                        {delta !== 0 && (
+                          <span
+                            className={`text-[11px] tabular-nums ${
+                              delta > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'
+                            }`}
+                          >
+                            · {delta > 0 ? `+${delta}` : `−${Math.abs(delta)}`} words
+                          </span>
+                        )}
+                      </div>
+                      {badge && (
+                        <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 truncate text-[12px] font-medium text-[var(--mote-fg)]/85">
+                      {rev.title || 'Untitled'}
+                    </div>
+                    {rev.excerpt && (
+                      <div className="mt-0.5 truncate text-[11.5px] text-[var(--mote-muted)]">{rev.excerpt}</div>
                     )}
-                  </div>
-                </div>
-              )}
+                  </button>
+                );
+              })}
             </div>
           ))
         )}

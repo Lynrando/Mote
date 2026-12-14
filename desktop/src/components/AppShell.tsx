@@ -1,18 +1,10 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
-  ChevronLeft,
-  ChevronRight,
-  Columns2,
-  FilePlus,
-  FolderPlus,
-  Layers,
   Maximize2,
   PanelLeft,
   Plus,
   Search,
-  Settings,
-  Shapes,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
@@ -20,6 +12,7 @@ import type { AppRoute } from '../types/mote';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
 import { TopbarProvider, useTopbarTargets } from './TopbarSlot';
+import { QuickCreateMenu } from './QuickCreateMenu';
 import { IS_MAC, modKey } from '../utils/format';
 
 // Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
@@ -77,18 +70,13 @@ export function AppShell() {
 function AppShellInner() {
   const { setLeftEl, setRightEl } = useTopbarTargets();
   const {
-    api,
     ready,
     workspace,
     prefs,
     route,
     splitRoute,
-    canGoBack,
-    canGoForward,
     toasts,
     updatePrefs,
-    refreshWorkspace,
-    pushToast,
     navigate,
     goBack,
     goForward,
@@ -102,22 +90,69 @@ function AppShellInner() {
     setShortcutsOpen,
     dismissToast,
     createAndOpenNote,
-    createAndOpenCollection,
-    createAndOpenWhiteboard,
   } = useWorkspace();
 
   const [hoverSidebar, setHoverSidebar] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [replayOnboarding, setReplayOnboarding] = useState(false);
+  const [focusModeActive, setFocusModeActive] = useState(false);
+  const [contentScrolled, setContentScrolled] = useState(false);
   const [splitRatio, setSplitRatio] = useState(50); // 32% - 68%
   const [activePane, setActivePane] = useState<'primary' | 'secondary'>('primary');
   const mainContainerRef = useRef<HTMLElement | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const createMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const openHoverSidebar = () => {
+    if (hoverCloseTimerRef.current) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    setHoverSidebar(true);
+  };
+
+  const scheduleCloseHoverSidebar = () => {
+    if (hoverCloseTimerRef.current) window.clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setHoverSidebar(false);
+    }, 220);
+  };
 
   useEffect(() => {
     const onReplay = () => setReplayOnboarding(true);
+    const onFocusEvt = (e: Event) => setFocusModeActive(Boolean((e as CustomEvent<boolean>).detail));
     window.addEventListener('mote:replay-onboarding', onReplay);
-    return () => window.removeEventListener('mote:replay-onboarding', onReplay);
+    window.addEventListener('mote:focus-mode', onFocusEvt);
+    return () => {
+      window.removeEventListener('mote:replay-onboarding', onReplay);
+      window.removeEventListener('mote:focus-mode', onFocusEvt);
+    };
   }, []);
+
+  // Track primary scroll container top offset for subtle topbar scroll-edge veil (main/app.go)
+  useEffect(() => {
+    setContentScrolled(false);
+    const onScroll = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.getAttribute?.('data-mote-scroll') === 'primary') {
+        setContentScrolled(target.scrollTop > 12);
+      }
+    };
+    document.addEventListener('scroll', onScroll, true);
+    return () => document.removeEventListener('scroll', onScroll, true);
+  }, [route]);
+
+  useEffect(() => {
+    if (!createMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
+        setCreateMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [createMenuOpen]);
 
   // Global keyboard shortcuts & Electron native menu commands
   useEffect(() => {
@@ -265,13 +300,13 @@ function AppShellInner() {
     if (r.kind === 'note') return workspace?.notes.find((n) => n.id === r.noteId)?.title || 'Untitled Note';
     if (r.kind === 'collection') return workspace?.databases.find((d) => d.id === r.collectionId)?.name || 'Collection';
     if (r.kind === 'whiteboard') return workspace?.whiteboards.find((w) => w.id === r.whiteboardId)?.title || 'Canvas';
-    if (r.kind === 'graph') return 'Knowledge Graph';
-    if (r.kind === 'hidden') return 'Hidden Space';
+    if (r.kind === 'graph') return 'Graph';
+    if (r.kind === 'hidden') return 'Hidden';
     if (r.kind === 'settings') return 'Settings';
     return 'Workspace';
   };
 
-  const dockedSidebar = !prefs.sidebar_collapsed;
+  const dockedSidebar = !prefs.sidebar_collapsed && !focusModeActive;
   const showOnboarding = ready && (!prefs.onboarding_completed || replayOnboarding);
   const stageVeilClass =
     route.kind === 'note' || route.kind === 'collection'
@@ -279,7 +314,8 @@ function AppShellInner() {
       : route.kind === 'whiteboard'
         ? 'mote-stage-veil-canvas'
         : 'bg-transparent';
-  const showCenterSearchPill = !dockedSidebar && route.kind === 'home' && !splitRoute;
+  const showCenterSearchPill = !dockedSidebar && !focusModeActive && route.kind === 'home' && !splitRoute;
+  const showHomeCollapsedPlus = !dockedSidebar && !focusModeActive && route.kind === 'home' && !splitRoute;
 
   return (
     <div className="mote-app-bg relative flex h-full w-full overflow-hidden">
@@ -293,199 +329,121 @@ function AppShellInner() {
         </div>
       )}
 
-      {/* Hover-revealed Floating Sidebar Lens */}
-      {!dockedSidebar && hoverSidebar && (
+      {/* Hover-revealed Floating Sidebar Lens with vertical hover bridge & 220ms calm close delay (1:1 main) */}
+      {!dockedSidebar && !focusModeActive && hoverSidebar && (
         <>
-          <div className="fixed inset-0 z-30" onClick={() => setHoverSidebar(false)} />
-          <Sidebar floating onMouseLeave={() => setHoverSidebar(false)} />
+          <div
+            aria-hidden
+            onMouseEnter={openHoverSidebar}
+            onMouseLeave={scheduleCloseHoverSidebar}
+            className="fixed top-[44px] left-[14px] z-30 h-[28px] w-[140px]"
+          />
+          <Sidebar
+            floating
+            onMouseEnter={openHoverSidebar}
+            onMouseLeave={scheduleCloseHoverSidebar}
+          />
         </>
       )}
 
       {/* Full-Bleed Main Content Stage (Scrollable views glide cleanly beneath floating glass pills) */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Floating macOS 26 Tahoe Liquid Glass Capsule Topbar (no flat full-width border bar) */}
+        {/* Subtle Scroll-Edge Topbar Veil (only when non-whiteboard route is scrolled) */}
+        {contentScrolled && route.kind !== 'whiteboard' && !focusModeActive && (
+          <div aria-hidden className="mote-topbar-scroll-edge pointer-events-none absolute top-0 right-0 left-0 z-20 h-[82px]" />
+        )}
+
+        {/* Floating macOS 26 Tahoe Liquid Glass Capsule Topbar (HeaderH = 54px, Top = 10.75px, 1:1 main) */}
         <header
-          className={`mote-drag-region mote-no-print pointer-events-none absolute top-[10px] right-0 left-0 z-30 flex h-[44px] items-center justify-between gap-2.5 pr-5 ${
-            IS_MAC && !dockedSidebar ? 'pl-[76px]' : 'pl-5'
+          className={`mote-drag-region mote-no-print pointer-events-none absolute top-[10px] right-0 left-0 z-30 flex h-[54px] items-center justify-between gap-2.5 pr-[28px] transition-[padding] duration-200 ${
+            !dockedSidebar ? (IS_MAC ? 'pl-[92px]' : 'pl-[30px]') : 'pl-[20px]'
           }`}
         >
-          {/* Left Floating Capsule Cluster */}
-          <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-2">
-            {!dockedSidebar && (
+          {focusModeActive ? (
+            <div className="pointer-events-auto ml-auto flex items-center">
               <button
                 type="button"
-                title={`Sidebar (${modKey('CmdOrCtrl+\\')})`}
-                onMouseEnter={() => setHoverSidebar(true)}
-                onClick={() => {
-                  setHoverSidebar(false);
-                  void updatePrefs({ sidebar_collapsed: false });
-                }}
-                className="mote-glass-pill mote-no-drag inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
+                onClick={() => window.dispatchEvent(new CustomEvent('mote:exit-focus'))}
+                className="mote-glass-pill mote-no-drag inline-flex h-[32px] items-center rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
               >
-                <PanelLeft className="h-4 w-4" />
+                Exit focus
               </button>
-            )}
+            </div>
+          ) : (
+            <>
+              {/* Left Floating Capsule Cluster */}
+              <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-2">
+                {!dockedSidebar && (
+                  <button
+                    type="button"
+                    title={`Sidebar (${modKey('CmdOrCtrl+\\')})`}
+                    onMouseEnter={openHoverSidebar}
+                    onMouseLeave={scheduleCloseHoverSidebar}
+                    onClick={() => {
+                      setHoverSidebar(false);
+                      void updatePrefs({ sidebar_collapsed: false });
+                    }}
+                    className={`mote-glass-pill mote-no-drag inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full hover:opacity-90 cursor-pointer ${
+                      hoverSidebar ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'
+                    }`}
+                  >
+                    <PanelLeft className="h-[15px] w-[15px]" />
+                  </button>
+                )}
 
-            {(canGoBack || canGoForward) && (
-              <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] shrink-0 items-center gap-0.5 rounded-full px-1">
-                <button
-                  type="button"
-                  disabled={!canGoBack}
-                  onClick={goBack}
-                  title="Back"
-                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!canGoForward}
-                  onClick={goForward}
-                  title="Forward"
-                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
-                >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
+                {/* Contextual Left Liquid Glass Slot (All|Favorites / Breadcrumb / Canvas Title / Settings Back) */}
+                <div ref={setLeftEl} className="mote-no-drag flex min-w-0 items-center gap-2 overflow-hidden" />
               </div>
-            )}
 
-            {/* Contextual Left Liquid Glass Slot (All|Favorites Segmented Pill / Breadcrumb Pill / Canvas Title Pill) */}
-            <div ref={setLeftEl} className="mote-no-drag flex min-w-0 items-center gap-2 overflow-hidden" />
-          </div>
-
-          {/* Centered Floating Liquid Glass Search Capsule (when sidebar collapsed on Home) */}
-          {showCenterSearchPill && (
-            <button
-              type="button"
-              title={`Search (${modKey('CmdOrCtrl+K')})`}
-              onClick={() => setCommandPaletteOpen(true)}
-              className="mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-60 shrink-0 items-center justify-between rounded-full px-3.5 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Search className="h-3.5 w-3.5" />
-                <span>Search…</span>
-              </span>
-              <kbd className="font-mono text-[11px] opacity-75">{modKey('CmdOrCtrl+K')}</kbd>
-            </button>
-          )}
-
-          {/* Right Floating Capsule Cluster */}
-          <div
-            className={`mote-no-drag pointer-events-auto relative flex items-center justify-end gap-2 ${
-              showCenterSearchPill ? 'min-w-0 flex-1' : 'shrink-0'
-            }`}
-          >
-            {/* Contextual Right Liquid Glass Slot (Home Sort/Grid/Select Pill, Note ★💬📌⋯ Pill, Canvas Undo/Auto-Layout Pill) */}
-            <div ref={setRightEl} className="flex items-center gap-2" />
-
-            {/* Compact Utility Capsule: Split View + Collapsed-Sidebar Search/Settings */}
-            <div className="mote-glass-pill inline-flex h-[34px] items-center gap-0.5 rounded-full px-1">
-              {!dockedSidebar && !showCenterSearchPill && (
+              {/* Centered Floating Liquid Glass Search Capsule (260px, fades when hover sidebar opens) */}
+              {showCenterSearchPill && (
                 <button
                   type="button"
                   title={`Search (${modKey('CmdOrCtrl+K')})`}
                   onClick={() => setCommandPaletteOpen(true)}
-                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  className={`mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-[260px] min-w-[160px] max-w-[320px] shrink-0 items-center justify-between gap-[7px] rounded-full pr-[12px] pl-[14px] text-[12.5px] text-[var(--mote-muted)] transition-opacity duration-150 hover:text-[var(--mote-fg)] cursor-pointer ${
+                    hoverSidebar ? 'pointer-events-none opacity-0' : 'opacity-100'
+                  }`}
                 >
-                  <Search className="h-3.5 w-3.5" />
+                  <span className="inline-flex items-center gap-[7px]">
+                    <Search className="h-[13.5px] w-[13.5px]" />
+                    <span>Search…</span>
+                  </span>
+                  <span className="text-[11px] font-medium opacity-70">{modKey('CmdOrCtrl+K')}</span>
                 </button>
               )}
-              <button
-                type="button"
-                title={`Toggle Split View (${modKey('CmdOrCtrl+Alt+\\')})`}
-                onClick={toggleSplit}
-                className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
-                  splitRoute ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+
+              {/* Right Floating Capsule Cluster (exact per-route pills; NO extra utility/blue + clutter) */}
+              <div
+                className={`mote-no-drag pointer-events-auto relative flex items-center justify-end gap-2 ${
+                  showCenterSearchPill ? 'min-w-0 flex-1' : 'shrink-0'
                 }`}
               >
-                <Columns2 className="h-3.5 w-3.5" />
-              </button>
-              {!dockedSidebar && (
-                <button
-                  type="button"
-                  title={`Settings (${modKey('CmdOrCtrl+,')})`}
-                  onClick={() => navigate({ kind: 'settings' })}
-                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+                <div ref={setRightEl} className="flex items-center gap-2" />
 
-            {/* Luminous Brand-Blue Liquid Glass Primary Create Capsule */}
-            <div className="relative">
-              <button
-                type="button"
-                title="Create"
-                aria-label="Create new item"
-                onClick={() => setCreateMenuOpen((v) => !v)}
-                className="mote-glass-accent inline-flex h-[34px] w-[34px] items-center justify-center rounded-full hover:brightness-105 cursor-pointer"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-              {createMenuOpen && (
-                <div
-                  onMouseLeave={() => setCreateMenuOpen(false)}
-                  className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-2 w-48 rounded-[18px] p-1.5 text-xs"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      void createAndOpenNote({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                {/* Neutral 34x34 Glass Pill "+" ONLY on Home/Browse when sidebar is collapsed (1:1 main) */}
+                {showHomeCollapsedPlus && (
+                  <div
+                    ref={createMenuRef}
+                    className={`relative transition-opacity duration-150 ${
+                      hoverSidebar ? 'pointer-events-none opacity-0' : 'opacity-100'
+                    }`}
                   >
-                    <span className="inline-flex items-center gap-2">
-                      <FilePlus className="h-3.5 w-3.5 text-[var(--mote-accent)]" /> New Note
-                    </span>
-                    <kbd className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+N')}</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      void createAndOpenCollection({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <Layers className="h-3.5 w-3.5 text-indigo-500" /> New Collection
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      void createAndOpenWhiteboard({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <Shapes className="h-3.5 w-3.5 text-emerald-500" /> New Canvas
-                  </button>
-                  <div className="my-1 border-t border-[var(--mote-border)]" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setCreateMenuOpen(false);
-                      if (route.kind === 'home') {
-                        window.dispatchEvent(new CustomEvent('mote:new-folder-draft'));
-                      } else {
-                        try {
-                          const created = await api.createFolder({ name: 'New Folder' });
-                          await refreshWorkspace();
-                          navigate({ kind: 'home', folderId: created.id });
-                        } catch (err) {
-                          pushToast({ kind: 'error', message: `Create folder failed: ${err instanceof Error ? err.message : String(err)}` });
-                        }
-                      }
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                  >
-                    <FolderPlus className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> New Folder
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+                    <button
+                      type="button"
+                      title="Create"
+                      aria-label="Create new item"
+                      onClick={() => setCreateMenuOpen((v) => !v)}
+                      className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
+                    >
+                      <Plus className="h-[16px] w-[16px]" />
+                    </button>
+                    {createMenuOpen && <QuickCreateMenu onClose={() => setCreateMenuOpen(false)} />}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </header>
 
         {/* Primary & Draggable Split View Body (Full-bleed behind floating capsules) */}
@@ -498,7 +456,7 @@ function AppShellInner() {
             <div
               onMouseDown={() => setActivePane('primary')}
               style={splitRoute ? { width: `${splitRatio}%` } : undefined}
-              className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[60px]' : 'flex-1'} ${
+              className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'} ${
                 splitRoute && activePane === 'primary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
               }`}
             >
@@ -511,12 +469,12 @@ function AppShellInner() {
                 <div
                   onMouseDown={startSplitResize}
                   title="Drag to resize split view"
-                  className="mote-no-print group mt-[60px] flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-[var(--mote-border)] hover:bg-[var(--mote-accent)]/70 transition-colors"
+                  className="mote-no-print group mt-[65px] flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-[var(--mote-border)] hover:bg-[var(--mote-accent)]/70 transition-colors"
                 />
 
                 <div
                   onMouseDown={() => setActivePane('secondary')}
-                  className={`relative mt-[60px] flex min-w-0 flex-1 flex-col overflow-hidden ${
+                  className={`relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden ${
                     activePane === 'secondary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
                   }`}
                 >

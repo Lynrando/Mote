@@ -1,21 +1,29 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignLeft,
+  Calendar,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  ExternalLink,
+  CircleDot,
   Files,
+  Hash,
   Layers,
+  LayoutGrid,
+  Link2,
+  ListChecks,
+  Maximize2,
   PanelRight,
-  PanelTop,
   Plus,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
 import type { Database, NoteSummary, PropertyDefinition } from '../../types/mote';
-import { unwrapPropValue } from '../../utils/format';
-import { PropertyCellEditor, RecordTagsCell } from './CollectionCells';
+import { formatRelativeTime, unwrapPropValue } from '../../utils/format';
+import { PropertyCellEditor } from './CollectionCells';
 import {
   buildPropertyConfigObject,
   parsePropertyConfig,
@@ -24,6 +32,27 @@ import {
 } from './collectionQuery';
 
 const NoteEditor = lazy(() => import('../../editor/NoteEditor'));
+
+export function PropertyTypeIcon({ type, className = 'h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]' }: { type: PropertyDefinition['type']; className?: string }) {
+  switch (type) {
+    case 'number':
+      return <Hash className={className} />;
+    case 'date':
+      return <Calendar className={className} />;
+    case 'checkbox':
+      return <CheckSquare className={className} />;
+    case 'status':
+      return <CircleDot className={className} />;
+    case 'select':
+      return <Tag className={className} />;
+    case 'multi_select':
+      return <ListChecks className={className} />;
+    case 'url':
+      return <Link2 className={className} />;
+    default:
+      return <AlignLeft className={className} />;
+  }
+}
 
 /* -------------------------------------------------------------------------- */
 /* Shared Record Properties Section (used in BOTH Side-Peek & Full NoteEditor)*/
@@ -88,15 +117,6 @@ export function RecordPropertiesSection({
     }
   };
 
-  const handleChangeTags = async (nextTags: string[]) => {
-    try {
-      await api.updateNote(record.id, { tags: nextTags });
-      await refreshWorkspace();
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Update tags failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
-  };
-
   const { visibleProps, hiddenCount } = useMemo(() => {
     const shown: PropertyDefinition[] = [];
     let hidden = 0;
@@ -117,29 +137,18 @@ export function RecordPropertiesSection({
 
   if (layout === 'right') {
     return (
-      <div className="flex h-full w-64 shrink-0 flex-col border-l border-[var(--mote-border)] bg-[var(--mote-sidebar)]/55 p-3.5 text-xs">
+      <div className="flex h-full w-[232px] shrink-0 flex-col border-l border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-3.5 text-xs">
         <div className="mb-3 flex items-center justify-between">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-            Properties
-          </span>
-          {onAddProperty && (
-            <button
-              type="button"
-              onClick={onAddProperty}
-              className="inline-flex items-center gap-0.5 text-[11px] text-[var(--mote-accent)] hover:underline cursor-pointer"
-            >
-              <Plus className="h-3 w-3" /> Add
-            </button>
-          )}
+          <span className="text-[11.5px] font-semibold text-[var(--mote-muted)]">Details</span>
         </div>
+
         <div className="flex-1 space-y-2.5 overflow-y-auto">
-          <div>
-            <div className="mb-0.5 text-[10px] font-medium text-[var(--mote-muted)]">#Tags</div>
-            <RecordTagsCell tags={record.tags || []} onChangeTags={(next) => void handleChangeTags(next)} />
-          </div>
           {visibleProps.map((p) => (
             <div key={p.id}>
-              <div className="mb-0.5 truncate text-[10px] font-medium text-[var(--mote-muted)]">{p.name}</div>
+              <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--mote-muted)]">
+                <PropertyTypeIcon type={p.type} />
+                <span className="truncate">{p.name}</span>
+              </div>
               <PropertyCellEditor
                 record={record}
                 prop={p}
@@ -156,22 +165,35 @@ export function RecordPropertiesSection({
               className="inline-flex items-center gap-1 pt-1 text-[11px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <ChevronRight className={`h-3 w-3 transition-transform ${showHidden ? 'rotate-90' : ''}`} />
-              {showHidden ? 'Hide empty / hidden properties' : `Show ${hiddenCount} hidden ${hiddenCount === 1 ? 'property' : 'properties'}`}
+              {showHidden ? 'Hide empty properties' : `Show ${hiddenCount} hidden ${hiddenCount === 1 ? 'property' : 'properties'}`}
             </button>
           )}
+        </div>
+
+        {/* Bottom relative timestamps (1:1 main/collection_sidepeek.go) */}
+        <div className="mt-3 space-y-1 border-t border-[var(--mote-border)] pt-2.5 text-[11px] text-[var(--mote-muted)]">
+          <div className="flex items-center justify-between gap-2">
+            <span>Last edited</span>
+            <span className="tabular-nums">{formatRelativeTime(record.updated_at)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Created</span>
+            <span className="tabular-nums">{formatRelativeTime(record.created_at)}</span>
+          </div>
         </div>
       </div>
     );
   }
 
+  // Borderless Top-Inline Properties (1:1 main — 132px label column + property-type icons + 0.5px bottom divider)
   return (
-    <div className="mb-5 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)]/65 p-3 text-xs">
+    <div className="mb-5 border-b border-[var(--mote-border)] pb-3 text-xs">
       {onOpenCollection && (
-        <div className="mb-2 flex items-center justify-between border-b border-[var(--mote-border)] pb-2">
+        <div className="mb-2 flex items-center justify-between">
           <button
             type="button"
             onClick={onOpenCollection}
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--mote-accent)] hover:underline cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--mote-accent)] hover:underline cursor-pointer"
           >
             <Layers className="h-3.5 w-3.5" />
             <span>{collection.name}</span>
@@ -188,10 +210,13 @@ export function RecordPropertiesSection({
         </div>
       )}
 
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         {visibleProps.map((p) => (
-          <div key={p.id} className="grid grid-cols-[120px_1fr] items-center gap-2">
-            <span className="truncate text-[11px] text-[var(--mote-muted)]">{p.name}</span>
+          <div key={p.id} className="grid grid-cols-[132px_1fr] items-center gap-2 py-0.5">
+            <span className="inline-flex items-center gap-1.5 truncate text-[11.5px] text-[var(--mote-muted)]">
+              <PropertyTypeIcon type={p.type} />
+              <span className="truncate">{p.name}</span>
+            </span>
             <div className="min-w-0">
               <PropertyCellEditor
                 record={record}
@@ -209,11 +234,11 @@ export function RecordPropertiesSection({
         <button
           type="button"
           onClick={() => setShowHidden((v) => !v)}
-          className="mt-2 inline-flex items-center gap-1 text-[11px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+          className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
           <ChevronRight className={`h-3 w-3 transition-transform ${showHidden ? 'rotate-90' : ''}`} />
           {showHidden
-            ? 'Hide empty / hidden properties'
+            ? 'Hide empty properties'
             : `Show ${hiddenCount} hidden ${hiddenCount === 1 ? 'property' : 'properties'}`}
         </button>
       )}
@@ -222,7 +247,7 @@ export function RecordPropertiesSection({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Floating Side-Peek Drawer (zero horizontal table squeeze, Esc guarded)     */
+/* Floating 24px Liquid Glass Side-Peek Drawer (1:1 main/collection_sidepeek) */
 /* -------------------------------------------------------------------------- */
 export function RecordSidePeekDrawer({
   collection,
@@ -248,9 +273,12 @@ export function RecordSidePeekDrawer({
   onClose: () => void;
 }) {
   const { prefs, updatePrefs } = useWorkspace();
-  const [detailsLayout, setDetailsLayout] = useState<'right' | 'top'>(() =>
+  const [recordLayout, setRecordLayout] = useState<'right' | 'top'>(() =>
     prefs.collection_details_open === false ? 'top' : 'right',
   );
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [layoutPopOpen, setLayoutPopOpen] = useState(false);
+  const layoutPopRef = useRef<HTMLDivElement | null>(null);
 
   const idx = records.findIndex((r) => r.id === recordId);
   const record = idx >= 0 ? records[idx] : records[0] ?? null;
@@ -259,6 +287,11 @@ export function RecordSidePeekDrawer({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (layoutPopOpen) {
+          e.preventDefault();
+          setLayoutPopOpen(false);
+          return;
+        }
         if (document.querySelector('[data-mote-child-overlay="true"]')) return;
         e.preventDefault();
         onClose();
@@ -266,117 +299,204 @@ export function RecordSidePeekDrawer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [layoutPopOpen, onClose]);
+
+  useEffect(() => {
+    if (!layoutPopOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (layoutPopRef.current && !layoutPopRef.current.contains(e.target as Node)) {
+        setLayoutPopOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [layoutPopOpen]);
 
   if (!record) return null;
 
   const setLayout = (next: 'right' | 'top') => {
-    setDetailsLayout(next);
+    setRecordLayout(next);
+    if (next === 'right') setDetailsOpen(true);
+    setLayoutPopOpen(false);
     void updatePrefs({ collection_details_open: next === 'right' });
   };
 
+  const showRightDetails = recordLayout === 'right' && detailsOpen;
+  const drawerWidthCls = showRightDetails ? 'w-[min(684px,88vw)]' : 'w-[min(520px,88vw)]';
+
   return (
-    <div className="mote-fade-in fixed inset-0 z-[55] flex justify-end bg-black/18 p-[14px] pt-[62px] backdrop-blur-[1px]" onClick={onClose}>
+    /* Transparent click-outside backdrop — NO darkened or blurred viewport scrim (1:1 main!) */
+    <div className="fixed inset-0 z-[55] flex justify-end pt-[74px] pr-[14px] pb-[14px]" onClick={onClose}>
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-drawer mote-slide-in-right flex h-full w-[min(860px,88vw)] flex-col overflow-hidden rounded-[24px]"
+        className={`mote-glass-drawer mote-slide-in-right flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-200 ${drawerWidthCls}`}
       >
-        {/* Topbar: Collection breadcrumb, Prev/Next stepper, Layout toggle, Actions */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--mote-border)] px-4 py-2.5 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex items-center rounded-lg border border-[var(--mote-border)]">
-              <button
-                type="button"
-                title="Previous record"
-                disabled={idx <= 0}
-                onClick={() => idx > 0 && onSelectRecord(records[idx - 1].id)}
-                className="rounded-l-lg p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
-              >
-                <ChevronUp className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                title="Next record"
-                disabled={idx < 0 || idx >= records.length - 1}
-                onClick={() => idx >= 0 && idx < records.length - 1 && onSelectRecord(records[idx + 1].id)}
-                className="rounded-r-lg border-l border-[var(--mote-border)] p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
-              >
-                <ChevronDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <span className="inline-flex items-center gap-1.5 truncate text-[var(--mote-muted)]">
-              <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
-              <span className="truncate font-medium">{collection.name}</span>
-              <span className="opacity-50">·</span>
-              <span className="tabular-nums">{idx + 1} / {records.length}</span>
-            </span>
+        {/* Exact 42px Header matching user's original screenshot (Collection pill + ^ v | Details | Layout | template | fullscreen | red trash | ×) */}
+        <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--mote-border)] px-[14px] text-xs">
+          {/* Left: Collection pill FIRST -> borderless ^ / v buttons (NO 1/N counter) */}
+          <div className="flex min-w-0 items-center gap-[4px]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-[24px] max-w-[190px] items-center gap-1.5 rounded-full px-[6px] text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <Layers className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+              <span className="truncate">{collection.name}</span>
+            </button>
+
+            <button
+              type="button"
+              title="Previous record"
+              disabled={idx <= 0}
+              onClick={() => idx > 0 && onSelectRecord(records[idx - 1].id)}
+              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Next record"
+              disabled={idx < 0 || idx >= records.length - 1}
+              onClick={() => idx >= 0 && idx < records.length - 1 && onSelectRecord(records[idx + 1].id)}
+              className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            {/* Visual layout switcher: Top inline vs Right details panel */}
-            <div className="mr-1 inline-flex items-center rounded-lg border border-[var(--mote-border)] p-0.5">
+          {/* Right: [Details] [Layout (with thumbnail popover)] [icon: Save as template] [icon: Full page] [red Trash] [Close ×] */}
+          <div className="flex shrink-0 items-center gap-[4px]">
+            {recordLayout === 'right' && (
               <button
                 type="button"
-                title="Inline properties at top"
-                onClick={() => setLayout('top')}
-                className={`rounded p-1 cursor-pointer ${
-                  detailsLayout === 'top' ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'
+                onClick={() => setDetailsOpen((v) => !v)}
+                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  detailsOpen
+                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                    : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
-                <PanelTop className="h-3.5 w-3.5" />
+                <PanelRight className="h-[13px] w-[13px]" />
+                <span>Details</span>
               </button>
+            )}
+
+            <div ref={layoutPopRef} className="relative">
               <button
                 type="button"
-                title="Right details panel"
-                onClick={() => setLayout('right')}
-                className={`rounded p-1 cursor-pointer ${
-                  detailsLayout === 'right' ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'
+                onClick={() => setLayoutPopOpen((v) => !v)}
+                className={`inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  layoutPopOpen
+                    ? 'bg-[var(--mote-wash-active)] text-[var(--mote-fg)]'
+                    : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
-                <PanelRight className="h-3.5 w-3.5" />
+                <LayoutGrid className="h-[13px] w-[13px]" />
+                <span>Layout</span>
               </button>
+
+              {layoutPopOpen && (
+                <div
+                  data-mote-child-overlay="true"
+                  className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-[264px] rounded-[18px] p-3"
+                >
+                  <div className="text-[12px] font-semibold text-[var(--mote-fg)]">Record layout</div>
+                  <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">
+                    Applies to all records in this collection
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setLayout('right')}
+                      className={`flex flex-col items-center gap-1.5 rounded-[12px] border p-2 text-[11.5px] font-medium cursor-pointer ${
+                        recordLayout === 'right'
+                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                          : 'border-[var(--mote-border)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                      }`}
+                    >
+                      <div className="flex h-[42px] w-full overflow-hidden rounded-[7px] border border-current/25 bg-[var(--mote-canvas-solid)]/80">
+                        <div className="flex flex-1 flex-col gap-1 p-1.5">
+                          <span className="h-1.5 w-3/4 rounded-full bg-current/45" />
+                          <span className="h-1 w-full rounded-full bg-current/20" />
+                          <span className="h-1 w-4/5 rounded-full bg-current/20" />
+                        </div>
+                        <div className="flex w-[36%] flex-col gap-1 border-l border-current/20 bg-current/8 p-1.5">
+                          <span className="h-1 w-full rounded-full bg-current/35" />
+                          <span className="h-1 w-4/5 rounded-full bg-current/25" />
+                        </div>
+                      </div>
+                      <span>Right panel</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setLayout('top')}
+                      className={`flex flex-col items-center gap-1.5 rounded-[12px] border p-2 text-[11.5px] font-medium cursor-pointer ${
+                        recordLayout === 'top'
+                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                          : 'border-[var(--mote-border)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                      }`}
+                    >
+                      <div className="flex h-[42px] w-full flex-col overflow-hidden rounded-[7px] border border-current/25 bg-[var(--mote-canvas-solid)]/80 p-1.5 gap-1">
+                        <span className="h-1.5 w-1/2 rounded-full bg-current/45" />
+                        <div className="flex gap-1 border-b border-current/15 pb-1">
+                          <span className="h-1 w-1/3 rounded-full bg-current/25" />
+                          <span className="h-1 w-1/3 rounded-full bg-current/25" />
+                        </div>
+                        <span className="h-1 w-full rounded-full bg-current/20" />
+                      </div>
+                      <span>Top inline</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <button
               type="button"
-              title="Save record as Collection template"
+              title="Save as template"
+              aria-label="Save as template"
               onClick={() => onSaveAsTemplate(record)}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
-              <Files className="h-3.5 w-3.5" />
-              Save as template
+              <Files className="h-[13.5px] w-[13.5px]" />
             </button>
+
             <button
               type="button"
+              title="Open in full page"
+              aria-label="Open in full page"
               onClick={() => onOpenFullPage(record.id)}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Full page
+              <Maximize2 className="h-[13.5px] w-[13.5px]" />
             </button>
+
             <button
               type="button"
               title="Move record to Trash"
+              aria-label="Move record to Trash"
               onClick={() => onDeleteRecord(record)}
-              className="rounded-lg p-1 text-[var(--mote-muted)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-danger)] hover:bg-red-500/12 cursor-pointer"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-[13.5px] w-[13.5px]" />
             </button>
+
             <button
               type="button"
               aria-label="Close side peek"
               onClick={onClose}
-              className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Body: Editor + Properties (Right or Top) */}
+        {/* Body: Editor + Properties (Right Details or Top Inline) */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {detailsLayout === 'top' && (
+            {recordLayout === 'top' && (
               <div className="shrink-0 px-6 pt-4">
                 <RecordPropertiesSection
                   collection={collection}
@@ -394,7 +514,7 @@ export function RecordSidePeekDrawer({
             </div>
           </div>
 
-          {detailsLayout === 'right' && (
+          {showRightDetails && (
             <RecordPropertiesSection
               collection={collection}
               record={record}

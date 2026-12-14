@@ -233,18 +233,22 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
 
   const currentLangLabel = LANGUAGE_OPTIONS.find((l) => l.id === language)?.label ?? language;
 
+  const isBorderlessMermaid = isMermaid && mermaidMode === 'preview';
+
   return (
-    <NodeViewWrapper className="group relative my-3 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)]">
-      {/* Calm hover-revealed corner pill for regular code blocks; subtle top strip for Mermaid */}
+    <NodeViewWrapper
+      className={`group relative my-3 rounded-[12px] transition-colors ${
+        isBorderlessMermaid
+          ? 'border border-transparent bg-transparent hover:border-[var(--mote-border)]'
+          : 'border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)]'
+      }`}
+    >
+      {/* Hover/focus-only floating Liquid Glass corner pill (1:1 main — ZERO permanent header bar!) */}
       <div
         contentEditable={false}
-        className={
-          isMermaid
-            ? 'flex flex-wrap items-center justify-between gap-2 border-b border-[var(--mote-border)] px-3 py-1.5 text-xs text-[var(--mote-muted)]'
-            : `absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface)] px-1.5 py-0.5 text-[11px] text-[var(--mote-muted)] shadow-sm transition-opacity ${
-                langPickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-              }`
-        }
+        className={`mote-glass mote-no-print absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[18px] p-[3px] text-[11px] text-[var(--mote-muted)] transition-opacity ${
+          langPickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+        }`}
       >
         {/* Searchable language selector */}
         <div ref={pickerRef} className="relative">

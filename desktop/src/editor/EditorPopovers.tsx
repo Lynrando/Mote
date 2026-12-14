@@ -318,8 +318,8 @@ export function NoteDocumentMenu({
           {...getReferenceProps({
             onClick: () => handleOpenChange(!open),
           })}
-          className={`rounded-lg p-1.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer ${
-            open ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : ''
+          className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
+            open ? 'bg-[var(--mote-wash-active)]' : ''
           }`}
         >
           <MoreHorizontal className="h-4 w-4" />
@@ -585,56 +585,63 @@ export function DocumentInfoModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" onClick={onClose}>
+    <div className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet w-full max-w-sm rounded-[26px] p-5"
+        className="mote-glass-sheet mote-pop-in w-full max-w-[520px] rounded-[26px] p-6"
       >
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Info className="h-4 w-4 text-[var(--mote-accent)]" />
-            Document Info
+        <div className="mb-5 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-semibold text-[var(--mote-fg)]">Document Info</h2>
+            <p className="mt-0.5 truncate text-[12.5px] text-[var(--mote-muted)]">{note.title || 'Untitled'}</p>
           </div>
           <button
             type="button"
             aria-label="Close document info"
             onClick={onClose}
-            className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <dl className="space-y-2 text-xs">
-          <div className="flex justify-between">
-            <dt className="text-[var(--mote-muted)]">Words</dt>
-            <dd className="font-medium tabular-nums">{words.toLocaleString()}</dd>
+
+        <div className="space-y-4">
+          <div>
+            <div className="mb-2 text-[11px] font-semibold text-[var(--mote-muted)]">Overview</div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex h-[44px] flex-col justify-center rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+                <span className="text-[10.5px] text-[var(--mote-muted)]">Created</span>
+                <span className="truncate text-[12px] font-medium text-[var(--mote-fg)]">{fmtDate(note.created_at)}</span>
+              </div>
+              <div className="flex h-[44px] flex-col justify-center rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+                <span className="text-[10.5px] text-[var(--mote-muted)]">Last edited</span>
+                <span className="truncate text-[12px] font-medium text-[var(--mote-fg)]">{fmtDate(note.updated_at)}</span>
+              </div>
+            </div>
           </div>
-          <div className="flex justify-between">
-            <dt className="text-[var(--mote-muted)]">Characters</dt>
-            <dd className="font-medium tabular-nums">{chars.toLocaleString()}</dd>
+
+          <div>
+            <div className="mb-2 text-[11px] font-semibold text-[var(--mote-muted)]">Statistics</div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+                <span className="text-[12px] text-[var(--mote-muted)]">Words</span>
+                <span className="text-[18px] font-semibold tabular-nums text-[var(--mote-fg)]">{words.toLocaleString()}</span>
+              </div>
+              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+                <span className="text-[12px] text-[var(--mote-muted)]">Characters</span>
+                <span className="text-[18px] font-semibold tabular-nums text-[var(--mote-fg)]">{chars.toLocaleString()}</span>
+              </div>
+              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+                <span className="text-[12px] text-[var(--mote-muted)]">Blocks</span>
+                <span className="text-[18px] font-semibold tabular-nums text-[var(--mote-fg)]">{blockCount}</span>
+              </div>
+              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+                <span className="text-[12px] text-[var(--mote-muted)]">Reading time</span>
+                <span className="text-[15px] font-semibold tabular-nums text-[var(--mote-fg)]">~{mins} min</span>
+              </div>
+            </div>
           </div>
-          <div className="flex justify-between">
-            <dt className="text-[var(--mote-muted)]">Blocks</dt>
-            <dd className="font-medium tabular-nums">{blockCount}</dd>
-          </div>
-          <div className="flex justify-between">
-            <dt className="text-[var(--mote-muted)]">Reading time</dt>
-            <dd className="font-medium">~{mins} min</dd>
-          </div>
-          <div className="my-2 border-t border-[var(--mote-border)]" />
-          <div className="flex justify-between gap-4">
-            <dt className="text-[var(--mote-muted)]">Created</dt>
-            <dd className="truncate">{fmtDate(note.created_at)}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-[var(--mote-muted)]">Updated</dt>
-            <dd className="truncate">{fmtDate(note.updated_at)}</dd>
-          </div>
-          <div className="flex justify-between gap-4">
-            <dt className="text-[var(--mote-muted)]">Note ID</dt>
-            <dd className="truncate font-mono text-[11px] text-[var(--mote-muted)]">{note.id}</dd>
-          </div>
-        </dl>
+        </div>
       </div>
     </div>
   );
@@ -724,7 +731,7 @@ export function BubbleFormattingToolbar({
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
       }}
-      className="mote-glass mote-no-print fixed z-40 flex items-center gap-0.5 rounded-xl px-1.5 py-1 shadow-xl"
+      className="mote-glass mote-no-print fixed z-40 flex h-[40px] items-center gap-0.5 rounded-[18px] px-1.5"
     >
       {/* Turn into dropdown */}
       <div className="relative">

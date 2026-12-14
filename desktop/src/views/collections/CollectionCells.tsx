@@ -262,14 +262,12 @@ export function OptionPickerCell({
               const label = opt?.label ?? id;
               const cls = resolveOptionColorClass(opt?.color, label);
               return (
-                <span key={id} className={`inline-flex max-w-full items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>
-                  {prop.type === 'status' && (
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        SEMANTIC_COLORS.find((c) => c.id === opt?.color)?.dot || 'bg-slate-400'
-                      }`}
-                    />
-                  )}
+                <span key={id} className={`inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-2 py-[2px] text-[11.5px] font-medium ${cls}`}>
+                  <span
+                    className={`h-[6px] w-[6px] shrink-0 rounded-full ${
+                      SEMANTIC_COLORS.find((c) => c.id === opt?.color)?.dot || 'bg-current opacity-70'
+                    }`}
+                  />
                   <span className="truncate">{label}</span>
                 </span>
               );
@@ -320,7 +318,12 @@ export function OptionPickerCell({
                 idx === sel ? 'bg-[var(--mote-accent-soft)]/70' : 'hover:bg-zinc-500/8'
               }`}
             >
-              <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium ${cls}`}>
+              <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium ${cls}`}>
+                <span
+                  className={`h-[6px] w-[6px] shrink-0 rounded-full ${
+                    SEMANTIC_COLORS.find((c) => c.id === opt.color)?.dot || 'bg-current opacity-70'
+                  }`}
+                />
                 {opt.label}
               </span>
               {active && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}

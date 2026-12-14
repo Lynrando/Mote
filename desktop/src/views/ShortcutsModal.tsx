@@ -40,7 +40,7 @@ export function ShortcutsModal() {
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      className="mote-scrim mote-fade-in fixed inset-0 z-[70] flex items-center justify-center p-4"
       onClick={() => setShortcutsOpen(false)}
     >
       <div className="mote-glass-sheet w-full max-w-md rounded-[26px] p-5" onClick={(e) => e.stopPropagation()}>

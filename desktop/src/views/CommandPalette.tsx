@@ -13,7 +13,6 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  Globe,
   Hash,
   Heading,
   Keyboard,
@@ -25,6 +24,7 @@ import {
   Search,
   Settings,
   Shapes,
+  Share2,
   Sun,
   Trash2,
   X,
@@ -236,7 +236,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'New Collection',
         subtitle: 'Create a multi-view database',
-        icon: <Layers className="h-4 w-4 text-indigo-500" />,
+        icon: <Layers className="h-4 w-4 text-purple-500" />,
         run: () => void createAndOpenCollection(),
       },
       {
@@ -244,15 +244,15 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'New Canvas',
         subtitle: 'Create an infinite vector whiteboard',
-        icon: <Shapes className="h-4 w-4 text-emerald-500" />,
+        icon: <Shapes className="h-4 w-4 text-amber-500" />,
         run: () => void createAndOpenWhiteboard(),
       },
       {
         id: 'cmd-graph',
         section: 'Commands',
-        label: 'Open Knowledge Graph',
-        subtitle: 'Visualize linked notes, collections & canvases',
-        icon: <Globe className="h-4 w-4 text-[var(--mote-accent)]" />,
+        label: 'Open Graph',
+        subtitle: 'Knowledge graph of linked notes, collections & canvases',
+        icon: <Share2 className="h-4 w-4 text-[var(--mote-accent)]" />,
         run: () =>
           navigate({
             kind: 'graph',
@@ -273,7 +273,7 @@ export function CommandPalette() {
         label: prefs.sidebar_collapsed ? 'Show Sidebar' : 'Hide Sidebar',
         subtitle: 'Toggle navigation tree',
         shortcut: modKey('CmdOrCtrl+\\'),
-        icon: <PanelLeft className="h-4 w-4" />,
+        icon: <PanelLeft className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed }),
       },
       {
@@ -282,7 +282,7 @@ export function CommandPalette() {
         label: 'Toggle Side-by-Side Split View',
         subtitle: 'Open two documents simultaneously',
         shortcut: modKey('CmdOrCtrl+Alt+\\'),
-        icon: <Columns2 className="h-4 w-4" />,
+        icon: <Columns2 className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => toggleSplit(),
       },
     ];
@@ -294,7 +294,7 @@ export function CommandPalette() {
           section: 'Commands',
           label: 'Swap Split Panes',
           subtitle: 'Switch primary and secondary panes',
-          icon: <ArrowLeftRight className="h-4 w-4" />,
+          icon: <ArrowLeftRight className="h-4 w-4 text-[var(--mote-muted)]" />,
           run: () => swapSplitPanes(),
         },
         {
@@ -302,7 +302,7 @@ export function CommandPalette() {
           section: 'Commands',
           label: 'Close Split View',
           subtitle: 'Return to single pane',
-          icon: <X className="h-4 w-4" />,
+          icon: <X className="h-4 w-4 text-[var(--mote-muted)]" />,
           run: () => closeSplit(),
         },
       );
@@ -312,10 +312,10 @@ export function CommandPalette() {
       {
         id: 'cmd-hidden',
         section: 'Commands',
-        label: 'Open Hidden Space',
-        subtitle: 'View private hidden items',
+        label: 'Open Hidden',
+        subtitle: 'View private hidden space items',
         shortcut: modKey('CmdOrCtrl+Shift+H'),
-        icon: <EyeOff className="h-4 w-4" />,
+        icon: <EyeOff className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => navigate({ kind: 'hidden' }),
       },
       {
@@ -323,16 +323,16 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Open Trash',
         subtitle: 'Review or restore deleted items',
-        icon: <Trash2 className="h-4 w-4" />,
+        icon: <Trash2 className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => navigate({ kind: 'settings', tab: 'trash' }),
       },
       {
         id: 'cmd-settings',
         section: 'Commands',
         label: 'Open Settings',
-        subtitle: 'Appearance, Vaults, Encrypted Sync, Updates',
+        subtitle: 'Appearance, Sync & Data, Shortcuts, Trash',
         shortcut: modKey('CmdOrCtrl+,'),
-        icon: <Settings className="h-4 w-4" />,
+        icon: <Settings className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => navigate({ kind: 'settings' }),
       },
       {
@@ -341,7 +341,7 @@ export function CommandPalette() {
         label: 'Keyboard Shortcuts',
         subtitle: 'View all keyboard shortcuts',
         shortcut: modKey('CmdOrCtrl+/'),
-        icon: <Keyboard className="h-4 w-4" />,
+        icon: <Keyboard className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => setShortcutsOpen(true),
       },
       {
@@ -349,7 +349,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Export Workspace Backup (.zip)',
         subtitle: 'Save a full lossless archive of this vault',
-        icon: <Download className="h-4 w-4" />,
+        icon: <Download className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => {
           void api
             .exportZipBlob(false)
@@ -371,7 +371,7 @@ export function CommandPalette() {
         label: 'Open Markdown File…',
         subtitle: 'Open an external .md file in a standalone window',
         shortcut: modKey('CmdOrCtrl+O'),
-        icon: <FileCode2 className="h-4 w-4" />,
+        icon: <FileCode2 className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => {
           void window.moteDesktop?.openExternalMarkdown();
         },
@@ -381,7 +381,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Switch Vault…',
         subtitle: dataDir || '~/.mote',
-        icon: <FolderOpen className="h-4 w-4" />,
+        icon: <FolderOpen className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => {
           void window.moteDesktop?.pickFolder('Choose Mote Vault Folder', dataDir).then((chosen) => {
             if (chosen) void switchVault(chosen);
@@ -393,7 +393,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Copy Current Deep Link',
         subtitle: buildRouteDeepLink(route),
-        icon: <Link2 className="h-4 w-4" />,
+        icon: <Link2 className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => {
           const link = buildRouteDeepLink(route);
           void navigator.clipboard.writeText(link);
@@ -405,7 +405,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Replay Welcome Setup',
         subtitle: 'Re-open appearance, sync, and import wizard',
-        icon: <Compass className="h-4 w-4" />,
+        icon: <Compass className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => window.dispatchEvent(new CustomEvent('mote:replay-onboarding')),
       },
     );
@@ -465,17 +465,33 @@ export function CommandPalette() {
 
     if (trimmed.startsWith('#')) {
       const hq = trimmed.slice(1).trim().toLowerCase();
-      return activeNoteHeadings
-        .filter((h) => !hq || h.text.toLowerCase().includes(hq) || h.noteTitle.toLowerCase().includes(hq))
-        .slice(0, 20)
-        .map((h, idx) => ({
+      const out: PaletteEntry[] = [];
+      for (const t of workspace?.tags || []) {
+        if (!hq || t.label.toLowerCase().includes(hq)) {
+          out.push({
+            id: `tag-prefix-${t.id}`,
+            section: 'Tags',
+            label: `#${t.label}`,
+            subtitle: `${t.count} note${t.count === 1 ? '' : 's'}`,
+            icon: <Hash className="h-4 w-4 text-[var(--mote-muted)]" />,
+            run: () => navigate({ kind: 'home', tag: t.label }),
+          });
+        }
+      }
+      for (const [idx, h] of activeNoteHeadings
+        .filter((item) => !hq || item.text.toLowerCase().includes(hq) || item.noteTitle.toLowerCase().includes(hq))
+        .slice(0, 16)
+        .entries()) {
+        out.push({
           id: `hdg-${h.noteId}-${idx}`,
-          section: 'Headings' as const,
+          section: 'Headings',
           label: h.text,
           subtitle: `H${h.level} · ${h.noteTitle}`,
           icon: <Heading className="h-4 w-4 text-[var(--mote-accent)]" />,
           run: (split) => navigate({ kind: 'note', noteId: h.noteId, heading: h.text }, { split }),
-        }));
+        });
+      }
+      return out;
     }
 
     if (!trimmed) {
@@ -530,7 +546,7 @@ export function CommandPalette() {
           section: 'Collections',
           label: c.name,
           subtitle: 'Collection',
-          icon: <Layers className="h-4 w-4 text-indigo-500" />,
+          icon: <Layers className="h-4 w-4 text-purple-500" />,
           run: (split) => navigate({ kind: 'collection', collectionId: c.id }, { split }),
         });
       }
@@ -543,7 +559,7 @@ export function CommandPalette() {
           section: 'Canvases',
           label: w.title,
           subtitle: 'Canvas',
-          icon: <Shapes className="h-4 w-4 text-emerald-500" />,
+          icon: <Shapes className="h-4 w-4 text-amber-500" />,
           run: (split) => navigate({ kind: 'whiteboard', whiteboardId: w.id }, { split }),
         });
       }
@@ -601,9 +617,13 @@ export function CommandPalette() {
 
   if (!commandPaletteOpen) return null;
 
+  const trimmedQuery = query.trim();
+  const canQuickCreate = Boolean(trimmedQuery && !trimmedQuery.startsWith('>') && !trimmedQuery.startsWith('#'));
+
   return (
+    /* 1:1 main: vertically centered, .mote-scrim (no full-viewport blur) */
     <div
-      className="mote-fade-in fixed inset-0 z-[65] flex items-start justify-center bg-black/35 pt-[12vh] backdrop-blur-[2px]"
+      className="mote-scrim mote-fade-in fixed inset-0 z-[65] flex items-center justify-center p-4"
       onClick={() => setCommandPaletteOpen(false)}
     >
       <Command
@@ -618,34 +638,73 @@ export function CommandPalette() {
             setCommandPaletteOpen(false);
           }
         }}
-        className="mote-glass-sheet mote-pop-in w-[92vw] max-w-xl overflow-hidden rounded-[26px]"
+        className="mote-glass-sheet mote-pop-in w-[min(560px,92vw)] overflow-hidden rounded-[26px] p-4"
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--mote-border)] px-4 py-3">
-          <Search className="h-4 w-4 text-[var(--mote-muted)]" />
+        {/* 38px Search Input Header (15px, clear X, no ESC badge) */}
+        <div className="flex h-[38px] items-center gap-2.5 border-b border-[var(--mote-border)] px-1 pb-2">
+          <Search className="h-[16px] w-[16px] shrink-0 text-[var(--mote-muted)]" />
           <Command.Input
             autoFocus
             value={query}
             onValueChange={setQuery}
-            placeholder="Search notes, > commands, # headings, collections, templates…"
-            className="flex-1 bg-transparent text-sm outline-none"
+            placeholder="Search notes, #tags, or > commands…"
+            className="flex-1 bg-transparent text-[15px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/75"
           />
-          <kbd className="rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">ESC</kbd>
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setQuery('')}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
-        <Command.List className="max-h-96 overflow-y-auto p-1.5">
-          <Command.Empty className="py-10 text-center text-xs text-[var(--mote-muted)]">
-            {query.trim().startsWith('#')
-              ? 'No headings found in open or recent notes'
-              : 'No matching items'}
+        {/* Fixed 340px Results List */}
+        <Command.List className="mt-2 h-[340px] overflow-y-auto pr-0.5">
+          <Command.Empty className="flex h-full flex-col items-center justify-center gap-3 text-center text-[12.5px] text-[var(--mote-muted)]">
+            <p>
+              {trimmedQuery.startsWith('#')
+                ? 'No matching tags or headings found'
+                : trimmedQuery
+                  ? `No results for “${trimmedQuery}”`
+                  : 'No matching items'}
+            </p>
+            {canQuickCreate && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void createAndOpenNote({ title: trimmedQuery });
+                    setCommandPaletteOpen(false);
+                  }}
+                  className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <FilePlus className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                  <span>New Note &ldquo;{trimmedQuery}&rdquo;</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void createAndOpenWhiteboard({ title: trimmedQuery });
+                    setCommandPaletteOpen(false);
+                  }}
+                  className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <Shapes className="h-3.5 w-3.5 text-amber-500" />
+                  <span>New Canvas &ldquo;{trimmedQuery}&rdquo;</span>
+                </button>
+              </div>
+            )}
           </Command.Empty>
 
-          {groupedSections.map((group, gIdx) => (
+          {groupedSections.map((group) => (
             <Command.Group
               key={group.section}
               heading={group.section}
-              className={`[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider [&_[cmdk-group-heading]]:text-[var(--mote-muted)] ${
-                gIdx > 0 ? 'mt-2 border-t border-[var(--mote-border)] pt-2' : 'pt-1'
-              }`}
+              className="mb-1.5 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--mote-muted)]"
             >
               {group.items.map((entry) => (
                 <Command.Item
@@ -659,17 +718,17 @@ export function CommandPalette() {
                     splitModRef.current = false;
                     setCommandPaletteOpen(false);
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left cursor-pointer data-[selected=true]:bg-[var(--mote-accent-soft)] data-[selected=true]:text-[var(--mote-accent)] hover:bg-zinc-500/8"
+                  className="flex w-full items-center gap-2.5 rounded-[12px] border-[0.75px] border-transparent px-2.5 py-2 text-left text-[var(--mote-fg)] transition-colors cursor-pointer data-[selected=true]:border-[var(--mote-accent)]/55 data-[selected=true]:bg-[var(--mote-accent)]/[0.08] hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
                 >
-                  {entry.icon}
+                  <span className="shrink-0">{entry.icon}</span>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{entry.label}</div>
+                    <div className="truncate text-[13.5px] font-medium text-[var(--mote-fg)]">{entry.label}</div>
                     {entry.subtitle && (
-                      <div className="truncate text-[11px] text-[var(--mote-muted)]">{entry.subtitle}</div>
+                      <div className="truncate text-[11.5px] text-[var(--mote-muted)]">{entry.subtitle}</div>
                     )}
                   </div>
                   {entry.shortcut && (
-                    <kbd className="shrink-0 rounded border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">
+                    <kbd className="shrink-0 rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">
                       {entry.shortcut}
                     </kbd>
                   )}
@@ -679,17 +738,30 @@ export function CommandPalette() {
           ))}
         </Command.List>
 
-        <div className="flex items-center justify-between border-t border-[var(--mote-border)] px-4 py-1.5 text-[10px] text-[var(--mote-muted)]">
-          <div className="flex items-center gap-3">
-            <span>
-              <code className="font-mono">&gt;</code> commands
+        {/* Footer: [↑][↓] Navigate · [↵] Open · [Esc] Close */}
+        <div className="mt-2 flex items-center justify-between border-t border-[var(--mote-border)] pt-2.5 text-[11px] text-[var(--mote-muted)]">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-[var(--mote-border)] px-1 font-mono text-[10px]">↑</kbd>
+              <kbd className="rounded border border-[var(--mote-border)] px-1 font-mono text-[10px]">↓</kbd>
+              <span>Navigate</span>
             </span>
-            <span>
-              <code className="font-mono">#</code> headings
+            <span className="opacity-40">·</span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-[var(--mote-border)] px-1 font-mono text-[10px]">↵</kbd>
+              <span>Open</span>
+            </span>
+            <span className="opacity-40">·</span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded border border-[var(--mote-border)] px-1 font-mono text-[10px]">Esc</kbd>
+              <span>Close</span>
             </span>
           </div>
-          <span>
-            <kbd className="font-mono">{modKey('CmdOrCtrl+↵')}</kbd> open in split
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded border border-[var(--mote-border)] px-1 font-mono text-[10px]">
+              {modKey('CmdOrCtrl+↵')}
+            </kbd>
+            <span>Split</span>
           </span>
         </div>
       </Command>
