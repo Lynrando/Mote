@@ -276,10 +276,10 @@ export function RecordSidePeekDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-[55] flex justify-end bg-black/15" onClick={onClose}>
+    <div className="fixed inset-0 z-[55] flex justify-end bg-black/25 backdrop-blur-[1px]" onClick={onClose}>
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass flex h-full w-[min(860px,88vw)] flex-col border-l border-[var(--mote-border)] shadow-2xl"
+        className="flex h-full w-[min(860px,88vw)] flex-col border-l border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] shadow-2xl"
       >
         {/* Topbar: Collection breadcrumb, Prev/Next stepper, Layout toggle, Actions */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--mote-border)] px-4 py-2.5 text-xs">

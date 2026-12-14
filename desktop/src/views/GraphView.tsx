@@ -216,8 +216,10 @@ export default function GraphView({ focusId }: { focusId?: string }) {
         }
 
         ctx.fillStyle = isDark ? '#e2e8f0' : '#1e293b';
-        ctx.fillText(n.label.slice(0, 26), n.x + r + 5, n.y + 4);
+        ctx.textAlign = 'center';
+        ctx.fillText(n.label.slice(0, 26), n.x, n.y + r + 14);
       }
+      ctx.textAlign = 'start';
 
       ctx.globalAlpha = 1;
       ctx.restore();
@@ -228,26 +230,29 @@ export default function GraphView({ focusId }: { focusId?: string }) {
     let rafId = 0;
     let tick = 0;
     const step = () => {
-      if (tick < 160) {
+      if (tick < 180) {
+        const restLen = 145;
         for (let i = 0; i < nodes.length; i++) {
           const a = nodes[i];
           if (draggingNodeRef.current === a) continue;
-          a.vx += (w / 2 - a.x) * 0.002;
-          a.vy += (h / 2 - a.y) * 0.002;
+          a.vx += (w / 2 - a.x) * 0.0014;
+          a.vy += (h / 2 - a.y) * 0.0014;
           for (let j = i + 1; j < nodes.length; j++) {
             const b = nodes[j];
             const dx = a.x - b.x;
             const dy = a.y - b.y;
-            const d2 = Math.max(40, dx * dx + dy * dy);
-            const f = 920 / d2;
-            const inv = 1 / Math.sqrt(d2);
+            const d2 = Math.max(120, dx * dx + dy * dy);
+            const dist = Math.sqrt(d2);
+            const f = Math.min(24, 15000 / d2);
+            const nx = dx / dist;
+            const ny = dy / dist;
             if (draggingNodeRef.current !== a) {
-              a.vx += dx * inv * f;
-              a.vy += dy * inv * f;
+              a.vx += nx * f;
+              a.vy += ny * f;
             }
             if (draggingNodeRef.current !== b) {
-              b.vx -= dx * inv * f;
-              b.vy -= dy * inv * f;
+              b.vx -= nx * f;
+              b.vy -= ny * f;
             }
           }
         }
@@ -257,26 +262,31 @@ export default function GraphView({ focusId }: { focusId?: string }) {
           if (!a || !b) continue;
           const dx = b.x - a.x;
           const dy = b.y - a.y;
+          const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+          const stretch = dist - restLen;
+          const pull = stretch * 0.009;
+          const nx = dx / dist;
+          const ny = dy / dist;
           if (draggingNodeRef.current !== a) {
-            a.vx += dx * 0.012;
-            a.vy += dy * 0.012;
+            a.vx += nx * pull;
+            a.vy += ny * pull;
           }
           if (draggingNodeRef.current !== b) {
-            b.vx -= dx * 0.012;
-            b.vy -= dy * 0.012;
+            b.vx -= nx * pull;
+            b.vy -= ny * pull;
           }
         }
         for (const n of nodes) {
           if (draggingNodeRef.current === n) continue;
-          n.vx *= 0.84;
-          n.vy *= 0.84;
+          n.vx *= 0.82;
+          n.vy *= 0.82;
           n.x += n.vx;
           n.y += n.vy;
         }
         tick++;
       }
       draw();
-      if (tick < 160) rafId = requestAnimationFrame(step);
+      if (tick < 180) rafId = requestAnimationFrame(step);
     };
 
     rafId = requestAnimationFrame(step);

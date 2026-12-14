@@ -96,8 +96,22 @@ export class MoteApiClient {
     return this.request('GET', '/api/v1/meta');
   }
 
-  getWorkspace(): Promise<WorkspaceSnapshot> {
-    return this.request('GET', '/api/v1/workspace');
+  async getWorkspace(): Promise<WorkspaceSnapshot> {
+    const raw = await this.request<
+      WorkspaceSnapshot & { property_definitions?: WorkspaceSnapshot['properties'] }
+    >('GET', '/api/v1/workspace');
+    return {
+      ...raw,
+      notes: raw.notes ?? [],
+      folders: raw.folders ?? [],
+      databases: raw.databases ?? [],
+      properties: raw.properties ?? raw.property_definitions ?? [],
+      views: raw.views ?? [],
+      property_values: raw.property_values ?? [],
+      templates: raw.templates ?? [],
+      whiteboards: raw.whiteboards ?? [],
+      tags: raw.tags ?? [],
+    };
   }
 
   getSidecarMetrics(): Promise<SidecarMetrics> {

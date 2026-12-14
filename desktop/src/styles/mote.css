@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   color-scheme: light;
@@ -201,7 +202,10 @@ body,
   margin: 0.28em 0;
 }
 .mote-prose ul[data-type="taskList"] li > label {
-  margin-top: 0.25em;
+  margin-top: 0.34em;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
   user-select: none;
 }
 .mote-prose ul[data-type="taskList"] li[data-checked="true"] > div {

@@ -540,7 +540,7 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
 
   // Toggle read-only mode cleanly when previewing a Version History snapshot
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (previewRev) {
       editor.setEditable(false);
       if (previewRev.content_json) {
@@ -579,7 +579,7 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
       setTitle(detail.title || '');
       setTags(detail.tags || []);
       setSavingState('saved');
-      if (editor) {
+      if (editor && !editor.isDestroyed) {
         editor.setEditable(true);
         editor.commands.setContent(detail.content_json || { type: 'doc', content: [{ type: 'paragraph' }] }, {
           emitUpdate: false,
@@ -687,7 +687,7 @@ export default function NoteEditor({ noteId, heading, compact = false, scrollTar
         setNote(fresh);
         if (fresh.title !== titleRef.current) setTitle(fresh.title || '');
         setTags(fresh.tags || []);
-        if (editor && fresh.content_json) {
+        if (editor && !editor.isDestroyed && fresh.content_json) {
           const incomingJson = JSON.stringify(fresh.content_json);
           const currentJson = JSON.stringify(editor.getJSON());
           if (incomingJson !== currentJson) {

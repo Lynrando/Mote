@@ -51,6 +51,33 @@ describe('Mote Electron Frontend Core', () => {
     expect(client.blobUrl('deadbeef', 400)).toBe('http://127.0.0.1:5230/api/v1/blobs/deadbeef?thumb=w400');
   });
 
+  it('normalizes Go workspace property_definitions into properties on MoteApiClient', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          notes: [],
+          folders: [],
+          databases: [{ id: 'db1', name: 'Roadmap' }],
+          property_definitions: [{ id: 'p1', database_id: 'db1', name: 'Status', type: 'status' }],
+          views: [],
+          property_values: [],
+          templates: [],
+          whiteboards: [],
+          tags: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch;
+    try {
+      const client = new MoteApiClient('http://127.0.0.1:5230');
+      const ws = await client.getWorkspace();
+      expect(ws.properties).toHaveLength(1);
+      expect(ws.properties[0].name).toBe('Status');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it('enforces zero sparkles icon usage across the entire desktop frontend', () => {
     const srcRoot = path.resolve(__dirname);
     const walk = (dir: string): string[] => {
