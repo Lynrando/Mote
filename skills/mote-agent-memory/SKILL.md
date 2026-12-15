@@ -15,7 +15,7 @@ At the start of non-trivial work — especially when entering a repo, making arc
 mote memory recall "<topic or task>" --project "<repo-or-project>" --limit 10 --json
 ```
 
-(Or call MCP tool `recall_memories` with `query`, `project`, and `limit`.)
+(Or call MCP tool `recall_memories` with `query`, `project`, and `limit` — supports both English and Chinese/CJK natural-language hybrid recall.)
 
 ## 2. When to Record a Memory
 
@@ -42,11 +42,11 @@ Before creating a new memory, **always recall first** (`mote memory recall` / `r
    EOF
    ```
    (Or MCP `supersede_memory`.) This marks the old entry `Superseded` and cross-links the replacement cleanly.
-3. Otherwise create a fresh entry:
+3. Otherwise save via:
    ```bash
    mote memory add "<concise one-line memory>" --kind Preference --scope Global --agent claude --pin --json
    ```
-   (Or MCP `remember`.) Reserve `--pin` for high-signal core preferences/rules that should always load or export to static agent rule files.
+   (Or MCP `remember`.) Matching active memories across agents are automatically deduplicated and refreshed in place (`deduplicated: true`, preserving wikilinks, pinned status, and merged tags); pass `--force-new` / `force_new: true` only when you intentionally want a distinct entry. Reserve `--pin` for high-signal core preferences/rules that should always load at session start.
 
 ## 4. Unifying External Agent Memories
 

@@ -123,13 +123,14 @@ func (r *Runner) runMemoryAdd(ctx context.Context, opts GlobalOptions, args []st
 		tags string
 	)
 	fs.StringVar(&in.Content, "content", "", "Detailed Markdown body")
-	fs.StringVar(&in.Kind, "kind", "fact", "Kind: preference|fact|decision|project|workflow|person|rule")
-	fs.StringVar(&in.Scope, "scope", "global", "Scope: global|project|temporary")
+	fs.StringVar(&in.Kind, "kind", "", "Kind: preference|fact|decision|project|workflow|person|rule (default fact)")
+	fs.StringVar(&in.Scope, "scope", "", "Scope: global|project|temporary (default global, or project when --project is set)")
 	fs.StringVar(&in.Project, "project", "", "Project name")
-	fs.StringVar(&in.SourceAgent, "agent", "manual", "Source agent: manual|claude|cursor|codex|agy|opencode|other")
-	fs.StringVar(&in.Status, "status", "active", "Status: active|needs_review|superseded|archived")
-	fs.StringVar(&in.Confidence, "confidence", "high", "Confidence: high|medium|low")
+	fs.StringVar(&in.SourceAgent, "agent", "", "Source agent: manual|claude|cursor|codex|agy|opencode|other (default manual)")
+	fs.StringVar(&in.Status, "status", "", "Status: active|needs_review|superseded|archived (default active)")
+	fs.StringVar(&in.Confidence, "confidence", "", "Confidence: high|medium|low (default high)")
 	fs.BoolVar(&in.Pinned, "pin", false, "Pin memory")
+	fs.BoolVar(&in.ForceNew, "force-new", false, "Create a new entry even if a duplicate memory already exists")
 	fs.StringVar(&tags, "tag", "", "Comma-separated tags")
 	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
 		return err
@@ -158,7 +159,11 @@ func (r *Runner) runMemoryAdd(ctx context.Context, opts GlobalOptions, args []st
 	if opts.JSONOut {
 		return r.writeJSON(item)
 	}
-	fmt.Fprintf(r.Out, "Remembered %s: %s\n", item.ShortID, item.Title)
+	if item.Deduplicated {
+		fmt.Fprintf(r.Out, "Updated existing memory %s: %s\n", item.ShortID, item.Title)
+	} else {
+		fmt.Fprintf(r.Out, "Remembered %s: %s\n", item.ShortID, item.Title)
+	}
 	return nil
 }
 

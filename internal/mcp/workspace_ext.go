@@ -280,11 +280,11 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "recall_memories",
-			Description: "Relevance-weighted recall of Active cross-agent memories tailored to a task query and optional project context.",
+			Description: "Multilingual (English & CJK) hybrid FTS5 + TF-IDF relevance-weighted recall of Active cross-agent memories tailored to a task query and optional project context.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query":   map[string]any{"type": "string", "description": "Current task, question, or keywords"},
+					"query":   map[string]any{"type": "string", "description": "Current task, natural-language question, or keywords (English or CJK)"},
 					"project": map[string]any{"type": "string", "description": "Optional repository or project name to boost project-scoped memories"},
 					"kind":    map[string]any{"type": "string"},
 					"limit":   map[string]any{"type": "integer", "default": 12},
@@ -293,7 +293,7 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "remember",
-			Description: "Save a structured long-term memory entry into Mote's unified Memory Collection.",
+			Description: "Save a structured long-term memory entry into Mote's unified Memory Collection. Automatically deduplicates and refreshes matching existing memories across agents unless force_new is true.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -307,6 +307,7 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 					"confidence":   map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
 					"pinned":       map[string]any{"type": "boolean"},
 					"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"force_new":    map[string]any{"type": "boolean", "description": "Set true to bypass cross-agent deduplication and always create a separate entry"},
 				},
 				"required": []string{"title"},
 			},

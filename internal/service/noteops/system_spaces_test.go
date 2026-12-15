@@ -691,3 +691,220 @@ func TestSkillsMachineLocalConfigAutoDetectAndAutoSync(t *testing.T) {
 		t.Fatalf("expected UpdateNote on skill to trigger AutoSync, got (%v): %s", err, string(syncedRaw))
 	}
 }
+
+func TestMemoryMultilingualHybridRecallAndDedup(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	if err := ops.EnsureSystemSpaces(ctx); err != nil {
+		t.Fatalf("EnsureSystemSpaces: %v", err)
+	}
+
+	// Seed multilingual memories across projects & agents
+	mIcon, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:       "禁止使用 sparkles 图标",
+		Content:     "桌面端所有页面与工具栏均不可使用 lucide sparkles 图标。",
+		Kind:        "rule",
+		Project:     "Mote",
+		SourceAgent: "claude",
+		Tags:        []string{"ux", "icons"},
+	})
+	if err != nil || mIcon.Deduplicated {
+		t.Fatalf("Remember(mIcon): err=%v item=%+v", err, mIcon)
+	}
+
+	mCheckbox, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:       "前端采用 Tahoe 玻璃拟态风格与统一圆角 Checkbox",
+		Content:     "所有勾选框必须复用统一的 macOS 26 Tahoe 圆形 Checkbox 组件。",
+		Kind:        "preference",
+		Project:     "Mote",
+		SourceAgent: "agy",
+		Tags:        []string{"ui", "checkbox"},
+	})
+	if err != nil {
+		t.Fatalf("Remember(mCheckbox): %v", err)
+	}
+
+	// Unrelated Pinned memory in same project
+	_, err = ops.Remember(ctx, noteops.RememberInput{
+		Title:       "Prefer pnpm over npm in Mote",
+		Content:     "Always run pnpm commands inside desktop/.",
+		Kind:        "preference",
+		Project:     "Mote",
+		SourceAgent: "codex",
+		Pinned:      true,
+	})
+	if err != nil {
+		t.Fatalf("Remember(pnpm): %v", err)
+	}
+
+	// Non-pinned memory in a different project (should not leak into empty-query Mote context pack)
+	mOther, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:       "Deploy OtherRepo on Kubernetes",
+		Content:     "Use helm chart v3.",
+		Kind:        "project",
+		Project:     "OtherRepo",
+		SourceAgent: "cursor",
+	})
+	if err != nil {
+		t.Fatalf("Remember(mOther): %v", err)
+	}
+
+	// 1. Natural-language unspaced Chinese query should rank the matching Chinese memory #1
+	//    ahead of unrelated Pinned memories.
+	recCJK, err := ops.RecallMemories(ctx, noteops.RecallMemoriesInput{
+		Query:   "不要用哪些图标",
+		Project: "Mote",
+		Limit:   5,
+	})
+	if err != nil {
+		t.Fatalf("RecallMemories(CJK): %v", err)
+	}
+	if len(recCJK.Items) == 0 || recCJK.Items[0].ID != mIcon.ID {
+		t.Fatalf("expected Chinese icon rule ranked #1 for '不要用哪些图标', got %+v", recCJK.Items)
+	}
+
+	// 2. Mixed CJK + English query ranks Checkbox preference #1.
+	recMixed, err := ops.RecallMemories(ctx, noteops.RecallMemoriesInput{
+		Query:   "前端样式Checkbox规范",
+		Project: "Mote",
+		Limit:   5,
+	})
+	if err != nil {
+		t.Fatalf("RecallMemories(mixed): %v", err)
+	}
+	if len(recMixed.Items) == 0 || recMixed.Items[0].ID != mCheckbox.ID {
+		t.Fatalf("expected Checkbox memory ranked #1 for mixed query, got %+v", recMixed.Items)
+	}
+
+	// 3. Empty-query project context pack excludes unrelated non-pinned project memories.
+	recPack, err := ops.RecallMemories(ctx, noteops.RecallMemoriesInput{
+		Project: "Mote",
+		Limit:   10,
+	})
+	if err != nil {
+		t.Fatalf("RecallMemories(pack): %v", err)
+	}
+	for _, it := range recPack.Items {
+		if it.ID == mOther.ID {
+			t.Fatalf("unrelated project memory %q leaked into Mote context pack", it.Title)
+		}
+	}
+
+	// 4. Cross-agent exact normalized-title deduplication (punctuation/whitespace ignored, tags merged, pinned promoted).
+	dupExact, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:       "禁止使用sparkles图标！",
+		Content:     "桌面端与所有弹窗均不可使用 lucide sparkles 图标（Cursor 复核确认）。",
+		Kind:        "rule",
+		Project:     "Mote",
+		SourceAgent: "cursor",
+		Pinned:      true,
+		Tags:        []string{"UX", "guardrail"},
+	})
+	if err != nil {
+		t.Fatalf("Remember(dupExact): %v", err)
+	}
+	if !dupExact.Deduplicated || dupExact.ID != mIcon.ID {
+		t.Fatalf("expected exact normalized dedup onto %s, got id=%s dedup=%v", mIcon.ID, dupExact.ID, dupExact.Deduplicated)
+	}
+	if dupExact.Title != mIcon.Title {
+		t.Fatalf("expected original title preserved for wikilink stability (%q), got %q", mIcon.Title, dupExact.Title)
+	}
+	if !dupExact.Pinned {
+		t.Fatalf("expected Pinned promoted to true on upsert")
+	}
+	if !strings.Contains(dupExact.Content, "Cursor 复核确认") {
+		t.Fatalf("expected content updated on upsert, got %q", dupExact.Content)
+	}
+	if len(dupExact.Tags) != 3 { // ux, icons, guardrail (UX deduplicated case-insensitively)
+		t.Fatalf("expected 3 merged tags, got %+v", dupExact.Tags)
+	}
+
+	// 5. High-similarity near-duplicate within same project & kind merges cleanly.
+	mBase, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:       "前端界面不要使用 sparkles 图标",
+		Kind:        "rule",
+		Project:     "DesignSys",
+		SourceAgent: "claude",
+	})
+	if err != nil || mBase.Deduplicated {
+		t.Fatalf("Remember(mBase): err=%v item=%+v", err, mBase)
+	}
+	mNear, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:       "前端不要使用 sparkles 图标",
+		Content:     "统一改用清晰语义图标。",
+		Kind:        "rule",
+		Project:     "DesignSys",
+		SourceAgent: "codex",
+	})
+	if err != nil {
+		t.Fatalf("Remember(mNear): %v", err)
+	}
+	if !mNear.Deduplicated || mNear.ID != mBase.ID {
+		t.Fatalf("expected near-duplicate dedup onto %s, got id=%s dedup=%v", mBase.ID, mNear.ID, mNear.Deduplicated)
+	}
+
+	// 6. Digit-identity guard: versioned/numeric titles MUST NOT falsely merge.
+	mGo23, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:   "Use Go runtime version 1.23",
+		Kind:    "project",
+		Project: "Backend",
+	})
+	if err != nil {
+		t.Fatalf("Remember(mGo23): %v", err)
+	}
+	mGo24, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:   "Use Go runtime version 1.24",
+		Kind:    "project",
+		Project: "Backend",
+	})
+	if err != nil {
+		t.Fatalf("Remember(mGo24): %v", err)
+	}
+	if mGo24.Deduplicated || mGo24.ID == mGo23.ID {
+		t.Fatalf("digit-guarded memories falsely merged: %+v vs %+v", mGo23, mGo24)
+	}
+
+	// 7. Different-project guard: identical titles in different projects MUST NOT merge.
+	mAlpha, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:   "Use PostgreSQL in production",
+		Kind:    "decision",
+		Project: "Alpha",
+	})
+	if err != nil {
+		t.Fatalf("Remember(mAlpha): %v", err)
+	}
+	mBeta, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:   "Use PostgreSQL in production",
+		Kind:    "decision",
+		Project: "Beta",
+	})
+	if err != nil {
+		t.Fatalf("Remember(mBeta): %v", err)
+	}
+	if mBeta.Deduplicated || mBeta.ID == mAlpha.ID {
+		t.Fatalf("different-project memories falsely merged: %+v vs %+v", mAlpha, mBeta)
+	}
+
+	// 8. ForceNew bypasses dedup; SupersedeMemory with same title creates replacement cleanly.
+	mForced, err := ops.Remember(ctx, noteops.RememberInput{
+		Title:    "Use PostgreSQL in production",
+		Kind:     "decision",
+		Project:  "Beta",
+		ForceNew: true,
+	})
+	if err != nil || mForced.Deduplicated || mForced.ID == mBeta.ID {
+		t.Fatalf("ForceNew should create a distinct entry, got err=%v item=%+v", err, mForced)
+	}
+	mSup, err := ops.SupersedeMemory(ctx, mAlpha.ID, noteops.RememberInput{
+		Title:   "Use PostgreSQL in production",
+		Content: "Upgraded to PostgreSQL 17 with pgvector.",
+	})
+	if err != nil || mSup.ID == mAlpha.ID {
+		t.Fatalf("SupersedeMemory with same title failed: err=%v sup=%+v", err, mSup)
+	}
+	oldAlpha, err := ops.GetMemory(ctx, mAlpha.ID)
+	if err != nil || oldAlpha.Status != "superseded" {
+		t.Fatalf("expected old Alpha superseded, got err=%v status=%q", err, oldAlpha.Status)
+	}
+}

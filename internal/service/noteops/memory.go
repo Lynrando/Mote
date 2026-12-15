@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/store/db"
 )
 
 const (
@@ -39,6 +43,7 @@ type MemoryItem struct {
 	ExternalRef  string   `json:"external_ref,omitempty"`
 	Tags         []string `json:"tags"`
 	Score        float64  `json:"score,omitempty"`
+	Deduplicated bool     `json:"deduplicated,omitempty"`
 	CreatedAt    int64    `json:"created_at"`
 	UpdatedAt    int64    `json:"updated_at"`
 }
@@ -85,6 +90,7 @@ type RememberInput struct {
 	LastVerified string   `json:"last_verified,omitempty"`
 	ExternalRef  string   `json:"external_ref,omitempty"`
 	Tags         []string `json:"tags,omitempty"`
+	ForceNew     bool     `json:"force_new,omitempty"`
 }
 
 // UpdateMemoryInput patches fields on an existing Memory entry.
@@ -284,7 +290,17 @@ func (s *Service) ListMemories(ctx context.Context, in ListMemoriesInput) (*List
 		if q != "" {
 			hay := strings.ToLower(item.Title + "\n" + item.Content + "\n" + item.Project + "\n" + strings.Join(item.Tags, " "))
 			if !strings.Contains(hay, q) {
-				continue
+				qFields := strings.Fields(q)
+				allHit := len(qFields) > 1
+				for _, f := range qFields {
+					if !strings.Contains(hay, f) {
+						allHit = false
+						break
+					}
+				}
+				if !allHit {
+					continue
+				}
 			}
 		}
 		matched = append(matched, item)
@@ -315,81 +331,274 @@ func (s *Service) ListMemories(ctx context.Context, in ListMemoriesInput) (*List
 	}, nil
 }
 
-// RecallMemories ranks Active memories by project match, pinned priority, confidence, and query relevance.
+// RecallMemories ranks Active memories by multilingual (CJK + Latin) hybrid FTS5 + TF-IDF
+// cosine similarity, exact/token coverage, project context, pinned priority, confidence, and recency.
 func (s *Service) RecallMemories(ctx context.Context, in RecallMemoriesInput) (*ListMemoriesResult, error) {
 	if err := s.EnsureSystemSpaces(ctx); err != nil {
 		return nil, err
 	}
 	all, err := s.ListMemories(ctx, ListMemoriesInput{
 		Kind:  in.Kind,
-		Limit: 500,
+		Limit: 1000,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	q := strings.ToLower(strings.TrimSpace(in.Query))
-	qTerms := strings.Fields(q)
-	proj := strings.ToLower(strings.TrimSpace(in.Project))
-
-	scored := make([]MemoryItem, 0, len(all.Items))
+	candidates := make([]MemoryItem, 0, len(all.Items))
+	candByID := make(map[string]struct{}, len(all.Items))
 	for _, it := range all.Items {
 		if it.Status == "archived" || it.Status == "superseded" {
 			continue
 		}
-		score := 0.0
-		if it.Pinned {
-			score += 15
-		}
-		switch it.Confidence {
-		case "high":
-			score += 6
-		case "medium":
-			score += 2
-		}
-		itProj := strings.ToLower(strings.TrimSpace(it.Project))
-		if proj != "" {
-			if itProj == proj {
-				score += 35
-			} else if itProj != "" && (strings.Contains(itProj, proj) || strings.Contains(proj, itProj)) {
-				score += 22
-			} else if it.Scope == "global" {
-				score += 10
-			} else if it.Scope == "project" && itProj != "" {
-				// Different project memory: penalize unless query directly matches.
-				score -= 15
-			}
-		} else if it.Scope == "global" {
-			score += 8
-		}
+		candidates = append(candidates, it)
+		candByID[it.ID] = struct{}{}
+	}
+	if len(candidates) == 0 {
+		return &ListMemoriesResult{
+			Items:        []MemoryItem{},
+			Total:        0,
+			CollectionID: model.SysCollectionMemoryID,
+		}, nil
+	}
 
-		if len(qTerms) > 0 {
-			titleLow := strings.ToLower(it.Title)
-			bodyLow := strings.ToLower(it.Content + " " + strings.Join(it.Tags, " ") + " " + it.Kind + " " + it.Project)
-			hits := 0
-			for _, term := range qTerms {
-				if strings.Contains(titleLow, term) {
-					score += 18
-					hits++
-				} else if strings.Contains(bodyLow, term) {
-					score += 9
-					hits++
-				}
+	rawQuery := strings.TrimSpace(in.Query)
+	qLower := strings.ToLower(rawQuery)
+	proj := strings.ToLower(strings.TrimSpace(in.Project))
+	nowMs := s.nowMs()
+
+	recencyBoost := func(updatedAt int64, maxBoost float64) float64 {
+		ageDays := 0.0
+		if nowMs > updatedAt && updatedAt > 0 {
+			ageDays = float64(nowMs-updatedAt) / (1000.0 * 60.0 * 60.0 * 24.0)
+		}
+		return maxBoost / (1.0 + ageDays/30.0)
+	}
+
+	scored := make([]MemoryItem, 0, len(candidates))
+
+	if rawQuery == "" {
+		// Pure context-pack recall (no query): prioritize project-matched, pinned, global, and high-confidence memories.
+		for _, it := range candidates {
+			score := 0.0
+			if it.Pinned {
+				score += 15
 			}
-			if hits == 0 && !it.Pinned {
+			switch it.Confidence {
+			case "high":
+				score += 6
+			case "medium":
+				score += 2
+			}
+			itProj := strings.ToLower(strings.TrimSpace(it.Project))
+			if proj != "" {
+				if itProj == proj {
+					score += 35
+				} else if itProj != "" && (strings.Contains(itProj, proj) || strings.Contains(proj, itProj)) {
+					score += 22
+				} else if it.Scope == "global" {
+					score += 10
+				} else if it.Scope == "project" && itProj != "" {
+					score -= 15
+				}
+			} else if it.Scope == "global" {
+				score += 8
+			}
+			if proj != "" && score < 0 {
 				continue
 			}
+			score += recencyBoost(it.UpdatedAt, 2.0)
+			it.Score = math.Round(score*100) / 100
+			scored = append(scored, it)
+		}
+	} else {
+		tokens := db.TokenizeHybridQuery(rawQuery)
+		if len(tokens) == 0 {
+			tokens = strings.Fields(qLower)
 		}
 
-		it.Score = score
-		scored = append(scored, it)
+		// Optional SQLite FTS5 BM25 recall signal scoped to active Memory entries.
+		ftsByID := make(map[string]float64, 32)
+		maxFTS := 0.0
+		if recaller, ok := s.store.(hybridNoteRecaller); ok && len(tokens) > 0 {
+			if ftsCands, fErr := recaller.HybridRecallNotes(ctx, rawQuery, tokens, false, 150); fErr == nil {
+				for _, fc := range ftsCands {
+					if _, isMem := candByID[fc.ID]; !isMem {
+						continue
+					}
+					if fc.FTSScore > ftsByID[fc.ID] {
+						ftsByID[fc.ID] = fc.FTSScore
+					}
+					if fc.FTSScore > maxFTS {
+						maxFTS = fc.FTSScore
+					}
+				}
+			}
+		}
+
+		type memBundle struct {
+			item     MemoryItem
+			feats    map[uint32]float32
+			titleLow string
+			bodyLow  string
+		}
+		bundles := make([]memBundle, 0, len(candidates))
+		dfCounts := make(map[uint32]int, 256)
+		tokDF := make([]int, len(tokens))
+
+		for _, it := range candidates {
+			titleLow := strings.ToLower(strings.TrimSpace(it.Title))
+			tagsJoined := strings.Join(it.Tags, " ")
+			bodyLow := strings.ToLower(it.Content + " " + tagsJoined + " " + it.Kind + " " + it.Project)
+
+			feats := make(map[uint32]float32, 64)
+			db.AccumulateHybridFeatures(feats, it.Title, 2.8)
+			if tagsJoined != "" {
+				db.AccumulateHybridFeatures(feats, tagsJoined, 2.2)
+			}
+			if it.Project != "" {
+				db.AccumulateHybridFeatures(feats, it.Project, 1.8)
+			}
+			if it.Kind != "" {
+				db.AccumulateHybridFeatures(feats, it.Kind, 1.0)
+			}
+			db.AccumulateHybridFeatures(feats, it.Content, 1.0)
+
+			for h := range feats {
+				dfCounts[h]++
+			}
+			for ti, tok := range tokens {
+				if strings.Contains(titleLow, tok) || strings.Contains(bodyLow, tok) {
+					tokDF[ti]++
+				}
+			}
+
+			bundles = append(bundles, memBundle{
+				item:     it,
+				feats:    feats,
+				titleLow: titleLow,
+				bodyLow:  bodyLow,
+			})
+		}
+
+		corpusSize := max(len(bundles), 2)
+		idf := make(map[uint32]float32, len(dfCounts))
+		for h, df := range dfCounts {
+			idf[h] = float32(math.Log(1.0 + float64(corpusSize+1)/float64(df+1)))
+		}
+		tokWeights := make([]float64, len(tokens))
+		totalTokWeight := 0.0
+		for ti := range tokens {
+			w := math.Log(1.2 + float64(corpusSize+1)/float64(tokDF[ti]+1))
+			tokWeights[ti] = w
+			totalTokWeight += w
+		}
+		if totalTokWeight <= 0 {
+			totalTokWeight = 1
+		}
+
+		queryFeats := db.AccumulateHybridFeatures(nil, rawQuery, 1.5)
+		for _, tok := range tokens {
+			db.AccumulateHybridFeatures(queryFeats, tok, 1.0)
+		}
+		queryVec := db.BuildHybridFeatureVector(queryFeats, idf)
+
+		for _, b := range bundles {
+			it := b.item
+			docVec := db.BuildHybridFeatureVector(b.feats, idf)
+			cosine := float64(db.CosineSimilarity256(queryVec, docVec))
+
+			var (
+				matchedWeight      float64
+				titleMatchedWeight float64
+				matchedTokens      int
+			)
+			for ti, tok := range tokens {
+				inTitle := strings.Contains(b.titleLow, tok)
+				inBody := strings.Contains(b.bodyLow, tok)
+				if inTitle || inBody {
+					matchedWeight += tokWeights[ti]
+					matchedTokens++
+					if inTitle {
+						titleMatchedWeight += tokWeights[ti]
+					}
+				}
+			}
+
+			coverage := matchedWeight / totalTokWeight
+			titleCoverage := titleMatchedWeight / totalTokWeight
+
+			ftsScore := ftsByID[it.ID]
+			normBM25 := 0.0
+			if maxFTS > 0 && ftsScore > 0 {
+				normBM25 = math.Log1p(ftsScore) / math.Log1p(maxFTS)
+			}
+
+			phraseBonus := 0.0
+			if strings.Contains(b.titleLow, qLower) {
+				phraseBonus = 14.0
+			} else if strings.Contains(b.bodyLow, qLower) {
+				phraseBonus = 7.0
+			}
+
+			queryMatched := matchedTokens > 0 || ftsScore > 0 || cosine >= 0.16
+			if !queryMatched && !it.Pinned {
+				continue
+			}
+
+			metaScore := 0.0
+			if it.Pinned {
+				metaScore += 15
+			}
+			switch it.Confidence {
+			case "high":
+				metaScore += 6
+			case "medium":
+				metaScore += 2
+			}
+			itProj := strings.ToLower(strings.TrimSpace(it.Project))
+			if queryMatched {
+				if proj != "" {
+					if itProj == proj {
+						metaScore += 30
+					} else if itProj != "" && (strings.Contains(itProj, proj) || strings.Contains(proj, itProj)) {
+						metaScore += 20
+					} else if it.Scope == "global" {
+						metaScore += 8
+					} else if it.Scope == "project" && itProj != "" {
+						metaScore -= 12
+					}
+				} else if it.Scope == "global" {
+					metaScore += 6
+				}
+			} else {
+				// Unrelated Pinned fallback: keep available in context, but never outrank genuine query matches.
+				if proj != "" && itProj == proj {
+					metaScore += 8
+				} else if it.Scope == "global" {
+					metaScore += 4
+				}
+			}
+
+			queryScore := 0.0
+			if queryMatched {
+				queryScore = 18.0 + 28.0*coverage + 14.0*titleCoverage + 30.0*cosine + 12.0*normBM25 + phraseBonus
+			}
+
+			totalScore := metaScore + queryScore + recencyBoost(it.UpdatedAt, 1.5)
+			it.Score = math.Round(totalScore*100) / 100
+			scored = append(scored, it)
+		}
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
-		if scored[i].Score != scored[j].Score {
+		if math.Abs(scored[i].Score-scored[j].Score) > 1e-9 {
 			return scored[i].Score > scored[j].Score
 		}
-		return scored[i].UpdatedAt > scored[j].UpdatedAt
+		if scored[i].UpdatedAt != scored[j].UpdatedAt {
+			return scored[i].UpdatedAt > scored[j].UpdatedAt
+		}
+		return scored[i].ID > scored[j].ID
 	})
 
 	limit := in.Limit
@@ -406,7 +615,177 @@ func (s *Service) RecallMemories(ctx context.Context, in RecallMemoriesInput) (*
 	}, nil
 }
 
-// Remember records a new structured Memory entry inside Mote's Memory System Collection.
+// normalizeMemoryTitleKey collapses casing, whitespace, and punctuation across Latin and CJK scripts.
+func normalizeMemoryTitleKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// extractDigitSignature extracts ordered digit runs so versioned/numeric titles (e.g. "v1" vs "v2",
+// "port 8080" vs "port 9090", "Go 1.23" vs "Go 1.24") are never falsely fuzzy-merged.
+func extractDigitSignature(s string) string {
+	var parts []string
+	var cur []rune
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			cur = append(cur, r)
+		} else if len(cur) > 0 {
+			parts = append(parts, string(cur))
+			cur = cur[:0]
+		}
+	}
+	if len(cur) > 0 {
+		parts = append(parts, string(cur))
+	}
+	return strings.Join(parts, "|")
+}
+
+// runeBigramDice computes Sorensen-Dice similarity over overlapping 2-rune shingles.
+func runeBigramDice(a, b string) float64 {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) < 2 || len(rb) < 2 {
+		if a == b && a != "" {
+			return 1.0
+		}
+		return 0.0
+	}
+	counts := make(map[string]int, len(ra))
+	for i := 0; i+2 <= len(ra); i++ {
+		counts[string(ra[i:i+2])]++
+	}
+	overlap := 0
+	for i := 0; i+2 <= len(rb); i++ {
+		bg := string(rb[i : i+2])
+		if counts[bg] > 0 {
+			overlap++
+			counts[bg]--
+		}
+	}
+	return (2.0 * float64(overlap)) / float64((len(ra)-1)+(len(rb)-1))
+}
+
+func confidenceRank(c string) int {
+	switch strings.ToLower(strings.TrimSpace(c)) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func mergeTagsCaseInsensitive(existing, incoming []string) ([]string, bool) {
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	out := make([]string, 0, len(existing)+len(incoming))
+	for _, t := range existing {
+		clean := strings.TrimSpace(t)
+		if clean == "" {
+			continue
+		}
+		k := strings.ToLower(clean)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	added := false
+	for _, t := range incoming {
+		clean := strings.TrimSpace(t)
+		if clean == "" {
+			continue
+		}
+		k := strings.ToLower(clean)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, clean)
+			added = true
+		}
+	}
+	return out, added
+}
+
+// findDuplicateMemory locates an active/needs_review Memory entry that represents the same fact or
+// preference across agents: (1) exact ExternalRef, (2) exact normalized title with compatible project,
+// or (3) digit-guarded high-similarity near-duplicate title (>= 0.82 Dice) in the same project & kind.
+func findDuplicateMemory(items []MemoryItem, title, kind, project, extRef string) *MemoryItem {
+	normTitle := normalizeMemoryTitleKey(title)
+	inProj := strings.ToLower(strings.TrimSpace(project))
+	inDigits := extractDigitSignature(title)
+	extRef = strings.TrimSpace(extRef)
+
+	var (
+		exactTitleMatch *MemoryItem
+		exactProjMatch  bool
+		bestFuzzy       *MemoryItem
+		bestFuzzySim    float64
+	)
+
+	for i := range items {
+		it := &items[i]
+		if it.Status == "archived" || it.Status == "superseded" {
+			continue
+		}
+
+		// Tier 1: exact external reference.
+		if extRef != "" && strings.TrimSpace(it.ExternalRef) == extRef {
+			return it
+		}
+
+		itProj := strings.ToLower(strings.TrimSpace(it.Project))
+		itNorm := normalizeMemoryTitleKey(it.Title)
+		if normTitle == "" || itNorm == "" {
+			continue
+		}
+
+		// Tier 2: exact normalized title key with compatible project scope.
+		if itNorm == normTitle {
+			if inProj != "" && itProj != "" && inProj != itProj {
+				continue
+			}
+			projExact := inProj == itProj
+			if exactTitleMatch == nil || (projExact && !exactProjMatch) {
+				exactTitleMatch = it
+				exactProjMatch = projExact
+			}
+			continue
+		}
+
+		// Tier 3: high-similarity near-duplicate within the same project & kind, guarded by digit identity.
+		if utf8.RuneCountInString(normTitle) < 8 || utf8.RuneCountInString(itNorm) < 8 {
+			continue
+		}
+		if itProj != inProj || !strings.EqualFold(it.Kind, kind) {
+			continue
+		}
+		if extractDigitSignature(it.Title) != inDigits {
+			continue
+		}
+		sim := runeBigramDice(normTitle, itNorm)
+		if sim >= 0.82 && sim > bestFuzzySim {
+			bestFuzzySim = sim
+			bestFuzzy = it
+		}
+	}
+
+	if exactTitleMatch != nil {
+		return exactTitleMatch
+	}
+	return bestFuzzy
+}
+
+// Remember records a structured Memory entry inside Mote's Memory System Collection.
+// Unless ForceNew is set, matching active memories written by any agent are deduplicated and refreshed
+// in place (preserving wikilinks, pinned status, and merged tags).
 func (s *Service) Remember(ctx context.Context, in RememberInput) (*MemoryItem, error) {
 	if err := s.EnsureSystemSpaces(ctx); err != nil {
 		return nil, err
@@ -430,6 +809,67 @@ func (s *Service) Remember(ctx context.Context, in RememberInput) (*MemoryItem, 
 	verified := strings.TrimSpace(in.LastVerified)
 	if verified == "" {
 		verified = s.nowFn().Format("2006-01-02")
+	}
+
+	if !in.ForceNew {
+		if existing, lErr := s.ListMemories(ctx, ListMemoriesInput{Status: "all", Limit: 1000}); lErr == nil {
+			if dup := findDuplicateMemory(existing.Items, title, kind, in.Project, in.ExternalRef); dup != nil {
+				upd := UpdateMemoryInput{
+					LastVerified: &verified,
+				}
+				inContent := strings.TrimSpace(in.Content)
+				curContent := strings.TrimSpace(dup.Content)
+				if inContent != "" && !strings.EqualFold(curContent, inContent) {
+					// Update body if existing was empty or incoming adds genuinely new/revised details.
+					if curContent == "" || !strings.Contains(strings.ToLower(curContent), strings.ToLower(inContent)) {
+						c := in.Content
+						upd.Content = &c
+					}
+				}
+				if mergedTags, grew := mergeTagsCaseInsensitive(dup.Tags, in.Tags); grew {
+					upd.Tags = mergedTags
+					upd.SetTags = true
+				}
+				if dup.Project == "" && strings.TrimSpace(in.Project) != "" {
+					p := strings.TrimSpace(in.Project)
+					upd.Project = &p
+					if dup.Scope == "global" && strings.TrimSpace(in.Scope) == "" {
+						sc := "project"
+						upd.Scope = &sc
+					}
+				}
+				if in.Pinned && !dup.Pinned {
+					pt := true
+					upd.Pinned = &pt
+				}
+				if strings.TrimSpace(in.Confidence) != "" && confidenceRank(conf) > confidenceRank(dup.Confidence) {
+					upd.Confidence = &conf
+				}
+				if strings.TrimSpace(in.Status) != "" && !strings.EqualFold(dup.Status, status) {
+					upd.Status = &status
+				}
+				if (dup.SourceAgent == "" || dup.SourceAgent == "other") && agent != "" && agent != "other" {
+					upd.SourceAgent = &agent
+				}
+
+				updated, uErr := s.UpdateMemory(ctx, dup.ID, upd)
+				if uErr != nil {
+					return nil, uErr
+				}
+				if dup.ExternalRef == "" && strings.TrimSpace(in.ExternalRef) != "" {
+					_, _ = s.UpdateCollectionRecord(ctx, model.SysCollectionMemoryID, dup.ID, UpdateCollectionRecordInput{
+						Properties: map[string]any{
+							model.SysMemoryPropExternalRefID: strings.TrimSpace(in.ExternalRef),
+						},
+					})
+					if refreshed, gErr := s.GetMemory(ctx, dup.ID); gErr == nil {
+						updated = refreshed
+					}
+				}
+				updated.Deduplicated = true
+				return updated, nil
+			}
+		}
 	}
 
 	props := map[string]any{
@@ -564,6 +1004,7 @@ func (s *Service) SupersedeMemory(ctx context.Context, oldRef string, replacemen
 		}
 	}
 
+	replacement.ForceNew = true
 	created, err := s.Remember(ctx, replacement)
 	if err != nil {
 		return nil, err
@@ -765,7 +1206,7 @@ func (s *Service) ImportExternalMemories(ctx context.Context, in ImportExternalM
 			if in.MarkNeedsReview {
 				status = "needs_review"
 			}
-			_, cErr := s.Remember(ctx, RememberInput{
+			createdMem, cErr := s.Remember(ctx, RememberInput{
 				Title:       sec.title,
 				Content:     sec.body,
 				Kind:        sec.kind,
@@ -777,6 +1218,8 @@ func (s *Service) ImportExternalMemories(ctx context.Context, in ImportExternalM
 			})
 			if cErr != nil {
 				res.Errors = append(res.Errors, cErr.Error())
+			} else if createdMem != nil && createdMem.Deduplicated {
+				res.Updated++
 			} else {
 				res.Imported++
 			}
