@@ -327,6 +327,26 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.locator('button[title="Swap left and right panes"]')).toBeVisible();
     await page.locator('button[title="Close split view"]').click();
     await expect(page.locator('button[title="Swap left and right panes"]')).toBeHidden();
+
+    // Regression: hovering the collapsed sidebar toggle must float the sidebar with position:fixed (0px layout shift, zero flicker)
+    await page.keyboard.press(`${MOD}+\\`);
+    const sidebarToggle = page.locator('button[title^="Sidebar ("]');
+    await expect(sidebarToggle).toBeVisible();
+    const beforeBox = await sidebarToggle.boundingBox();
+    expect(beforeBox).not.toBeNull();
+    await sidebarToggle.hover();
+    const floatingAside = page.locator('aside.mote-glass-sidebar-floating');
+    await expect(floatingAside).toBeVisible();
+    const computedPos = await floatingAside.evaluate((el) => getComputedStyle(el).position);
+    expect(computedPos).toBe('fixed');
+    await page.waitForTimeout(380); // longer than 220ms hover-close timer -> must stay open without oscillating
+    await expect(floatingAside).toBeVisible();
+    const afterBox = await sidebarToggle.boundingBox();
+    expect(afterBox).not.toBeNull();
+    expect(Math.abs((afterBox?.x ?? 0) - (beforeBox?.x ?? 0))).toBeLessThanOrEqual(1);
+    // Click toggle to re-dock sidebar cleanly
+    await sidebarToggle.click();
+    await expect(floatingAside).toBeHidden();
   });
 
   test('E2E-07: Hidden Space Privacy Isolation & Unhide', async () => {

@@ -344,7 +344,7 @@ function AppShellInner() {
             aria-hidden
             onMouseEnter={openHoverSidebar}
             onMouseLeave={scheduleCloseHoverSidebar}
-            className="fixed top-[44px] left-[14px] z-30 h-[28px] w-[140px]"
+            className="fixed top-[54px] left-[14px] z-30 h-[18px] w-[140px]"
           />
           <Sidebar
             floating
@@ -363,7 +363,7 @@ function AppShellInner() {
 
         {/* Floating macOS 26 Tahoe Liquid Glass Capsule Topbar (HeaderH = 54px, Top = 10.75px, 1:1 main) */}
         <header
-          className={`mote-drag-region mote-no-print pointer-events-none absolute top-[10px] right-0 left-0 z-30 flex h-[54px] items-center justify-between gap-2.5 pr-[28px] transition-[padding] duration-200 ${
+          className={`mote-drag-region mote-no-print pointer-events-none absolute top-[10px] right-0 left-0 z-30 flex h-[54px] items-center justify-between gap-2.5 pr-[28px] ${
             !dockedSidebar ? (IS_MAC ? 'pl-[92px]' : 'pl-[30px]') : 'pl-[20px]'
           }`}
         >
