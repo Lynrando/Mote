@@ -1206,7 +1206,7 @@ function MoteEmbedView({ node, updateAttributes }: NodeViewProps) {
 
   return (
     <NodeViewWrapper className="my-3" contentEditable={false}>
-      <div className="rounded-xl border border-[var(--mote-border)] border-l-3 border-l-[var(--mote-accent)] bg-[var(--mote-card)] p-3.5">
+      <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-3.5 transition-colors hover:border-[var(--mote-accent)]/40">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--mote-accent)]">
             <FileText className="h-3.5 w-3.5" />

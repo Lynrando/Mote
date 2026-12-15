@@ -82,8 +82,8 @@ export function MoveToFolderModal({
   }, [onClose, onSelectFolder, options, sel]);
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="mote-glass w-full max-w-sm rounded-2xl p-4 text-xs shadow-2xl">
+    <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="mote-glass-popover mote-pop-in w-full max-w-sm rounded-[20px] p-4 text-xs">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <FolderInput className="h-4 w-4 text-[var(--mote-accent)]" />

@@ -193,7 +193,7 @@ export function CommentsDrawer({
       {/* Compact single-row composer with circular 24x24 blue ↑ send button (1:1 main/comments_drawer.go) */}
       <div className="border-b border-[var(--mote-border)] px-[12px] py-[10px]">
         {draftAnchor?.quote && (
-          <div className="mb-2 flex items-start justify-between gap-2 rounded-[8px] border-l-2 border-[var(--mote-comment-stroke)] bg-[var(--mote-comment-fill)] px-2.5 py-1.5 text-[11.5px]">
+          <div className="mb-2 flex items-start justify-between gap-2 rounded-[8px] border border-[var(--mote-comment-stroke)]/40 bg-[var(--mote-comment-fill)] px-2.5 py-1.5 text-[11.5px]">
             <span className="line-clamp-2 text-[var(--mote-fg)]">“{draftAnchor.quote}”</span>
             <button type="button" onClick={onClearDraftAnchor} className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
               <X className="h-3 w-3" />

@@ -1663,11 +1663,15 @@ export default function NoteEditor({
         </div>
       )}
 
-      {/* Main document scroll area (full-bleed beneath floating glass capsules, 48px L/R canvas gutter) */}
+      {/* Main document scroll area (full-bleed beneath floating glass capsules, balanced 28px gutter in Side-Peek) */}
       <div
         ref={scrollContainerRef}
         data-mote-scroll={scrollTarget}
-        className={`relative flex-1 overflow-y-auto px-[48px] pb-28 ${useGlobalTopbar && !compact ? 'pt-[96px]' : 'pt-5'}`}
+        className={`relative flex-1 overflow-y-auto ${
+          compact
+            ? 'px-7 pt-6 pb-16'
+            : `px-[48px] pb-28 ${useGlobalTopbar ? 'pt-[96px]' : 'pt-5'}`
+        }`}
       >
         {/* Neutral GlassPopover Version History Preview Banner (1:1 main/history_drawer.go) */}
         {previewRev && (

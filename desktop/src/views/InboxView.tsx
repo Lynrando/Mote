@@ -346,7 +346,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
         {policyOpen && policy && (
           <div
             data-testid="inbox-policy-popover"
-            className="absolute right-0 top-full z-50 mt-2 w-[340px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
+            className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-[340px] rounded-[18px] p-4"
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[13px] font-semibold text-[var(--mote-fg)]">Inbox Lifecycle</span>
@@ -678,7 +678,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                     key={item.id}
                     data-testid="inbox-card"
                     onMouseEnter={() => void prefetchNote(item.id)}
-                    className={`group rounded-[15px] border bg-[var(--mote-card)] px-4 py-3.5 transition-colors ${
+                    className={`group rounded-[16px] border bg-[var(--mote-card)] px-4 py-3.5 transition-colors ${
                       isStale
                         ? 'border-amber-500/40 hover:border-amber-500/65 dark:border-amber-400/35 dark:hover:border-amber-400/55'
                         : 'border-[var(--mote-border)] hover:border-[var(--mote-fg)]/18'

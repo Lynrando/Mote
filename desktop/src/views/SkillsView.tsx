@@ -257,7 +257,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
         {syncOpen && (
           <div
             data-testid="skills-sync-popover"
-            className="absolute right-0 top-full z-50 mt-2 w-[350px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
+            className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-[350px] rounded-[18px] p-4"
           >
             <div className="mb-2.5 flex items-center justify-between">
               <div>
@@ -503,13 +503,13 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
       {/* Create Skill Modal */}
       {createOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[2px]"
+          className="mote-scrim mote-fade-in fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => setCreateOpen(false)}
         >
           <div
             data-testid="skills-create-modal"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] rounded-[20px] border border-[var(--mote-border)] bg-white/96 p-5 shadow-2xl backdrop-blur-2xl dark:bg-[#1b202d]/96"
+            className="mote-glass-popover mote-pop-in w-full max-w-[440px] rounded-[22px] p-5"
           >
             <div className="mb-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -585,12 +585,12 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
       {/* Import External Skill Modal */}
       {importOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[2px]"
+          className="mote-scrim mote-fade-in fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => setImportOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[420px] rounded-[20px] border border-[var(--mote-border)] bg-white/96 p-5 shadow-2xl backdrop-blur-2xl dark:bg-[#1b202d]/96"
+            className="mote-glass-popover mote-pop-in w-full max-w-[420px] rounded-[22px] p-5"
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[14px] font-semibold text-[var(--mote-fg)]">Import Skill Directory</span>

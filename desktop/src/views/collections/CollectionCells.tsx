@@ -73,7 +73,7 @@ export function DatePickerCell({
               setOpen((v) => !v);
             },
           })}
-          className="flex w-full items-center gap-1.5 truncate rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/10 cursor-pointer"
+          className="flex w-full items-center gap-1.5 truncate rounded-md px-1 py-0.5 text-left text-[12.5px] hover:bg-zinc-500/10 cursor-pointer"
         >
           {formatted.label ? (
             <span className={`inline-flex items-center gap-1 ${toneCls}`}>
@@ -253,7 +253,7 @@ export function OptionPickerCell({
               setOpen((v) => !v);
             },
           })}
-          className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded px-1 py-0.5 text-left text-xs hover:bg-zinc-500/8 cursor-pointer"
+          className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded-md px-1 py-0.5 text-left text-[12.5px] hover:bg-zinc-500/8 cursor-pointer"
         >
           {selectedIds.length === 0 ? (
             <span className="text-[var(--mote-muted)]/45">—</span>
@@ -494,12 +494,14 @@ export function PropertyCellEditor({
 
   if (prop.type === 'checkbox') {
     return (
-      <Checkbox
-        aria-label={prop.name}
-        checked={Boolean(value)}
-        onChange={(e) => onChange(e.target.checked)}
-        onClick={(e) => e.stopPropagation()}
-      />
+      <div className="flex items-center px-1">
+        <Checkbox
+          aria-label={prop.name}
+          checked={Boolean(value)}
+          onChange={(e) => onChange(e.target.checked)}
+          onClick={(e) => e.stopPropagation()}
+        />
+      </div>
     );
   }
 
@@ -526,7 +528,7 @@ export function PropertyCellEditor({
 
   if (prop.type === 'created_time' || prop.type === 'updated_time') {
     const ts = record ? (prop.type === 'created_time' ? record.created_at : record.updated_at) : 0;
-    return <span className="text-xs text-[var(--mote-muted)]">{ts ? formatRelativeTime(ts) : 'Auto'}</span>;
+    return <span className="px-1 text-[12.5px] text-[var(--mote-muted)]">{ts ? formatRelativeTime(ts) : 'Auto'}</span>;
   }
 
   const serialized = value != null ? String(value) : '';
@@ -567,7 +569,7 @@ export function PropertyCellEditor({
           onChange(raw.trim() || null);
         }}
         placeholder="—"
-        className={`w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-[var(--mote-muted)]/40 focus:rounded focus:bg-[var(--mote-accent-soft)] focus:px-1 ${
+        className={`w-full min-w-0 rounded-md bg-transparent px-1 py-0.5 text-[12.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/40 focus:bg-[var(--mote-accent-soft)] ${
           isUrl && serialized ? 'text-[var(--mote-accent)] underline decoration-dotted' : ''
         }`}
       />

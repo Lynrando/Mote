@@ -130,7 +130,7 @@ export function MemorySyncPopover() {
       {open && (
         <div
           data-testid="memory-sync-popover"
-          className="absolute right-0 top-full z-50 mt-2 w-[348px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
+          className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-[348px] rounded-[18px] p-4"
         >
           <div className="mb-2.5 flex items-center justify-between">
             <span className="text-[13px] font-semibold text-[var(--mote-fg)]">External Agent Memory</span>

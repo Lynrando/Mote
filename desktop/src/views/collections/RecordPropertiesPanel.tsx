@@ -137,32 +137,30 @@ export function RecordPropertiesSection({
 
   if (layout === 'right') {
     return (
-      <div className="flex h-full w-[232px] shrink-0 flex-col border-l border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-3.5 text-xs">
-        <div className="mb-3 flex items-center justify-between">
-          <span className="text-[11.5px] font-semibold text-[var(--mote-muted)]">Details</span>
-        </div>
-
-        <div className="flex-1 space-y-2.5 overflow-y-auto">
+      <div className="flex h-full w-[228px] shrink-0 flex-col border-l border-[var(--mote-border)] px-4 pt-6 pb-4 text-[12.5px]">
+        <div className="flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto">
           {visibleProps.map((p) => (
             <div key={p.id}>
-              <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--mote-muted)]">
+              <div className="mb-1 flex items-center gap-1.5 px-1 text-[11.5px] font-medium text-[var(--mote-muted)]">
                 <PropertyTypeIcon type={p.type} />
                 <span className="truncate">{p.name}</span>
               </div>
-              <PropertyCellEditor
-                record={record}
-                prop={p}
-                value={cellValues.get(p.id) ?? null}
-                onChange={(next) => void handleUpdatePropValue(p, next)}
-                onCreateOption={handleCreateOption}
-              />
+              <div className="flex min-h-[26px] items-center">
+                <PropertyCellEditor
+                  record={record}
+                  prop={p}
+                  value={cellValues.get(p.id) ?? null}
+                  onChange={(next) => void handleUpdatePropValue(p, next)}
+                  onCreateOption={handleCreateOption}
+                />
+              </div>
             </div>
           ))}
           {(hiddenCount > 0 || showHidden) && (
             <button
               type="button"
               onClick={() => setShowHidden((v) => !v)}
-              className="inline-flex items-center gap-1 pt-1 text-[11px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="inline-flex items-center gap-1 px-1 pt-0.5 text-[11.5px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <ChevronRight className={`h-3 w-3 transition-transform ${showHidden ? 'rotate-90' : ''}`} />
               {showHidden ? 'Hide empty properties' : `Show ${hiddenCount} hidden ${hiddenCount === 1 ? 'property' : 'properties'}`}
@@ -170,8 +168,8 @@ export function RecordPropertiesSection({
           )}
         </div>
 
-        {/* Bottom relative timestamps (1:1 main/collection_sidepeek.go) */}
-        <div className="mt-3 space-y-1 border-t border-[var(--mote-border)] pt-2.5 text-[11px] text-[var(--mote-muted)]">
+        {/* Bottom relative timestamps */}
+        <div className="mt-3 space-y-1.5 border-t border-[var(--mote-border)] px-1 pt-3 text-[11.5px] text-[var(--mote-muted)]">
           <div className="flex items-center justify-between gap-2">
             <span>Last edited</span>
             <span className="tabular-nums">{formatRelativeTime(record.updated_at)}</span>
@@ -385,7 +383,7 @@ export function RecordSidePeekDrawer({
               <button
                 type="button"
                 onClick={() => setLayoutPopOpen((v) => !v)}
-                className={`inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   layoutPopOpen
                     ? 'bg-[var(--mote-wash-active)] text-[var(--mote-fg)]'
                     : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
@@ -398,7 +396,7 @@ export function RecordSidePeekDrawer({
               {layoutPopOpen && (
                 <div
                   data-mote-child-overlay="true"
-                  className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-[264px] rounded-[18px] p-3"
+                  className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-[264px] rounded-[18px] p-3"
                 >
                   <div className="text-[12px] font-semibold text-[var(--mote-fg)]">Record layout</div>
                   <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">
@@ -497,7 +495,7 @@ export function RecordSidePeekDrawer({
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {recordLayout === 'top' && (
-              <div className="shrink-0 px-6 pt-4">
+              <div className="shrink-0 px-7 pt-5">
                 <RecordPropertiesSection
                   collection={collection}
                   record={record}

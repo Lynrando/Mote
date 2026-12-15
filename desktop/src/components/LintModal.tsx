@@ -59,13 +59,13 @@ export function LintModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[2px]"
+      className="mote-scrim mote-fade-in fixed inset-0 z-50 flex items-center justify-center p-4"
       onClick={() => setLintModalOpen(false)}
     >
       <div
         data-testid="lint-modal"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[22px] border border-[var(--mote-border)] bg-white/96 shadow-2xl backdrop-blur-2xl dark:bg-[#1b202d]/96"
+        className="mote-glass-popover mote-pop-in flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[22px]"
       >
         <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-5 py-3.5">
           <div className="flex items-center gap-2">

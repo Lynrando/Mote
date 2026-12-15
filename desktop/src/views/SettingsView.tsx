@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft } from '../components/TopbarSlot';
+import { PillSwitch } from '../components/PillSwitch';
 import type { SyncStatus, UpdateStatus } from '../types/mote';
 import { formatRelativeTime, modKey } from '../utils/format';
 
@@ -37,35 +38,6 @@ function normalizeTab(t?: LegacyTab): SettingsTab {
   if (t === 'trash') return 'trash';
   if (t === 'workspace' || t === 'sync' || t === 'data' || t === 'about' || t === 'sync-data') return 'sync-data';
   return 'appearance';
-}
-
-function PillSwitch({
-  checked,
-  onChange,
-  ariaLabel,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  ariaLabel?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[18.4px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer ${
-        checked ? 'bg-[var(--mote-accent)]' : 'bg-zinc-500/28 dark:bg-white/18'
-      }`}
-    >
-      <span
-        className={`inline-block h-[14.4px] w-[14.4px] rounded-full bg-white shadow-[0_1px_2.5px_rgba(0,0,0,0.28)] transition-transform duration-150 ${
-          checked ? 'translate-x-[15.6px]' : 'translate-x-[2px]'
-        }`}
-      />
-    </button>
-  );
 }
 
 function MiniWindowThemePreview({ mode }: { mode: 'system' | 'light' | 'dark' }) {

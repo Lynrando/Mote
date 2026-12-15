@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { PillSwitch } from '../components/PillSwitch';
 
 function MoteLogoMark({ size }: { size: number }) {
   const radius = Math.round(size * 0.25);
@@ -454,22 +455,11 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                       Sample notes, a Collection, and a Canvas to explore
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={loadDemo}
-                    aria-label="Include starter workspace"
-                    onClick={() => setLoadDemo((v) => !v)}
-                    className={`relative inline-flex h-[18.4px] w-[32px] shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer ${
-                      loadDemo ? 'bg-[var(--mote-accent)]' : 'bg-zinc-500/28 dark:bg-white/18'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-[14.4px] w-[14.4px] rounded-full bg-white shadow-[0_1px_2.5px_rgba(0,0,0,0.28)] transition-transform duration-150 ${
-                        loadDemo ? 'translate-x-[15.6px]' : 'translate-x-[2px]'
-                      }`}
-                    />
-                  </button>
+                  <PillSwitch
+                    checked={loadDemo}
+                    onChange={setLoadDemo}
+                    ariaLabel="Include starter workspace"
+                  />
                 </div>
               </div>
 
