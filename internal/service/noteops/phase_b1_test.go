@@ -279,8 +279,8 @@ func TestGetBacklinksWithVisibilityFastPathAndUpdateNoteLinks(t *testing.T) {
 	if err != nil || len(hidBL.Backlinks) != 1 || hidBL.Backlinks[0].NoteID != hidSrc.ID || !hidBL.Backlinks[0].EffectiveHidden {
 		t.Fatalf("VisibilityOnlyHidden backlinks = (%+v, %v), want only %s", hidBL, err, hidSrc.ID)
 	}
-	// Short prefix fallback still works (use 16-char prefix since UUIDv7 notes created in the same ms share 8 chars).
-	prefixBL, err := svc.GetBacklinksWithVisibility(ctx, target.ID[:16], noteops.VisibilityExcludeHidden)
+	// Short prefix fallback still works (use 24-char prefix so UUIDv7 notes created in the same ms never collide).
+	prefixBL, err := svc.GetBacklinksWithVisibility(ctx, target.ID[:24], noteops.VisibilityExcludeHidden)
 	if err != nil || len(prefixBL.Backlinks) != 1 || prefixBL.Backlinks[0].NoteID != pubSrc.ID {
 		t.Fatalf("prefix GetBacklinksWithVisibility = (%+v, %v), want only %s", prefixBL, err, pubSrc.ID)
 	}

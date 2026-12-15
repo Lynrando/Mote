@@ -770,17 +770,29 @@ func TestMCPStdioBridgeNoteTitleAndShortPrefixSubscriptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNote shortPrefix: %v", err)
 	}
-	// Ensure we pick a unique short prefix across our test notes.
-	shortPrefix := noteShortPrefix.ID[:12]
-	if noteShortPrefix.ShortID != "" {
-		shortPrefix = noteShortPrefix.ShortID
-	}
 	noteUnrelated, err := ops.CreateNote(ctx, noteops.CreateNoteInput{
 		Title:   "Unrelated Scratchpad",
 		Content: "Noise.",
 	})
 	if err != nil {
 		t.Fatalf("CreateNote unrelated: %v", err)
+	}
+	// Pick a guaranteed-unique short prefix across ALL test notes (UUIDv7 notes created in the same ms share the first 15 chars).
+	shortPrefix := noteShortPrefix.ID[:24]
+	otherIDs := []string{noteEncodedTitle.ID, noteRawTitle.ID, noteUnrelated.ID}
+	for k := 16; k <= len(noteShortPrefix.ID); k++ {
+		cand := noteShortPrefix.ID[:k]
+		unique := true
+		for _, oid := range otherIDs {
+			if strings.HasPrefix(oid, cand) {
+				unique = false
+				break
+			}
+		}
+		if unique {
+			shortPrefix = cand
+			break
+		}
 	}
 
 	srv := server.New(server.Dependencies{
