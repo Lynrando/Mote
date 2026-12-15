@@ -1,0 +1,742 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, Code2, FileText, GitBranch, Image as ImageIcon, Layers, Paperclip, Shapes } from 'lucide-react';
+import type { MoteApiClient } from '../api/client';
+import { useRenderedLatex } from '../utils/katex';
+import type { NotePreview, PreviewBlock, PreviewInlineSeg } from '../types/mote';
+
+export interface PreviewTarget {
+  id: string;
+  updated_at: number;
+}
+
+const MAX_PREVIEW_CACHE = 240;
+const BATCH_CHUNK_SIZE = 100;
+
+const previewCache = new Map<string, NotePreview>();
+const inFlightKeys = new Set<string>();
+const listeners = new Set<() => void>();
+
+function cacheGet(id: string): NotePreview | undefined {
+  const hit = previewCache.get(id);
+  if (!hit) return undefined;
+  // Refresh LRU recency.
+  previewCache.delete(id);
+  previewCache.set(id, hit);
+  return hit;
+}
+
+function cacheSet(id: string, preview: NotePreview): void {
+  if (previewCache.has(id)) {
+    previewCache.delete(id);
+  } else if (previewCache.size >= MAX_PREVIEW_CACHE) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest !== undefined) previewCache.delete(oldest);
+  }
+  previewCache.set(id, preview);
+}
+
+function notifyListeners(): void {
+  for (const fn of listeners) fn();
+}
+
+export function clearNotePreviewCache(): void {
+  previewCache.clear();
+  inFlightKeys.clear();
+  notifyListeners();
+}
+
+/**
+ * Batched LRU hook for structured note previews rendered inside Home cards
+ * and Folder peeking front-sheets. Never bloats `/api/v1/workspace` and
+ * automatically refreshes whenever a note's `updated_at` advances.
+ */
+export function useNotePreviews(
+  api: MoteApiClient,
+  targets: PreviewTarget[],
+  limit = 9,
+): Record<string, NotePreview> {
+  const [rev, setRev] = useState(0);
+  const baseUrl = api.getBaseUrl();
+
+  useEffect(() => {
+    const cb = () => setRev((r) => r + 1);
+    listeners.add(cb);
+    return () => {
+      listeners.delete(cb);
+    };
+  }, []);
+
+  const targetSig = useMemo(() => {
+    if (targets.length === 0) return '';
+    return `${baseUrl}|${targets.map((t) => `${t.id}:${t.updated_at}`).join('|')}`;
+  }, [baseUrl, targets]);
+
+  useEffect(() => {
+    if (targets.length === 0) return;
+    const missing: PreviewTarget[] = [];
+    const seen = new Set<string>();
+    for (const t of targets) {
+      if (!t.id || seen.has(t.id)) continue;
+      seen.add(t.id);
+      const key = `${baseUrl}#${t.id}`;
+      const cached = previewCache.get(key);
+      if (cached && cached.updated_at >= t.updated_at) continue;
+      const flightKey = `${key}:${t.updated_at}`;
+      if (inFlightKeys.has(flightKey)) continue;
+      missing.push(t);
+    }
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    const chunks: PreviewTarget[][] = [];
+    for (let i = 0; i < missing.length; i += BATCH_CHUNK_SIZE) {
+      chunks.push(missing.slice(i, i + BATCH_CHUNK_SIZE));
+    }
+
+    for (const chunk of chunks) {
+      const flightKeys = chunk.map((t) => `${baseUrl}#${t.id}:${t.updated_at}`);
+      for (const fk of flightKeys) inFlightKeys.add(fk);
+
+      void api
+        .getNotePreviews(
+          chunk.map((t) => t.id),
+          limit,
+        )
+        .then((res) => {
+          const map = res?.previews || {};
+          let changed = false;
+          for (const t of chunk) {
+            const key = `${baseUrl}#${t.id}`;
+            const p = map[t.id];
+            if (p) {
+              cacheSet(key, {
+                updated_at: Math.max(p.updated_at || 0, t.updated_at),
+                cover_blob_hash: p.cover_blob_hash || '',
+                blocks: Array.isArray(p.blocks) ? p.blocks : [],
+              });
+              changed = true;
+            } else if (!previewCache.has(key)) {
+              // Cache empty result for missing/empty notes to avoid retry loops.
+              cacheSet(key, { updated_at: t.updated_at, blocks: [] });
+              changed = true;
+            }
+          }
+          if (changed && !cancelled) notifyListeners();
+        })
+        .catch(() => {
+          // Graceful fallback to plain excerpt if sidecar is restarting.
+        })
+        .finally(() => {
+          for (const fk of flightKeys) inFlightKeys.delete(fk);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, targetSig, limit]);
+
+  return useMemo(() => {
+    void rev;
+    const out: Record<string, NotePreview> = {};
+    for (const t of targets) {
+      if (!t.id) continue;
+      const hit = cacheGet(`${baseUrl}#${t.id}`);
+      if (hit) out[t.id] = hit;
+    }
+    return out;
+  }, [baseUrl, targets, rev]);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Color helpers matching Mote editor & original MyGo preview palette         */
+/* -------------------------------------------------------------------------- */
+
+const NAMED_TEXT_COLORS: Record<string, string> = {
+  red: '#dc2626',
+  rose: '#e11d48',
+  orange: '#ea580c',
+  amber: '#d97706',
+  yellow: '#ca8a04',
+  green: '#16a34a',
+  emerald: '#059669',
+  teal: '#0d9488',
+  cyan: '#0891b2',
+  blue: '#2563eb',
+  indigo: '#4f46e5',
+  purple: '#9333ea',
+  violet: '#7c3aed',
+  pink: '#db2777',
+  gray: '#6b7280',
+  slate: '#64748b',
+};
+
+const NAMED_HIGHLIGHT_BG: Record<string, string> = {
+  yellow: 'rgba(250, 204, 21, 0.28)',
+  amber: 'rgba(245, 158, 11, 0.24)',
+  green: 'rgba(34, 197, 94, 0.22)',
+  emerald: 'rgba(16, 185, 129, 0.22)',
+  blue: 'rgba(59, 130, 246, 0.20)',
+  purple: 'rgba(168, 85, 247, 0.20)',
+  pink: 'rgba(236, 72, 153, 0.20)',
+  rose: 'rgba(244, 63, 94, 0.20)',
+  red: 'rgba(239, 68, 68, 0.20)',
+  orange: 'rgba(249, 115, 22, 0.22)',
+  gray: 'rgba(148, 163, 184, 0.24)',
+  slate: 'rgba(148, 163, 184, 0.24)',
+};
+
+function resolveInlineTextColor(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('#') || trimmed.startsWith('rgb')) return raw.trim();
+  const stripped = trimmed.replace(/^(light|dark)-/, '');
+  return NAMED_TEXT_COLORS[stripped];
+}
+
+function resolveInlineHighlightBg(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('rgba(') || trimmed.startsWith('hsla(')) return raw.trim();
+  if (trimmed.startsWith('#')) return `${raw.trim()}38`;
+  const stripped = trimmed.replace(/^(light|dark)-/, '');
+  return NAMED_HIGHLIGHT_BG[stripped] || 'rgba(250, 204, 21, 0.26)';
+}
+
+interface CalloutTone {
+  card: string;
+  bar: string;
+}
+
+function calloutToneForVariant(variant?: string): CalloutTone {
+  switch ((variant || '').toLowerCase().trim()) {
+    case 'tip':
+    case 'success':
+    case 'green':
+    case 'emerald':
+      return {
+        card: 'border-emerald-500/25 bg-emerald-500/[0.08] dark:bg-emerald-500/[0.12]',
+        bar: 'bg-emerald-500',
+      };
+    case 'warn':
+    case 'warning':
+    case 'amber':
+    case 'yellow':
+      return {
+        card: 'border-amber-500/25 bg-amber-500/[0.09] dark:bg-amber-500/[0.13]',
+        bar: 'bg-amber-500',
+      };
+    case 'danger':
+    case 'error':
+    case 'rose':
+    case 'red':
+      return {
+        card: 'border-rose-500/25 bg-rose-500/[0.08] dark:bg-rose-500/[0.12]',
+        bar: 'bg-rose-500',
+      };
+    case 'purple':
+    case 'violet':
+      return {
+        card: 'border-purple-500/25 bg-purple-500/[0.08] dark:bg-purple-500/[0.12]',
+        bar: 'bg-purple-500',
+      };
+    case 'note':
+    case 'slate':
+    case 'gray':
+      return {
+        card: 'border-[var(--mote-border)] bg-[var(--mote-surface-subtle)]',
+        bar: 'bg-[var(--mote-muted)]',
+      };
+    case 'info':
+    case 'blue':
+    default:
+      return {
+        card: 'border-blue-500/25 bg-blue-500/[0.08] dark:bg-blue-500/[0.12]',
+        bar: 'bg-blue-500',
+      };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Miniature Inline Math & Display Math (lazy KaTeX with instant fallback)    */
+/* -------------------------------------------------------------------------- */
+
+function MiniInlineMath({ latex }: { latex: string }) {
+  const { html, err } = useRenderedLatex(latex, false);
+  if (html && !err) {
+    return (
+      <span
+        className="mx-[1px] inline-block align-baseline text-[var(--mote-fg)]/90 [&_.katex]:text-[1.02em] [&_.katex]:leading-none"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  return (
+    <span className="mx-[1px] rounded-[2px] bg-[var(--mote-surface-subtle)] px-[2px] font-serif italic text-[var(--mote-fg)]/85">
+      {latex}
+    </span>
+  );
+}
+
+function MiniMathBlock({ latex, compact }: { latex: string; compact: boolean }) {
+  const { html, err } = useRenderedLatex(latex, true);
+  return (
+    <div
+      className={`w-full shrink-0 overflow-hidden rounded-[4px] bg-[var(--mote-surface-subtle)] text-center text-[var(--mote-fg)]/90 ${
+        compact ? 'px-[5px] py-[2.5px] text-[8px]' : 'px-[8px] py-[4px] text-[9.5px]'
+      }`}
+    >
+      {html && !err ? (
+        <div
+          className="overflow-hidden [&_.katex-display]:my-0 [&_.katex]:text-[0.95em] [&_.katex]:leading-tight"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      ) : (
+        <div className="truncate font-serif italic">{latex}</div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Miniature Rich Inline Text Renderer                                        */
+/* -------------------------------------------------------------------------- */
+
+function MiniInlineRuns({
+  text,
+  inlines,
+  compact,
+  strikethroughAll = false,
+}: {
+  text?: string;
+  inlines?: PreviewInlineSeg[];
+  compact: boolean;
+  strikethroughAll?: boolean;
+}) {
+  if (!inlines || inlines.length === 0) {
+    return <>{text || ''}</>;
+  }
+
+  return (
+    <>
+      {inlines.map((seg, idx) => {
+        if (seg.is_math) {
+          return <MiniInlineMath key={idx} latex={seg.text} />;
+        }
+        if (!seg.text) return null;
+
+        const classes: string[] = [];
+        if (seg.bold) {
+          classes.push('font-semibold');
+          if (!seg.text_color && !seg.link && !seg.note_link && !seg.code) {
+            classes.push('text-[var(--mote-fg)]/90');
+          }
+        }
+        if (seg.italic) classes.push('italic');
+        if (seg.strike || strikethroughAll) classes.push('line-through');
+        if (seg.underline && !seg.link) classes.push('underline');
+
+        if (seg.code) {
+          classes.push(
+            'rounded-[2.5px] bg-black/[0.055] px-[2.5px] py-[0.5px] font-mono text-[var(--mote-fg)]/85 dark:bg-white/[0.09]',
+            compact ? 'text-[7.5px]' : 'text-[8.5px]',
+          );
+        }
+        if (seg.link) {
+          classes.push('text-[var(--mote-accent)] underline decoration-[var(--mote-accent)]/50');
+        }
+        if (seg.note_link) {
+          classes.push(
+            'rounded-[2.5px] bg-[var(--mote-accent)]/10 px-[2.5px] py-[0.5px] font-medium text-[var(--mote-accent)]',
+          );
+        }
+
+        const style: React.CSSProperties = {};
+        const col = resolveInlineTextColor(seg.text_color);
+        if (col) style.color = col;
+        const bg = resolveInlineHighlightBg(seg.highlight_bg);
+        if (bg) {
+          style.backgroundColor = bg;
+          classes.push('rounded-[2px] px-[1.5px]');
+        }
+
+        if (classes.length === 0 && !col && !bg) {
+          return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+        }
+        return (
+          <span key={idx} className={classes.join(' ')} style={style}>
+            {seg.text}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Miniature Gridded Table Renderer                                           */
+/* -------------------------------------------------------------------------- */
+
+function MiniTable({
+  cells,
+  rowsCount,
+  colsCount,
+  compact,
+}: {
+  cells?: string[][];
+  rowsCount?: number;
+  colsCount?: number;
+  compact: boolean;
+}) {
+  const maxRows = compact ? 2 : 3;
+  const rows = Math.min(maxRows, Math.max(rowsCount || cells?.length || 2, 2));
+  const cols = Math.min(3, Math.max(colsCount || cells?.[0]?.length || 2, 2));
+  const displayRows: string[][] = [];
+  for (let r = 0; r < rows; r++) {
+    const row: string[] = [];
+    for (let c = 0; c < cols; c++) {
+      row.push((cells?.[r]?.[c] || '').trim());
+    }
+    displayRows.push(row);
+  }
+
+  return (
+    <div className="w-full shrink-0 overflow-hidden rounded-[4px] border border-[var(--mote-border)] bg-[var(--mote-card)]/40">
+      <table className="w-full table-fixed border-collapse">
+        <tbody>
+          {displayRows.map((row, ri) => (
+            <tr
+              key={ri}
+              className={
+                ri === 0
+                  ? 'bg-[var(--mote-surface-subtle)] font-medium text-[var(--mote-fg)]/90'
+                  : 'border-t border-[var(--mote-border)] text-[var(--mote-muted)]'
+              }
+            >
+              {row.map((val, ci) => (
+                <td
+                  key={ci}
+                  className={`truncate ${ci > 0 ? 'border-l border-[var(--mote-border)]' : ''} ${
+                    compact ? 'px-[3px] py-[1px] text-[6.8px] leading-[9.5px]' : 'px-[4px] py-[1.5px] text-[7.5px] leading-[10.5px]'
+                  }`}
+                >
+                  {val || '\u00A0'}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Main Miniature Structured Note Preview Component                           */
+/* -------------------------------------------------------------------------- */
+
+export interface MiniNotePreviewProps {
+  blocks: PreviewBlock[];
+  maxBlocks?: number;
+  compact?: boolean;
+  blobUrl: (sha256: string) => string;
+}
+
+export const MiniNotePreview = React.memo(function MiniNotePreview({
+  blocks,
+  maxBlocks = 9,
+  compact = false,
+  blobUrl,
+}: MiniNotePreviewProps) {
+  const visible = blocks.slice(0, maxBlocks);
+  if (visible.length === 0) return null;
+
+  return (
+    <div className={`flex min-w-0 flex-col ${compact ? 'gap-[3px]' : 'gap-[4px]'}`}>
+      {visible.map((b, i) => {
+        switch (b.kind) {
+          case 'heading': {
+            const isSmallHeading = (b.level || 1) >= 3;
+            const sizeCls = compact
+              ? isSmallHeading
+                ? 'text-[9px] leading-[12px]'
+                : 'text-[9.5px] leading-[12.5px]'
+              : isSmallHeading
+                ? 'text-[10px] leading-[13.5px]'
+                : 'text-[10.5px] leading-[14px]';
+            return (
+              <div
+                key={i}
+                className={`min-w-0 shrink-0 truncate font-semibold text-[var(--mote-fg)]/92 ${sizeCls}`}
+              >
+                <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} />
+              </div>
+            );
+          }
+
+          case 'paragraph': {
+            const sizeCls = compact
+              ? 'text-[8.5px] leading-[12px] line-clamp-2'
+              : 'text-[9.5px] leading-[14px] line-clamp-2';
+            return (
+              <p key={i} className={`m-0 min-w-0 shrink-0 break-words text-[var(--mote-muted)] ${sizeCls}`}>
+                <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} />
+              </p>
+            );
+          }
+
+          case 'bullet': {
+            const sizeCls = compact ? 'text-[8px] leading-[11.2px]' : 'text-[9px] leading-[12.6px]';
+            return (
+              <div key={i} className="flex min-w-0 shrink-0 items-center gap-[5px]">
+                <span className="h-[3px] w-[3px] shrink-0 rounded-full bg-[var(--mote-placeholder)]" />
+                <div className={`min-w-0 flex-1 truncate text-[var(--mote-muted)] ${sizeCls}`}>
+                  <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} />
+                </div>
+              </div>
+            );
+          }
+
+          case 'ordered': {
+            const sizeCls = compact ? 'text-[8px] leading-[11.2px]' : 'text-[9px] leading-[12.6px]';
+            return (
+              <div key={i} className="flex min-w-0 shrink-0 items-center gap-[4px]">
+                <span className={`shrink-0 tabular-nums text-[var(--mote-placeholder)] ${sizeCls}`}>
+                  {b.variant || '1.'}
+                </span>
+                <div className={`min-w-0 flex-1 truncate text-[var(--mote-muted)] ${sizeCls}`}>
+                  <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} />
+                </div>
+              </div>
+            );
+          }
+
+          case 'task': {
+            const sizeCls = compact ? 'text-[8px] leading-[11.2px]' : 'text-[9px] leading-[12.6px]';
+            return (
+              <div key={i} className="flex min-w-0 shrink-0 items-center gap-[5px]">
+                <span
+                  className={`inline-flex h-[9px] w-[9px] shrink-0 items-center justify-center rounded-full ${
+                    b.checked
+                      ? 'bg-[var(--mote-accent)] text-white'
+                      : 'border border-[var(--mote-border-strong)] bg-transparent'
+                  }`}
+                >
+                  {b.checked && <Check className="h-[6px] w-[6px]" strokeWidth={3} />}
+                </span>
+                <div
+                  className={`min-w-0 flex-1 truncate ${sizeCls} ${
+                    b.checked ? 'text-[var(--mote-placeholder)] line-through' : 'text-[var(--mote-muted)]'
+                  }`}
+                >
+                  <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} strikethroughAll={!!b.checked} />
+                </div>
+              </div>
+            );
+          }
+
+          case 'quote': {
+            const sizeCls = compact ? 'text-[8px] leading-[11.2px]' : 'text-[9px] leading-[12.6px]';
+            return (
+              <div key={i} className="flex min-w-0 shrink-0 items-stretch gap-[5.5px] py-[0.5px]">
+                <span className="w-[2px] shrink-0 rounded-full bg-[var(--mote-muted)]/45" />
+                <div className={`min-w-0 flex-1 truncate text-[var(--mote-muted)] ${sizeCls}`}>
+                  <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} />
+                </div>
+              </div>
+            );
+          }
+
+          case 'callout': {
+            const tone = calloutToneForVariant(b.variant);
+            const sizeCls = compact ? 'text-[8px] leading-[11px]' : 'text-[9px] leading-[12.2px]';
+            return (
+              <div
+                key={i}
+                className={`flex min-w-0 shrink-0 items-center gap-[5px] rounded-[5px] border px-[6px] py-[3.5px] ${tone.card}`}
+              >
+                <span className={`h-[10px] w-[2.5px] shrink-0 rounded-full ${tone.bar}`} />
+                <div className={`min-w-0 flex-1 truncate text-[var(--mote-fg)]/90 ${sizeCls}`}>
+                  <MiniInlineRuns text={b.text} inlines={b.inlines} compact={compact} />
+                </div>
+              </div>
+            );
+          }
+
+          case 'code': {
+            return (
+              <div
+                key={i}
+                className="relative min-w-0 shrink-0 overflow-hidden rounded-[5px] border border-[var(--mote-border)] bg-black/[0.038] px-[6px] py-[4px] dark:bg-white/[0.06]"
+              >
+                {!compact && b.variant && (
+                  <span className="float-right ml-1.5 rounded-[3px] bg-black/[0.05] px-[3px] py-[0.5px] font-mono text-[6.5px] uppercase leading-[9px] text-[var(--mote-placeholder)] dark:bg-white/[0.08]">
+                    {b.variant}
+                  </span>
+                )}
+                <div
+                  className={`font-mono text-[8px] leading-[11px] text-[var(--mote-fg)]/80 whitespace-pre-wrap break-all ${
+                    compact ? 'line-clamp-2' : 'line-clamp-3'
+                  }`}
+                >
+                  {b.text}
+                </div>
+              </div>
+            );
+          }
+
+          case 'mermaid': {
+            return (
+              <div
+                key={i}
+                className="min-w-0 shrink-0 overflow-hidden rounded-[5px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[6px] py-[4px]"
+              >
+                <div className="mb-[2px] flex items-center gap-[3.5px] text-[7.5px] font-medium text-[var(--mote-muted)]">
+                  <GitBranch className="h-[8.5px] w-[8.5px] shrink-0 text-[var(--mote-accent)]" />
+                  <span>Mermaid</span>
+                </div>
+                <div className="line-clamp-2 font-mono text-[7.5px] leading-[10.5px] text-[var(--mote-fg)]/75 whitespace-pre-wrap break-all">
+                  {b.text}
+                </div>
+              </div>
+            );
+          }
+
+          case 'table': {
+            return (
+              <MiniTable
+                key={i}
+                cells={b.table_cells}
+                rowsCount={b.table_rows}
+                colsCount={b.table_cols}
+                compact={compact}
+              />
+            );
+          }
+
+          case 'image': {
+            const hCls = compact ? 'h-[30px]' : 'h-[54px]';
+            return (
+              <div
+                key={i}
+                className={`flex w-full shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] ${hCls}`}
+              >
+                {b.blob_hash ? (
+                  <img src={blobUrl(b.blob_hash)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                ) : (
+                  <ImageIcon className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                )}
+              </div>
+            );
+          }
+
+          case 'math': {
+            return <MiniMathBlock key={i} latex={b.text || ''} compact={compact} />;
+          }
+
+          case 'whiteboard': {
+            return (
+              <div
+                key={i}
+                className="flex min-w-0 shrink-0 items-center gap-[4px] rounded-[5px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[6px] py-[3.5px]"
+              >
+                <Shapes className="h-[9.5px] w-[9.5px] shrink-0 text-[var(--mote-muted)]" />
+                <span className="min-w-0 flex-1 truncate text-[8.5px] leading-[11.5px] text-[var(--mote-muted)]">
+                  {b.text || 'Whiteboard'}
+                </span>
+              </div>
+            );
+          }
+
+          case 'attachment': {
+            return (
+              <div
+                key={i}
+                className="flex min-w-0 shrink-0 items-center gap-[4px] rounded-[4px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[6px] py-[3px]"
+              >
+                <Paperclip className="h-[9px] w-[9px] shrink-0 text-[var(--mote-muted)]" />
+                <span className="min-w-0 flex-1 truncate text-[8.5px] leading-[11.5px] text-[var(--mote-muted)]">
+                  {b.text || 'Attachment'}
+                </span>
+              </div>
+            );
+          }
+
+          case 'collection': {
+            return (
+              <div
+                key={i}
+                className="flex min-w-0 shrink-0 items-center gap-[4px] rounded-[5px] border border-[var(--mote-accent)]/25 bg-[var(--mote-accent)]/[0.08] px-[6px] py-[3.5px]"
+              >
+                <Layers className="h-[9px] w-[9px] shrink-0 text-[var(--mote-accent)]" />
+                <span className="min-w-0 flex-1 truncate text-[8.5px] font-medium leading-[11.5px] text-[var(--mote-fg)]">
+                  {b.text || 'Collection'}
+                </span>
+              </div>
+            );
+          }
+
+          case 'embed': {
+            return (
+              <div
+                key={i}
+                className="flex min-w-0 shrink-0 items-center gap-[4px] rounded-[5px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[6px] py-[3px]"
+              >
+                <FileText className="h-[9px] w-[9px] shrink-0 text-[var(--mote-accent)]" />
+                <span className="min-w-0 flex-1 truncate text-[8.5px] leading-[11.5px] text-[var(--mote-muted)]">
+                  {b.text || 'Embedded note'}
+                </span>
+              </div>
+            );
+          }
+
+          case 'html': {
+            return (
+              <div
+                key={i}
+                className="flex min-w-0 shrink-0 flex-col gap-[2.5px] overflow-hidden rounded-[5px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[6px] py-[4px]"
+              >
+                <div className="flex min-w-0 items-center gap-[4px]">
+                  <Code2 className="h-[9px] w-[9px] shrink-0 text-[var(--mote-accent)]" />
+                  <span
+                    className={`min-w-0 flex-1 truncate font-medium text-[var(--mote-fg)] ${
+                      compact ? 'text-[7.8px] leading-[10.5px]' : 'text-[8.5px] leading-[11.5px]'
+                    }`}
+                  >
+                    {b.text || 'HTML block'}
+                  </span>
+                </div>
+                {!compact && b.table_cells && b.table_cells.length > 0 ? (
+                  <MiniTable
+                    cells={b.table_cells}
+                    rowsCount={Math.min(b.table_cells.length, 2)}
+                    colsCount={b.table_cols}
+                    compact
+                  />
+                ) : b.variant ? (
+                  <div
+                    className={`truncate text-[var(--mote-muted)] ${
+                      compact ? 'text-[7.2px] leading-[10px]' : 'text-[7.8px] leading-[10.5px]'
+                    }`}
+                  >
+                    {b.variant}
+                  </div>
+                ) : null}
+              </div>
+            );
+          }
+
+          case 'divider': {
+            return <div key={i} className="my-[1.5px] h-[1px] w-full shrink-0 bg-[var(--mote-border)]" />;
+          }
+
+          default:
+            return null;
+        }
+      })}
+    </div>
+  );
+});

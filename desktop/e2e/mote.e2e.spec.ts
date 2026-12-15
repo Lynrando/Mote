@@ -693,6 +693,48 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(stJson.result.isError).toBeFalsy();
     expect(stJson.result.structuredContent.skills_count).toBeGreaterThanOrEqual(5);
     expect(stJson.result.structuredContent.memories_active).toBeGreaterThanOrEqual(1);
+  });
+
+  test('E2E-15: Home Note Cards Render Structured Miniature Previews (Headings, Code, Tables, Inline Marks)', async () => {
+    // Create a rich markdown note at workspace root via API
+    const createRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiHeaders() },
+      body: JSON.stringify({
+        title: 'CDP SQL Preview Spec',
+        tags: ['cdp', 'sql'],
+        content: [
+          '## Base Query',
+          '',
+          'Source `cdp-tag-map.json` with **75 tags** and $N=75$.',
+          '',
+          '```sql',
+          'SELECT base_id, label_value',
+          'FROM persona_labels',
+          '```',
+          '',
+          '| Env | Endpoint |',
+          '| --- | --- |',
+          '| prod | open.volcengineapi.com |',
+          '',
+          '- [x] Verify miniature card styles',
+        ].join('\n'),
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    // Navigate back to Home workspace root
+    await page.getByRole('button', { name: 'Workspace' }).first().click();
+
+    const card = page.locator('.mote-card', { hasText: 'CDP SQL Preview Spec' }).first();
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    const preview = card.locator('[data-mote-card-preview]');
+    await expect(preview).toBeVisible();
+    // Structured SQL code block + miniature HTML table grid must render (not flattened plain excerpt)
+    await expect(preview.locator('table')).toBeVisible({ timeout: 10_000 });
+    await expect(preview).toContainText('Base Query');
+    await expect(preview).toContainText('SELECT base_id, label_value');
+    await expect(preview).toContainText('sql');
 
     // Global invariant: zero uncaught page errors across the entire E2E session
     expect(pageErrors).toEqual([]);

@@ -324,3 +324,68 @@ func TestSessionTokenEnforcement(t *testing.T) {
 		t.Fatalf("valid query token status=%d, want 200 body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestNotePreviewsEndpoint(t *testing.T) {
+	h, _ := setupDesktopExtraServer(t)
+
+	// Create a rich markdown note via POST /api/v1/notes.
+	createBody, _ := json.Marshal(map[string]any{
+		"title":   "SQL Rules",
+		"content": "## Base Query\n\nUse `cdp_tags` with **bold** and $N=75$.\n\n```sql\nSELECT base_id, label_value\nFROM persona_labels\n```\n\n| Key | Value |\n| --- | --- |\n| env | prod |\n",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewReader(createBody))
+	req.Host = "127.0.0.1:5230"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/notes status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("decode created note failed: err=%v body=%s", err, rec.Body.String())
+	}
+
+	// Fetch structured preview blocks in batch.
+	prevBody, _ := json.Marshal(map[string]any{
+		"ids":   []string{created.ID, "non-existent-id"},
+		"limit": 9,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/notes/previews", bytes.NewReader(prevBody))
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/notes/previews status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Previews map[string]struct {
+			UpdatedAt int64 `json:"updated_at"`
+			Blocks    []struct {
+				Kind       string     `json:"kind"`
+				Variant    string     `json:"variant"`
+				Text       string     `json:"text"`
+				TableCells [][]string `json:"table_cells"`
+			} `json:"blocks"`
+		} `json:"previews"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode previews response: %v", err)
+	}
+	item, ok := resp.Previews[created.ID]
+	if !ok {
+		t.Fatalf("expected preview for %s, got keys: %+v", created.ID, resp.Previews)
+	}
+	var kinds []string
+	for _, b := range item.Blocks {
+		kinds = append(kinds, b.Kind)
+	}
+	joined := strings.Join(kinds, ",")
+	for _, want := range []string{"heading", "paragraph", "code", "table"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected block kind %q in %v", want, kinds)
+		}
+	}
+}

@@ -1,3 +1,5 @@
+import React from 'react';
+import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -5,6 +7,7 @@ import { parseMoteDeepLink } from './state/useWorkspace';
 import { computeLineDiff, formatHumanDate, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
 import { resolveOptionColorClass } from './views/collections/collectionQuery';
 import { MoteApiClient } from './api/client';
+import { MiniNotePreview } from './components/MiniNotePreview';
 
 describe('Mote Electron Frontend Core', () => {
   it('parses mote:// deep links across all surfaces and split flag', () => {
@@ -102,5 +105,45 @@ describe('Mote Electron Frontend Core', () => {
       const text = fs.readFileSync(file, 'utf8');
       expect(text, `Forbidden sparkles icon found in ${file}`).not.toMatch(/\bSparkles\b/);
     }
+  });
+
+  it('renders structured miniature note preview blocks (headings, code, table, inline marks, tasks)', () => {
+    const { container } = render(
+      <MiniNotePreview
+        blobUrl={(sha) => `/api/v1/blobs/${sha}`}
+        blocks={[
+          { kind: 'heading', level: 2, text: 'Base Query' },
+          {
+            kind: 'paragraph',
+            text: 'Use cdp_tags and API Docs',
+            inlines: [
+              { text: 'Use ' },
+              { text: 'cdp_tags', code: true },
+              { text: ' and ' },
+              { text: 'API Docs', note_link: true },
+            ],
+          },
+          { kind: 'code', variant: 'sql', text: 'SELECT base_id\nFROM persona_labels' },
+          {
+            kind: 'table',
+            table_rows: 2,
+            table_cols: 2,
+            table_cells: [
+              ['Key', 'Value'],
+              ['env', 'prod'],
+            ],
+          },
+          { kind: 'task', checked: true, text: 'Ship structured previews' },
+          { kind: 'callout', variant: 'tip', text: 'Zero workspace payload bloat' },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain('Base Query');
+    expect(container.textContent).toContain('SELECT base_id');
+    expect(container.textContent).toContain('sql');
+    expect(container.querySelector('table')).not.toBeNull();
+    expect(container.querySelectorAll('table tr')).toHaveLength(2);
+    expect(container.textContent).toContain('Ship structured previews');
+    expect(container.textContent).toContain('Zero workspace payload bloat');
   });
 });

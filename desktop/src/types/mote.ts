@@ -171,6 +171,59 @@ export interface NoteDetail extends NoteSummary {
   properties?: Record<string, NotePropertyValue>;
 }
 
+export interface PreviewInlineSeg {
+  text: string;
+  is_math?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  strike?: boolean;
+  underline?: boolean;
+  code?: boolean;
+  link?: boolean;
+  note_link?: boolean;
+  text_color?: string;
+  highlight_bg?: string;
+}
+
+export type PreviewBlockKind =
+  | 'heading'
+  | 'paragraph'
+  | 'bullet'
+  | 'ordered'
+  | 'task'
+  | 'quote'
+  | 'callout'
+  | 'code'
+  | 'mermaid'
+  | 'table'
+  | 'image'
+  | 'divider'
+  | 'math'
+  | 'whiteboard'
+  | 'attachment'
+  | 'collection'
+  | 'embed'
+  | 'html';
+
+export interface PreviewBlock {
+  kind: PreviewBlockKind;
+  level?: number;
+  text?: string;
+  inlines?: PreviewInlineSeg[];
+  variant?: string;
+  checked?: boolean;
+  blob_hash?: string;
+  table_rows?: number;
+  table_cols?: number;
+  table_cells?: string[][];
+}
+
+export interface NotePreview {
+  updated_at: number;
+  cover_blob_hash?: string;
+  blocks: PreviewBlock[];
+}
+
 export interface Template {
   id: string;
   database_id?: string | null;

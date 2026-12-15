@@ -33,6 +33,7 @@ import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { Checkbox } from '../components/Checkbox';
+import { MiniNotePreview, useNotePreviews, type PreviewTarget } from '../components/MiniNotePreview';
 import { SEMANTIC_COLORS, parsePropertyConfig, resolveOption } from './collections/collectionQuery';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { Database, NotePropertyValue, NoteSummary, WhiteboardSummary } from '../types/mote';
@@ -258,30 +259,85 @@ export default function HomeView({
     return map;
   }, [workspace?.property_values]);
 
-  const folderItemStats = (fid: string) => {
-    const childNotes = (workspace?.notes || []).filter((n) => !n.deleted_at && !n.effective_hidden && !n.database_id && n.folder_id === fid);
-    const childBoards = (workspace?.whiteboards || []).filter((w) => !w.deleted_at && !w.is_embedded && !w.hidden_at && w.folder_id === fid);
-    const childCols = (workspace?.databases || []).filter((d) => !d.deleted_at && !d.hidden_at && d.folder_id === fid);
-    const childFolders = (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden && f.parent_id === fid);
-    const total = childNotes.length + childBoards.length + childCols.length + childFolders.length;
-    const newestNote = [...childNotes].sort((a, b) => b.updated_at - a.updated_at)[0];
-    const previewTitle =
-      newestNote?.title ||
-      childCols[0]?.name ||
-      childBoards[0]?.title ||
-      childFolders[0]?.name ||
-      '';
-    const previewExcerpt = newestNote?.excerpt || '';
-    return {
-      total,
-      hasFolders: childFolders.length > 0,
-      hasCols: childCols.length > 0,
-      hasBoards: childBoards.length > 0,
-      sheetCount: Math.min(3, total),
-      previewTitle,
-      previewExcerpt,
+  const folderStatsById = useMemo(() => {
+    const out = new Map<
+      string,
+      {
+        total: number;
+        hasFolders: boolean;
+        hasCols: boolean;
+        hasBoards: boolean;
+        sheetCount: number;
+        previewTitle: string;
+        previewExcerpt: string;
+        previewNoteId: string | null;
+        previewNoteUpdatedAt: number;
+      }
+    >();
+    const allNotes = (workspace?.notes || []).filter((n) => !n.deleted_at && !n.effective_hidden && !n.database_id);
+    const allBoards = (workspace?.whiteboards || []).filter((w) => !w.deleted_at && !w.is_embedded && !w.hidden_at);
+    const allCols = (workspace?.databases || []).filter((d) => !d.deleted_at && !d.hidden_at);
+    const allFolders = (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden);
+
+    for (const f of subfolders) {
+      const fid = f.id;
+      const childNotes = allNotes.filter((n) => n.folder_id === fid);
+      const childBoards = allBoards.filter((w) => w.folder_id === fid);
+      const childCols = allCols.filter((d) => d.folder_id === fid);
+      const childFolders = allFolders.filter((cf) => cf.parent_id === fid);
+      const total = childNotes.length + childBoards.length + childCols.length + childFolders.length;
+      const newestNote = [...childNotes].sort((a, b) => b.updated_at - a.updated_at)[0];
+      const previewTitle =
+        newestNote?.title ||
+        childCols[0]?.name ||
+        childBoards[0]?.title ||
+        childFolders[0]?.name ||
+        '';
+      out.set(fid, {
+        total,
+        hasFolders: childFolders.length > 0,
+        hasCols: childCols.length > 0,
+        hasBoards: childBoards.length > 0,
+        sheetCount: Math.min(3, total),
+        previewTitle,
+        previewExcerpt: newestNote?.excerpt || '',
+        previewNoteId: newestNote?.id || null,
+        previewNoteUpdatedAt: newestNote?.updated_at || 0,
+      });
+    }
+    return out;
+  }, [subfolders, workspace?.databases, workspace?.folders, workspace?.notes, workspace?.whiteboards]);
+
+  const folderItemStats = (fid: string) =>
+    folderStatsById.get(fid) || {
+      total: 0,
+      hasFolders: false,
+      hasCols: false,
+      hasBoards: false,
+      sheetCount: 0,
+      previewTitle: '',
+      previewExcerpt: '',
+      previewNoteId: null,
+      previewNoteUpdatedAt: 0,
     };
-  };
+
+  // Batch-load structured miniature preview blocks for visible grid Note Cards & Folder Front-Sheets
+  const previewTargets = useMemo<PreviewTarget[]>(() => {
+    if (viewMode !== 'grid') return [];
+    const list: PreviewTarget[] = [];
+    for (const n of notes) {
+      list.push({ id: n.id, updated_at: n.updated_at || n.created_at || 0 });
+    }
+    for (const f of subfolders) {
+      const st = folderStatsById.get(f.id);
+      if (st?.previewNoteId) {
+        list.push({ id: st.previewNoteId, updated_at: st.previewNoteUpdatedAt });
+      }
+    }
+    return list;
+  }, [folderStatsById, notes, subfolders, viewMode]);
+
+  const notePreviews = useNotePreviews(api, previewTargets, 9);
 
   const commitFolder = async () => {
     const name = folderDraft.trim();
@@ -1154,11 +1210,20 @@ export default function HomeView({
                         {stats.sheetCount >= 2 && (
                           <div className="absolute inset-x-1.5 top-[7%] bottom-0 origin-bottom rotate-[2.6deg] translate-x-[2.5%] rounded-[10px] border-[0.75px] border-black/10 bg-white/94 shadow-sm transition-transform duration-250 ease-out group-hover:-translate-y-[17px] group-hover:rotate-[4deg] dark:border-white/14 dark:bg-[#283450]" />
                         )}
-                        <div className="absolute inset-x-0 top-[14%] bottom-0 rounded-[10px] border-[0.75px] border-black/10 bg-white p-2.5 shadow-md transition-transform duration-200 ease-out group-hover:-translate-y-[20px] dark:border-white/16 dark:bg-[#1e273e]">
+                        <div className="absolute inset-x-0 top-[14%] bottom-0 overflow-hidden rounded-[10px] border-[0.75px] border-black/10 bg-white p-2.5 shadow-md transition-transform duration-200 ease-out group-hover:-translate-y-[20px] dark:border-white/16 dark:bg-[#1e273e]">
                           <div className="truncate text-[10px] font-semibold text-[var(--mote-fg)]">
                             {stats.previewTitle}
                           </div>
-                          {stats.previewExcerpt ? (
+                          {stats.previewNoteId && (notePreviews[stats.previewNoteId]?.blocks.length || 0) > 0 ? (
+                            <div className="mt-1 overflow-hidden">
+                              <MiniNotePreview
+                                blocks={notePreviews[stats.previewNoteId].blocks}
+                                maxBlocks={4}
+                                compact
+                                blobUrl={(sha) => api.blobUrl(sha, 240)}
+                              />
+                            </div>
+                          ) : stats.previewExcerpt ? (
                             <p className="mt-1 line-clamp-3 text-[8.5px] leading-[12px] text-[var(--mote-muted)]">
                               {stats.previewExcerpt}
                             </p>
@@ -1505,28 +1570,49 @@ export default function HomeView({
                         )}
                       </div>
 
-                      {n.cover_blob_hash && (
-                        <img
-                          src={api.blobUrl(n.cover_blob_hash)}
-                          alt=""
-                          loading="lazy"
-                          className="mt-2 h-[54px] w-full shrink-0 rounded-[10px] object-cover"
-                        />
-                      )}
-
-                      {n.excerpt ? (
-                        <p
-                          className="mt-1.5 flex-1 overflow-hidden text-[10px] leading-[14.5px] text-[var(--mote-muted)]"
-                          style={{
-                            WebkitMaskImage: 'linear-gradient(180deg, #000 70%, transparent 100%)',
-                            maskImage: 'linear-gradient(180deg, #000 70%, transparent 100%)',
-                          }}
-                        >
-                          {n.excerpt}
-                        </p>
-                      ) : (
-                        <p className="mt-2 text-[10px] italic text-[var(--mote-placeholder)]">Empty note</p>
-                      )}
+                      {(() => {
+                        const preview = notePreviews[n.id];
+                        const previewBlocks = preview?.blocks || [];
+                        const coverHash = n.cover_blob_hash || preview?.cover_blob_hash || '';
+                        const coverAlreadyInBlocks =
+                          Boolean(coverHash) && previewBlocks.some((b) => b.kind === 'image' && b.blob_hash === coverHash);
+                        const showCover = Boolean(coverHash && !coverAlreadyInBlocks);
+                        return (
+                          <>
+                            {showCover && (
+                              <img
+                                src={api.blobUrl(coverHash, 320)}
+                                alt=""
+                                loading="lazy"
+                                className="mt-2 h-[54px] w-full shrink-0 rounded-[8px] object-cover"
+                              />
+                            )}
+                            <div
+                              data-mote-card-preview
+                              className="mt-1.5 min-h-0 flex-1 overflow-hidden"
+                              style={{
+                                WebkitMaskImage: 'linear-gradient(180deg, #000 76%, transparent 100%)',
+                                maskImage: 'linear-gradient(180deg, #000 76%, transparent 100%)',
+                              }}
+                            >
+                              {previewBlocks.length > 0 ? (
+                                <MiniNotePreview
+                                  blocks={previewBlocks}
+                                  maxBlocks={9}
+                                  compact={false}
+                                  blobUrl={(sha) => api.blobUrl(sha, 320)}
+                                />
+                              ) : n.excerpt ? (
+                                <p className="m-0 text-[9.5px] leading-[14px] text-[var(--mote-muted)]">
+                                  {n.excerpt}
+                                </p>
+                              ) : (
+                                <p className="mt-0.5 text-[10px] italic text-[var(--mote-placeholder)]">Empty note</p>
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </div>
 
                     {/* Borderless 18px Footer: clickable borderless #tag pills OR hover-only "Edited …" + bottom-right amber star pill */}

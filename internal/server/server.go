@@ -230,6 +230,7 @@ func (s *Server) buildHandler() http.Handler {
 	// Notes CRUD + append + restore + backlinks + headings + revisions + single-note markdown export
 	mux.HandleFunc("GET /api/v1/notes", s.handleListOrSearchNotes)
 	mux.HandleFunc("GET /api/v1/notes/search", s.handleListOrSearchNotes)
+	mux.HandleFunc("POST /api/v1/notes/previews", s.handleNotePreviews)
 	mux.HandleFunc("POST /api/v1/notes", s.handleCreateNote)
 	mux.HandleFunc("GET /api/v1/notes/{id}", s.handleGetNote)
 	mux.HandleFunc("PATCH /api/v1/notes/{id}", s.handleUpdateNote)

@@ -19,6 +19,7 @@ import type {
   ListSkillsResult,
   MemoryItem,
   NoteDetail,
+  NotePreview,
   OutlinkItem,
   PropertyDefinition,
   RevisionSummary,
@@ -171,6 +172,10 @@ export class MoteApiClient {
   // Notes
   getNote(id: string): Promise<NoteDetail> {
     return this.request('GET', `/api/v1/notes/${encodeURIComponent(id)}`);
+  }
+
+  getNotePreviews(ids: string[], limit = 9): Promise<{ previews: Record<string, NotePreview> }> {
+    return this.request('POST', '/api/v1/notes/previews', { ids, limit });
   }
 
   createNote(input: {

@@ -558,3 +558,69 @@ func (s *Server) handleSidecarMetrics(w http.ResponseWriter, _ *http.Request) {
 		"go_version":     runtime.Version(),
 	})
 }
+
+type notePreviewPayload struct {
+	UpdatedAt     int64                 `json:"updated_at"`
+	CoverBlobHash string                `json:"cover_blob_hash,omitempty"`
+	Blocks        []tiptap.PreviewBlock `json:"blocks"`
+}
+
+func (s *Server) handleNotePreviews(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "store unavailable")
+		return
+	}
+	var req struct {
+		IDs   []string `json:"ids"`
+		Limit int      `json:"limit"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 9
+	}
+	if limit > 16 {
+		limit = 16
+	}
+	const maxIDs = 120
+	seen := make(map[string]struct{}, min(len(req.IDs), maxIDs))
+	previews := make(map[string]notePreviewPayload, min(len(req.IDs), maxIDs))
+	ctx := r.Context()
+
+	for _, rawID := range req.IDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if len(seen) > maxIDs {
+			break
+		}
+		n, err := s.store.GetNote(ctx, id)
+		if err != nil || n == nil || n.DeletedAt != nil {
+			continue
+		}
+		blocks, firstImg := tiptap.ExtractPreviewBlocks(n.ContentJSON, limit)
+		if blocks == nil {
+			blocks = []tiptap.PreviewBlock{}
+		}
+		cover := strings.TrimSpace(n.CoverBlobHash)
+		if cover == "" {
+			cover = firstImg
+		}
+		previews[id] = notePreviewPayload{
+			UpdatedAt:     n.UpdatedAt,
+			CoverBlobHash: cover,
+			Blocks:        blocks,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"previews": previews,
+	})
+}
