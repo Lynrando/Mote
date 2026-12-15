@@ -392,7 +392,7 @@ export function Sidebar({
   };
 
   const rowCls = (active: boolean) =>
-    `group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] px-[8px] text-[13px] leading-[20px] transition-colors ${
+    `group relative flex h-[32px] w-full cursor-pointer items-center gap-[8px] rounded-[9px] pl-[10px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
       active
         ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
         : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
@@ -762,7 +762,7 @@ export function Sidebar({
             >
               <Inbox className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
               <span className="min-w-0 flex-1 truncate text-left">Inbox</span>
-              <span className="flex items-center gap-1.5 pr-1">
+              <span className="flex shrink-0 items-center justify-end gap-1.5">
                 {inboxCounts.stale > 0 && (
                   <span
                     title={`${inboxCounts.stale} stale memo(s)`}
@@ -770,7 +770,9 @@ export function Sidebar({
                   />
                 )}
                 {inboxCounts.total > 0 && (
-                  <span className="text-[12px] tabular-nums text-[var(--mote-muted)]">{inboxCounts.total}</span>
+                  <span className="inline-flex w-[24px] items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                    {inboxCounts.total}
+                  </span>
                 )}
               </span>
             </button>
@@ -783,7 +785,9 @@ export function Sidebar({
               <Hash className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
               <span className="min-w-0 flex-1 truncate text-left">Tags</span>
               {activeTagsCount > 0 && (
-                <span className="pr-1 text-[12px] tabular-nums text-[var(--mote-muted)]">{activeTagsCount}</span>
+                <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                  {activeTagsCount}
+                </span>
               )}
             </button>
             <button
@@ -971,7 +975,9 @@ export function Sidebar({
                   <Blocks className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
                   <span className="min-w-0 flex-1 truncate text-left">Skills</span>
                   {skillsCount > 0 && (
-                    <span className="pr-1 text-[12px] tabular-nums text-[var(--mote-muted)]">{skillsCount}</span>
+                    <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                      {skillsCount}
+                    </span>
                   )}
                 </button>
                 <button
@@ -986,7 +992,9 @@ export function Sidebar({
                   <Brain className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
                   <span className="min-w-0 flex-1 truncate text-left">Memory</span>
                   {memoryCount > 0 && (
-                    <span className="pr-1 text-[12px] tabular-nums text-[var(--mote-muted)]">{memoryCount}</span>
+                    <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                      {memoryCount}
+                    </span>
                   )}
                 </button>
               </div>
