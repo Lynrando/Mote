@@ -1954,6 +1954,9 @@ func (s *Service) DeleteCollection(ctx context.Context, ref string, permanent bo
 	if err != nil {
 		return nil, err
 	}
+	if existing.ID == model.SysCollectionMemoryID {
+		return nil, &BadRequestError{Code: "system_collection_protected", Message: "built-in Memory collection cannot be deleted"}
+	}
 
 	nowMs := s.nowMs()
 	snapshot := ws.buildCollectionDetail(*existing)

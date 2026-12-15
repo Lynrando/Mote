@@ -110,7 +110,21 @@ func annotationsForTool(name string) *toolAnnotations {
 		"get_note_block",
 		"list_note_revisions",
 		"get_note_revision",
-		"get_template":
+		"get_template",
+		"list_skills",
+		"get_skill",
+		"get_skill_sync_status",
+		"list_inbox",
+		"get_inbox_policy",
+		"lint_workspace",
+		"list_memories",
+		"recall_memories",
+		"get_graph",
+		"list_trash",
+		"get_sync_status",
+		"get_workspace_config",
+		"list_vaults",
+		"get_workspace_status":
 		return makeToolAnnotations(true, false, true)
 
 	// Destructive delete / clear / overwrite operations.
@@ -128,7 +142,11 @@ func annotationsForTool(name string) *toolAnnotations {
 		"collection_template_delete",
 		"delete_comment",
 		"delete_note_block",
-		"restore_note_revision":
+		"restore_note_revision",
+		"delete_skill",
+		"delete_memory",
+		"empty_trash",
+		"delete_tag":
 		return makeToolAnnotations(false, true, false)
 
 	// Non-destructive idempotent updates, upserts, and restores.
@@ -157,7 +175,27 @@ func annotationsForTool(name string) *toolAnnotations {
 		"link_unlinked_mention",
 		"export_note",
 		"export_whiteboard_mermaid",
-		"seed_demo_workspace":
+		"seed_demo_workspace",
+		"update_skill",
+		"reset_builtin_skill",
+		"sync_skills",
+		"import_skill",
+		"triage_inbox_item",
+		"snooze_inbox_item",
+		"sweep_inbox",
+		"update_inbox_policy",
+		"apply_lint_fixes",
+		"update_memory",
+		"verify_memory",
+		"import_external_memories",
+		"export_memories",
+		"restore_note",
+		"rename_tag",
+		"export_workspace_zip",
+		"trigger_sync",
+		"run_sync_gc",
+		"update_workspace_config",
+		"open_in_app":
 		return makeToolAnnotations(false, false, true)
 
 	// Non-destructive additive create / append operations.
@@ -195,6 +233,7 @@ type callToolResult struct {
 type Engine struct {
 	ops           *noteops.Service
 	broker        *events.Broker
+	extras        EngineExtras
 	serverVersion string
 
 	subMu sync.RWMutex
@@ -641,6 +680,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 	base = append(base, e.commentToolDefinitions()...)
 	base = append(base, e.blocksAndHistoryToolDefinitions()...)
 	base = append(base, e.demoToolDefinitions()...)
+	base = append(base, e.workspaceExtToolDefinitions()...)
 	for i := range base {
 		if base[i].Annotations == nil {
 			base[i].Annotations = annotationsForTool(base[i].Name)
@@ -1080,6 +1120,9 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 		if resp, handled := e.handleDemoToolCall(ctx, req.ID, params.Name, params.Arguments); handled {
 			return resp
 		}
+		if resp, handled := e.handleWorkspaceExtToolCall(ctx, req.ID, params.Name, params.Arguments); handled {
+			return resp
+		}
 		return errorResp(req.ID, ErrCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))
 	}
 }
@@ -1107,6 +1150,7 @@ func (e *Engine) resourceDefinitions() []resourceDefinition {
 	}
 	res = append(res, e.collectionResourceDefinitions()...)
 	res = append(res, e.whiteboardResourceDefinitions()...)
+	res = append(res, e.workspaceExtResourceDefinitions()...)
 	return res
 }
 
@@ -1121,6 +1165,7 @@ func (e *Engine) resourceTemplateDefinitions() []resourceTemplateDefinition {
 	}
 	tpls = append(tpls, e.collectionResourceTemplateDefinitions()...)
 	tpls = append(tpls, e.whiteboardResourceTemplateDefinitions()...)
+	tpls = append(tpls, e.workspaceExtResourceTemplateDefinitions()...)
 	return tpls
 }
 
@@ -1204,6 +1249,9 @@ func (e *Engine) handleResourcesRead(ctx context.Context, req RPCRequest) *RPCRe
 
 	default:
 		if resp, handled := e.handleWhiteboardResourceRead(ctx, req.ID, uri); handled {
+			return resp
+		}
+		if resp, handled := e.handleWorkspaceExtResourceRead(ctx, req.ID, uri); handled {
 			return resp
 		}
 		return errorResp(req.ID, ErrCodeResourceNotFound, fmt.Sprintf("unknown resource URI: %s", uri))

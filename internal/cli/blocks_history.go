@@ -717,8 +717,33 @@ func (r *Runner) runHistory(ctx context.Context, opts GlobalOptions, args []stri
 		r.printNoteOneLine("Restored", note.NoteSummary)
 		return nil
 
+	case "snapshot", "save":
+		fs := flag.NewFlagSet("history snapshot", flag.ContinueOnError)
+		fs.SetOutput(r.ErrOut)
+		if _, err := parseSubcommandFlags(fs, &opts, rest); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return fmt.Errorf("usage: mote history snapshot <note-ref> [--json]")
+		}
+		client, cleanup, err := r.openClient(ctx, opts)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		rev, err := client.CreateNoteRevision(ctx, strings.Join(fs.Args(), " "))
+		if err != nil {
+			return err
+		}
+		if opts.JSONOut {
+			return r.writeJSON(rev)
+		}
+		fmt.Fprintf(r.Out, "Saved revision %s for note %s\n", rev.ID, rev.NoteID)
+		return nil
+
 	default:
-		return fmt.Errorf("unknown history subcommand %q (expected ls, show, or restore)", sub)
+		return fmt.Errorf("unknown history subcommand %q (expected ls, show, restore, or snapshot)", sub)
 	}
 }
 

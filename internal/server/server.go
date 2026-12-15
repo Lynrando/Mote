@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/mcp"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
@@ -84,8 +86,10 @@ func New(deps Dependencies) *Server {
 		desktopSettings = config.NewDesktopSettingsStore(deps.Config)
 	}
 	var mcpHandler *mcp.HTTPHandler
+	var mcpEngine *mcp.Engine
 	if ops != nil {
-		mcpHandler = mcp.NewHTTPHandler(mcp.NewEngine(ops, deps.Version))
+		mcpEngine = mcp.NewEngine(ops, deps.Version)
+		mcpHandler = mcp.NewHTTPHandler(mcpEngine)
 	}
 	sessionToken := strings.TrimSpace(deps.SessionToken)
 	if sessionToken == "" {
@@ -106,6 +110,47 @@ func New(deps Dependencies) *Server {
 		sseKeepaliveInterval: 25 * time.Second,
 		desktopOpenURLFn:     deps.DesktopOpenURL,
 		serverInfoReadyCh:    make(chan struct{}),
+	}
+	if mcpEngine != nil {
+		dataDir := ""
+		if deps.Config != nil {
+			dataDir = deps.Config.DataDir
+		}
+		ext := mcp.EngineExtras{
+			BlobService: deps.BlobService,
+			DataDir:     dataDir,
+			OpenURLFn: func(rawURL string) error {
+				if fn := s.getDesktopOpenURLHandler(); fn != nil {
+					return fn(rawURL)
+				}
+				if s.broker != nil {
+					s.broker.Publish(model.ChangeEvent{Entity: "desktop", ID: rawURL, Action: "open_url"})
+				}
+				return nil
+			},
+		}
+		if deps.SyncManager != nil {
+			sm := deps.SyncManager
+			ext.SyncStatusFn = func() any { return sm.Status() }
+			ext.SyncNowFn = func(ctx context.Context) (any, error) {
+				if !sm.Enabled() {
+					return nil, fmt.Errorf("sync folder is not configured")
+				}
+				sm.InvalidateBlobCache()
+				rep, err := sm.SyncNow(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"status": sm.Status(), "report": rep}, nil
+			}
+			ext.SyncGCFn = func(ctx context.Context, dryRun bool) (any, error) {
+				if !sm.Enabled() {
+					return nil, fmt.Errorf("sync folder is not configured")
+				}
+				return sm.GC(ctx, syncfolder.GCOptions{DryRun: dryRun})
+			}
+		}
+		mcpEngine.SetExtras(ext)
 	}
 	s.handler = s.buildHandler()
 	return s
@@ -168,7 +213,9 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/vaults/record", s.handleRecordVault)
 	mux.HandleFunc("POST /api/v1/markdown/parse", s.handleMarkdownParse)
 	mux.HandleFunc("POST /api/v1/markdown/stringify", s.handleMarkdownStringify)
+	mux.HandleFunc("GET /api/v1/trash", s.handleListTrash)
 	mux.HandleFunc("DELETE /api/v1/trash", s.handleEmptyTrash)
+	mux.HandleFunc("GET /api/v1/status", s.handleWorkspaceStatus)
 	mux.HandleFunc("GET /api/v1/graph", s.handleGetGraph)
 	mux.HandleFunc("GET /api/v1/sidecar/metrics", s.handleSidecarMetrics)
 
@@ -302,7 +349,42 @@ func (s *Server) buildHandler() http.Handler {
 	// Search, tags, export, import & demo workspace seeder
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/tags", s.handleListTags)
+	mux.HandleFunc("PATCH /api/v1/tags/{tag}", s.handleRenameTag)
 	mux.HandleFunc("DELETE /api/v1/tags/{tag}", s.handleDeleteTag)
+
+	// Agent-Native System Spaces: Skills, Inbox, Lint, Unified Agent Memory
+	mux.HandleFunc("GET /api/v1/skills", s.handleListSkills)
+	mux.HandleFunc("POST /api/v1/skills", s.handleCreateSkill)
+	mux.HandleFunc("GET /api/v1/skills/config", s.handleGetSkillSyncConfig)
+	mux.HandleFunc("PATCH /api/v1/skills/config", s.handleUpdateSkillSyncConfig)
+	mux.HandleFunc("POST /api/v1/skills/sync", s.handleSyncSkills)
+	mux.HandleFunc("POST /api/v1/skills/import", s.handleImportSkill)
+	mux.HandleFunc("GET /api/v1/skills/{slug}", s.handleGetSkill)
+	mux.HandleFunc("PATCH /api/v1/skills/{slug}", s.handleUpdateSkill)
+	mux.HandleFunc("DELETE /api/v1/skills/{slug}", s.handleDeleteSkill)
+	mux.HandleFunc("POST /api/v1/skills/{slug}/reset", s.handleResetBuiltinSkill)
+
+	mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
+	mux.HandleFunc("POST /api/v1/inbox", s.handleCaptureInbox)
+	mux.HandleFunc("GET /api/v1/inbox/policy", s.handleGetInboxPolicy)
+	mux.HandleFunc("PATCH /api/v1/inbox/policy", s.handleUpdateInboxPolicy)
+	mux.HandleFunc("POST /api/v1/inbox/sweep", s.handleSweepInbox)
+	mux.HandleFunc("POST /api/v1/inbox/{id}/triage", s.handleTriageInboxItem)
+	mux.HandleFunc("POST /api/v1/inbox/{id}/snooze", s.handleSnoozeInboxItem)
+
+	mux.HandleFunc("POST /api/v1/lint", s.handleLintWorkspace)
+	mux.HandleFunc("POST /api/v1/lint/fix", s.handleApplyLintFixes)
+
+	mux.HandleFunc("GET /api/v1/memory", s.handleListMemories)
+	mux.HandleFunc("POST /api/v1/memory", s.handleRemember)
+	mux.HandleFunc("POST /api/v1/memory/recall", s.handleRecallMemories)
+	mux.HandleFunc("POST /api/v1/memory/import", s.handleImportMemories)
+	mux.HandleFunc("POST /api/v1/memory/export", s.handleExportMemories)
+	mux.HandleFunc("GET /api/v1/memory/{id}", s.handleGetMemory)
+	mux.HandleFunc("PATCH /api/v1/memory/{id}", s.handleUpdateMemory)
+	mux.HandleFunc("DELETE /api/v1/memory/{id}", s.handleDeleteMemory)
+	mux.HandleFunc("POST /api/v1/memory/{id}/verify", s.handleVerifyMemory)
+	mux.HandleFunc("POST /api/v1/memory/{id}/supersede", s.handleSupersedeMemory)
 	mux.HandleFunc("GET /api/v1/export/zip", s.handleExportZip)
 	mux.HandleFunc("POST /api/v1/import/zip", s.handleImportZip)
 	mux.HandleFunc("POST /api/v1/import/markdown", s.handleImportMarkdown)

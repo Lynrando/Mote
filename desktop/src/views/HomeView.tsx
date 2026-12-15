@@ -34,6 +34,7 @@ import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { Checkbox } from '../components/Checkbox';
 import { SEMANTIC_COLORS, parsePropertyConfig, resolveOption } from './collections/collectionQuery';
+import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { Database, NotePropertyValue, NoteSummary, WhiteboardSummary } from '../types/mote';
 
 type BatchItemKey = `note:${string}` | `board:${string}` | `col:${string}` | `folder:${string}`;
@@ -141,18 +142,43 @@ export default function HomeView({
     [filter, folderId, prefs.home_note_id, tag, workspace?.notes],
   );
 
+  const skillSubtreeIds = useMemo(() => {
+    const set = new Set<string>([SYS_FOLDER_SKILLS_ID]);
+    let grew = true;
+    const rawFolders = workspace?.folders || [];
+    while (grew) {
+      grew = false;
+      for (const f of rawFolders) {
+        if (f.parent_id && set.has(f.parent_id) && !set.has(f.id)) {
+          set.add(f.id);
+          grew = true;
+        }
+      }
+    }
+    return set;
+  }, [workspace?.folders]);
+
   const subfolders = useMemo(() => {
     if (filter !== 'all' || tag) return [];
     const list = (workspace?.folders || []).filter(
-      (f) => !f.deleted_at && !f.effective_hidden && (f.parent_id ?? null) === (folderId ?? null),
+      (f) =>
+        !f.deleted_at &&
+        !f.effective_hidden &&
+        f.id !== SYS_FOLDER_INBOX_ID &&
+        !skillSubtreeIds.has(f.id) &&
+        (f.parent_id ?? null) === (folderId ?? null),
     );
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [filter, folderId, tag, workspace?.folders]);
+  }, [filter, folderId, skillSubtreeIds, tag, workspace?.folders]);
 
   const collections = useMemo(() => {
     if (filter !== 'all' || tag) return [];
     return (workspace?.databases || []).filter(
-      (d) => !d.deleted_at && !d.hidden_at && (d.folder_id ?? null) === (folderId ?? null),
+      (d) =>
+        !d.deleted_at &&
+        !d.hidden_at &&
+        d.id !== SYS_COLLECTION_MEMORY_ID &&
+        (d.folder_id ?? null) === (folderId ?? null),
     );
   }, [filter, folderId, tag, workspace?.databases]);
 
@@ -169,12 +195,14 @@ export default function HomeView({
   const notes = useMemo(() => {
     return (workspace?.notes || []).filter((n) => {
       if (n.deleted_at || n.effective_hidden || n.database_id) return false;
+      if (n.folder_id && skillSubtreeIds.has(n.folder_id)) return false;
+      if (!tag && filter === 'all' && !folderId && n.folder_id === SYS_FOLDER_INBOX_ID) return false;
       if (tag) return n.tags?.includes(tag);
       if (filter === 'favorites') return Boolean(n.pinned);
       if (filter === 'tags') return false;
       return (n.folder_id ?? null) === (folderId ?? null);
     });
-  }, [filter, folderId, tag, workspace?.notes]);
+  }, [filter, folderId, skillSubtreeIds, tag, workspace?.notes]);
 
   // Interleave Collections + Canvases + Notes sorted together by active sort field & direction (1:1 main)
   const interleavedItems = useMemo<UnifiedGalleryItem[]>(() => {

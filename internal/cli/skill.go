@@ -94,24 +94,49 @@ func bundledSkillRelPaths(files []bundledSkillFile) []string {
 }
 
 func (r *Runner) runSkill(ctx context.Context, opts GlobalOptions, args []string) error {
-	_ = ctx
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mote skill <show|install|status|uninstall> [--target agents|claude|codex|cursor|agy|all] [--dir <path>] [--force] [--json]")
+		return r.runVaultSkillList(ctx, opts, nil)
 	}
 	sub := args[0]
 	rest := args[1:]
 
 	switch sub {
+	case "ls", "list":
+		return r.runVaultSkillList(ctx, opts, rest)
 	case "show", "cat", "print":
+		// Preserve legacy `mote skill show [--file ...] [--json]` for bundled mote skill,
+		// while `mote skill show <slug>` inspects a managed Skill inside Mote's Vault.
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			return r.runVaultSkillShow(ctx, opts, rest[0], rest[1:])
+		}
 		return r.runSkillShow(opts, rest)
-	case "install", "sync":
+	case "create", "add", "new":
+		return r.runVaultSkillCreate(ctx, opts, rest)
+	case "update", "edit":
+		return r.runVaultSkillUpdate(ctx, opts, rest)
+	case "enable":
+		return r.runVaultSkillSetEnabled(ctx, opts, rest, true)
+	case "disable":
+		return r.runVaultSkillSetEnabled(ctx, opts, rest, false)
+	case "reset":
+		return r.runVaultSkillReset(ctx, opts, rest)
+	case "sync":
+		return r.runVaultSkillSync(ctx, opts, rest)
+	case "import":
+		return r.runVaultSkillImport(ctx, opts, rest)
+	case "install":
 		return r.runSkillInstall(opts, rest)
 	case "status", "check":
 		return r.runSkillStatus(opts, rest)
-	case "uninstall", "rm", "remove":
+	case "rm", "remove":
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			return r.runVaultSkillDelete(ctx, opts, rest)
+		}
+		return r.runSkillUninstall(opts, rest)
+	case "uninstall":
 		return r.runSkillUninstall(opts, rest)
 	default:
-		return fmt.Errorf("unknown skill subcommand %q (expected show, install, status, or uninstall)", sub)
+		return fmt.Errorf("unknown skill subcommand %q (expected ls, show, create, update, enable, disable, rm, reset, sync, import, install, status, or uninstall)", sub)
 	}
 }
 

@@ -179,23 +179,26 @@ type FolderInfo struct {
 
 // NoteSummary is a compact note representation without content_json for fast workspace loading.
 type NoteSummary struct {
-	ID              string   `json:"id"`
-	ShortID         string   `json:"short_id"`
-	FolderID        *string  `json:"folder_id"`
-	FolderPath      string   `json:"folder_path,omitempty"`
-	DatabaseID      *string  `json:"database_id"`
-	DatabaseName    string   `json:"database_name,omitempty"`
-	Title           string   `json:"title"`
-	Excerpt         string   `json:"excerpt"`
-	CoverBlobHash   string   `json:"cover_blob_hash"`
-	Pinned          bool     `json:"pinned"`
-	Tags            []string `json:"tags"`
-	CreatedAt       int64    `json:"created_at"`
-	UpdatedAt       int64    `json:"updated_at"`
-	HiddenAt        *int64   `json:"hidden_at"`
-	Hidden          bool     `json:"hidden"`
-	EffectiveHidden bool     `json:"effective_hidden"`
-	DeletedAt       *int64   `json:"deleted_at"`
+	ID                  string   `json:"id"`
+	ShortID             string   `json:"short_id"`
+	FolderID            *string  `json:"folder_id"`
+	FolderPath          string   `json:"folder_path,omitempty"`
+	DatabaseID          *string  `json:"database_id"`
+	DatabaseName        string   `json:"database_name,omitempty"`
+	Title               string   `json:"title"`
+	Excerpt             string   `json:"excerpt"`
+	CoverBlobHash       string   `json:"cover_blob_hash"`
+	Pinned              bool     `json:"pinned"`
+	InboxState          string   `json:"inbox_state,omitempty"`
+	InboxEnteredAt      *int64   `json:"inbox_entered_at,omitempty"`
+	InboxStageChangedAt *int64   `json:"inbox_stage_changed_at,omitempty"`
+	Tags                []string `json:"tags"`
+	CreatedAt           int64    `json:"created_at"`
+	UpdatedAt           int64    `json:"updated_at"`
+	HiddenAt            *int64   `json:"hidden_at"`
+	Hidden              bool     `json:"hidden"`
+	EffectiveHidden     bool     `json:"effective_hidden"`
+	DeletedAt           *int64   `json:"deleted_at"`
 }
 
 // NoteDetail extends NoteSummary with full Tiptap ProseMirror content_json, plain_text, Markdown, properties, and bidirectional links.
@@ -1385,23 +1388,26 @@ func (ws *workspaceSnapshot) buildNoteSummary(n model.Note) NoteSummary {
 		}
 	}
 	return NoteSummary{
-		ID:              n.ID,
-		ShortID:         ws.uniqueShortID(n.ID),
-		FolderID:        effFolder,
-		FolderPath:      folderPath,
-		DatabaseID:      n.DatabaseID,
-		DatabaseName:    dbName,
-		Title:           n.Title,
-		Excerpt:         n.Excerpt,
-		CoverBlobHash:   n.CoverBlobHash,
-		Pinned:          bool(n.Pinned),
-		Tags:            ws.noteTagLabels(n.ID),
-		CreatedAt:       n.CreatedAt,
-		UpdatedAt:       n.UpdatedAt,
-		HiddenAt:        n.HiddenAt,
-		Hidden:          n.HiddenAt != nil,
-		EffectiveHidden: ws.isNoteEffectiveHidden(n),
-		DeletedAt:       n.DeletedAt,
+		ID:                  n.ID,
+		ShortID:             ws.uniqueShortID(n.ID),
+		FolderID:            effFolder,
+		FolderPath:          folderPath,
+		DatabaseID:          n.DatabaseID,
+		DatabaseName:        dbName,
+		Title:               n.Title,
+		Excerpt:             n.Excerpt,
+		CoverBlobHash:       n.CoverBlobHash,
+		Pinned:              bool(n.Pinned),
+		InboxState:          n.InboxState,
+		InboxEnteredAt:      n.InboxEnteredAt,
+		InboxStageChangedAt: n.InboxStageChangedAt,
+		Tags:                ws.noteTagLabels(n.ID),
+		CreatedAt:           n.CreatedAt,
+		UpdatedAt:           n.UpdatedAt,
+		HiddenAt:            n.HiddenAt,
+		Hidden:              n.HiddenAt != nil,
+		EffectiveHidden:     ws.isNoteEffectiveHidden(n),
+		DeletedAt:           n.DeletedAt,
 	}
 }
 
@@ -3153,20 +3159,35 @@ func (s *Service) CreateNote(ctx context.Context, in CreateNoteInput) (*NoteDeta
 		ts := nowMs
 		hiddenAt = &ts
 	}
+	var (
+		inboxState          string
+		inboxEnteredAt      *int64
+		inboxStageChangedAt *int64
+	)
+	if databaseID == nil && folderID != nil && *folderID == model.SysFolderInboxID {
+		inboxState = model.InboxStateActive
+		t1 := nowMs
+		t2 := nowMs
+		inboxEnteredAt = &t1
+		inboxStageChangedAt = &t2
+	}
 	note := model.Note{
-		ID:            noteID,
-		FolderID:      folderID,
-		DatabaseID:    databaseID,
-		Title:         strings.TrimSpace(in.Title),
-		ContentJSON:   json.RawMessage(docJSON),
-		PlainText:     plainText,
-		Excerpt:       excerpt,
-		CoverBlobHash: coverBlobHash,
-		Pinned:        in.Pinned,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
-		HiddenAt:      hiddenAt,
-		DeletedAt:     nil,
+		ID:                  noteID,
+		FolderID:            folderID,
+		DatabaseID:          databaseID,
+		Title:               strings.TrimSpace(in.Title),
+		ContentJSON:         json.RawMessage(docJSON),
+		PlainText:           plainText,
+		Excerpt:             excerpt,
+		CoverBlobHash:       coverBlobHash,
+		Pinned:              in.Pinned,
+		InboxState:          inboxState,
+		InboxEnteredAt:      inboxEnteredAt,
+		InboxStageChangedAt: inboxStageChangedAt,
+		CreatedAt:           nowMs,
+		UpdatedAt:           nowMs,
+		HiddenAt:            hiddenAt,
+		DeletedAt:           nil,
 	}
 	ensureDefaultDB := databaseID != nil && *databaseID == model.SysDefaultDatabaseID
 
@@ -3282,20 +3303,35 @@ func (s *Service) createNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 		ts := nowMs
 		hiddenAt = &ts
 	}
+	var (
+		inboxState          string
+		inboxEnteredAt      *int64
+		inboxStageChangedAt *int64
+	)
+	if databaseID == nil && folderID != nil && *folderID == model.SysFolderInboxID {
+		inboxState = model.InboxStateActive
+		t1 := nowMs
+		t2 := nowMs
+		inboxEnteredAt = &t1
+		inboxStageChangedAt = &t2
+	}
 	note := model.Note{
-		ID:            noteID,
-		FolderID:      folderID,
-		DatabaseID:    databaseID,
-		Title:         strings.TrimSpace(in.Title),
-		ContentJSON:   json.RawMessage(docJSON),
-		PlainText:     plainText,
-		Excerpt:       excerpt,
-		CoverBlobHash: coverBlobHash,
-		Pinned:        in.Pinned,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
-		HiddenAt:      hiddenAt,
-		DeletedAt:     nil,
+		ID:                  noteID,
+		FolderID:            folderID,
+		DatabaseID:          databaseID,
+		Title:               strings.TrimSpace(in.Title),
+		ContentJSON:         json.RawMessage(docJSON),
+		PlainText:           plainText,
+		Excerpt:             excerpt,
+		CoverBlobHash:       coverBlobHash,
+		Pinned:              in.Pinned,
+		InboxState:          inboxState,
+		InboxEnteredAt:      inboxEnteredAt,
+		InboxStageChangedAt: inboxStageChangedAt,
+		CreatedAt:           nowMs,
+		UpdatedAt:           nowMs,
+		HiddenAt:            hiddenAt,
+		DeletedAt:           nil,
 	}
 	ensureDefaultDB := databaseID != nil && *databaseID == model.SysDefaultDatabaseID
 
@@ -3482,6 +3518,46 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 	}
 
 	updated.UpdatedAt = nowMs
+
+	// Keep Inbox lifecycle metadata strictly synchronized with folder placement and edits.
+	wasInInbox := existing.DatabaseID == nil && existing.FolderID != nil && *existing.FolderID == model.SysFolderInboxID
+	isInInbox := updated.DatabaseID == nil && updated.FolderID != nil && *updated.FolderID == model.SysFolderInboxID
+	switch {
+	case !wasInInbox && isInInbox:
+		updated.InboxState = model.InboxStateActive
+		t1 := nowMs
+		t2 := nowMs
+		updated.InboxEnteredAt = &t1
+		updated.InboxStageChangedAt = &t2
+	case wasInInbox && !isInInbox:
+		// Graduating out of Inbox permanently clears expiration timers.
+		updated.InboxState = model.InboxStateNone
+		updated.InboxEnteredAt = nil
+		updated.InboxStageChangedAt = nil
+	case wasInInbox && isInInbox:
+		if updated.InboxState == "" {
+			updated.InboxState = model.InboxStateActive
+		}
+		if updated.InboxEnteredAt == nil {
+			t := updated.CreatedAt
+			if t <= 0 {
+				t = nowMs
+			}
+			updated.InboxEnteredAt = &t
+		}
+		editedBodyOrTitle := in.Title != nil || in.Content != nil || in.ContentJSON != nil
+		if editedBodyOrTitle {
+			if pol, polErr := s.GetInboxPolicy(ctx); polErr == nil && pol.ResetTimerOnEdit {
+				updated.InboxState = model.InboxStateActive
+				t := nowMs
+				updated.InboxStageChangedAt = &t
+			}
+		}
+		if updated.InboxStageChangedAt == nil {
+			t := nowMs
+			updated.InboxStageChangedAt = &t
+		}
+	}
 
 	resolvedDoc, noteLinks, extracted, linkedNotes, docChanged, hasUnresolved, err := s.resolveTargetedNoteLinks(ctx, updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, ensureFolders, nowMs)
 	if err != nil {
@@ -3955,6 +4031,46 @@ func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 
 	updated.UpdatedAt = nowMs
 
+	// Keep Inbox lifecycle metadata strictly synchronized with folder placement and edits.
+	wasInInbox := existing.DatabaseID == nil && existing.FolderID != nil && *existing.FolderID == model.SysFolderInboxID
+	isInInbox := updated.DatabaseID == nil && updated.FolderID != nil && *updated.FolderID == model.SysFolderInboxID
+	switch {
+	case !wasInInbox && isInInbox:
+		updated.InboxState = model.InboxStateActive
+		t1 := nowMs
+		t2 := nowMs
+		updated.InboxEnteredAt = &t1
+		updated.InboxStageChangedAt = &t2
+	case wasInInbox && !isInInbox:
+		// Graduating out of Inbox permanently clears expiration timers.
+		updated.InboxState = model.InboxStateNone
+		updated.InboxEnteredAt = nil
+		updated.InboxStageChangedAt = nil
+	case wasInInbox && isInInbox:
+		if updated.InboxState == "" {
+			updated.InboxState = model.InboxStateActive
+		}
+		if updated.InboxEnteredAt == nil {
+			t := updated.CreatedAt
+			if t <= 0 {
+				t = nowMs
+			}
+			updated.InboxEnteredAt = &t
+		}
+		editedBodyOrTitle := in.Title != nil || in.Content != nil || in.ContentJSON != nil
+		if editedBodyOrTitle {
+			if pol, polErr := s.GetInboxPolicy(ctx); polErr == nil && pol.ResetTimerOnEdit {
+				updated.InboxState = model.InboxStateActive
+				t := nowMs
+				updated.InboxStageChangedAt = &t
+			}
+		}
+		if updated.InboxStageChangedAt == nil {
+			t := nowMs
+			updated.InboxStageChangedAt = &t
+		}
+	}
+
 	resolvedDoc, noteLinks, _, docChanged, hasUnresolved, err := ws.resolveAndBuildNoteLinksWithFlag(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
 	if err != nil {
 		return nil, &BadRequestError{Message: err.Error()}
@@ -4260,6 +4376,15 @@ func (s *Service) RestoreNote(ctx context.Context, idOrPrefix string) (*NoteDeta
 	if updated.FolderID != nil {
 		updated.FolderID = ws.resolveNoteFolder(updated.FolderID)
 	}
+	if updated.DatabaseID == nil && updated.FolderID != nil && *updated.FolderID == model.SysFolderInboxID {
+		updated.InboxState = model.InboxStateActive
+		t := nowMs
+		updated.InboxStageChangedAt = &t
+		if updated.InboxEnteredAt == nil {
+			t2 := nowMs
+			updated.InboxEnteredAt = &t2
+		}
+	}
 	updated.UpdatedAt = nowMs
 
 	resolvedDoc, noteLinks, _, docChanged, hasUnresolved, err := ws.resolveAndBuildNoteLinksWithFlag(updated.ID, updated.FolderID, updated.DatabaseID, updated.ContentJSON, nowMs)
@@ -4535,6 +4660,9 @@ func (s *Service) DeleteFolder(ctx context.Context, ref string, permanent bool) 
 	existing, err := ws.resolveFolderRef(ref, permanent)
 	if err != nil {
 		return nil, err
+	}
+	if model.IsSystemFolderID(existing.ID) {
+		return nil, &BadRequestError{Code: "system_folder_protected", Message: fmt.Sprintf("built-in system folder %q cannot be deleted", existing.Name)}
 	}
 
 	fallbackParent := ws.effectiveParent(existing.ID)

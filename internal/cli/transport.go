@@ -254,8 +254,10 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 	}
 
 	ops := noteops.NewService(store, events.NewBroker())
+	var blobSvc *blob.Service
 	if localStore, lsErr := local.New(cfg.DataDir); lsErr == nil {
-		ops.SetBlobService(blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB))
+		blobSvc = blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
+		ops.SetBlobService(blobSvc)
 	}
 	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, nil)
 	if err != nil {
@@ -272,6 +274,32 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 	}
 
 	engine := mcp.NewEngine(ops, "cli-direct")
+	ext := mcp.EngineExtras{
+		BlobService: blobSvc,
+		DataDir:     cfg.DataDir,
+	}
+	if syncMgr != nil {
+		sm := syncMgr
+		ext.SyncStatusFn = func() any { return sm.Status() }
+		ext.SyncNowFn = func(ctx context.Context) (any, error) {
+			if !sm.Enabled() {
+				return nil, fmt.Errorf("sync folder is not configured")
+			}
+			sm.InvalidateBlobCache()
+			rep, err := sm.SyncNow(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"status": sm.Status(), "report": rep}, nil
+		}
+		ext.SyncGCFn = func(ctx context.Context, dryRun bool) (any, error) {
+			if !sm.Enabled() {
+				return nil, fmt.Errorf("sync folder is not configured")
+			}
+			return sm.GC(ctx, syncfolder.GCOptions{DryRun: dryRun})
+		}
+	}
+	engine.SetExtras(ext)
 	cleanup := func() {
 		if syncMgr != nil {
 			syncMgr.Close()

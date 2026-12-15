@@ -1,0 +1,613 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Blocks,
+  Check,
+  Download,
+  ExternalLink,
+  FolderPlus,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useWorkspace } from '../state/useWorkspace';
+import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
+import { PillSwitch } from '../components/PillSwitch';
+import { Checkbox } from '../components/Checkbox';
+import type { SkillSummary, SkillSyncConfig, SkillTargetInfo } from '../types/mote';
+
+export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
+  const { api, sseTick, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
+
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [targets, setTargets] = useState<SkillTargetInfo[]>([]);
+  const [config, setConfig] = useState<SkillSyncConfig>({
+    enabled_targets: ['agents', 'claude', 'codex', 'cursor', 'agy'],
+    custom_dirs: [],
+    auto_sync: false,
+  });
+  const [loading, setLoading] = useState(true);
+
+  // Popovers & Modals
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [pruneDisabled, setPruneDisabled] = useState(false);
+  const [customDirInput, setCustomDirInput] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newSlug, setNewSlug] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [newBody, setNewBody] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importDir, setImportDir] = useState('');
+  const [importing, setImporting] = useState(false);
+
+  const syncRef = useRef<HTMLDivElement | null>(null);
+
+  const loadSkills = useCallback(async () => {
+    try {
+      const res = await api.listSkills();
+      setSkills(res.skills || []);
+      setTargets(res.targets || []);
+      if (res.config) setConfig(res.config);
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Failed to load Skills: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setLoading(false);
+    }
+  }, [api, pushToast]);
+
+  useEffect(() => {
+    void loadSkills();
+  }, [loadSkills, sseTick]);
+
+  useEffect(() => {
+    if (!syncOpen && !createOpen && !importOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (syncOpen && syncRef.current && !syncRef.current.contains(e.target as Node)) {
+        setSyncOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSyncOpen(false);
+        setCreateOpen(false);
+        setImportOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [createOpen, importOpen, syncOpen]);
+
+  const toggleTarget = async (targetName: string, checked: boolean) => {
+    const nextTargets = checked
+      ? Array.from(new Set([...config.enabled_targets, targetName]))
+      : config.enabled_targets.filter((t) => t !== targetName);
+    const nextCfg: SkillSyncConfig = { ...config, enabled_targets: nextTargets };
+    setConfig(nextCfg);
+    try {
+      await api.updateSkillSyncConfig(nextCfg);
+      await loadSkills();
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Failed to save targets: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleSync = async (slug?: string) => {
+    setSyncing(true);
+    try {
+      const customDir = customDirInput.trim();
+      const res = await api.syncSkills({
+        skill: slug,
+        targets: customDir ? undefined : config.enabled_targets,
+        custom_dir: customDir || undefined,
+        prune: pruneDisabled,
+      });
+      await loadSkills();
+      const installed = res.results.filter((r) => r.status === 'installed' || r.status === 'updated').length;
+      const upToDate = res.results.filter((r) => r.status === 'up_to_date').length;
+      const conflicts = res.results.filter((r) => r.status === 'skipped_unmanaged' || r.status === 'error').length;
+      const pruned = (res.pruned || []).length;
+      const summary = [
+        installed > 0 ? `${installed} synced` : null,
+        upToDate > 0 ? `${upToDate} up to date` : null,
+        pruned > 0 ? `${pruned} pruned` : null,
+        conflicts > 0 ? `${conflicts} skipped` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      pushToast({
+        kind: conflicts > 0 ? 'info' : 'success',
+        message: summary ? `Skills sync: ${summary}` : 'No enabled skills or targets selected',
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Sync failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleToggleSkill = async (skill: SkillSummary, enabled: boolean) => {
+    setSkills((prev) => prev.map((s) => (s.id === skill.id ? { ...s, enabled } : s)));
+    try {
+      await api.updateSkill(skill.slug, { enabled });
+      await loadSkills();
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Update failed: ${err instanceof Error ? err.message : String(err)}` });
+      await loadSkills();
+    }
+  };
+
+  const handleCreateSkill = async () => {
+    const slug = newSlug.trim();
+    if (!slug || creating) return;
+    setCreating(true);
+    try {
+      const desc = newDesc.trim() || `Custom Mote skill: ${slug}`;
+      const body =
+        newBody.trim() ||
+        `# ${slug}\n\nDescribe when an AI agent should trigger this skill and the exact steps it should follow.\n`;
+      const created = await api.createSkill({ slug, description: desc, content: body, enabled: true });
+      setCreateOpen(false);
+      setNewSlug('');
+      setNewDesc('');
+      setNewBody('');
+      await Promise.all([loadSkills(), refreshWorkspace()]);
+      pushToast({ kind: 'success', message: `Created skill "${created.slug}"` });
+      if (created.primary_note_id) {
+        navigate({ kind: 'note', noteId: created.primary_note_id });
+      }
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Create failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleImportSkill = async () => {
+    const dir = importDir.trim();
+    if (!dir || importing) return;
+    setImporting(true);
+    try {
+      const imported = await api.importSkillDir(dir);
+      setImportOpen(false);
+      setImportDir('');
+      await Promise.all([loadSkills(), refreshWorkspace()]);
+      pushToast({ kind: 'success', message: `Imported skill "${imported.slug}"` });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Import failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleResetBuiltin = async (skill: SkillSummary) => {
+    try {
+      await api.resetBuiltinSkill(skill.slug);
+      await loadSkills();
+      pushToast({ kind: 'success', message: `Restored "${skill.slug}" to canonical built-in version (backup saved)` });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Reset failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleDeleteSkill = async (skill: SkillSummary) => {
+    try {
+      await api.deleteSkill(skill.slug, false);
+      await Promise.all([loadSkills(), refreshWorkspace()]);
+      pushToast({ kind: 'info', message: `Moved "${skill.slug}" to Trash` });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const statusDotColor = (st: string) => {
+    if (st === 'synced' || st === 'up_to_date' || st === 'installed' || st === 'updated') return 'bg-emerald-500';
+    if (st === 'outdated') return 'bg-amber-500';
+    if (st === 'unmanaged_conflict' || st === 'skipped_unmanaged') return 'bg-rose-500';
+    return 'bg-zinc-400/50';
+  };
+
+  const topbarLeftNode = (
+    <div className="flex items-center gap-2.5">
+      <h1 className="text-[16px] font-semibold tracking-tight text-[var(--mote-fg)]">Skills</h1>
+      <span className="rounded-full bg-[var(--mote-wash-hover)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--mote-muted)]">
+        {skills.length}
+      </span>
+    </div>
+  );
+
+  const topbarRightNode = (
+    <div className="flex items-center gap-2">
+      {/* Sync to Apps Popover */}
+      <div ref={syncRef} className="relative">
+        <button
+          type="button"
+          data-testid="skills-sync-trigger"
+          onClick={() => setSyncOpen((v) => !v)}
+          className="mote-glass-toolbar inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-[var(--mote-accent)]' : ''}`} />
+          <span>Sync to Apps</span>
+        </button>
+
+        {syncOpen && (
+          <div
+            data-testid="skills-sync-popover"
+            className="absolute right-0 top-full z-50 mt-2 w-[350px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
+          >
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-[13px] font-semibold text-[var(--mote-fg)]">External Agent Targets</span>
+              <span className="text-[11px] text-[var(--mote-muted)]">{config.enabled_targets.length} selected</span>
+            </div>
+
+            <div className="mb-3 max-h-[240px] space-y-1.5 overflow-y-auto pr-0.5">
+              {targets.map((t) => {
+                const checked = config.enabled_targets.includes(t.name);
+                return (
+                  <div
+                    key={t.name}
+                    className="flex items-center justify-between rounded-[10px] border border-[var(--mote-border)]/70 bg-[var(--mote-surface)] px-2.5 py-2"
+                  >
+                    <div className="min-w-0 pr-2">
+                      <div className="text-[12.5px] font-medium text-[var(--mote-fg)]">{t.label}</div>
+                      <div className="truncate font-mono text-[10.5px] text-[var(--mote-muted)]">{t.base_dir}</div>
+                    </div>
+                    <PillSwitch
+                      checked={checked}
+                      ariaLabel={`Sync to ${t.label}`}
+                      onChange={(next) => void toggleTarget(t.name, next)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mb-3 space-y-2 border-t border-[var(--mote-border)] pt-2.5">
+              <input
+                value={customDirInput}
+                onChange={(e) => setCustomDirInput(e.target.value)}
+                placeholder="Optional custom folder path…"
+                className="w-full rounded-[9px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-2.5 py-1.5 text-[12px] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/70 outline-none focus:border-[var(--mote-accent)]"
+              />
+              <label className="flex items-center gap-2 text-[12px] text-[var(--mote-fg)] cursor-pointer select-none">
+                <Checkbox
+                  checked={pruneDisabled}
+                  onChange={(e) => setPruneDisabled(e.target.checked)}
+                  aria-label="Prune disabled skills"
+                />
+                <span>Prune disabled Mote skills on target</span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              data-testid="skills-sync-now-btn"
+              disabled={syncing}
+              onClick={() => void handleSync()}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[10px] bg-[var(--mote-accent)] py-2 text-[12.5px] font-medium text-white shadow-sm hover:opacity-92 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'Syncing…' : 'Sync Enabled Skills Now'}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setImportOpen(true)}
+        className="mote-glass-toolbar inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+      >
+        <Download className="h-3.5 w-3.5" />
+        <span>Import</span>
+      </button>
+
+      <button
+        type="button"
+        data-testid="skills-new-btn"
+        onClick={() => setCreateOpen(true)}
+        className="inline-flex h-[32px] items-center gap-1.5 rounded-full bg-[var(--mote-accent)] px-3.5 text-[12px] font-medium text-white shadow-sm hover:opacity-92 cursor-pointer"
+      >
+        <Plus className="h-3.5 w-3.5" />
+        <span>New Skill</span>
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {useGlobalTopbar ? (
+        <>
+          <TopbarLeft>{topbarLeftNode}</TopbarLeft>
+          <TopbarRight>{topbarRightNode}</TopbarRight>
+        </>
+      ) : (
+        <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-6">
+          {topbarLeftNode}
+          {topbarRightNode}
+        </div>
+      )}
+
+      <div
+        data-mote-scroll="primary"
+        className={`flex-1 overflow-y-auto px-6 pb-16 ${useGlobalTopbar ? 'pt-[74px]' : 'pt-6'}`}
+      >
+        <div className="mx-auto w-full max-w-[920px] space-y-4">
+          {loading ? (
+            <div className="py-12 text-center text-[13px] text-[var(--mote-muted)]">Loading Skills…</div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+              {skills.map((sk) => {
+                const isBuiltin = Boolean(sk.builtin_id);
+                const enabledStatuses = (sk.sync_status || []).filter((st) =>
+                  config.enabled_targets.includes(st.target),
+                );
+                return (
+                  <div
+                    key={sk.id}
+                    data-testid={`skill-card-${sk.slug}`}
+                    onMouseEnter={() => sk.primary_note_id && void prefetchNote(sk.primary_note_id)}
+                    onClick={() => sk.primary_note_id && navigate({ kind: 'note', noteId: sk.primary_note_id })}
+                    className={`group flex cursor-pointer flex-col justify-between rounded-[16px] border bg-[var(--mote-card)] p-4 transition-all hover:border-[var(--mote-fg)]/20 hover:shadow-[0_4px_18px_rgba(0,0,0,0.05)] ${
+                      sk.enabled ? 'border-[var(--mote-border)]' : 'border-[var(--mote-border)]/70 opacity-65'
+                    }`}
+                  >
+                    <div>
+                      <div className="mb-2 flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
+                            <Blocks className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-[14px] font-semibold text-[var(--mote-fg)]">
+                                {sk.slug}
+                              </span>
+                              <span
+                                className={`shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-medium ${
+                                  isBuiltin
+                                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                                    : 'bg-[var(--mote-wash-hover)] text-[var(--mote-muted)]'
+                                }`}
+                              >
+                                {isBuiltin ? 'Built-in' : 'Custom'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--mote-muted)]">
+                              {sk.file_count} {sk.file_count === 1 ? 'file' : 'files'} ·{' '}
+                              {sk.is_multi_file ? 'Bundle' : 'SKILL.md'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <PillSwitch
+                          checked={sk.enabled}
+                          ariaLabel={`Enable ${sk.slug}`}
+                          onChange={(next) => void handleToggleSkill(sk, next)}
+                        />
+                      </div>
+
+                      <p className="mb-3 line-clamp-2 min-h-[36px] text-[12.5px] leading-[1.5] text-[var(--mote-muted)]">
+                        {sk.description || 'Reusable agent workflow stored in Mote.'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--mote-border)]/70 pt-2.5">
+                      {/* Per-app sync indicator dots */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {enabledStatuses.slice(0, 5).map((st) => (
+                          <span
+                            key={st.target}
+                            title={`${st.label}: ${st.status} (${st.dir})`}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2 py-[2px] text-[10.5px] text-[var(--mote-muted)]"
+                          >
+                            <span className={`h-1.5 w-1.5 rounded-full ${statusDotColor(st.status)}`} />
+                            <span>{st.target}</span>
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* 0pt-jitter hover actions */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                      >
+                        <button
+                          type="button"
+                          title="Edit SKILL.md"
+                          onClick={() => sk.primary_note_id && navigate({ kind: 'note', noteId: sk.primary_note_id })}
+                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Sync this skill now"
+                          onClick={() => void handleSync(sk.slug)}
+                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        {isBuiltin ? (
+                          <button
+                            type="button"
+                            title="Reset to canonical built-in version"
+                            onClick={() => void handleResetBuiltin(sk)}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            title="Move skill to Trash"
+                            onClick={() => void handleDeleteSkill(sk)}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-rose-500/12 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Create Skill Modal */}
+      {createOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[2px]"
+          onClick={() => setCreateOpen(false)}
+        >
+          <div
+            data-testid="skills-create-modal"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-[20px] border border-[var(--mote-border)] bg-white/96 p-5 shadow-2xl backdrop-blur-2xl dark:bg-[#1b202d]/96"
+          >
+            <div className="mb-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FolderPlus className="h-4 w-4 text-[var(--mote-accent)]" />
+                <span className="text-[14px] font-semibold text-[var(--mote-fg)]">New Agent Skill</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-[12.5px]">
+              <div>
+                <label className="mb-1 block text-[11.5px] font-medium text-[var(--mote-muted)]">Slug</label>
+                <input
+                  autoFocus
+                  data-testid="skill-slug-input"
+                  value={newSlug}
+                  onChange={(e) => setNewSlug(e.target.value)}
+                  placeholder="e.g. weekly-review"
+                  className="w-full rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] font-medium text-[var(--mote-muted)]">Description</label>
+                <input
+                  data-testid="skill-desc-input"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="When agents should trigger this skill…"
+                  className="w-full rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] font-medium text-[var(--mote-muted)]">
+                  Instructions (Markdown)
+                </label>
+                <textarea
+                  value={newBody}
+                  onChange={(e) => setNewBody(e.target.value)}
+                  rows={4}
+                  placeholder="# Workflow&#10;1. Read recent notes..."
+                  className="w-full resize-none rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                />
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded-[10px] px-3.5 py-1.5 text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="skill-create-submit"
+                disabled={!newSlug.trim() || creating}
+                onClick={() => void handleCreateSkill()}
+                className="inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--mote-accent)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:opacity-92 disabled:opacity-45 cursor-pointer"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>{creating ? 'Creating…' : 'Create & Edit'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import External Skill Modal */}
+      {importOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[2px]"
+          onClick={() => setImportOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-[20px] border border-[var(--mote-border)] bg-white/96 p-5 shadow-2xl backdrop-blur-2xl dark:bg-[#1b202d]/96"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[14px] font-semibold text-[var(--mote-fg)]">Import Skill Directory</span>
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <input
+                autoFocus
+                value={importDir}
+                onChange={(e) => setImportDir(e.target.value)}
+                placeholder="/path/to/skill-folder (containing SKILL.md)"
+                className="min-w-0 flex-1 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[12.5px] text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+              />
+              {window.moteDesktop?.pickFolder && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const picked = await window.moteDesktop?.pickFolder?.('Choose Skill Directory');
+                    if (picked) setImportDir(picked);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-2.5 text-[12px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Browse</span>
+                </button>
+              )}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="rounded-[10px] px-3.5 py-1.5 text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!importDir.trim() || importing}
+                onClick={() => void handleImportSkill()}
+                className="rounded-[10px] bg-[var(--mote-accent)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:opacity-92 disabled:opacity-45 cursor-pointer"
+              >
+                {importing ? 'Importing…' : 'Import Skill'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -49,8 +49,18 @@ export interface SearchBenchResult {
   p95Ms: number;
 }
 
+export const SYS_FOLDER_INBOX_ID = '00000000-0000-7000-8000-000000000010';
+export const SYS_FOLDER_SKILLS_ID = '00000000-0000-7000-8000-000000000011';
+export const SYS_COLLECTION_MEMORY_ID = '00000000-0000-7000-8000-000000000012';
+
+export function isSystemFolderId(id?: string | null): boolean {
+  return id === SYS_FOLDER_INBOX_ID || id === SYS_FOLDER_SKILLS_ID;
+}
+
 export type AppRoute =
   | { kind: 'home'; folderId?: string | null; tag?: string | null; filter?: 'all' | 'favorites' | 'tags' }
+  | { kind: 'inbox' }
+  | { kind: 'skills' }
   | { kind: 'note'; noteId: string; heading?: string; blockId?: string }
   | { kind: 'collection'; collectionId: string; recordId?: string; viewId?: string }
   | { kind: 'whiteboard'; whiteboardId: string }
@@ -134,12 +144,16 @@ export interface NotePropertyValue {
 
 export interface NoteSummary {
   id: string;
+  short_id?: string;
   folder_id: string | null;
   database_id: string | null;
   title: string;
   excerpt: string;
   cover_blob_hash: string;
   pinned: boolean;
+  inbox_state?: string;
+  inbox_entered_at?: number | null;
+  inbox_stage_changed_at?: number | null;
   tags: string[];
   created_at: number;
   updated_at: number;
@@ -457,4 +471,189 @@ export interface ChangeEvent {
   id: string;
   action: string;
   seq?: number;
+}
+
+
+// --- Agent-Native Workspace Types (Inbox, Skills, Lint, Unified Memory) ---
+
+export interface InboxPolicy {
+  enabled: boolean;
+  quick_note_default: boolean;
+  stale_after_days: number;
+  stale_target_state: string;
+  auto_delete_after_days: number;
+  delete_mode: 'trash' | 'permanent';
+  reset_timer_on_edit: boolean;
+  exempt_favorites: boolean;
+}
+
+export interface InboxItem extends NoteSummary {
+  markdown?: string;
+  age_days: number;
+  days_until_stale?: number;
+  days_until_trash?: number;
+  exempt: boolean;
+}
+
+export interface ListInboxResult {
+  items: InboxItem[];
+  total: number;
+  active_count: number;
+  stale_count: number;
+  policy: InboxPolicy;
+}
+
+export interface InboxSweepResult {
+  dry_run: boolean;
+  transitioned_ids: string[];
+  trashed_ids: string[];
+  skipped_exempt: number;
+  policy: InboxPolicy;
+}
+
+export interface SkillTargetInfo {
+  name: string;
+  label: string;
+  base_dir: string;
+}
+
+export interface SkillTargetStatus {
+  target: string;
+  label: string;
+  dir: string;
+  status: string;
+}
+
+export interface SkillSyncConfig {
+  enabled_targets: string[];
+  custom_dirs: string[];
+  auto_sync: boolean;
+}
+
+export interface SkillSummary {
+  id: string;
+  primary_note_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  is_multi_file: boolean;
+  file_count: number;
+  files: string[];
+  builtin_id?: string;
+  builtin_version?: string;
+  update_available?: boolean;
+  targets?: string[];
+  sha256: string;
+  updated_at: number;
+  sync_status?: SkillTargetStatus[];
+}
+
+export interface SkillDetail extends SkillSummary {
+  file_contents: Array<{ rel_path: string; note_id?: string; content: string }>;
+}
+
+export interface ListSkillsResult {
+  skills: SkillSummary[];
+  config: SkillSyncConfig;
+  targets: SkillTargetInfo[];
+  total: number;
+  skills_folder_id: string;
+}
+
+export interface SyncSkillsResult {
+  dry_run: boolean;
+  results: Array<{ slug: string; target: string; dir: string; status: string; files?: string[]; error?: string }>;
+  pruned?: Array<{ slug: string; target: string; dir: string; status: string; error?: string }>;
+}
+
+export interface LintFinding {
+  id: string;
+  category: string;
+  severity: 'error' | 'warning' | 'suggestion';
+  auto_fixable: boolean;
+  note_id?: string;
+  note_title?: string;
+  target_id?: string;
+  target_label?: string;
+  message: string;
+  deep_link?: string;
+}
+
+export interface LintReport {
+  scope: string;
+  scanned_notes: number;
+  duration_ms: number;
+  summary: {
+    total: number;
+    errors: number;
+    warnings: number;
+    suggestions: number;
+    auto_fixable: number;
+  };
+  findings: LintFinding[];
+}
+
+export interface ApplyLintFixesResult {
+  dry_run: boolean;
+  applied: Array<{ id: string; category: string; status: string; detail: string }>;
+  count: number;
+}
+
+export interface MemoryItem {
+  id: string;
+  short_id: string;
+  title: string;
+  content?: string;
+  excerpt: string;
+  kind: string;
+  scope: string;
+  project?: string;
+  source_agent: string;
+  status: string;
+  confidence: string;
+  pinned: boolean;
+  last_verified?: string;
+  external_ref?: string;
+  tags: string[];
+  score?: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ListMemoriesResult {
+  items: MemoryItem[];
+  total: number;
+  collection_id: string;
+}
+
+export interface ImportExternalMemoriesResult {
+  dry_run: boolean;
+  scanned_files: number;
+  imported: number;
+  updated: number;
+  skipped: number;
+  sources: string[];
+  errors?: string[];
+}
+
+export interface ExportMemoriesResult {
+  dry_run: boolean;
+  markdown: string;
+  results: Array<{ target: string; path: string; status: string; count: number; error?: string }>;
+}
+
+export interface WorkspaceStatusSummary {
+  notes: number;
+  folders: number;
+  collections: number;
+  whiteboards: number;
+  tags: number;
+  inbox_active: number;
+  inbox_stale: number;
+  skills_count: number;
+  memories_active: number;
+  memories_needs_review: number;
+  trash_total: number;
+  open_comments_total: number;
 }

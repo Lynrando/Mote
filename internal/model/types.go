@@ -153,21 +153,83 @@ type PropertyDefinition struct {
 	DeletedAt  *int64  `json:"deleted_at"`
 }
 
+// Inbox lifecycle stage constants.
+const (
+	InboxStateNone   = ""
+	InboxStateActive = "active"
+	InboxStateStale  = "stale"
+)
+
 // Note represents a note stored with native Tiptap ProseMirror JSON content.
 type Note struct {
-	ID            string          `json:"id"`
-	FolderID      *string         `json:"folder_id"`
-	DatabaseID    *string         `json:"database_id"`
-	Title         string          `json:"title"`
-	ContentJSON   json.RawMessage `json:"content_json"`
-	PlainText     string          `json:"plain_text"`
-	Excerpt       string          `json:"excerpt"`
-	CoverBlobHash string          `json:"cover_blob_hash"`
-	Pinned        FlexBool        `json:"pinned"`
-	CreatedAt     int64           `json:"created_at"`
-	UpdatedAt     int64           `json:"updated_at"`
-	HiddenAt      *int64          `json:"hidden_at"`
-	DeletedAt     *int64          `json:"deleted_at"`
+	ID                  string          `json:"id"`
+	FolderID            *string         `json:"folder_id"`
+	DatabaseID          *string         `json:"database_id"`
+	Title               string          `json:"title"`
+	ContentJSON         json.RawMessage `json:"content_json"`
+	PlainText           string          `json:"plain_text"`
+	Excerpt             string          `json:"excerpt"`
+	CoverBlobHash       string          `json:"cover_blob_hash"`
+	Pinned              FlexBool        `json:"pinned"`
+	InboxState          string          `json:"inbox_state,omitempty"`
+	InboxEnteredAt      *int64          `json:"inbox_entered_at,omitempty"`
+	InboxStageChangedAt *int64          `json:"inbox_stage_changed_at,omitempty"`
+	CreatedAt           int64           `json:"created_at"`
+	UpdatedAt           int64           `json:"updated_at"`
+	HiddenAt            *int64          `json:"hidden_at"`
+	DeletedAt           *int64          `json:"deleted_at"`
+}
+
+// InboxPolicy configures the two-stage automatic lifecycle for items inside the Inbox system folder.
+type InboxPolicy struct {
+	Enabled             bool   `json:"enabled"`
+	QuickNoteDefault    bool   `json:"quick_note_default"`
+	StaleAfterDays      int    `json:"stale_after_days"`       // Stage 1 -> Stage 2 (0 disables auto-stale)
+	StaleTargetState    string `json:"stale_target_state"`     // "stale" (displayed as Stale / Pending Archive)
+	AutoDeleteAfterDays int    `json:"auto_delete_after_days"` // Stage 2 -> Trash (0 disables auto-delete)
+	DeleteMode          string `json:"delete_mode"`            // "trash" (default, reversible) | "permanent"
+	ResetTimerOnEdit    bool   `json:"reset_timer_on_edit"`    // Editing an inbox memo resets its age timer
+	ExemptFavorites     bool   `json:"exempt_favorites"`       // Starred/pinned inbox memos do not auto-expire
+}
+
+// DefaultInboxPolicy returns safe, reversible defaults for the Inbox two-stage lifecycle.
+func DefaultInboxPolicy() InboxPolicy {
+	return InboxPolicy{
+		Enabled:             true,
+		QuickNoteDefault:    true,
+		StaleAfterDays:      7,
+		StaleTargetState:    InboxStateStale,
+		AutoDeleteAfterDays: 30,
+		DeleteMode:          "trash",
+		ResetTimerOnEdit:    true,
+		ExemptFavorites:     true,
+	}
+}
+
+// SkillSyncConfig persists workspace-wide Skills sync target preferences (stored in workspace_prefs).
+type SkillSyncConfig struct {
+	EnabledTargets []string `json:"enabled_targets"`
+	CustomDirs     []string `json:"custom_dirs,omitempty"`
+	AutoSync       bool     `json:"auto_sync"`
+}
+
+// DefaultSkillSyncConfig returns sensible default external Agent skill target selections.
+func DefaultSkillSyncConfig() SkillSyncConfig {
+	return SkillSyncConfig{
+		EnabledTargets: []string{"agents", "claude", "codex", "cursor", "agy"},
+		AutoSync:       false,
+	}
+}
+
+// SkillMeta stores lightweight per-skill metadata in workspace_prefs (E2EE synced alongside notes).
+type SkillMeta struct {
+	Slug           string   `json:"slug"`
+	Description    string   `json:"description,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	Targets        []string `json:"targets,omitempty"`
+	BuiltinID      string   `json:"builtin_id,omitempty"`
+	BuiltinVersion string   `json:"builtin_version,omitempty"`
+	LastSyncedAt   int64    `json:"last_synced_at,omitempty"`
 }
 
 // NotePropertyValue represents one (note_id, property_id) cell value.

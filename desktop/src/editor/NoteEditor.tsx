@@ -31,6 +31,7 @@ import {
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
+import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { BacklinkItem, CommentThread, FolderInfo, NoteDetail, RevisionSummary, UnlinkedMention } from '../types/mote';
 import { computeLineDiff, formatRelativeTime, tagColorClass } from '../utils/format';
 import { HtmlBlockExtension } from './extensions/htmlBlock';
@@ -1405,7 +1406,11 @@ export default function NoteEditor({
           {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />}
           <button
             type="button"
-            onClick={() => navigate({ kind: 'home', folderId: f.id })}
+            onClick={() => {
+              if (f.id === SYS_FOLDER_INBOX_ID) navigate({ kind: 'inbox' });
+              else if (f.id === SYS_FOLDER_SKILLS_ID) navigate({ kind: 'skills' });
+              else navigate({ kind: 'home', folderId: f.id });
+            }}
             className="max-w-[130px] truncate rounded-full px-1 py-0.5 hover:text-[var(--mote-fg)] cursor-pointer"
           >
             {f.name}

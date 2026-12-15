@@ -228,7 +228,7 @@ func (s *SQLStore) ListNotesMetadata(ctx context.Context) ([]model.Note, error) 
 // for all non-deleted notes in dbID ordered by updated_at DESC, id DESC.
 func (s *SQLStore) ListActiveNotesMetadataByDatabase(ctx context.Context, dbID string) ([]model.Note, error) {
 	rows, err := s.readDB(ctx).QueryContext(ctx, `
-		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
+		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		WHERE database_id = ?
 		  AND deleted_at IS NULL
@@ -258,7 +258,7 @@ func (s *SQLStore) ListNotesByIDs(ctx context.Context, ids []string) ([]model.No
 		end := min(start+chunkSize, len(ids))
 		batch := ids[start:end]
 		var sb strings.Builder
-		sb.WriteString(`SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at FROM notes WHERE id IN (`)
+		sb.WriteString(`SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, created_at, updated_at, hidden_at, deleted_at FROM notes WHERE id IN (`)
 		args := make([]any, len(batch))
 		for i, id := range batch {
 			if i > 0 {
@@ -536,7 +536,7 @@ func listNotesMetadataByIDs(ctx context.Context, q queryable, ids []string) ([]m
 		}
 		batch := ids[start:end]
 		var sb strings.Builder
-		sb.WriteString(`SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at FROM notes WHERE id IN (`)
+		sb.WriteString(`SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, created_at, updated_at, hidden_at, deleted_at FROM notes WHERE id IN (`)
 		args := make([]any, len(batch))
 		for i, id := range batch {
 			if i > 0 {
@@ -556,12 +556,14 @@ func listNotesMetadataByIDs(ctx context.Context, q queryable, ids []string) ([]m
 				folderID   sql.NullString
 				databaseID sql.NullString
 				pinnedInt  int
+				inEnt      sql.NullInt64
+				inStage    sql.NullInt64
 				hidAt      sql.NullInt64
 				delAt      sql.NullInt64
 			)
 			if err := rows.Scan(
 				&n.ID, &folderID, &databaseID, &n.Title, &n.Excerpt,
-				&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
+				&n.CoverBlobHash, &pinnedInt, &n.InboxState, &inEnt, &inStage, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 			); err != nil {
 				_ = rows.Close()
 				return nil, err
@@ -569,6 +571,8 @@ func listNotesMetadataByIDs(ctx context.Context, q queryable, ids []string) ([]m
 			n.FolderID = nullStrPtr(folderID)
 			n.DatabaseID = nullStrPtr(databaseID)
 			n.Pinned = pinnedInt != 0
+			n.InboxEnteredAt = nullInt64Ptr(inEnt)
+			n.InboxStageChangedAt = nullInt64Ptr(inStage)
 			n.HiddenAt = nullInt64Ptr(hidAt)
 			n.DeletedAt = nullInt64Ptr(delAt)
 			out = append(out, n)
@@ -1626,23 +1630,26 @@ func (t *sqlTx) upsertNoteWithFlag(ctx context.Context, n model.Note, contentStr
 		hasHTMLInt = 1
 	}
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO notes (id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, has_unresolved_links, has_html_block, created_at, updated_at, hidden_at, deleted_at, plain_text, content_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notes (id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, has_unresolved_links, has_html_block, created_at, updated_at, hidden_at, deleted_at, plain_text, content_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
-			folder_id            = excluded.folder_id,
-			database_id          = excluded.database_id,
-			title                = excluded.title,
-			excerpt              = excluded.excerpt,
-			cover_blob_hash      = excluded.cover_blob_hash,
-			pinned               = excluded.pinned,
-			has_unresolved_links = excluded.has_unresolved_links,
-			has_html_block       = excluded.has_html_block,
-			updated_at           = excluded.updated_at,
-			hidden_at            = excluded.hidden_at,
-			deleted_at           = excluded.deleted_at,
-			plain_text           = excluded.plain_text,
-			content_json         = excluded.content_json
-	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, n.Excerpt, n.CoverBlobHash, pinnedInt, unresolvedInt, hasHTMLInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt), n.PlainText, contentStr)
+			folder_id              = excluded.folder_id,
+			database_id            = excluded.database_id,
+			title                  = excluded.title,
+			excerpt                = excluded.excerpt,
+			cover_blob_hash        = excluded.cover_blob_hash,
+			pinned                 = excluded.pinned,
+			inbox_state            = excluded.inbox_state,
+			inbox_entered_at       = excluded.inbox_entered_at,
+			inbox_stage_changed_at = excluded.inbox_stage_changed_at,
+			has_unresolved_links   = excluded.has_unresolved_links,
+			has_html_block         = excluded.has_html_block,
+			updated_at             = excluded.updated_at,
+			hidden_at              = excluded.hidden_at,
+			deleted_at             = excluded.deleted_at,
+			plain_text             = excluded.plain_text,
+			content_json           = excluded.content_json
+	`, n.ID, strPtrArg(n.FolderID), strPtrArg(n.DatabaseID), n.Title, n.Excerpt, n.CoverBlobHash, pinnedInt, n.InboxState, int64PtrArg(n.InboxEnteredAt), int64PtrArg(n.InboxStageChangedAt), unresolvedInt, hasHTMLInt, n.CreatedAt, n.UpdatedAt, int64PtrArg(n.HiddenAt), int64PtrArg(n.DeletedAt), n.PlainText, contentStr)
 	if err != nil {
 		return err
 	}
@@ -2736,7 +2743,7 @@ func getView(ctx context.Context, q queryable, id string) (*model.View, error) {
 
 func listNotes(ctx context.Context, q queryable) ([]model.Note, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
+		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		ORDER BY updated_at DESC, id DESC
 	`)
@@ -2757,7 +2764,7 @@ func listNotes(ctx context.Context, q queryable) ([]model.Note, error) {
 
 func listNotesMetadata(ctx context.Context, q queryable) ([]model.Note, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
+		SELECT id, folder_id, database_id, title, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		ORDER BY updated_at DESC, id DESC
 	`)
@@ -2776,18 +2783,22 @@ func scanNoteMetadataRows(rows *sql.Rows) ([]model.Note, error) {
 			folderID   sql.NullString
 			databaseID sql.NullString
 			pinnedInt  int
+			inEnt      sql.NullInt64
+			inStage    sql.NullInt64
 			hidAt      sql.NullInt64
 			delAt      sql.NullInt64
 		)
 		if err := rows.Scan(
 			&n.ID, &folderID, &databaseID, &n.Title, &n.Excerpt,
-			&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
+			&n.CoverBlobHash, &pinnedInt, &n.InboxState, &inEnt, &inStage, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 		); err != nil {
 			return nil, err
 		}
 		n.FolderID = nullStrPtr(folderID)
 		n.DatabaseID = nullStrPtr(databaseID)
 		n.Pinned = pinnedInt != 0
+		n.InboxEnteredAt = nullInt64Ptr(inEnt)
+		n.InboxStageChangedAt = nullInt64Ptr(inStage)
 		n.HiddenAt = nullInt64Ptr(hidAt)
 		n.DeletedAt = nullInt64Ptr(delAt)
 		out = append(out, n)
@@ -2802,16 +2813,18 @@ func getNote(ctx context.Context, q queryable, id string) (*model.Note, error) {
 		databaseID sql.NullString
 		contentStr string
 		pinnedInt  int
+		inEnt      sql.NullInt64
+		inStage    sql.NullInt64
 		hidAt      sql.NullInt64
 		delAt      sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, created_at, updated_at, hidden_at, deleted_at
+		SELECT id, folder_id, database_id, title, content_json, plain_text, excerpt, cover_blob_hash, pinned, inbox_state, inbox_entered_at, inbox_stage_changed_at, created_at, updated_at, hidden_at, deleted_at
 		FROM notes
 		WHERE id = ?
 	`, id).Scan(
 		&n.ID, &folderID, &databaseID, &n.Title, &contentStr, &n.PlainText, &n.Excerpt,
-		&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
+		&n.CoverBlobHash, &pinnedInt, &n.InboxState, &inEnt, &inStage, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -2823,6 +2836,8 @@ func getNote(ctx context.Context, q queryable, id string) (*model.Note, error) {
 	n.DatabaseID = nullStrPtr(databaseID)
 	n.ContentJSON = json.RawMessage(contentStr)
 	n.Pinned = model.FlexBool(pinnedInt != 0)
+	n.InboxEnteredAt = nullInt64Ptr(inEnt)
+	n.InboxStageChangedAt = nullInt64Ptr(inStage)
 	n.HiddenAt = nullInt64Ptr(hidAt)
 	n.DeletedAt = nullInt64Ptr(delAt)
 	return &n, nil
@@ -2835,12 +2850,14 @@ func scanNoteRow(rows *sql.Rows) (model.Note, error) {
 		databaseID sql.NullString
 		contentStr string
 		pinnedInt  int
+		inEnt      sql.NullInt64
+		inStage    sql.NullInt64
 		hidAt      sql.NullInt64
 		delAt      sql.NullInt64
 	)
 	if err := rows.Scan(
 		&n.ID, &folderID, &databaseID, &n.Title, &contentStr, &n.PlainText, &n.Excerpt,
-		&n.CoverBlobHash, &pinnedInt, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
+		&n.CoverBlobHash, &pinnedInt, &n.InboxState, &inEnt, &inStage, &n.CreatedAt, &n.UpdatedAt, &hidAt, &delAt,
 	); err != nil {
 		return model.Note{}, err
 	}
@@ -2848,6 +2865,8 @@ func scanNoteRow(rows *sql.Rows) (model.Note, error) {
 	n.DatabaseID = nullStrPtr(databaseID)
 	n.ContentJSON = json.RawMessage(contentStr)
 	n.Pinned = model.FlexBool(pinnedInt != 0)
+	n.InboxEnteredAt = nullInt64Ptr(inEnt)
+	n.InboxStageChangedAt = nullInt64Ptr(inStage)
 	n.HiddenAt = nullInt64Ptr(hidAt)
 	n.DeletedAt = nullInt64Ptr(delAt)
 	return n, nil

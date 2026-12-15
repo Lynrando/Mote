@@ -24,7 +24,43 @@ const (
 	SysTemplateMeetingID  = "00000000-0000-7000-8000-000000000101"
 	SysTemplateReadingID  = "00000000-0000-7000-8000-000000000102"
 	SysTemplateTechSpecID = "00000000-0000-7000-8000-000000000103"
+
+	// Built-in System Spaces (deterministic UUIDv7-format constants so E2EE sync never duplicates across devices).
+	SysFolderInboxID      = "00000000-0000-7000-8000-000000000010"
+	SysFolderSkillsID     = "00000000-0000-7000-8000-000000000011"
+	SysCollectionMemoryID = "00000000-0000-7000-8000-000000000012"
+
+	// Built-in Memory Collection Property Definition IDs.
+	SysMemoryPropKindID         = "00000000-0000-7000-8000-000000000021"
+	SysMemoryPropScopeID        = "00000000-0000-7000-8000-000000000022"
+	SysMemoryPropProjectID      = "00000000-0000-7000-8000-000000000023"
+	SysMemoryPropSourceAgentID  = "00000000-0000-7000-8000-000000000024"
+	SysMemoryPropStatusID       = "00000000-0000-7000-8000-000000000025"
+	SysMemoryPropConfidenceID   = "00000000-0000-7000-8000-000000000026"
+	SysMemoryPropPinnedID       = "00000000-0000-7000-8000-000000000027"
+	SysMemoryPropLastVerifiedID = "00000000-0000-7000-8000-000000000028"
+	SysMemoryPropExternalRefID  = "00000000-0000-7000-8000-000000000029"
+
+	// Built-in Memory Collection Saved View IDs.
+	SysMemoryViewActiveID      = "00000000-0000-7000-8000-000000000031"
+	SysMemoryViewByKindID      = "00000000-0000-7000-8000-000000000032"
+	SysMemoryViewByAgentID     = "00000000-0000-7000-8000-000000000033"
+	SysMemoryViewNeedsReviewID = "00000000-0000-7000-8000-000000000034"
+
+	// Built-in Skill Folder / Note IDs seeded inside SysFolderSkillsID.
+	SysSkillMoteFolderID       = "00000000-0000-7000-8000-000000000040"
+	SysSkillMoteMainNoteID     = "00000000-0000-7000-8000-000000000041"
+	SysSkillMoteRefsFolderID   = "00000000-0000-7000-8000-000000000042"
+	SysSkillMoteCommandsNoteID = "00000000-0000-7000-8000-000000000043"
+	SysSkillInboxOrgNoteID     = "00000000-0000-7000-8000-000000000044"
+	SysSkillLintNoteID         = "00000000-0000-7000-8000-000000000045"
+	SysSkillMemoryNoteID       = "00000000-0000-7000-8000-000000000046"
 )
+
+// IsSystemFolderID reports whether id is one of Mote's built-in System Folders (Inbox / Skills).
+func IsSystemFolderID(id string) bool {
+	return id == SysFolderInboxID || id == SysFolderSkillsID
+}
 
 // NormalizeTagLabel trims surrounding whitespace and lowercases a tag label.
 func NormalizeTagLabel(label string) string {

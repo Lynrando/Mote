@@ -382,6 +382,9 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const qnWin = await winPromise;
     await qnWin.waitForLoadState('domcontentloaded');
 
+    // Quick Note should default destination to "Inbox"
+    await expect(qnWin.getByRole('button', { name: /Inbox/i })).toBeVisible();
+
     const titleField = qnWin.locator('input[placeholder="Untitled"]');
     await expect(titleField).toBeVisible();
     await titleField.fill('Quick E2E Capture');
@@ -392,18 +395,26 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await tagBox.press('Enter');
     await expect(qnWin.getByText('#quickcap')).toBeVisible();
 
-    // Click Save & New -> note persists in Go SQLite and form clears cleanly
+    // Click Save & New -> note persists in Go SQLite inside Inbox and form clears cleanly
     await qnWin.getByRole('button', { name: /Save & New/i }).click();
     await expect(titleField).toHaveValue('');
 
     await expect
       .poll(async () => {
         const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
-        const ws = (await res.json()) as { notes: Array<{ title: string; tags: string[] }> };
+        const ws = (await res.json()) as {
+          notes: Array<{ title: string; folder_id: string | null; inbox_state?: string; tags: string[] }>;
+        };
         const hit = ws.notes.find((n) => n.title === 'Quick E2E Capture');
-        return hit ? (hit.tags || []).includes('quickcap') : false;
+        return hit
+          ? {
+              inInbox: hit.folder_id === '00000000-0000-7000-8000-000000000010',
+              active: hit.inbox_state === 'active',
+              hasTag: (hit.tags || []).includes('quickcap'),
+            }
+          : null;
       })
-      .toBe(true);
+      .toEqual({ inInbox: true, active: true, hasTag: true });
 
     // Close Quick Note window via Escape
     await qnWin.keyboard.press('Escape');
@@ -440,6 +451,218 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(savedRaw).toContain('Edited in Mote.');
 
     await mdWin.close();
+  });
+
+  test('E2E-11: Inbox Memos Stream, Inline Capture, Policy Popover & Move Out Exemption', async () => {
+    // Ensure sidebar is visible and open Inbox
+    if ((await page.getByTestId('sidebar-inbox').count()) === 0) {
+      await page.keyboard.press(`${MOD}+\\`);
+    }
+    await page.getByTestId('sidebar-inbox').click();
+    await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+
+    // Quick Note capture from E2E-09 should already be visible in Inbox Active stream!
+    await expect(page.getByText('Quick E2E Capture')).toBeVisible();
+
+    // Inline Memos capture
+    const composer = page.getByTestId('inbox-composer');
+    await composer.fill('Inline memo thought from E2E #memos');
+    await page.getByTestId('inbox-capture-btn').click();
+    await expect(page.getByText('Inline memo thought from E2E')).toBeVisible();
+
+    // Open Policy popover, inspect 3-step diagram, and switch Stage 1 to 14d
+    await page.getByTestId('inbox-policy-trigger').click();
+    const pop = page.getByTestId('inbox-policy-popover');
+    await expect(pop).toBeVisible();
+    await expect(pop.getByText('Active', { exact: true })).toBeVisible();
+    await expect(pop.getByText('Stale', { exact: true })).toBeVisible();
+    await expect(pop.getByText('Trash', { exact: true })).toBeVisible();
+    await pop.getByRole('button', { name: '14d', exact: true }).first().click();
+
+    await expect
+      .poll(async () => {
+        const r = await fetch(`${apiBaseUrl}/api/v1/inbox/policy`, { headers: apiHeaders() });
+        const pol = (await r.json()) as { stale_after_days: number };
+        return pol.stale_after_days;
+      })
+      .toBe(14);
+    await page.keyboard.press('Escape');
+
+    // Graduate "Quick E2E Capture" out of Inbox -> Workspace Root (clears inbox_state)
+    const firstCard = page.getByTestId('inbox-card').filter({ hasText: 'Quick E2E Capture' }).first();
+    await firstCard.hover();
+    await firstCard.getByRole('button', { name: 'Move', exact: true }).click();
+    await page.getByRole('button', { name: 'Workspace Root' }).click();
+
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
+        const ws = (await res.json()) as { notes: Array<{ title: string; folder_id: string | null; inbox_state?: string }> };
+        const n = ws.notes.find((x) => x.title === 'Quick E2E Capture');
+        return n ? { folder: n.folder_id, state: n.inbox_state || '' } : null;
+      })
+      .toEqual({ folder: null, state: '' });
+  });
+
+  test('E2E-12: Skills Hub — 4 Built-in Skills, Create Custom Skill & Safe Sync to Disk', async () => {
+    await page.getByTestId('sidebar-skills').click();
+    await expect(page.getByRole('heading', { name: 'Skills' })).toBeVisible();
+
+    // All 4 canonical built-in skills present
+    await expect(page.getByTestId('skill-card-mote')).toBeVisible();
+    await expect(page.getByTestId('skill-card-mote-inbox-organizer')).toBeVisible();
+    await expect(page.getByTestId('skill-card-mote-workspace-lint')).toBeVisible();
+    await expect(page.getByTestId('skill-card-mote-agent-memory')).toBeVisible();
+
+    // Create a custom skill -> opens in NoteEditor -> return via Skills breadcrumb
+    await page.getByTestId('skills-new-btn').click();
+    await page.getByTestId('skill-slug-input').fill('e2e-custom-skill');
+    await page.getByTestId('skill-desc-input').fill('Skill created in Playwright E2E');
+    await page.getByTestId('skill-create-submit').click();
+    await expect(page.locator('.mote-prose')).toBeVisible();
+
+    // Return to Skills Hub via breadcrumb or sidebar
+    await page.getByTestId('sidebar-skills').click();
+    await expect(page.getByTestId('skill-card-e2e-custom-skill')).toBeVisible();
+
+    // Sync to hermetic temp directory via UI Sync popover
+    const syncOutDir = path.join(tmpRoot, 'synced-skills');
+    fs.mkdirSync(syncOutDir, { recursive: true });
+    await page.getByTestId('skills-sync-trigger').click();
+    const syncPop = page.getByTestId('skills-sync-popover');
+    await expect(syncPop).toBeVisible();
+    // Verify Tahoe unified checkbox inside popover
+    await expect(syncPop.locator('input.mote-checkbox')).toHaveCount(1);
+    await syncPop.locator('input[placeholder="Optional custom folder path…"]').fill(syncOutDir);
+    await page.getByTestId('skills-sync-now-btn').click();
+
+    await expect
+      .poll(() => fs.existsSync(path.join(syncOutDir, 'e2e-custom-skill', 'SKILL.md')))
+      .toBe(true);
+    expect(fs.existsSync(path.join(syncOutDir, 'e2e-custom-skill', '.mote-skill.json'))).toBe(true);
+    expect(fs.existsSync(path.join(syncOutDir, 'mote-inbox-organizer', 'SKILL.md'))).toBe(true);
+    await page.keyboard.press('Escape');
+  });
+
+  test('E2E-13: Unified Agent Memory Collection, Side-Peek Tahoe Checkbox & External Export', async () => {
+    // Add a pinned memory via API so we verify recall + Side-Peek Tahoe Checkbox + fenced export
+    const remRes = await fetch(`${apiBaseUrl}/api/v1/memory`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiHeaders() },
+      body: JSON.stringify({
+        title: 'Never use sparkles icon in Mote UI',
+        content: 'Enforced across all desktop components.',
+        kind: 'rule',
+        scope: 'project',
+        project: 'Mote',
+        source_agent: 'claude',
+        confidence: 'high',
+        pinned: true,
+      }),
+    });
+    expect(remRes.status).toBe(201);
+
+    await page.getByTestId('sidebar-memory').click();
+    await expect(page.getByRole('heading', { name: 'Memory' })).toBeVisible();
+    await expect(page.getByText('Never use sparkles icon in Mote UI').first()).toBeVisible();
+
+    // Open Side-Peek for the memory record and verify circular Tahoe Checkbox (mote-checkbox)
+    await page.getByText('Never use sparkles icon in Mote UI').first().click();
+    await expect(page.locator('input.mote-checkbox').first()).toBeVisible();
+    // Verify ZERO unstyled raw checkboxes exist anywhere in the DOM
+    const unstyledCheckboxes = await page.locator('input[type="checkbox"]:not(.mote-checkbox)').count();
+    expect(unstyledCheckboxes).toBe(0);
+    await page.keyboard.press('Escape');
+
+    // Open Sync Agents popover and export fenced block to a temp CLAUDE.md
+    const exportFile = path.join(tmpRoot, 'CLAUDE.md');
+    fs.writeFileSync(exportFile, '# Existing Manual Rules\n\nKeep me intact.\n', 'utf8');
+    await page.getByTestId('memory-sync-trigger').click();
+    const memPop = page.getByTestId('memory-sync-popover');
+    await expect(memPop).toBeVisible();
+    await memPop.locator('input[placeholder="Optional custom .md / rules path…"]').fill(exportFile);
+    await page.getByTestId('memory-export-btn').click();
+
+    await expect
+      .poll(() => {
+        const txt = fs.readFileSync(exportFile, 'utf8');
+        return txt.includes('<!-- mote:memory:start -->') && txt.includes('Never use sparkles icon in Mote UI');
+      })
+      .toBe(true);
+    expect(fs.readFileSync(exportFile, 'utf8')).toContain('Keep me intact.');
+    await page.keyboard.press('Escape');
+  });
+
+  test('E2E-14: Workspace Lint Modal via Command Palette & Live MCP 130-Tool Verification', async () => {
+    // Trigger Lint Workspace via Cmd/Ctrl+K Command Palette
+    await page.keyboard.press(`${MOD}+k`);
+    const cmdInput = page.locator('input[placeholder*="Search notes"]');
+    await expect(cmdInput).toBeVisible();
+    await cmdInput.fill('Lint Workspace');
+    await page.getByText('Lint Workspace', { exact: true }).first().click();
+    await expect(page.getByTestId('lint-modal')).toBeVisible();
+    await expect(page.getByText(/notes · \d+ms/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('lint-modal')).toBeHidden();
+
+    // Verify live HTTP MCP endpoint exposes all 130 tools and executes get_workspace_status
+    const mcpInit = await fetch(`${apiBaseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...apiHeaders(),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'e2e-verifier', version: '1.0' },
+        },
+      }),
+    });
+    expect(mcpInit.status).toBe(200);
+    const sid = mcpInit.headers.get('Mcp-Session-Id') || '';
+
+    const mcpTools = await fetch(`${apiBaseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+        ...apiHeaders(),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    expect(mcpTools.status).toBe(200);
+    const toolsJson = (await mcpTools.json()) as { result: { tools: Array<{ name: string }> } };
+    expect(toolsJson.result.tools.length).toBe(130);
+
+    const mcpStatus = await fetch(`${apiBaseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+        ...apiHeaders(),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'get_workspace_status', arguments: {} },
+      }),
+    });
+    expect(mcpStatus.status).toBe(200);
+    const stJson = (await mcpStatus.json()) as {
+      result: { isError?: boolean; structuredContent: { skills_count: number; memories_active: number } };
+    };
+    expect(stJson.result.isError).toBeFalsy();
+    expect(stJson.result.structuredContent.skills_count).toBeGreaterThanOrEqual(5);
+    expect(stJson.result.structuredContent.memories_active).toBeGreaterThanOrEqual(1);
 
     // Global invariant: zero uncaught page errors across the entire E2E session
     expect(pageErrors).toEqual([]);

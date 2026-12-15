@@ -62,7 +62,7 @@ func DefaultRunner() *Runner {
 // IsCLISubcommand reports whether cmd is a user-facing note/MCP/skill/upgrade CLI subcommand.
 func IsCLISubcommand(cmd string) bool {
 	switch cmd {
-	case "add", "update", "edit", "append", "ls", "show", "backlinks", "link-mention", "search", "mv", "tag", "pin", "unpin", "hide", "unhide", "note", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "export-note", "import", "demo", "seed", "sync", "watch", "open", "mcp", "skill", "skills", "upgrade", "self-update":
+	case "add", "update", "edit", "append", "ls", "show", "backlinks", "link-mention", "search", "mv", "tag", "tags", "pin", "unpin", "hide", "unhide", "note", "rm", "restore", "block", "blocks", "history", "revisions", "folder", "collection", "db", "template", "board", "canvas", "comment", "comments", "export", "export-note", "import", "demo", "seed", "sync", "watch", "open", "mcp", "skill", "skills", "inbox", "lint", "memory", "memories", "graph", "trash", "blob", "blobs", "config", "vault", "vaults", "status", "upgrade", "self-update":
 		return true
 	default:
 		return false
@@ -253,6 +253,26 @@ func (r *Runner) Run(ctx context.Context, args []string) error {
 		return r.runMCP(ctx, opts, rest)
 	case "skill", "skills":
 		return r.runSkill(ctx, opts, rest)
+	case "inbox":
+		return r.runInbox(ctx, opts, rest)
+	case "lint":
+		return r.runLint(ctx, opts, rest)
+	case "memory", "memories":
+		return r.runMemory(ctx, opts, rest)
+	case "graph":
+		return r.runGraph(ctx, opts, rest)
+	case "trash":
+		return r.runTrash(ctx, opts, rest)
+	case "tags":
+		return r.runTags(ctx, opts, rest)
+	case "blob", "blobs":
+		return r.runBlob(ctx, opts, rest)
+	case "config":
+		return r.runConfig(ctx, opts, rest)
+	case "vault", "vaults":
+		return r.runVault(ctx, opts, rest)
+	case "status":
+		return r.runStatus(ctx, opts, rest)
 	case "upgrade", "self-update":
 		return r.runUpgrade(ctx, opts, rest)
 	default:

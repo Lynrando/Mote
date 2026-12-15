@@ -97,6 +97,39 @@ func (e *Engine) promptDefinitions() []promptDefinition {
 				},
 			},
 		},
+		{
+			Name:        "organize-inbox",
+			Description: "Load Active and Stale Inbox memos along with vault folders, collections, and memories to propose and execute a safe Inbox triage plan.",
+			Arguments: []promptArgumentDef{
+				{
+					Name:        "state",
+					Description: "Filter: 'active', 'stale', or 'all' (default 'all')",
+					Required:    false,
+				},
+			},
+		},
+		{
+			Name:        "lint-workspace",
+			Description: "Run deterministic workspace lint checks and assemble an actionable prioritized hygiene and repair plan.",
+			Arguments: []promptArgumentDef{
+				{
+					Name:        "scope",
+					Description: "Lint scope: 'all', 'links', 'structure', 'hygiene', 'inbox', or 'memory' (default 'all')",
+					Required:    false,
+				},
+			},
+		},
+		{
+			Name:        "consolidate-memories",
+			Description: "Inspect all Agent Memory entries (especially Needs Review and older entries) to deduplicate, verify, supersede conflicts, and pin core rules.",
+			Arguments: []promptArgumentDef{
+				{
+					Name:        "project",
+					Description: "Optional project filter",
+					Required:    false,
+				},
+			},
+		},
 	}
 }
 
@@ -149,6 +182,12 @@ func (e *Engine) handlePromptsGet(ctx context.Context, req RPCRequest) *RPCRespo
 		return e.buildSummarizeKnowledgeTopicPrompt(ctx, req.ID, args)
 	case "diagram-to-canvas-or-mermaid":
 		return e.buildDiagramPrompt(req.ID, args)
+	case "organize-inbox":
+		return e.buildOrganizeInboxPrompt(ctx, req.ID, args)
+	case "lint-workspace":
+		return e.buildLintWorkspacePrompt(ctx, req.ID, args)
+	case "consolidate-memories":
+		return e.buildConsolidateMemoriesPrompt(ctx, req.ID, args)
 	default:
 		return errorResp(req.ID, ErrCodeInvalidParams, fmt.Sprintf("unknown prompt: %s", name))
 	}
@@ -428,6 +467,127 @@ func (e *Engine) buildDiagramPrompt(reqID json.RawMessage, args map[string]strin
 				Type: "text",
 				Text: b.String(),
 			},
+		}},
+	})
+}
+
+func (e *Engine) buildOrganizeInboxPrompt(ctx context.Context, reqID json.RawMessage, args map[string]string) *RPCResponse {
+	state := strings.TrimSpace(args["state"])
+	if state == "" {
+		state = "all"
+	}
+	inboxRes, err := e.ops.ListInbox(ctx, noteops.ListInboxInput{State: state, Limit: 50})
+	if err != nil {
+		return errorResp(reqID, ErrCodeInternalError, err.Error())
+	}
+	folders, _ := e.ops.ListFolders(ctx, false)
+	cols, _ := e.ops.ListCollections(ctx, false, false)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Organize the user's Mote Inbox (`%d` active, `%d` stale; policy: stale after %dd, trash after %dd).\n\n",
+		inboxRes.ActiveCount, inboxRes.StaleCount, inboxRes.Policy.StaleAfterDays, inboxRes.Policy.AutoDeleteAfterDays)
+	b.WriteString("## Workflow\n")
+	b.WriteString("1. Review each Inbox memo below and classify it: **Move** to a permanent Folder/Collection, **Merge** into an existing note, **Promote to Memory** (`triage_inbox_item` action=`promote_memory`), **Snooze** (`snooze_inbox_item`), or **Trash**.\n")
+	b.WriteString("2. Always present a concise Markdown triage table first and wait for user approval before executing destructive trashing or batch moves unless the user explicitly requested auto-triage.\n\n")
+	if len(folders) > 0 {
+		b.WriteString("### Available Folders\n")
+		for _, f := range folders {
+			fmt.Fprintf(&b, "- `%s` (%s)\n", f.Path, f.ID)
+		}
+		b.WriteString("\n")
+	}
+	if len(cols) > 0 {
+		b.WriteString("### Available Collections\n")
+		for _, c := range cols {
+			fmt.Fprintf(&b, "- `%s` (%s)\n", c.Name, c.ID)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("### Inbox Items\n")
+	if len(inboxRes.Items) == 0 {
+		b.WriteString("_Inbox is currently empty._\n")
+	}
+	for _, it := range inboxRes.Items {
+		title := it.Title
+		if title == "" {
+			title = "(untitled memo)"
+		}
+		fmt.Fprintf(&b, "- **[%s]** `%s` (%s, age %dd) — %s\n", it.InboxState, it.ShortID, title, it.AgeDays, it.Excerpt)
+	}
+	return okResp(reqID, map[string]any{
+		"description": fmt.Sprintf("Inbox organization guide (%d items)", len(inboxRes.Items)),
+		"messages": []promptMessage{{
+			Role:    "user",
+			Content: promptMessageContent{Type: "text", Text: b.String()},
+		}},
+	})
+}
+
+func (e *Engine) buildLintWorkspacePrompt(ctx context.Context, reqID json.RawMessage, args map[string]string) *RPCResponse {
+	scope := strings.TrimSpace(args["scope"])
+	if scope == "" {
+		scope = "all"
+	}
+	report, err := e.ops.LintWorkspace(ctx, scope)
+	if err != nil {
+		return errorResp(reqID, ErrCodeInternalError, err.Error())
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Audit and repair the Mote workspace based on this deterministic Lint Report (`scope=%s`, scanned `%d` notes in `%dms`).\n\n",
+		report.Scope, report.ScannedNotes, report.DurationMs)
+	fmt.Fprintf(&b, "**Summary:** %d total (%d errors, %d warnings, %d suggestions; %d auto-fixable)\n\n",
+		report.Summary.Total, report.Summary.Errors, report.Summary.Warnings, report.Summary.Suggestions, report.Summary.AutoFixable)
+	b.WriteString("## Instructions\n")
+	b.WriteString("1. Group issues by priority (Errors → Warnings → Suggestions).\n")
+	b.WriteString("2. Offer to run `apply_lint_fixes` (first with `dry_run=true`, then `dry_run=false`) for deterministic safe fixes (unlinked mentions, tag case drift).\n")
+	b.WriteString("3. For broken links, duplicates, and orphan notes, propose concrete edits and execute only after confirmation.\n\n")
+	b.WriteString("## Findings (up to 40)\n")
+	limit := len(report.Findings)
+	if limit > 40 {
+		limit = 40
+	}
+	for _, f := range report.Findings[:limit] {
+		fixTag := ""
+		if f.AutoFixable {
+			fixTag = " [auto-fixable]"
+		}
+		fmt.Fprintf(&b, "- `[%s/%s]`%s **%s**: %s\n", f.Severity, f.Category, fixTag, f.NoteTitle, f.Message)
+	}
+	return okResp(reqID, map[string]any{
+		"description": fmt.Sprintf("Workspace lint audit (%d findings)", report.Summary.Total),
+		"messages": []promptMessage{{
+			Role:    "user",
+			Content: promptMessageContent{Type: "text", Text: b.String()},
+		}},
+	})
+}
+
+func (e *Engine) buildConsolidateMemoriesPrompt(ctx context.Context, reqID json.RawMessage, args map[string]string) *RPCResponse {
+	proj := strings.TrimSpace(args["project"])
+	res, err := e.ops.ListMemories(ctx, noteops.ListMemoriesInput{Project: proj, Limit: 100})
+	if err != nil {
+		return errorResp(reqID, ErrCodeInternalError, err.Error())
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Consolidate and verify the user's unified Agent Memory Collection (%d entries).\n\n", len(res.Items))
+	b.WriteString("## Instructions\n")
+	b.WriteString("1. Identify near-duplicates, outdated facts, or contradictions across agents (Claude, Cursor, Codex, Antigravity, Manual).\n")
+	b.WriteString("2. Use `supersede_memory` to replace outdated entries, `verify_memory` for confirmed entries, and `update_memory` to pin durable rules.\n")
+	b.WriteString("3. Optionally call `export_memories` with `dry_run=true` to preview fenced syncing to external agent rule files.\n\n")
+	b.WriteString("## Current Memory Entries\n")
+	for _, m := range res.Items {
+		pin := ""
+		if m.Pinned {
+			pin = " [pinned]"
+		}
+		fmt.Fprintf(&b, "- `%s` [%s/%s/%s/%s]%s **%s** (verified: %s)\n",
+			m.ShortID, m.Status, m.Kind, m.Scope, m.SourceAgent, pin, m.Title, m.LastVerified)
+	}
+	return okResp(reqID, map[string]any{
+		"description": fmt.Sprintf("Memory consolidation guide (%d entries)", len(res.Items)),
+		"messages": []promptMessage{{
+			Role:    "user",
+			Content: promptMessageContent{Type: "text", Text: b.String()},
 		}},
 	})
 }

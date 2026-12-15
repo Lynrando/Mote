@@ -25,7 +25,9 @@ import { DndContext, DragOverlay, closestCorners, type DragEndEvent } from '@dnd
 import { useWorkspace } from '../state/useWorkspace';
 import { useVirtualRows } from '../hooks/useVirtualRows';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from '../components/DndPrimitives';
+import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } from '../types/mote';
+import { MemorySyncPopover } from './collections/MemorySyncPopover';
 import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
 import {
   OPTION_COLOR_CLASSES,
@@ -593,6 +595,7 @@ export default function CollectionView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {!embedded && collectionId === SYS_COLLECTION_MEMORY_ID && <MemorySyncPopover />}
             {embedded && (
               <button
                 type="button"

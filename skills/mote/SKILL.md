@@ -144,7 +144,40 @@ mote export --out ./mote-backup.zip [--include-trash] --json
 mote import ./path-to-md-dir-or-zip [--folder "Archive"] --json
 mote sync [status | now | set <folder> --passphrase <pw> | unlock | lock | passwd | gc [--dry-run] [--keep-snapshots 2] | off] --json
 
-# MCP stdio server (84 tools, 4 prompts, 8 subscribable resources)
+# Inbox (Memos capture + 2-stage auto-lifecycle), Skills Hub, Workspace Lint & Unified Agent Memory
+mote inbox ls [--state active|stale|all] --json
+mote inbox add "Quick thought" [--tag idea] [--file -] --json
+mote inbox move <id> --folder "Projects"   # or --collection "Roadmap" (clears expiration timer)
+mote inbox snooze <id> [--days 7] --json
+mote inbox sweep [--dry-run] --json
+mote inbox policy [get | set --stale-days 7 --delete-days 30 --quick-note-default=true] --json
+
+mote skill ls --json
+mote skill show <slug> [--file SKILL.md] --json
+mote skill create <slug> --description "..." [--file -] --json
+mote skill sync [--skill <slug>|all] [--target agents,claude,codex,cursor,agy,opencode,all] [--prune] [--dry-run] --json
+mote skill import <dir> [--slug <name>] --json
+mote skill status [--target all] --json
+
+mote lint [--scope all|links|structure|hygiene|inbox|memory] [--fix] [--dry-run] --json
+
+mote memory ls [--kind Preference] [--scope Global|Project] [--project <name>] [--agent claude] [--status Active] --json
+mote memory recall "<query>" [--project <name>] [--limit 10] --json
+mote memory add "<summary>" [--kind Preference|Fact|Decision|Project|Workflow|Person|Rule] [--scope Global|Project] [--project <name>] [--agent claude] [--pin] [--file -] --json
+mote memory supersede <old-id> --title "<new summary>" [--file -] --json
+mote memory verify <id> --json
+mote memory import --from claude|cursor|codex|agy|all --json
+mote memory sync --target claude|codex|cursor|agy|all --json
+
+# Full-coverage workspace management (Graph, Trash, Tags, Blobs, Config, Vaults & Status)
+mote graph [--focus <note-ref>] [--hops 2] --json
+mote trash ls --json && mote trash empty [--permanent] --json
+mote tags ls --json && mote tags rename <old> <new> --json && mote tags rm <tag> --json
+mote blob upload <file> --json && mote blob fetch-url <url> --json
+mote config get --json && mote config set <key> <value> --json
+mote vault ls --json && mote status --json
+
+# MCP stdio server (full-coverage tools, prompts, and subscribable resources)
 mote mcp [--direct] [--data <dir>]
 ```
 

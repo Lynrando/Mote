@@ -506,6 +506,12 @@ func runServe(args []string) error {
 	if stack.syncMgr != nil {
 		stack.syncMgr.Start(ctx)
 	}
+	if stack.noteOps != nil {
+		if err := stack.noteOps.EnsureSystemSpaces(ctx); err != nil {
+			logger.Warn("ensure system spaces failed", "err", err)
+		}
+		stack.noteOps.StartInboxSweeper(ctx, time.Hour)
+	}
 
 	if !sidecarMode {
 		return stack.server.ListenAndServe(ctx)

@@ -5,6 +5,7 @@ import {
   Folder,
   Hash,
   Home,
+  Inbox,
   Layers,
   Pin,
   Plus,
@@ -15,10 +16,12 @@ import {
 } from 'lucide-react';
 import { MoteApiClient } from '../api/client';
 import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
+import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { Database, FolderInfo, TagInfo } from '../types/mote';
 import { modKey, tagColorClass } from '../utils/format';
 
 const DRAFT_STORAGE_KEY = 'mote:quicknote:draft:v1';
+const DEFAULT_INBOX_DEST = `folder:${SYS_FOLDER_INBOX_ID}`;
 
 interface QuickDraft {
   title: string;
@@ -32,7 +35,7 @@ interface QuickDraft {
 function readDraft(): QuickDraft {
   try {
     const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return { title: '', body: '', tags: [], dest: '', favorite: false, pinOnSave: false };
+    if (!raw) return { title: '', body: '', tags: [], dest: DEFAULT_INBOX_DEST, favorite: false, pinOnSave: false };
     const parsed = JSON.parse(raw) as Partial<QuickDraft & { tagsRaw?: string }>;
     const tags = Array.isArray(parsed.tags)
       ? parsed.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
@@ -46,12 +49,12 @@ function readDraft(): QuickDraft {
       title: parsed.title || '',
       body: parsed.body || '',
       tags,
-      dest: parsed.dest || '',
+      dest: parsed.dest !== undefined ? parsed.dest : DEFAULT_INBOX_DEST,
       favorite: Boolean(parsed.favorite),
       pinOnSave: Boolean(parsed.pinOnSave),
     };
   } catch {
-    return { title: '', body: '', tags: [], dest: '', favorite: false, pinOnSave: false };
+    return { title: '', body: '', tags: [], dest: DEFAULT_INBOX_DEST, favorite: false, pinOnSave: false };
   }
 }
 
@@ -90,11 +93,28 @@ export default function QuickNoteView() {
         if (boot.apiToken) api.setToken(boot.apiToken);
       }
       setBootReady(true);
-      const ws = await api.getWorkspace().catch(() => null);
+      const [ws, pol] = await Promise.all([
+        api.getWorkspace().catch(() => null),
+        api.getInboxPolicy().catch(() => null),
+      ]);
       if (ws) {
-        setFolders(ws.folders.filter((f) => !f.deleted_at && !f.effective_hidden));
+        const allF = ws.folders.filter((f) => !f.deleted_at && !f.effective_hidden);
+        const parentMap = new Map(allF.map((f) => [f.id, f.parent_id]));
+        const inSkills = (id: string) => {
+          let cur: string | null | undefined = id;
+          let g = 0;
+          while (cur && g++ < 32) {
+            if (cur === SYS_FOLDER_SKILLS_ID) return true;
+            cur = parentMap.get(cur) ?? null;
+          }
+          return false;
+        };
+        setFolders(allF.filter((f) => f.id !== SYS_FOLDER_INBOX_ID && !inSkills(f.id)));
         setCollections(ws.databases.filter((d) => !d.deleted_at && !d.hidden_at));
         setWorkspaceTags(ws.tags || []);
+      }
+      if (pol && !pol.quick_note_default && !initial.title && !initial.body) {
+        setDest((prev) => (prev === DEFAULT_INBOX_DEST ? '' : prev));
       }
     })();
   }, [api]);
@@ -158,6 +178,9 @@ export default function QuickNoteView() {
   }, [body, title]);
 
   const destDisplay = useMemo(() => {
+    if (dest === DEFAULT_INBOX_DEST) {
+      return { kind: 'inbox' as const, label: 'Inbox' };
+    }
     if (dest.startsWith('folder:')) {
       const id = dest.slice('folder:'.length);
       const found = folders.find((f) => f.id === id);
@@ -314,7 +337,9 @@ export default function QuickNoteView() {
             onClick={() => setDestOpen((v) => !v)}
             className="mote-glass-pill inline-flex h-[26px] max-w-[210px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
           >
-            {destDisplay.kind === 'folder' ? (
+            {destDisplay.kind === 'inbox' ? (
+              <Inbox className="h-3 w-3 shrink-0 text-[var(--mote-accent)]" />
+            ) : destDisplay.kind === 'folder' ? (
               <Folder className="h-3 w-3 shrink-0 text-[var(--mote-accent)]" />
             ) : destDisplay.kind === 'collection' ? (
               <Layers className="h-3 w-3 shrink-0 text-purple-500" />
@@ -338,6 +363,23 @@ export default function QuickNoteView() {
                 />
               </div>
               <div className="max-h-[210px] overflow-y-auto space-y-0.5">
+                {(!destQuery.trim() || 'inbox'.includes(destQuery.trim().toLowerCase())) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDest(DEFAULT_INBOX_DEST);
+                      setDestOpen(false);
+                      setDestQuery('');
+                    }}
+                    className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Inbox className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                      <span className="font-medium">Inbox</span>
+                    </span>
+                    {dest === DEFAULT_INBOX_DEST && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+                  </button>
+                )}
                 {(!destQuery.trim() || 'workspace'.includes(destQuery.trim().toLowerCase())) && (
                   <button
                     type="button"

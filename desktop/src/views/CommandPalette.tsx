@@ -3,6 +3,8 @@ import { Command } from 'cmdk';
 import type { JSONContent } from '@tiptap/react';
 import {
   ArrowLeftRight,
+  Blocks,
+  Brain,
   Columns2,
   Compass,
   Download,
@@ -15,21 +17,25 @@ import {
   FolderPlus,
   Hash,
   Heading,
+  Inbox,
   Keyboard,
   Layers,
   LayoutTemplate,
   Link2,
   Moon,
   PanelLeft,
+  RefreshCw,
   Search,
   Settings,
   Shapes,
   Share2,
   Sun,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type { AppRoute, NoteDetail, SearchHit, Template } from '../types/mote';
 import { modKey } from '../utils/format';
 
@@ -104,6 +110,8 @@ function buildRouteDeepLink(route: AppRoute): string {
     const qs = params.toString();
     return `mote://collection/${route.collectionId}${qs ? `?${qs}` : ''}`;
   }
+  if (route.kind === 'inbox') return 'mote://inbox';
+  if (route.kind === 'skills') return 'mote://skills';
   if (route.kind === 'whiteboard') return `mote://board/${route.whiteboardId}`;
   if (route.kind === 'graph') return route.focusId ? `mote://graph?note=${route.focusId}` : 'mote://graph';
   if (route.kind === 'hidden') return 'mote://hidden';
@@ -124,6 +132,7 @@ export function CommandPalette() {
     commandPaletteInitial,
     setCommandPaletteOpen,
     setShortcutsOpen,
+    setLintModalOpen,
     navigate,
     toggleSplit,
     closeSplit,
@@ -246,6 +255,56 @@ export function CommandPalette() {
         subtitle: 'Create an infinite vector whiteboard',
         icon: <Shapes className="h-4 w-4 text-amber-500" />,
         run: () => void createAndOpenWhiteboard(),
+      },
+      {
+        id: 'cmd-inbox',
+        section: 'Commands',
+        label: 'Open Inbox',
+        subtitle: 'Memos-style zero-friction capture stream & auto-expiry policy',
+        icon: <Inbox className="h-4 w-4 text-[var(--mote-accent)]" />,
+        run: () => navigate({ kind: 'inbox' }),
+      },
+      {
+        id: 'cmd-skills',
+        section: 'Commands',
+        label: 'Open Skills Hub',
+        subtitle: 'Edit Mote & custom AI Agent Skills and sync to apps',
+        icon: <Blocks className="h-4 w-4 text-[var(--mote-accent)]" />,
+        run: () => navigate({ kind: 'skills' }),
+      },
+      {
+        id: 'cmd-sync-skills',
+        section: 'Commands',
+        label: 'Sync Skills to Apps',
+        subtitle: 'Push enabled Skills to configured external AI agent directories',
+        icon: <RefreshCw className="h-4 w-4 text-[var(--mote-accent)]" />,
+        run: () => {
+          void api
+            .syncSkills({})
+            .then((res) => {
+              const synced = res.results.filter((r) => r.status === 'installed' || r.status === 'updated').length;
+              pushToast({ kind: 'success', message: `Skills sync complete (${synced} updated)` });
+            })
+            .catch((err) =>
+              pushToast({ kind: 'error', message: `Skills sync failed: ${err instanceof Error ? err.message : String(err)}` }),
+            );
+        },
+      },
+      {
+        id: 'cmd-memory',
+        section: 'Commands',
+        label: 'Open Agent Memory',
+        subtitle: 'Unified cross-agent memory collection (Claude, Cursor, Codex, Antigravity)',
+        icon: <Brain className="h-4 w-4 text-[var(--mote-accent)]" />,
+        run: () => navigate({ kind: 'collection', collectionId: SYS_COLLECTION_MEMORY_ID }),
+      },
+      {
+        id: 'cmd-lint',
+        section: 'Commands',
+        label: 'Lint Workspace',
+        subtitle: 'Check broken links, unlinked mentions, duplicates, tag drift & stale items',
+        icon: <Wrench className="h-4 w-4 text-[var(--mote-accent)]" />,
+        run: () => setLintModalOpen(true),
       },
       {
         id: 'cmd-graph',

@@ -1,20 +1,33 @@
 import type { JSONContent } from '@tiptap/react';
 import type {
+  ApplyLintFixesResult,
   BacklinkItem,
   ChangeEvent,
   CollectionViewDef,
   CommentThread,
   Database,
   DesktopSettings,
+  ExportMemoriesResult,
   FolderInfo,
   GraphData,
+  ImportExternalMemoriesResult,
+  InboxPolicy,
+  InboxSweepResult,
+  LintReport,
+  ListInboxResult,
+  ListMemoriesResult,
+  ListSkillsResult,
+  MemoryItem,
   NoteDetail,
   OutlinkItem,
   PropertyDefinition,
   RevisionSummary,
   SearchHit,
   SidecarMetrics,
+  SkillDetail,
+  SkillSyncConfig,
   SyncActionResponse,
+  SyncSkillsResult,
   SyncStatus,
   TagInfo,
   Template,
@@ -24,6 +37,7 @@ import type {
   VaultsInfo,
   WhiteboardDetail,
   WorkspaceSnapshot,
+  WorkspaceStatusSummary,
 } from '../types/mote';
 
 export class MoteApiError extends Error {
@@ -756,5 +770,184 @@ export class MoteApiClient {
 
   applyUpdate(): Promise<UpdateStatus> {
     return this.request('POST', '/api/v1/update/apply', {});
+  }
+
+  // --- Inbox (Memos-style zero-friction capture & 2-stage lifecycle) ---
+  listInbox(opts?: { state?: 'active' | 'stale' | 'all'; query?: string; tag?: string; limit?: number; offset?: number }): Promise<ListInboxResult> {
+    const q = new URLSearchParams();
+    if (opts?.state) q.set('state', opts.state);
+    if (opts?.query) q.set('q', opts.query);
+    if (opts?.tag) q.set('tag', opts.tag);
+    if (opts?.limit) q.set('limit', String(opts.limit));
+    if (opts?.offset) q.set('offset', String(opts.offset));
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return this.request('GET', `/api/v1/inbox${qs}`);
+  }
+
+  captureInbox(input: { title?: string; content: string; tags?: string[]; pinned?: boolean }): Promise<NoteDetail> {
+    return this.request('POST', '/api/v1/inbox', input);
+  }
+
+  triageInboxItem(
+    id: string,
+    input: {
+      action: 'move' | 'archive' | 'restore_active' | 'snooze' | 'trash' | 'promote_memory';
+      folder?: string;
+      collection?: string;
+      title?: string;
+      tags?: string[];
+      snooze_days?: number;
+      memory_kind?: string;
+      memory_scope?: string;
+      memory_project?: string;
+    },
+  ): Promise<NoteDetail> {
+    return this.request('POST', `/api/v1/inbox/${encodeURIComponent(id)}/triage`, input);
+  }
+
+  snoozeInboxItem(id: string, days = 7): Promise<NoteDetail> {
+    return this.request('POST', `/api/v1/inbox/${encodeURIComponent(id)}/snooze`, { days });
+  }
+
+  sweepInbox(dryRun = false): Promise<InboxSweepResult> {
+    return this.request('POST', '/api/v1/inbox/sweep', { dry_run: dryRun });
+  }
+
+  getInboxPolicy(): Promise<InboxPolicy> {
+    return this.request('GET', '/api/v1/inbox/policy');
+  }
+
+  updateInboxPolicy(policy: InboxPolicy): Promise<InboxPolicy> {
+    return this.request('PATCH', '/api/v1/inbox/policy', policy);
+  }
+
+  // --- Managed Agent Skills Hub ---
+  listSkills(): Promise<ListSkillsResult> {
+    return this.request('GET', '/api/v1/skills');
+  }
+
+  getSkill(slug: string): Promise<SkillDetail> {
+    return this.request('GET', `/api/v1/skills/${encodeURIComponent(slug)}`);
+  }
+
+  createSkill(input: { slug: string; description?: string; content: string; enabled?: boolean; targets?: string[] }): Promise<SkillDetail> {
+    return this.request('POST', '/api/v1/skills', input);
+  }
+
+  updateSkill(
+    slug: string,
+    input: { description?: string; content?: string; enabled?: boolean; targets?: string[]; set_targets?: boolean },
+  ): Promise<SkillDetail> {
+    return this.request('PATCH', `/api/v1/skills/${encodeURIComponent(slug)}`, input);
+  }
+
+  deleteSkill(slug: string, permanent = false): Promise<{ deleted: boolean }> {
+    return this.request('DELETE', `/api/v1/skills/${encodeURIComponent(slug)}${permanent ? '?permanent=true' : ''}`);
+  }
+
+  resetBuiltinSkill(slug: string): Promise<SkillDetail> {
+    return this.request('POST', `/api/v1/skills/${encodeURIComponent(slug)}/reset`, {});
+  }
+
+  syncSkills(input?: {
+    skill?: string;
+    targets?: string[];
+    custom_dir?: string;
+    prune?: boolean;
+    force?: boolean;
+    dry_run?: boolean;
+  }): Promise<SyncSkillsResult> {
+    return this.request('POST', '/api/v1/skills/sync', input || {});
+  }
+
+  getSkillSyncConfig(): Promise<SkillSyncConfig> {
+    return this.request('GET', '/api/v1/skills/config');
+  }
+
+  updateSkillSyncConfig(cfg: SkillSyncConfig): Promise<SkillSyncConfig> {
+    return this.request('PATCH', '/api/v1/skills/config', cfg);
+  }
+
+  importSkillDir(dir: string, slug?: string): Promise<SkillDetail> {
+    return this.request('POST', '/api/v1/skills/import', { dir, slug });
+  }
+
+  // --- Workspace Lint ---
+  lintWorkspace(scope = 'all'): Promise<LintReport> {
+    return this.request('POST', '/api/v1/lint', { scope });
+  }
+
+  applyLintFixes(input?: { scope?: string; ids?: string[]; dry_run?: boolean }): Promise<ApplyLintFixesResult> {
+    return this.request('POST', '/api/v1/lint/fix', input || {});
+  }
+
+  // --- Unified Agent Memory ---
+  listMemories(opts?: {
+    kind?: string;
+    scope?: string;
+    project?: string;
+    agent?: string;
+    status?: string;
+    pinned?: boolean;
+    query?: string;
+    limit?: number;
+  }): Promise<ListMemoriesResult> {
+    const q = new URLSearchParams();
+    if (opts?.kind) q.set('kind', opts.kind);
+    if (opts?.scope) q.set('scope', opts.scope);
+    if (opts?.project) q.set('project', opts.project);
+    if (opts?.agent) q.set('agent', opts.agent);
+    if (opts?.status) q.set('status', opts.status);
+    if (opts?.pinned) q.set('pinned', 'true');
+    if (opts?.query) q.set('q', opts.query);
+    if (opts?.limit) q.set('limit', String(opts.limit));
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return this.request('GET', `/api/v1/memory${qs}`);
+  }
+
+  recallMemories(input: { query?: string; project?: string; kind?: string; limit?: number }): Promise<ListMemoriesResult> {
+    return this.request('POST', '/api/v1/memory/recall', input);
+  }
+
+  remember(input: {
+    title: string;
+    content?: string;
+    kind?: string;
+    scope?: string;
+    project?: string;
+    source_agent?: string;
+    status?: string;
+    confidence?: string;
+    pinned?: boolean;
+    tags?: string[];
+  }): Promise<MemoryItem> {
+    return this.request('POST', '/api/v1/memory', input);
+  }
+
+  verifyMemory(id: string): Promise<MemoryItem> {
+    return this.request('POST', `/api/v1/memory/${encodeURIComponent(id)}/verify`, {});
+  }
+
+  importExternalMemories(input?: {
+    from?: string[];
+    custom_path?: string;
+    mark_needs_review?: boolean;
+    dry_run?: boolean;
+  }): Promise<ImportExternalMemoriesResult> {
+    return this.request('POST', '/api/v1/memory/import', input || {});
+  }
+
+  exportMemories(input?: {
+    targets?: string[];
+    file_path?: string;
+    project?: string;
+    pinned_only?: boolean;
+    dry_run?: boolean;
+  }): Promise<ExportMemoriesResult> {
+    return this.request('POST', '/api/v1/memory/export', input || {});
+  }
+
+  getWorkspaceStatus(): Promise<WorkspaceStatusSummary> {
+    return this.request('GET', '/api/v1/status');
   }
 }

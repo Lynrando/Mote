@@ -86,8 +86,8 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 84 {
-		t.Fatalf("expected 84 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 130 {
+		t.Fatalf("expected 130 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
@@ -101,6 +101,8 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		isReadTool := strings.HasPrefix(tl.Name, "list_") ||
 			strings.HasPrefix(tl.Name, "get_") ||
 			strings.HasPrefix(tl.Name, "search_") ||
+			strings.HasPrefix(tl.Name, "lint_") ||
+			strings.HasPrefix(tl.Name, "recall_") ||
 			strings.HasSuffix(tl.Name, "_list") ||
 			strings.HasSuffix(tl.Name, "_get")
 		if isReadTool {
@@ -114,6 +116,7 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		isDestructiveTool := strings.HasPrefix(tl.Name, "delete_") ||
 			strings.HasPrefix(tl.Name, "clear_") ||
 			strings.HasPrefix(tl.Name, "detach_") ||
+			strings.HasPrefix(tl.Name, "empty_") ||
 			strings.HasSuffix(tl.Name, "_delete") ||
 			tl.Name == "restore_note_revision"
 		if isDestructiveTool && !*tl.Annotations.DestructiveHint {
@@ -535,8 +538,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 84 {
-		t.Fatalf("expected 84 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 130 {
+		t.Fatalf("expected 130 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

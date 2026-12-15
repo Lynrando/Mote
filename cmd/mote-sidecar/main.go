@@ -90,6 +90,11 @@ func runSidecar(args []string) error {
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
+	ops.SetBlobService(blobSvc)
+	if err := ops.EnsureSystemSpaces(ctx); err != nil {
+		logger.Warn("ensure system spaces failed", "err", err)
+	}
+	ops.StartInboxSweeper(ctx, time.Hour)
 	desktopSettings := config.NewDesktopSettingsStore(cfg)
 
 	syncMgr, err := syncfolder.OpenForDataDirWithOptions(store, cfg.DataDir, syncfolder.Options{

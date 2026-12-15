@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Folder, FolderInput, Home, Search, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 
 export function MoveToFolderModal({
   title,
@@ -21,8 +22,19 @@ export function MoveToFolderModal({
 
   const options = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const folders = (workspace?.folders || []).filter(
-      (f) => !f.deleted_at && !f.effective_hidden && f.id !== excludeFolderId,
+    const allFolders = (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden);
+    const parentMap = new Map(allFolders.map((f) => [f.id, f.parent_id]));
+    const inSkillsSubtree = (id: string) => {
+      let cur: string | null | undefined = id;
+      let guard = 0;
+      while (cur && guard++ < 32) {
+        if (cur === SYS_FOLDER_SKILLS_ID) return true;
+        cur = parentMap.get(cur) ?? null;
+      }
+      return false;
+    };
+    const folders = allFolders.filter(
+      (f) => f.id !== excludeFolderId && f.id !== SYS_FOLDER_INBOX_ID && !inSkillsSubtree(f.id),
     );
     const byId = new Map(folders.map((f) => [f.id, f]));
     const fullPath = (id: string) => {

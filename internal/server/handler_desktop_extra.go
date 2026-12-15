@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -406,6 +407,20 @@ func (s *Server) handleGetGraph(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	includeHidden := r.URL.Query().Get("include_hidden") == "1" || r.URL.Query().Get("include_hidden") == "true"
+	if focus := strings.TrimSpace(r.URL.Query().Get("focus")); focus != "" {
+		hops, _ := strconv.Atoi(r.URL.Query().Get("hops"))
+		vis := noteops.VisibilityExcludeHidden
+		if includeHidden {
+			vis = noteops.VisibilityAll
+		}
+		res, err := s.noteOps.GetGraph(ctx, focus, hops, vis)
+		if err != nil {
+			writeNoteOpsError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	ws, err := s.noteOps.GetWorkspace(ctx)
 	if err != nil {
 		writeNoteOpsError(w, err)

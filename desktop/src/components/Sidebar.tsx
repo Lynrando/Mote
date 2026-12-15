@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Blocks,
+  Brain,
   ChevronRight,
   ChevronsDownUp,
   EyeOff,
@@ -10,6 +12,7 @@ import {
   FolderOpen,
   Hash,
   Home,
+  Inbox,
   Layers,
   ListFilter,
   MoreHorizontal,
@@ -30,6 +33,7 @@ import { MoveToFolderModal } from './MoveToFolderModal';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
 import { QuickCreateMenu } from './QuickCreateMenu';
 import { IS_MAC, modKey } from '../utils/format';
+import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 
 type SidebarFilter = 'all' | 'notes' | 'collections' | 'canvases' | 'folders';
 
@@ -115,21 +119,77 @@ export function Sidebar({
     };
   }, [filterOpen, renaming, rowMenu, vaultModalOpen, wsCreateOpen]);
 
+  const skillSubtreeIds = useMemo(() => {
+    const set = new Set<string>([SYS_FOLDER_SKILLS_ID]);
+    let grew = true;
+    const rawFolders = workspace?.folders || [];
+    while (grew) {
+      grew = false;
+      for (const f of rawFolders) {
+        if (f.parent_id && set.has(f.parent_id) && !set.has(f.id)) {
+          set.add(f.id);
+          grew = true;
+        }
+      }
+    }
+    return set;
+  }, [workspace?.folders]);
+
   const folders = useMemo(
-    () => (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden),
-    [workspace?.folders],
+    () =>
+      (workspace?.folders || []).filter(
+        (f) => !f.deleted_at && !f.effective_hidden && f.id !== SYS_FOLDER_INBOX_ID && !skillSubtreeIds.has(f.id),
+      ),
+    [skillSubtreeIds, workspace?.folders],
   );
   const notes = useMemo(
-    () => (workspace?.notes || []).filter((n) => !n.deleted_at && !n.effective_hidden && !n.database_id),
-    [workspace?.notes],
+    () =>
+      (workspace?.notes || []).filter(
+        (n) =>
+          !n.deleted_at &&
+          !n.effective_hidden &&
+          !n.database_id &&
+          n.folder_id !== SYS_FOLDER_INBOX_ID &&
+          (!n.folder_id || !skillSubtreeIds.has(n.folder_id)),
+      ),
+    [skillSubtreeIds, workspace?.notes],
   );
   const collections = useMemo(
-    () => (workspace?.databases || []).filter((d) => !d.deleted_at && !d.hidden_at),
+    () =>
+      (workspace?.databases || []).filter(
+        (d) => !d.deleted_at && !d.hidden_at && d.id !== SYS_COLLECTION_MEMORY_ID,
+      ),
     [workspace?.databases],
   );
   const boards = useMemo(
     () => (workspace?.whiteboards || []).filter((w) => !w.deleted_at && !w.is_embedded && !w.hidden_at),
     [workspace?.whiteboards],
+  );
+
+  const inboxCounts = useMemo(() => {
+    let active = 0;
+    let stale = 0;
+    for (const n of workspace?.notes || []) {
+      if (n.deleted_at || n.effective_hidden || n.database_id || n.folder_id !== SYS_FOLDER_INBOX_ID) continue;
+      if (n.inbox_state === 'stale') stale++;
+      else active++;
+    }
+    return { active, stale, total: active + stale };
+  }, [workspace?.notes]);
+
+  const skillsCount = useMemo(() => {
+    const directFolders = (workspace?.folders || []).filter(
+      (f) => !f.deleted_at && f.parent_id === SYS_FOLDER_SKILLS_ID,
+    ).length;
+    const directNotes = (workspace?.notes || []).filter(
+      (n) => !n.deleted_at && !n.database_id && n.folder_id === SYS_FOLDER_SKILLS_ID,
+    ).length;
+    return directFolders + directNotes;
+  }, [workspace?.folders, workspace?.notes]);
+
+  const memoryCount = useMemo(
+    () => (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === SYS_COLLECTION_MEMORY_ID).length,
+    [workspace?.notes],
   );
 
   const activeTagsCount = useMemo(() => {
@@ -680,7 +740,7 @@ export function Sidebar({
         onDragEnd={handleSidebarDragEnd}
       >
         <div ref={treeRef} onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[10px] py-1">
-          {/* Primary Navigation (Home if pinned, Tags with count, Graph) */}
+          {/* Primary Navigation (Home if pinned, Inbox, Tags, Graph) */}
           <div className="space-y-[2px]">
             {homeNote && (
               <button
@@ -693,6 +753,27 @@ export function Sidebar({
                 <span className="min-w-0 flex-1 truncate text-left">Home</span>
               </button>
             )}
+            <button
+              type="button"
+              data-sidebar-item="true"
+              data-testid="sidebar-inbox"
+              onClick={() => navigate({ kind: 'inbox' })}
+              className={rowCls(route.kind === 'inbox')}
+            >
+              <Inbox className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+              <span className="min-w-0 flex-1 truncate text-left">Inbox</span>
+              <span className="flex items-center gap-1.5 pr-1">
+                {inboxCounts.stale > 0 && (
+                  <span
+                    title={`${inboxCounts.stale} stale memo(s)`}
+                    className="h-[6px] w-[6px] rounded-full bg-amber-500"
+                  />
+                )}
+                {inboxCounts.total > 0 && (
+                  <span className="text-[12px] tabular-nums text-[var(--mote-muted)]">{inboxCounts.total}</span>
+                )}
+              </span>
+            </button>
             <button
               type="button"
               data-sidebar-item="true"
@@ -873,6 +954,40 @@ export function Sidebar({
                 <span className="capitalize">Showing: {treeFilter}</span>
                 <button type="button" onClick={() => setTreeFilter('all')} className="hover:underline cursor-pointer">
                   Clear
+                </button>
+              </div>
+            )}
+
+            {/* Pinned Agent-Native System Spaces: Skills & Memory (zero duplication with user tree) */}
+            {treeFilter === 'all' && (
+              <div className="mb-1 space-y-[2px] border-b border-[var(--mote-border)]/70 pb-1.5">
+                <button
+                  type="button"
+                  data-sidebar-item="true"
+                  data-testid="sidebar-skills"
+                  onClick={() => navigate({ kind: 'skills' })}
+                  className={rowCls(route.kind === 'skills')}
+                >
+                  <Blocks className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+                  <span className="min-w-0 flex-1 truncate text-left">Skills</span>
+                  {skillsCount > 0 && (
+                    <span className="pr-1 text-[12px] tabular-nums text-[var(--mote-muted)]">{skillsCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-sidebar-item="true"
+                  data-testid="sidebar-memory"
+                  onClick={() => navigate({ kind: 'collection', collectionId: SYS_COLLECTION_MEMORY_ID })}
+                  className={rowCls(
+                    route.kind === 'collection' && route.collectionId === SYS_COLLECTION_MEMORY_ID,
+                  )}
+                >
+                  <Brain className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+                  <span className="min-w-0 flex-1 truncate text-left">Memory</span>
+                  {memoryCount > 0 && (
+                    <span className="pr-1 text-[12px] tabular-nums text-[var(--mote-muted)]">{memoryCount}</span>
+                  )}
                 </button>
               </div>
             )}

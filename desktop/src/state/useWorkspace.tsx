@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MoteApiClient } from '../api/client';
+import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type {
   AppRoute,
   ChangeEvent,
@@ -56,6 +57,7 @@ interface WorkspaceContextValue {
   commandPaletteOpen: boolean;
   commandPaletteInitial: string;
   shortcutsOpen: boolean;
+  lintModalOpen: boolean;
   toasts: ToastItem[];
   sseTick: number;
   lastEvent: ChangeEvent | null;
@@ -73,6 +75,7 @@ interface WorkspaceContextValue {
   openDeepLink: (rawUrl: string) => void;
   setCommandPaletteOpen: (open: boolean, initial?: string) => void;
   setShortcutsOpen: (open: boolean) => void;
+  setLintModalOpen: (open: boolean) => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
   createAndOpenNote: (opts?: { folderId?: string | null; title?: string; databaseId?: string | null }) => Promise<void>;
@@ -110,6 +113,9 @@ export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boo
     }
     if ((host === 'board' || host === 'canvas' || host === 'whiteboard') && seg)
       return { route: { kind: 'whiteboard', whiteboardId: seg }, split };
+    if (host === 'inbox') return { route: { kind: 'inbox' }, split: false };
+    if (host === 'skills') return { route: { kind: 'skills' }, split: false };
+    if (host === 'memory') return { route: { kind: 'collection', collectionId: SYS_COLLECTION_MEMORY_ID }, split };
     if (host === 'graph') return { route: { kind: 'graph', focusId: u.searchParams.get('note') || seg || undefined }, split: false };
     if (host === 'hidden') return { route: { kind: 'hidden' }, split: false };
     if (host === 'settings') return { route: { kind: 'settings' }, split: false };
@@ -146,6 +152,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [commandPaletteOpen, setPaletteOpenRaw] = useState(false);
   const [commandPaletteInitial, setCommandPaletteInitial] = useState('');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [lintModalOpen, setLintModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sseTick, setSseTick] = useState(0);
   const [lastEvent, setLastEvent] = useState<ChangeEvent | null>(null);
@@ -792,6 +799,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     commandPaletteOpen,
     commandPaletteInitial,
     shortcutsOpen,
+    lintModalOpen,
     toasts,
     sseTick,
     lastEvent,
@@ -809,6 +817,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     openDeepLink,
     setCommandPaletteOpen,
     setShortcutsOpen,
+    setLintModalOpen,
     pushToast,
     dismissToast,
     createAndOpenNote,

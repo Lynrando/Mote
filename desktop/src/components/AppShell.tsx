@@ -18,6 +18,8 @@ import { IS_MAC, modKey } from '../utils/format';
 // Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
 // Editor/Canvas/Mermaid/KaTeX/CommandPalette/Onboarding JS!
 const HomeView = lazy(() => import('../views/HomeView'));
+const InboxView = lazy(() => import('../views/InboxView'));
+const SkillsView = lazy(() => import('../views/SkillsView'));
 const NoteEditor = lazy(() => import('../editor/NoteEditor'));
 const CollectionView = lazy(() => import('../views/CollectionView'));
 const WhiteboardView = lazy(() => import('../views/WhiteboardView'));
@@ -27,6 +29,7 @@ const SettingsView = lazy(() => import('../views/SettingsView'));
 const CommandPalette = lazy(() => import('../views/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
+const LintModal = lazy(() => import('./LintModal').then((m) => ({ default: m.LintModal })));
 
 function RouteSurface({
   r,
@@ -40,6 +43,8 @@ function RouteSurface({
   return (
     <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-[var(--mote-muted)]">Loading…</div>}>
       {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} useGlobalTopbar={useGlobalTopbar} />}
+      {r.kind === 'inbox' && <InboxView useGlobalTopbar={useGlobalTopbar} />}
+      {r.kind === 'skills' && <SkillsView useGlobalTopbar={useGlobalTopbar} />}
       {r.kind === 'note' && <NoteEditor noteId={r.noteId} heading={r.heading} scrollTarget={scrollTarget} useGlobalTopbar={useGlobalTopbar} />}
       {r.kind === 'collection' && (
         <CollectionView
@@ -86,6 +91,7 @@ function AppShellInner() {
     promoteSplitToPrimary,
     commandPaletteOpen,
     shortcutsOpen,
+    lintModalOpen,
     setCommandPaletteOpen,
     setShortcutsOpen,
     dismissToast,
@@ -297,6 +303,8 @@ function AppShellInner() {
   };
 
   const routeLabel = (r: AppRoute): string => {
+    if (r.kind === 'inbox') return 'Inbox';
+    if (r.kind === 'skills') return 'Skills';
     if (r.kind === 'note') return workspace?.notes.find((n) => n.id === r.noteId)?.title || 'Untitled Note';
     if (r.kind === 'collection') return workspace?.databases.find((d) => d.id === r.collectionId)?.name || 'Collection';
     if (r.kind === 'whiteboard') return workspace?.whiteboards.find((w) => w.id === r.whiteboardId)?.title || 'Canvas';
@@ -531,6 +539,11 @@ function AppShellInner() {
       {shortcutsOpen && (
         <Suspense fallback={null}>
           <ShortcutsModal />
+        </Suspense>
+      )}
+      {lintModalOpen && (
+        <Suspense fallback={null}>
+          <LintModal />
         </Suspense>
       )}
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
