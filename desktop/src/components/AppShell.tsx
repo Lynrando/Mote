@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Maximize2,
+  Minimize2,
   PanelLeft,
   Plus,
   Search,
@@ -99,6 +100,7 @@ function AppShellInner() {
   } = useWorkspace();
 
   const [hoverSidebar, setHoverSidebar] = useState(false);
+  const [sidebarBusy, setSidebarBusy] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [replayOnboarding, setReplayOnboarding] = useState(false);
   const [focusModeActive, setFocusModeActive] = useState(false);
@@ -107,9 +109,22 @@ function AppShellInner() {
   const [activePane, setActivePane] = useState<'primary' | 'secondary'>('primary');
   const mainContainerRef = useRef<HTMLElement | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const suppressHoverUntilLeaveRef = useRef(false);
+  const sidebarBusyRef = useRef(false);
   const createMenuRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    sidebarBusyRef.current = sidebarBusy;
+  }, [sidebarBusy]);
+
+  useEffect(() => {
+    if (commandPaletteOpen || shortcutsOpen || lintModalOpen) {
+      setHoverSidebar(false);
+    }
+  }, [commandPaletteOpen, shortcutsOpen, lintModalOpen]);
+
   const openHoverSidebar = () => {
+    if (suppressHoverUntilLeaveRef.current) return;
     if (hoverCloseTimerRef.current) {
       window.clearTimeout(hoverCloseTimerRef.current);
       hoverCloseTimerRef.current = null;
@@ -118,10 +133,14 @@ function AppShellInner() {
   };
 
   const scheduleCloseHoverSidebar = () => {
+    suppressHoverUntilLeaveRef.current = false;
+    if (sidebarBusyRef.current) return;
     if (hoverCloseTimerRef.current) window.clearTimeout(hoverCloseTimerRef.current);
     hoverCloseTimerRef.current = window.setTimeout(() => {
       hoverCloseTimerRef.current = null;
-      setHoverSidebar(false);
+      if (!sidebarBusyRef.current) {
+        setHoverSidebar(false);
+      }
     }, 220);
   };
 
@@ -142,7 +161,7 @@ function AppShellInner() {
     const onScroll = (e: Event) => {
       const target = e.target as HTMLElement | null;
       if (target && target.getAttribute?.('data-mote-scroll') === 'primary') {
-        setContentScrolled(target.scrollTop > 12);
+        setContentScrolled(target.scrollTop > 1);
       }
     };
     document.addEventListener('scroll', onScroll, true);
@@ -171,6 +190,7 @@ function AppShellInner() {
         }
         if (hoverSidebar) {
           e.preventDefault();
+          suppressHoverUntilLeaveRef.current = true;
           setHoverSidebar(false);
           return;
         }
@@ -330,40 +350,48 @@ function AppShellInner() {
       {/* Continuous Edge-to-Edge Stage Veil underneath floating 24px sidebar island & pills */}
       <div aria-hidden className={`pointer-events-none absolute inset-0 z-0 transition-colors duration-200 ${stageVeilClass}`} />
 
+      {/* Full-Bleed Scroll-Edge Topbar Veil (spans x=0..winW underneath docked z-20 sidebar so ZERO vertical seam!) */}
+      {contentScrolled && route.kind !== 'whiteboard' && !focusModeActive && (
+        <div aria-hidden className="mote-topbar-scroll-edge pointer-events-none absolute top-0 right-0 left-0 z-[15] h-[82px]" />
+      )}
+
       {/* Freestanding Floating 24px Rounded Liquid Glass Sidebar Island (inset 10px) */}
       {dockedSidebar && (
         <div className="relative z-20 flex h-full shrink-0 py-[10px] pl-[10px]">
-          <Sidebar floating={false} />
+          <Sidebar
+            floating={false}
+            onCollapse={() => {
+              suppressHoverUntilLeaveRef.current = true;
+              setHoverSidebar(false);
+            }}
+          />
         </div>
       )}
 
-      {/* Hover-revealed Floating Sidebar Lens with vertical hover bridge & 220ms calm close delay (1:1 main) */}
+      {/* Hover-revealed Floating Sidebar Lens with full-width hover bridge & 220ms calm close delay (1:1 mygo-0.1.1) */}
       {!dockedSidebar && !focusModeActive && hoverSidebar && (
         <>
           <div
             aria-hidden
             onMouseEnter={openHoverSidebar}
             onMouseLeave={scheduleCloseHoverSidebar}
-            className="fixed top-[54px] left-[14px] z-30 h-[18px] w-[140px]"
+            style={{ width: Math.max(180, (prefs.sidebar_width || 220) + 16) }}
+            className="fixed top-[54px] left-[14px] z-30 h-[18px]"
           />
           <Sidebar
             floating
             onMouseEnter={openHoverSidebar}
             onMouseLeave={scheduleCloseHoverSidebar}
+            onInteractionChange={setSidebarBusy}
           />
         </>
       )}
 
-      {/* Full-Bleed Main Content Stage (Scrollable views glide cleanly beneath floating glass pills) */}
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Subtle Scroll-Edge Topbar Veil (only when non-whiteboard route is scrolled) */}
-        {contentScrolled && route.kind !== 'whiteboard' && !focusModeActive && (
-          <div aria-hidden className="mote-topbar-scroll-edge pointer-events-none absolute top-0 right-0 left-0 z-20 h-[82px]" />
-        )}
-
-        {/* Floating macOS 26 Tahoe Liquid Glass Capsule Topbar (HeaderH = 54px, Top = 10.75px, 1:1 main) */}
+      {/* Full-Bleed Main Content Stage (no isolating z-index/overflow here so topbar z-30 stays above full-bleed z-[15] veil) */}
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {/* Floating macOS 26 Tahoe Liquid Glass Capsule Topbar (HeaderH = 54px, Top = 10.75px, 1:1 mygo-0.1.1) */}
         <header
-          className={`mote-drag-region mote-no-print pointer-events-none absolute top-[10px] right-0 left-0 z-30 flex h-[54px] items-center justify-between gap-2.5 pr-[28px] ${
+          className={`mote-drag-region mote-no-print pointer-events-none absolute top-[10.75px] right-0 left-0 z-30 flex h-[54px] items-center justify-between gap-2.5 pr-[28px] ${
             !dockedSidebar ? (IS_MAC ? 'pl-[92px]' : 'pl-[30px]') : 'pl-[20px]'
           }`}
         >
@@ -372,14 +400,15 @@ function AppShellInner() {
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent('mote:exit-focus'))}
-                className="mote-glass-pill mote-no-drag inline-flex h-[32px] items-center rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
+                className="mote-glass-pill mote-no-drag inline-flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
               >
-                Exit focus
+                <Minimize2 className="h-[12.5px] w-[12.5px]" />
+                <span>Exit focus</span>
               </button>
             </div>
           ) : (
             <>
-              {/* Left Floating Capsule Cluster */}
+              {/* Left Floating Capsule Cluster (NO overflow-hidden so glass pill shadows render unclipped!) */}
               <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-2">
                 {!dockedSidebar && (
                   <button
@@ -388,10 +417,11 @@ function AppShellInner() {
                     onMouseEnter={openHoverSidebar}
                     onMouseLeave={scheduleCloseHoverSidebar}
                     onClick={() => {
+                      suppressHoverUntilLeaveRef.current = false;
                       setHoverSidebar(false);
                       void updatePrefs({ sidebar_collapsed: false });
                     }}
-                    className={`mote-glass-pill mote-no-drag inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full hover:opacity-90 cursor-pointer ${
+                    className={`mote-glass-pill mote-no-drag inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition-colors hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer ${
                       hoverSidebar ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'
                     }`}
                   >
@@ -400,7 +430,7 @@ function AppShellInner() {
                 )}
 
                 {/* Contextual Left Liquid Glass Slot (All|Favorites / Breadcrumb / Canvas Title / Settings Back) */}
-                <div ref={setLeftEl} className="mote-no-drag flex min-w-0 items-center gap-2 overflow-hidden" />
+                <div ref={setLeftEl} className="mote-no-drag flex min-w-0 items-center gap-2" />
               </div>
 
               {/* Centered Floating Liquid Glass Search Capsule (260px, fades when hover sidebar opens) */}
@@ -409,7 +439,7 @@ function AppShellInner() {
                   type="button"
                   title={`Search (${modKey('CmdOrCtrl+K')})`}
                   onClick={() => setCommandPaletteOpen(true)}
-                  className={`mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-[260px] min-w-[160px] max-w-[320px] shrink-0 items-center justify-between gap-[7px] rounded-full pr-[12px] pl-[14px] text-[12.5px] text-[var(--mote-muted)] transition-opacity duration-150 hover:text-[var(--mote-fg)] cursor-pointer ${
+                  className={`mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-[260px] min-w-[160px] max-w-[320px] shrink-0 items-center justify-between gap-[7px] rounded-full pr-[12px] pl-[14px] text-[12px] text-[var(--mote-muted)] transition-all duration-150 hover:bg-white/80 hover:text-[var(--mote-fg)] dark:hover:bg-white/15 cursor-pointer ${
                     hoverSidebar ? 'pointer-events-none opacity-0' : 'opacity-100'
                   }`}
                 >
@@ -417,17 +447,17 @@ function AppShellInner() {
                     <Search className="h-[13.5px] w-[13.5px]" />
                     <span>Search…</span>
                   </span>
-                  <span className="text-[11px] font-medium opacity-70">{modKey('CmdOrCtrl+K')}</span>
+                  <span className="text-[11px] font-medium text-[var(--mote-placeholder)]">{modKey('CmdOrCtrl+K')}</span>
                 </button>
               )}
 
-              {/* Right Floating Capsule Cluster (exact per-route pills; NO extra utility/blue + clutter) */}
+              {/* Right Floating Capsule Cluster (exact per-route pills; HeaderActionsGap = 4px) */}
               <div
-                className={`mote-no-drag pointer-events-auto relative flex items-center justify-end gap-2 ${
+                className={`mote-no-drag pointer-events-auto relative flex items-center justify-end gap-[4px] ${
                   showCenterSearchPill ? 'min-w-0 flex-1' : 'shrink-0'
                 }`}
               >
-                <div ref={setRightEl} className="flex items-center gap-2" />
+                <div ref={setRightEl} className="flex items-center gap-[4px]" />
 
                 {/* Neutral 34x34 Glass Pill "+" ONLY on Home/Browse when sidebar is collapsed (1:1 main) */}
                 {showHomeCollapsedPlus && (
@@ -442,7 +472,7 @@ function AppShellInner() {
                       title="Create"
                       aria-label="Create new item"
                       onClick={() => setCreateMenuOpen((v) => !v)}
-                      className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-fg)] hover:opacity-90 cursor-pointer"
+                      className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-fg)] transition-colors hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
                     >
                       <Plus className="h-[16px] w-[16px]" />
                     </button>
@@ -456,45 +486,45 @@ function AppShellInner() {
 
         {/* Primary & Draggable Split View Body (Full-bleed behind floating capsules) */}
         {!ready ? (
-          <div className="flex flex-1 items-center justify-center text-sm text-[var(--mote-muted)]">
+          <div className="relative z-10 flex flex-1 items-center justify-center text-sm text-[var(--mote-muted)]">
             Starting Mote…
           </div>
         ) : (
-          <main ref={mainContainerRef} className="flex h-full min-h-0 flex-1 overflow-hidden">
+          <main ref={mainContainerRef} className="relative z-10 flex h-full min-h-0 flex-1 overflow-hidden">
             <div
               onMouseDown={() => setActivePane('primary')}
               style={splitRoute ? { width: `${splitRatio}%` } : undefined}
-              className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'} ${
-                splitRoute && activePane === 'primary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
-              }`}
+              className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'}`}
             >
               <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} />
             </div>
 
             {splitRoute && (
               <>
-                {/* Draggable Split Divider (32%–68%) */}
+                {/* Draggable Split Divider (32%–68%, transparent 6px hit-strip + centered hairline) */}
                 <div
                   onMouseDown={startSplitResize}
                   title="Drag to resize split view"
-                  className="mote-no-print group mt-[65px] flex w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-[var(--mote-border)] hover:bg-[var(--mote-accent)]/70 transition-colors"
-                />
+                  className="mote-no-print group mt-[65px] flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
+                >
+                  <div className="h-full w-[1px] bg-[var(--mote-border)] transition-all group-hover:w-[2px] group-hover:bg-[var(--mote-accent)]/70" />
+                </div>
 
                 <div
                   onMouseDown={() => setActivePane('secondary')}
-                  className={`relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden ${
-                    activePane === 'secondary' ? 'ring-1 ring-inset ring-[var(--mote-accent)]/25' : ''
-                  }`}
+                  className="relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden"
                 >
-                  {/* Secondary Pane Header */}
-                  <div className="mote-chrome mote-no-print flex h-8 shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 text-[11px] text-[var(--mote-muted)]">
-                    <span className="truncate font-medium text-[var(--mote-fg)]">{routeLabel(splitRoute)}</span>
+                  {/* Secondary Pane Header (transparent 36px, subtle bottom hairline — 1:1 split_view.go) */}
+                  <div className="mote-no-print flex h-[36px] shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 text-[12.5px] text-[var(--mote-muted)]">
+                    <span className={`truncate font-semibold ${activePane === 'secondary' ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'}`}>
+                      {routeLabel(splitRoute)}
+                    </span>
                     <div className="flex shrink-0 items-center gap-0.5">
                       <button
                         type="button"
                         title="Swap left and right panes"
                         onClick={swapSplitPanes}
-                        className="rounded p-1 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                       >
                         <ArrowLeftRight className="h-3.5 w-3.5" />
                       </button>
@@ -502,7 +532,7 @@ function AppShellInner() {
                         type="button"
                         title="Promote to full view"
                         onClick={promoteSplitToPrimary}
-                        className="rounded p-1 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                       >
                         <Maximize2 className="h-3.5 w-3.5" />
                       </button>
@@ -510,7 +540,7 @@ function AppShellInner() {
                         type="button"
                         title="Close split view"
                         onClick={closeSplit}
-                        className="rounded p-1 hover:bg-red-500/12 hover:text-red-500 cursor-pointer"
+                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-red-500/12 hover:text-red-500 cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>

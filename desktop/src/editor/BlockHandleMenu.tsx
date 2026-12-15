@@ -70,20 +70,25 @@ export function BlockHandleMenu({
       if (!pmEl) return;
       const pmRect = pmEl.getBoundingClientRect();
       if (e.clientX < pmRect.left - 56 || e.clientX > pmRect.right + 12 || e.clientY < pmRect.top - 4 || e.clientY > pmRect.bottom + 8) {
+        setHovered(null);
         return;
       }
       const children = Array.from(pmEl.children) as HTMLElement[];
       const blocks = getTopLevelBlocks();
       const scrollRect = scroller.getBoundingClientRect();
       for (let i = 0; i < children.length && i < blocks.length; i++) {
-        const r = children[i].getBoundingClientRect();
+        const el = children[i];
+        const r = el.getBoundingClientRect();
         if (e.clientY >= r.top - 4 && e.clientY <= r.bottom + 4) {
           const b = blocks[i];
+          const tag = el.tagName;
+          const yOffset =
+            tag === 'H1' ? 10 : tag === 'H2' ? 7 : tag === 'H3' ? 4 : tag === 'H4' ? 3 : 2;
           setHovered({
             index: i,
             pos: b.pos,
             nodeSize: b.nodeSize,
-            top: r.top - scrollRect.top + scroller.scrollTop + 2,
+            top: r.top - scrollRect.top + scroller.scrollTop + yOffset,
             left: pmRect.left - scrollRect.left - 44,
             blockId: b.blockId,
           });
@@ -92,8 +97,26 @@ export function BlockHandleMenu({
       }
     };
 
+    const onMouseLeave = () => {
+      if (!menuOpen && draggingIndexRef.current === null) {
+        setHovered(null);
+      }
+    };
+
+    const onDocUpdate = () => {
+      if (!menuOpen && draggingIndexRef.current === null) {
+        setHovered(null);
+      }
+    };
+
     scroller.addEventListener('mousemove', onMouseMove, { passive: true });
-    return () => scroller.removeEventListener('mousemove', onMouseMove);
+    scroller.addEventListener('mouseleave', onMouseLeave);
+    editor.on('update', onDocUpdate);
+    return () => {
+      scroller.removeEventListener('mousemove', onMouseMove);
+      scroller.removeEventListener('mouseleave', onMouseLeave);
+      editor.off('update', onDocUpdate);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, menuOpen, scrollContainerRef]);
 
@@ -355,13 +378,14 @@ export function BlockHandleMenu({
         {menuOpen && (
           <div
             ref={menuRef}
-            className="mote-glass absolute left-0 top-7 z-50 w-52 rounded-xl p-1 text-xs shadow-xl"
+            data-mote-child-overlay="true"
+            className="mote-glass-popover mote-pop-in absolute left-0 top-7 z-50 w-52 rounded-[16px] p-1.5 text-xs"
           >
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setTurnIntoOpen((v) => !v)}
-                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
               >
                 <span className="inline-flex items-center gap-2">
                   <RefreshCw className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -370,7 +394,7 @@ export function BlockHandleMenu({
                 <span className="text-[10px] text-[var(--mote-muted)]">▸</span>
               </button>
               {turnIntoOpen && (
-                <div className="mote-glass absolute left-full top-0 ml-1 w-40 rounded-xl p-1 shadow-xl">
+                <div className="mote-glass-popover mote-pop-in absolute left-full top-0 ml-1 w-40 rounded-[16px] p-1.5">
                   {(
                     [
                       ['paragraph', 'Text'],

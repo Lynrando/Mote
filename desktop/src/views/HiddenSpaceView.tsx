@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
   FilePlus,
@@ -231,7 +232,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
     >
       {/* 1:1 main Topbar Left: `← Back › [eye-off 13px] Hidden [› folder chain]` */}
       <TopbarLeft enabled={useGlobalTopbar}>
-        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full pr-3.5 pl-2.5 text-[13px] text-[var(--mote-muted)]">
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full pr-3.5 pl-2.5 text-[12.5px] text-[var(--mote-muted)]">
           <button
             type="button"
             onClick={() => navigate({ kind: 'home' })}
@@ -240,7 +241,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
             <ArrowLeft className="h-[13.5px] w-[13.5px]" />
             <span>Back</span>
           </button>
-          <span className="opacity-45">›</span>
+          <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
           <button
             type="button"
             onClick={() => {
@@ -256,7 +257,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
           </button>
           {folderChain.map((f, idx) => (
             <React.Fragment key={f.id}>
-              <span className="opacity-45">›</span>
+              <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
               <button
                 type="button"
                 onClick={() => setCurrentFolderId(f.id)}

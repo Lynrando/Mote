@@ -508,14 +508,46 @@ export function autoLayoutElements(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Dark-mode SVG Thumbnail Adaptation                                         */
+/* Dark-mode SVG Thumbnail Adaptation (1:1 mygo-0.1.1 homeWhiteboardDark)     */
 /* -------------------------------------------------------------------------- */
+const DARK_SVG_MAP: Array<[RegExp, string]> = [
+  [/#0a0a0a/gi, '#e5e7eb'],
+  [/#171717/gi, '#e5e7eb'],
+  [/#1f2225/gi, '#e2e8f0'],
+  [/#1e293b/gi, '#e2e8f0'],
+  [/#111827/gi, '#f1f5f9'],
+  [/#0f172a/gi, '#e2e8f0'],
+  [/#52525b/gi, '#9ca3af'],
+  [/#737373/gi, '#a1a1aa'],
+  [/#d4d4d8/gi, '#3f485e'],
+  [/#e4e4e7/gi, '#2d374c'],
+  [/fill="#ffffff"/gi, 'fill="#1e273b"'],
+  [/fill="#fff"/gi, 'fill="#1e273b"'],
+  // Pastel fills -> calm dark surfaces
+  [/#dbeafe/gi, '#1e3a5f'],
+  [/#eff6ff/gi, '#1a2f4d'],
+  [/#dcfce7/gi, '#163d2d'],
+  [/#ecfdf5/gi, '#143528'],
+  [/#fef3c7/gi, '#473618'],
+  [/#fef9c3/gi, '#453816'],
+  [/#fce7f3/gi, '#4a1d35'],
+  [/#ffe4e6/gi, '#4c1d28'],
+  [/#f3e8ff/gi, '#332254'],
+  [/#ede9fe/gi, '#2d214a'],
+  [/#f4f4f5/gi, '#242d40'],
+  // Accent strokes lifted for dark contrast
+  [/#2563eb/gi, '#60a5fa'],
+  [/#16a34a/gi, '#4ade80'],
+  [/#d97706/gi, '#fbbf24'],
+  [/#dc2626/gi, '#f87171'],
+  [/#7c3aed/gi, '#a78bfa'],
+];
+
 export function adaptSvgForDarkMode(svg: string, isDark: boolean): string {
   if (!isDark || !svg) return svg;
-  return svg
-    .replace(/#1e293b/gi, '#e2e8f0')
-    .replace(/#111827/gi, '#f1f5f9')
-    .replace(/#0f172a/gi, '#e2e8f0')
-    .replace(/fill="#ffffff"/gi, 'fill="#1e222b"')
-    .replace(/fill="#fff"/gi, 'fill="#1e222b"');
+  let out = svg;
+  for (const [re, rep] of DARK_SVG_MAP) {
+    out = out.replace(re, rep);
+  }
+  return out;
 }

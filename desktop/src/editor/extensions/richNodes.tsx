@@ -131,7 +131,7 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
 
   return (
     <NodeViewWrapper
-      className={`relative my-3 flex items-start gap-3 rounded-xl border px-4 py-3 ${styleCls}`}
+      className={`relative my-2.5 flex items-start gap-[10px] rounded-[12px] border px-[14px] py-[10px] ${styleCls}`}
     >
       <div ref={popRef} contentEditable={false} className="relative">
         <button
@@ -140,13 +140,13 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
             if (editor.isEditable) setPopoverOpen((v) => !v);
           }}
           title="Customize callout style and icon"
-          className="mt-0.5 rounded-md p-0.5 select-none text-lg leading-none hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          className="mt-0.5 rounded-md p-0.5 select-none text-[16px] leading-none hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
         >
           {emoji}
         </button>
 
         {popoverOpen && (
-          <div className="mote-glass absolute left-0 top-full z-40 mt-1.5 w-56 rounded-xl p-2.5 shadow-xl">
+          <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-40 mt-1.5 w-56 rounded-[16px] p-2.5">
             <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               Style
             </div>
@@ -600,20 +600,20 @@ function NoteLinkView({ node }: NodeViewProps) {
             navigate({ kind: 'note', noteId: resolved.id, heading: heading || undefined }, { split: e.metaKey || e.ctrlKey });
           }
         }}
-        className={`inline-flex items-center gap-1 rounded px-1 py-0 align-baseline text-[0.94em] leading-snug font-medium transition-colors cursor-pointer ${
+        className={`inline-flex items-center gap-1 rounded-[4px] px-[2px] py-0 align-baseline text-[0.95em] leading-snug font-medium transition-colors cursor-pointer ${
           resolved
-            ? 'bg-[var(--mote-accent-soft)]/75 text-[var(--mote-accent)] underline decoration-[var(--mote-accent)]/35 underline-offset-2 hover:bg-[var(--mote-accent-soft)]'
-            : 'bg-zinc-500/10 text-[var(--mote-muted)] underline decoration-dashed underline-offset-2'
+            ? 'text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)]/55'
+            : 'text-[var(--mote-muted)] underline decoration-dashed underline-offset-2 hover:bg-[var(--mote-wash-hover)]'
         }`}
       >
-        <FileText className="h-3 w-3 shrink-0 opacity-80" />
+        <FileText className="h-[12px] w-[12px] shrink-0 opacity-75" />
         <span>{heading ? `${label}#${heading}` : label}</span>
       </button>
 
       {hovered && resolved && (
         <div
           contentEditable={false}
-          className="mote-glass mote-pop-in pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl p-3 text-left shadow-xl"
+          className="mote-glass-popover mote-pop-in pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-64 rounded-[16px] p-3 text-left"
         >
           <div className="truncate text-xs font-semibold text-[var(--mote-fg)]">{resolved.title || 'Untitled'}</div>
           {resolved.excerpt && (

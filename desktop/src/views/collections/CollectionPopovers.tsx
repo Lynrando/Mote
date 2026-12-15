@@ -95,7 +95,7 @@ export function AddViewPopover({
   };
 
   return (
-    <div ref={ref} className="mote-glass absolute left-0 top-full z-50 mt-1.5 w-72 rounded-xl p-3 text-xs shadow-2xl">
+    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-72 rounded-[18px] p-3 text-xs">
       <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
         New Saved View
       </div>
@@ -190,7 +190,7 @@ export function ViewOptionsPopover({
   };
 
   return (
-    <div ref={ref} className="mote-glass absolute left-0 top-full z-50 mt-1.5 w-64 rounded-xl p-2.5 text-xs shadow-2xl">
+    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-64 rounded-[18px] p-2.5 text-xs">
       <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
         View Name
       </div>
@@ -353,7 +353,7 @@ export function FilterPopover({
   };
 
   return (
-    <div ref={ref} className="mote-glass absolute right-0 top-full z-50 mt-1.5 w-[440px] max-w-[92vw] rounded-xl p-3 text-xs shadow-2xl">
+    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-[440px] max-w-[92vw] rounded-[18px] p-3 text-xs">
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-2 font-semibold">
           <Filter className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
@@ -491,7 +491,7 @@ export function SortPopover({
   };
 
   return (
-    <div ref={ref} className="mote-glass absolute right-0 top-full z-50 mt-1.5 w-76 rounded-xl p-3 text-xs shadow-2xl">
+    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-76 rounded-[18px] p-3 text-xs">
       <div className="mb-2 flex items-center justify-between">
         <span className="inline-flex items-center gap-1.5 font-semibold">
           <ArrowDownUp className="h-3.5 w-3.5 text-[var(--mote-accent)]" /> Sort
@@ -597,7 +597,7 @@ export function PropertiesPopover({
   };
 
   return (
-    <div ref={ref} className="mote-glass absolute right-0 top-full z-50 mt-1.5 w-64 rounded-xl p-2.5 text-xs shadow-2xl">
+    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-64 rounded-[18px] p-2.5 text-xs">
       <div className="mb-2 flex items-center justify-between">
         <span className="font-semibold">Properties in view</span>
         <button
@@ -725,10 +725,10 @@ export function EditPropertyModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
+    <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass max-h-[84vh] w-full max-w-md overflow-y-auto rounded-2xl p-5 text-xs shadow-2xl"
+        className="mote-glass-sheet mote-pop-in max-h-[84vh] w-full max-w-md overflow-y-auto rounded-[26px] p-5 text-xs"
       >
         <div className="mb-4 flex items-center justify-between">
           <span className="text-sm font-semibold">Edit Property</span>
@@ -926,21 +926,21 @@ export function BatchActionBar({
     : [];
 
   return (
-    <div className="mote-glass fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-2xl px-4 py-2 text-xs shadow-2xl">
-      <span className="font-semibold text-[var(--mote-accent)]">{selectedCount} selected</span>
-      <div className="h-4 w-px bg-[var(--mote-border)]" />
+    <div className="mote-glass-popover mote-fade-in fixed bottom-[20px] left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full px-4 py-1.5 text-[12.5px]">
+      <span className="font-semibold tabular-nums text-[var(--mote-accent)]">{selectedCount} selected</span>
+      <div className="h-3.5 w-px bg-[var(--mote-border)]" />
 
       {props.length > 0 && (
         <div className="relative">
           <button
             type="button"
             onClick={() => setEditOpen((v) => !v)}
-            className="rounded-lg px-2.5 py-1 font-medium hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="rounded-full px-2.5 py-1 font-medium hover:bg-[var(--mote-wash-hover)] cursor-pointer"
           >
             Edit property
           </button>
           {editOpen && chosenProp && (
-            <div className="mote-glass absolute bottom-full left-0 mb-2 w-64 space-y-2 rounded-xl p-3 shadow-2xl">
+            <div className="mote-glass-popover mote-pop-in absolute bottom-full left-0 mb-2 w-64 space-y-2 rounded-[18px] p-3">
               <select
                 value={chosenProp.id}
                 onChange={(e) => {

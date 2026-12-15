@@ -28,6 +28,7 @@ import type {
   SkillDetail,
   SkillSyncConfig,
   SyncActionResponse,
+  SyncInspectResult,
   SyncSkillsResult,
   SyncStatus,
   TagInfo,
@@ -689,15 +690,24 @@ export class MoteApiClient {
     return this.request('GET', '/api/v1/sync/status');
   }
 
-  putSyncConfig(input: { enabled: boolean; sync_dir: string; passphrase?: string; credential_kind?: 'passphrase' | 'recovery_key' }): Promise<SyncActionResponse> {
+  inspectSyncFolder(syncDir: string): Promise<SyncInspectResult> {
+    return this.request('POST', '/api/v1/sync/inspect', { sync_dir: syncDir });
+  }
+
+  putSyncConfig(input: {
+    enabled: boolean;
+    sync_dir: string;
+    passphrase?: string;
+    credential_kind?: 'auto' | 'passphrase' | 'recovery';
+  }): Promise<SyncActionResponse> {
     return this.request('PUT', '/api/v1/sync/config', input);
   }
 
-  syncNow(): Promise<unknown> {
+  syncNow(): Promise<SyncActionResponse> {
     return this.request('POST', '/api/v1/sync/now', {});
   }
 
-  syncUnlock(credential: string, credentialKind: 'passphrase' | 'recovery_key' = 'passphrase'): Promise<SyncActionResponse> {
+  syncUnlock(credential: string, credentialKind: 'auto' | 'passphrase' | 'recovery' = 'auto'): Promise<SyncActionResponse> {
     return this.request('POST', '/api/v1/sync/unlock', {
       credential,
       credential_kind: credentialKind,
@@ -746,6 +756,10 @@ export class MoteApiClient {
 
   recordVault(path: string, active = true): Promise<unknown> {
     return this.request('POST', '/api/v1/vaults/record', { path, active });
+  }
+
+  removeRecentVault(path: string): Promise<{ recent: VaultsInfo['recent'] }> {
+    return this.request('POST', '/api/v1/vaults/remove', { path });
   }
 
   async exportZipBlob(includeTrash = false): Promise<Uint8Array> {

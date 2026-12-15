@@ -121,7 +121,7 @@ export function MemorySyncPopover() {
         type="button"
         data-testid="memory-sync-trigger"
         onClick={() => setOpen((v) => !v)}
-        className="mote-glass-toolbar inline-flex h-[30px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+        className="mote-glass-pill inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
       >
         <Brain className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
         <span>Sync Agents</span>

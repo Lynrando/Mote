@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  ChevronRight,
   Circle,
   Code,
   Columns2,
@@ -166,7 +167,7 @@ export function CanvasTopChrome({
           >
             Workspace
           </button>
-          <span className="opacity-45">›</span>
+          <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
         </>
       )}
       <Shapes className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
@@ -239,7 +240,7 @@ export function CanvasTopChrome({
           <MoreHorizontal className="h-4 w-4" />
         </button>
         {menuOpen && (
-          <div className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-2 w-56 rounded-[18px] p-1.5 text-xs">
+          <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-56 rounded-[18px] p-1.5 text-xs">
             <button
               type="button"
               onClick={() => act(onOpenImportMermaid)}

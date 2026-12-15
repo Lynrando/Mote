@@ -180,6 +180,23 @@ func (s *Server) handleRecordVault(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleRemoveRecentVault(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := config.RemoveRecentVault(req.Path); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "vault_remove_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"recent": config.ListRecentVaults(),
+	})
+}
+
 func (s *Server) handleMarkdownParse(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Markdown string `json:"markdown"`

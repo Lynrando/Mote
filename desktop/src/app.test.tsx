@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseMoteDeepLink } from './state/useWorkspace';
-import { computeLineDiff, formatHumanDate, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
-import { resolveOptionColorClass } from './views/collections/collectionQuery';
+import { computeLineDiff, folderToneForID, formatHumanDate, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
+import { formatAcceleratorTokens, friendlySyncError } from './utils/shortcuts';
+import { OPTION_COLOR_CLASSES, parseVisiblePropsConfig, resolveOptionColorClass, resolveOptionDotClass } from './views/collections/collectionQuery';
 import { MoteApiClient } from './api/client';
 import { MiniNotePreview } from './components/MiniNotePreview';
 
@@ -50,9 +51,20 @@ describe('Mote Electron Frontend Core', () => {
     expect(unwrapPropValue('"hello"')).toBe('hello');
     expect(formatHumanDate('@Today')).toEqual({ label: '@Today', tone: 'today' });
     expect(formatHumanDate('2099-12-18').label).toBe('Dec 18, 2099');
-    expect(resolveOptionColorClass('slate', 'P0')).toContain('rose');
-    expect(resolveOptionColorClass('slate', 'P1')).toContain('amber');
-    expect(resolveOptionColorClass('red', 'Urgent')).toContain('rose');
+    expect(resolveOptionColorClass('slate', 'P0')).toBe(OPTION_COLOR_CLASSES.rose);
+    expect(resolveOptionColorClass('slate', 'P1')).toBe(OPTION_COLOR_CLASSES.amber);
+    expect(resolveOptionColorClass('red', 'Urgent')).toBe(OPTION_COLOR_CLASSES.red);
+    expect(resolveOptionDotClass('blue', 'Article')).toContain('#007aff');
+    expect(folderToneForID('folder-1', false).pocketBottom).toBeTruthy();
+    expect(formatAcceleratorTokens('CommandOrControl+Shift+N').length).toBe(3);
+    expect(friendlySyncError('wrong passphrase')).toMatch(/Passphrase or recovery key/i);
+    // Regression: Go default visible_props_json = "[]" means show ALL properties (never hide all)
+    const vis = parseVisiblePropsConfig(
+      { id: 'v1', database_id: 'd1', name: 'Table', view_type: 'table', visible_props_json: '[]', filter_json: '{}', sort_json: '[]', sort_order: 'a0', created_at: 0, updated_at: 0 },
+      [{ id: 'p1', database_id: 'd1', name: 'Status', type: 'status', config_json: '{}', sort_order: 'a0', created_at: 0, updated_at: 0 }],
+    );
+    expect(vis.hidden).toEqual([]);
+    expect(vis.order).toEqual(['p1']);
   });
 
   it('builds blob URLs cleanly on MoteApiClient and propagates session token', () => {

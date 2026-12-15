@@ -1,39 +1,27 @@
-import React, { useEffect } from 'react';
-import { Keyboard, X } from 'lucide-react';
+import React, { useEffect, useMemo } from 'react';
+import { X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import { modKey } from '../utils/format';
-
-const SHORTCUT_ROWS: Array<[string, string]> = [
-  ['CmdOrCtrl+K', 'Command Palette & Hybrid Search'],
-  ['Alt+Space', 'Global Quick Note'],
-  ['CmdOrCtrl+\\', 'Pin or collapse floating sidebar'],
-  ['CmdOrCtrl+Alt+\\', 'Toggle Side-by-Side Split View'],
-  ['CmdOrCtrl+N', 'New Note'],
-  ['CmdOrCtrl+F', 'Find in Page'],
-  ['CmdOrCtrl+Alt+F', 'Find & Replace'],
-  ['CmdOrCtrl+Shift+M', 'Add Inline or Block Comment'],
-  ['CmdOrCtrl+Shift+H', 'Toggle Hidden Space'],
-  ['CmdOrCtrl+S', 'Save immediately'],
-  ['CmdOrCtrl+,', 'Open Settings'],
-  ['CmdOrCtrl+/', 'Keyboard Shortcuts'],
-];
+import { buildUnifiedShortcutGroups } from '../utils/shortcuts';
+import { ShortcutKeyGroups } from '../components/ShortcutKeycaps';
 
 export function ShortcutsModal() {
   const { shortcutsOpen, setShortcutsOpen, desktopSettings } = useWorkspace();
-  const rows: Array<[string, string]> = SHORTCUT_ROWS.map(([combo, desc]) =>
-    desc === 'Global Quick Note' ? [desktopSettings.quicknote_hotkey || 'Disabled', desc] : [combo, desc],
+  const groups = useMemo(
+    () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey),
+    [desktopSettings.quicknote_hotkey],
   );
 
   useEffect(() => {
     if (!shortcutsOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === '/')) {
         e.preventDefault();
+        e.stopPropagation();
         setShortcutsOpen(false);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [shortcutsOpen, setShortcutsOpen]);
 
   if (!shortcutsOpen) return null;
@@ -43,24 +31,38 @@ export function ShortcutsModal() {
       className="mote-scrim mote-fade-in fixed inset-0 z-[70] flex items-center justify-center p-4"
       onClick={() => setShortcutsOpen(false)}
     >
-      <div className="mote-glass-sheet w-full max-w-md rounded-[26px] p-5" onClick={(e) => e.stopPropagation()}>
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Keyboard className="h-4 w-4 text-[var(--mote-accent)]" />
-            <span>Keyboard Shortcuts</span>
-          </div>
-          <button type="button" onClick={() => setShortcutsOpen(false)} className="rounded-lg p-1 text-[var(--mote-muted)] cursor-pointer">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Shortcuts"
+        className="mote-glass-sheet mote-pop-in relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[26px] p-[24px]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-[14px] font-semibold leading-[20px] text-[var(--mote-fg)]">Shortcuts</h2>
+          <button
+            type="button"
+            title="Close (Esc)"
+            aria-label="Close shortcuts"
+            onClick={() => setShortcutsOpen(false)}
+            className="absolute top-[16px] right-[16px] inline-flex h-[32px] w-[32px] items-center justify-center rounded-[10px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="divide-y divide-[var(--mote-border)] text-xs">
-          {rows.map(([combo, desc]) => (
-            <div key={combo} className="flex items-center justify-between py-2">
-              <span>{desc}</span>
-              <kbd className="rounded-md border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] px-2 py-0.5 font-mono text-[11px]">
-                {modKey(combo)}
-              </kbd>
+        <div className="max-h-[460px] space-y-[16px] overflow-y-auto pr-0.5">
+          {groups.map((grp) => (
+            <div key={grp.title} className="space-y-[8px]">
+              <div className="text-[13px] font-medium text-[var(--mote-fg)]">{grp.title}</div>
+              <div className="space-y-[2px] rounded-[12px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[6px]">
+                {grp.rows.map((row) => (
+                  <div key={row.label} className="flex h-[30px] items-center justify-between gap-4">
+                    <span className="truncate text-[13.5px] text-[var(--mote-fg)]">{row.label}</span>
+                    <ShortcutKeyGroups chords={row.chords} emptyLabel="Not set" />
+                  </div>
+                ))}
+              </div>
             </div>
           ))}
         </div>

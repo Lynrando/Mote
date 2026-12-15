@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { DayPicker } from 'react-day-picker';
-import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Hash, Plus, Search, X } from 'lucide-react';
+import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Plus, Search, X } from 'lucide-react';
 import type { NoteSummary, PropertyDefinition } from '../../types/mote';
 import { formatHumanDate, formatRelativeTime, tagColorClass } from '../../utils/format';
 import {
-  SEMANTIC_COLORS,
   parsePropertyConfig,
   resolveOption,
   resolveOptionColorClass,
+  resolveOptionDotClass,
   type SelectOption,
 } from './collectionQuery';
 import { useWorkspace } from '../../state/useWorkspace';
@@ -31,10 +31,12 @@ function parseIsoDate(value: string): Date | undefined {
 export function DatePickerCell({
   value,
   allowDynamicToday = false,
+  emptyLabel = '—',
   onChange,
 }: {
   value: string;
   allowDynamicToday?: boolean;
+  emptyLabel?: string;
   onChange: (next: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -61,7 +63,7 @@ export function DatePickerCell({
       open={open}
       onOpenChange={setOpen}
       placement="bottom-start"
-      className="w-[264px] rounded-xl border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] p-3 text-xs shadow-2xl"
+      className="mote-glass-popover mote-pop-in w-[264px] rounded-[18px] p-3 text-xs"
       trigger={({ ref, getReferenceProps }) => (
         <button
           ref={ref}
@@ -73,94 +75,96 @@ export function DatePickerCell({
               setOpen((v) => !v);
             },
           })}
-          className="flex w-full items-center gap-1.5 truncate rounded-md px-1 py-0.5 text-left text-[12.5px] hover:bg-zinc-500/10 cursor-pointer"
+          className="flex h-[26px] w-full min-w-0 items-center gap-1.5 truncate rounded-[7px] px-[4px] text-left text-[12px] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
         >
           {formatted.label ? (
-            <span className={`inline-flex items-center gap-1 ${toneCls}`}>
+            <span className={`inline-flex min-w-0 items-center gap-1 ${toneCls}`}>
               <CalendarIcon className="h-3 w-3 shrink-0 opacity-65" />
               <span className="truncate">{formatted.label}</span>
             </span>
           ) : (
-            <span className="text-[var(--mote-muted)]/45">—</span>
+            <span className="text-[var(--mote-placeholder)]">{emptyLabel}</span>
           )}
         </button>
       )}
     >
-      <DayPicker
-        mode="single"
-        month={month}
-        onMonthChange={setMonth}
-        selected={selectedDate}
-        onSelect={(d) => {
-          if (d) {
-            onChange(toIsoDate(d));
-            setOpen(false);
-          }
-        }}
-        showOutsideDays
-        classNames={{
-          root: 'relative select-none',
-          months: 'flex flex-col',
-          month: 'space-y-2',
-          month_caption: 'flex h-7 items-center justify-center font-semibold text-xs',
-          caption_label: 'text-xs font-semibold',
-          nav: 'absolute inset-x-0 top-0 flex h-7 items-center justify-between pointer-events-none',
-          button_previous:
-            'pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-zinc-500/12 hover:text-[var(--mote-fg)] cursor-pointer',
-          button_next:
-            'pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-zinc-500/12 hover:text-[var(--mote-fg)] cursor-pointer',
-          chevron: 'h-3.5 w-3.5 fill-current',
-          month_grid: 'w-full border-collapse',
-          weekdays: 'grid grid-cols-7 text-center',
-          weekday: 'py-0.5 text-[10px] font-semibold text-[var(--mote-muted)]',
-          weeks: 'space-y-0.5',
-          week: 'grid grid-cols-7 text-center',
-          day: 'p-0',
-          day_button:
-            'mx-auto flex h-7 w-7 items-center justify-center rounded-lg text-[11px] hover:bg-zinc-500/12 cursor-pointer',
-          selected: '[&>button]:bg-[var(--mote-accent)] [&>button]:font-semibold [&>button]:text-white [&>button]:hover:bg-[var(--mote-accent)]',
-          today: '[&>button]:border [&>button]:border-[var(--mote-accent)] [&>button]:font-semibold [&>button]:text-[var(--mote-accent)]',
-          outside: 'opacity-35',
-          disabled: 'opacity-25 pointer-events-none',
-        }}
-      />
-      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--mote-border)] pt-2 text-[11px]">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              onChange(todayIso);
+      <div data-mote-child-overlay="true">
+        <DayPicker
+          mode="single"
+          month={month}
+          onMonthChange={setMonth}
+          selected={selectedDate}
+          onSelect={(d) => {
+            if (d) {
+              onChange(toIsoDate(d));
               setOpen(false);
-            }}
-            className="rounded px-2 py-0.5 text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-          >
-            Today
-          </button>
-          {allowDynamicToday && (
+            }
+          }}
+          showOutsideDays
+          classNames={{
+            root: 'relative select-none',
+            months: 'flex flex-col',
+            month: 'space-y-2',
+            month_caption: 'flex h-7 items-center justify-center font-semibold text-xs',
+            caption_label: 'text-xs font-semibold',
+            nav: 'absolute inset-x-0 top-0 flex h-7 items-center justify-between pointer-events-none',
+            button_previous:
+              'pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer',
+            button_next:
+              'pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer',
+            chevron: 'h-3.5 w-3.5 fill-current',
+            month_grid: 'w-full border-collapse',
+            weekdays: 'grid grid-cols-7 text-center',
+            weekday: 'py-0.5 text-[10px] font-semibold text-[var(--mote-muted)]',
+            weeks: 'space-y-0.5',
+            week: 'grid grid-cols-7 text-center',
+            day: 'p-0',
+            day_button:
+              'mx-auto flex h-7 w-7 items-center justify-center rounded-lg text-[11px] hover:bg-[var(--mote-wash-hover)] cursor-pointer',
+            selected: '[&>button]:bg-[var(--mote-accent)] [&>button]:font-semibold [&>button]:text-white [&>button]:hover:bg-[var(--mote-accent)]',
+            today: '[&>button]:border [&>button]:border-[var(--mote-accent)] [&>button]:font-semibold [&>button]:text-[var(--mote-accent)]',
+            outside: 'opacity-35',
+            disabled: 'opacity-25 pointer-events-none',
+          }}
+        />
+        <div className="mt-2.5 flex items-center justify-between border-t border-[var(--mote-border)] pt-2 text-[11px]">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
-                onChange('@Today');
+                onChange(todayIso);
                 setOpen(false);
               }}
-              className="rounded bg-[var(--mote-accent-soft)] px-2 py-0.5 font-medium text-[var(--mote-accent)] cursor-pointer"
+              className="rounded-md px-2 py-0.5 text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
             >
-              @Today
+              Today
+            </button>
+            {allowDynamicToday && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChange('@Today');
+                  setOpen(false);
+                }}
+                className="rounded-md bg-[var(--mote-accent-soft)] px-2 py-0.5 font-medium text-[var(--mote-accent)] cursor-pointer"
+              >
+                @Today
+              </button>
+            )}
+          </div>
+          {value && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange(null);
+                setOpen(false);
+              }}
+              className="rounded-md px-2 py-0.5 text-[var(--mote-muted)] hover:text-[var(--mote-danger)] cursor-pointer"
+            >
+              Clear
             </button>
           )}
         </div>
-        {value && (
-          <button
-            type="button"
-            onClick={() => {
-              onChange(null);
-              setOpen(false);
-            }}
-            className="rounded px-2 py-0.5 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
-          >
-            Clear
-          </button>
-        )}
       </div>
     </FloatingPopover>
   );
@@ -172,11 +176,15 @@ export function DatePickerCell({
 export function OptionPickerCell({
   prop,
   value,
+  singleLine = false,
+  emptyLabel = '—',
   onChange,
   onCreateOption,
 }: {
   prop: PropertyDefinition;
   value: unknown;
+  singleLine?: boolean;
+  emptyLabel?: string;
   onChange: (next: unknown) => void;
   onCreateOption?: (prop: PropertyDefinition, label: string) => Promise<SelectOption | null>;
 }) {
@@ -236,12 +244,15 @@ export function OptionPickerCell({
     }
   };
 
+  const visibleIds = singleLine ? selectedIds.slice(0, 2) : selectedIds;
+  const hiddenCount = singleLine ? Math.max(0, selectedIds.length - visibleIds.length) : 0;
+
   return (
     <FloatingPopover
       open={open}
       onOpenChange={setOpen}
       placement="bottom-start"
-      className="w-56 rounded-xl border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] p-1.5 text-xs shadow-2xl"
+      className="mote-glass-popover mote-pop-in w-56 rounded-[18px] p-2 text-xs"
       trigger={({ ref, getReferenceProps }) => (
         <button
           ref={ref}
@@ -253,126 +264,139 @@ export function OptionPickerCell({
               setOpen((v) => !v);
             },
           })}
-          className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded-md px-1 py-0.5 text-left text-[12.5px] hover:bg-zinc-500/8 cursor-pointer"
+          className={`flex min-h-[26px] w-full min-w-0 items-center gap-[5px] rounded-[7px] px-[4px] py-[2px] text-left text-[12px] hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
+            singleLine ? 'flex-nowrap overflow-hidden' : 'flex-wrap'
+          }`}
         >
           {selectedIds.length === 0 ? (
-            <span className="text-[var(--mote-muted)]/45">—</span>
+            <span className="text-[var(--mote-placeholder)]">{emptyLabel}</span>
           ) : (
-            selectedIds.map((id) => {
-              const opt = resolveOption(options, id);
-              const label = opt?.label ?? id;
-              const cls = resolveOptionColorClass(opt?.color, label);
-              return (
-                <span key={id} className={`inline-flex max-w-full items-center gap-1.5 truncate rounded-full px-2 py-[2px] text-[11.5px] font-medium ${cls}`}>
+            <>
+              {visibleIds.map((id) => {
+                const opt = resolveOption(options, id);
+                const label = opt?.label ?? id;
+                const cls = resolveOptionColorClass(opt?.color, label);
+                const dotCls = resolveOptionDotClass(opt?.color, label);
+                return (
                   <span
-                    className={`h-[6px] w-[6px] shrink-0 rounded-full ${
-                      SEMANTIC_COLORS.find((c) => c.id === opt?.color)?.dot || 'bg-current opacity-70'
-                    }`}
-                  />
-                  <span className="truncate">{label}</span>
+                    key={id}
+                    title={label}
+                    className={`inline-flex max-w-full shrink-0 items-center gap-[5px] whitespace-nowrap rounded-full px-[8px] py-[2px] text-[11.5px] leading-[16px] font-medium ${cls}`}
+                  >
+                    <span className={`h-[5.5px] w-[5.5px] shrink-0 rounded-full ${dotCls}`} />
+                    <span className="truncate">{label}</span>
+                  </span>
+                );
+              })}
+              {hiddenCount > 0 && (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--mote-surface-subtle)] px-[6px] py-[2px] text-[10.5px] leading-[16px] font-medium text-[var(--mote-muted)]">
+                  +{hiddenCount}
                 </span>
-              );
-            })
+              )}
+            </>
           )}
         </button>
       )}
     >
-      <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1">
-        <Search className="h-3 w-3 text-[var(--mote-muted)]" />
-        <input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            const total = filtered.length + (canCreate ? 1 : 0);
-            if (e.key === 'ArrowDown' && total > 0) {
-              e.preventDefault();
-              setSel((i) => (i + 1) % total);
-            } else if (e.key === 'ArrowUp' && total > 0) {
-              e.preventDefault();
-              setSel((i) => (i - 1 + total) % total);
-            } else if (e.key === 'Enter') {
-              e.preventDefault();
-              if (sel < filtered.length && filtered[sel]) {
-                toggleOption(filtered[sel].id);
-              } else if (canCreate) {
-                void handleCreate();
+      <div data-mote-child-overlay="true">
+        <div className="mb-1.5 flex items-center gap-1.5 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 focus-within:border-[var(--mote-accent)]">
+          <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              const total = filtered.length + (canCreate ? 1 : 0);
+              if (e.key === 'ArrowDown' && total > 0) {
+                e.preventDefault();
+                setSel((i) => (i + 1) % total);
+              } else if (e.key === 'ArrowUp' && total > 0) {
+                e.preventDefault();
+                setSel((i) => (i - 1 + total) % total);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (sel < filtered.length && filtered[sel]) {
+                  toggleOption(filtered[sel].id);
+                } else if (canCreate) {
+                  void handleCreate();
+                }
               }
-            }
-          }}
-          placeholder="Search or create option…"
-          className="w-full bg-transparent text-xs outline-none"
-        />
-      </div>
+            }}
+            placeholder="Search or create option…"
+            className="w-full bg-transparent text-xs outline-none"
+          />
+        </div>
 
-      <div className="max-h-48 space-y-0.5 overflow-y-auto">
-        {filtered.map((opt, idx) => {
-          const active = selectedIds.includes(opt.id);
-          const cls = resolveOptionColorClass(opt.color, opt.label);
-          return (
+        <div className="max-h-48 space-y-0.5 overflow-y-auto">
+          {filtered.map((opt, idx) => {
+            const active = selectedIds.includes(opt.id);
+            const cls = resolveOptionColorClass(opt.color, opt.label);
+            const dotCls = resolveOptionDotClass(opt.color, opt.label);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onMouseEnter={() => setSel(idx)}
+                onClick={() => toggleOption(opt.id)}
+                className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 cursor-pointer ${
+                  idx === sel ? 'bg-[var(--mote-accent-soft)]/70' : 'hover:bg-[var(--mote-wash-hover)]'
+                }`}
+              >
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium ${cls}`}>
+                  <span className={`h-[5.5px] w-[5.5px] shrink-0 rounded-full ${dotCls}`} />
+                  {opt.label}
+                </span>
+                {active && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+              </button>
+            );
+          })}
+          {canCreate && (
             <button
-              key={opt.id}
               type="button"
-              onMouseEnter={() => setSel(idx)}
-              onClick={() => toggleOption(opt.id)}
-              className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 cursor-pointer ${
-                idx === sel ? 'bg-[var(--mote-accent-soft)]/70' : 'hover:bg-zinc-500/8'
+              onMouseEnter={() => setSel(filtered.length)}
+              onClick={() => void handleCreate()}
+              className={`flex w-full items-center gap-1.5 rounded-[9px] px-2 py-1.5 text-[var(--mote-accent)] cursor-pointer ${
+                sel === filtered.length ? 'bg-[var(--mote-accent-soft)]' : 'hover:bg-[var(--mote-accent-soft)]'
               }`}
             >
-              <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-[2px] text-[11.5px] font-medium ${cls}`}>
-                <span
-                  className={`h-[6px] w-[6px] shrink-0 rounded-full ${
-                    SEMANTIC_COLORS.find((c) => c.id === opt.color)?.dot || 'bg-current opacity-70'
-                  }`}
-                />
-                {opt.label}
-              </span>
-              {active && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+              <Plus className="h-3.5 w-3.5" />
+              <span className="truncate">Create “{query.trim()}”</span>
             </button>
-          );
-        })}
-        {canCreate && (
+          )}
+          {filtered.length === 0 && !canCreate && (
+            <div className="py-3 text-center text-[11px] text-[var(--mote-muted)]">No options</div>
+          )}
+        </div>
+
+        {!isMulti && selectedIds.length > 0 && (
           <button
             type="button"
-            onMouseEnter={() => setSel(filtered.length)}
-            onClick={() => void handleCreate()}
-            className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[var(--mote-accent)] cursor-pointer ${
-              sel === filtered.length ? 'bg-[var(--mote-accent-soft)]' : 'hover:bg-[var(--mote-accent-soft)]'
-            }`}
+            onClick={() => {
+              onChange(null);
+              setOpen(false);
+            }}
+            className="mt-1 w-full rounded-[8px] border-t border-[var(--mote-border)] pt-1.5 pb-1 text-center text-[11px] text-[var(--mote-muted)] hover:text-[var(--mote-danger)] cursor-pointer"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="truncate">Create “{query.trim()}”</span>
+            Clear value
           </button>
         )}
-        {filtered.length === 0 && !canCreate && (
-          <div className="py-3 text-center text-[11px] text-[var(--mote-muted)]">No options</div>
-        )}
       </div>
-
-      {!isMulti && selectedIds.length > 0 && (
-        <button
-          type="button"
-          onClick={() => {
-            onChange(null);
-            setOpen(false);
-          }}
-          className="mt-1 w-full rounded-lg border-t border-[var(--mote-border)] pt-1.5 pb-1 text-center text-[11px] text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
-        >
-          Clear value
-        </button>
-      )}
     </FloatingPopover>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* Global #Tags Cell Popover (@floating-ui)                                   */
+/* Global #Tags Cell Popover (@floating-ui) — Single-line borderless pills    */
 /* -------------------------------------------------------------------------- */
 export function RecordTagsCell({
   tags,
+  singleLine = false,
+  emptyLabel = '—',
   onChangeTags,
 }: {
   tags: string[];
+  singleLine?: boolean;
+  emptyLabel?: string;
   onChangeTags: (next: string[]) => void;
 }) {
   const { workspace } = useWorkspace();
@@ -393,12 +417,27 @@ export function RecordTagsCell({
     setInput('');
   };
 
+  const visualLen = (s: string) => {
+    let w = 0;
+    for (const ch of s) w += ch.charCodeAt(0) > 0x2e7f ? 1.75 : 1;
+    return w;
+  };
+  const maxVisible = !singleLine
+    ? tags.length
+    : tags.length <= 1
+      ? tags.length
+      : visualLen(tags[0]) > 9 || visualLen(tags[0]) + visualLen(tags[1]) > 14
+        ? 1
+        : 2;
+  const visibleTags = tags.slice(0, maxVisible);
+  const extraCount = Math.max(0, tags.length - visibleTags.length);
+
   return (
     <FloatingPopover
       open={open}
       onOpenChange={setOpen}
       placement="bottom-start"
-      className="w-56 rounded-xl border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] p-2 text-xs shadow-2xl"
+      className="mote-glass-popover mote-pop-in w-56 rounded-[18px] p-2.5 text-xs"
       trigger={({ ref, getReferenceProps }) => (
         <button
           ref={ref}
@@ -409,77 +448,100 @@ export function RecordTagsCell({
               setOpen((v) => !v);
             },
           })}
-          className="flex min-h-[24px] w-full flex-wrap items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-zinc-500/8 cursor-pointer"
+          className={`flex min-h-[26px] w-full min-w-0 items-center gap-[5px] rounded-[7px] px-[4px] py-[2px] text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
+            singleLine ? 'flex-nowrap overflow-hidden' : 'flex-wrap'
+          }`}
         >
           {tags.length === 0 ? (
-            <span className="text-xs text-[var(--mote-muted)]/45">—</span>
+            <span className="text-[12px] text-[var(--mote-placeholder)]">{emptyLabel}</span>
           ) : (
-            tags.slice(0, 3).map((t) => (
-              <span key={t} className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[10px] font-medium ${tagColorClass(t)}`}>
-                #{t}
-              </span>
-            ))
+            <>
+              {visibleTags.map((t) => (
+                <span
+                  key={t}
+                  title={`#${t}`}
+                  className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border-0 px-[7px] py-[2px] text-[11.5px] leading-[16px] font-medium ${
+                    singleLine ? (extraCount > 0 ? 'max-w-[110px]' : 'max-w-[144px]') : 'max-w-full'
+                  } ${tagColorClass(t)}`}
+                >
+                  <span className="truncate">#{t}</span>
+                </span>
+              ))}
+              {extraCount > 0 && (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--mote-surface-subtle)] px-[6px] py-[2px] text-[10.5px] leading-[16px] font-medium text-[var(--mote-muted)]">
+                  +{extraCount}
+                </span>
+              )}
+            </>
           )}
         </button>
       )}
     >
-      <div className="mb-1.5 flex flex-wrap gap-1">
-        {tags.map((t) => (
-          <span key={t} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${tagColorClass(t)}`}>
-            <Hash className="h-2.5 w-2.5" />
-            {t}
-            <button
-              type="button"
-              onClick={() => onChangeTags(tags.filter((x) => x !== t))}
-              className="opacity-70 hover:opacity-100 cursor-pointer"
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          </span>
-        ))}
+      <div data-mote-child-overlay="true">
+        {tags.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1">
+            {tags.map((t) => (
+              <span
+                key={t}
+                className={`inline-flex items-center gap-1 rounded-full border-0 px-[7px] py-[2px] text-[11.5px] leading-[16px] font-medium ${tagColorClass(t)}`}
+              >
+                <span>#{t}</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeTags(tags.filter((x) => x !== t))}
+                  className="opacity-65 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <input
+          autoFocus
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              addTag(input);
+            } else if (e.key === 'Backspace' && !input && tags.length > 0) {
+              onChangeTags(tags.slice(0, -1));
+            }
+          }}
+          placeholder="Add tag…"
+          className="w-full rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+        />
+        {suggestions.length > 0 && (
+          <div className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto">
+            {suggestions.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => addTag(s.label)}
+                className="flex w-full items-center justify-between rounded-[8px] px-2 py-1 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <span className="truncate">#{s.label}</span>
+                <span className="text-[10px] tabular-nums text-[var(--mote-muted)]">{s.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
-      <input
-        autoFocus
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            addTag(input);
-          } else if (e.key === 'Backspace' && !input && tags.length > 0) {
-            onChangeTags(tags.slice(0, -1));
-          }
-        }}
-        placeholder="Add tag…"
-        className="w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
-      />
-      {suggestions.length > 0 && (
-        <div className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto">
-          {suggestions.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => addTag(s.label)}
-              className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-            >
-              <span className="truncate">#{s.label}</span>
-              <span className="text-[10px] text-[var(--mote-muted)]">{s.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
     </FloatingPopover>
   );
 }
 
 /* -------------------------------------------------------------------------- */
-/* Universal Property Cell Editor (all 12 types)                              */
+/* Universal Property Cell Editor (all 12 types — resting truncated display)  */
 /* -------------------------------------------------------------------------- */
 export function PropertyCellEditor({
   record,
   prop,
   value,
   allowDynamicToday = false,
+  singleLine = false,
+  emptyLabel = '—',
   onChange,
   onCreateOption,
 }: {
@@ -487,14 +549,17 @@ export function PropertyCellEditor({
   prop: PropertyDefinition;
   value: unknown;
   allowDynamicToday?: boolean;
+  singleLine?: boolean;
+  emptyLabel?: string;
   onChange: (next: unknown) => void;
   onCreateOption?: (prop: PropertyDefinition, label: string) => Promise<SelectOption | null>;
 }) {
   const { pushToast } = useWorkspace();
+  const [editing, setEditing] = useState(false);
 
   if (prop.type === 'checkbox') {
     return (
-      <div className="flex items-center px-1">
+      <div className="flex h-[26px] items-center px-[4px]">
         <Checkbox
           aria-label={prop.name}
           checked={Boolean(value)}
@@ -510,6 +575,8 @@ export function PropertyCellEditor({
       <OptionPickerCell
         prop={prop}
         value={value}
+        singleLine={singleLine}
+        emptyLabel={emptyLabel}
         onChange={onChange}
         onCreateOption={onCreateOption}
       />
@@ -521,6 +588,7 @@ export function PropertyCellEditor({
       <DatePickerCell
         value={String(value ?? '')}
         allowDynamicToday={allowDynamicToday}
+        emptyLabel={emptyLabel}
         onChange={onChange}
       />
     );
@@ -528,51 +596,79 @@ export function PropertyCellEditor({
 
   if (prop.type === 'created_time' || prop.type === 'updated_time') {
     const ts = record ? (prop.type === 'created_time' ? record.created_at : record.updated_at) : 0;
-    return <span className="px-1 text-[12.5px] text-[var(--mote-muted)]">{ts ? formatRelativeTime(ts) : 'Auto'}</span>;
+    return <span className="truncate px-[4px] text-[12px] text-[var(--mote-muted)]">{ts ? formatRelativeTime(ts) : 'Auto'}</span>;
   }
 
   const serialized = value != null ? String(value) : '';
   const isUrl = prop.type === 'url';
   const isCopyable = prop.type === 'email' || prop.type === 'phone';
+  const isNumber = prop.type === 'number';
 
-  return (
-    <div className="group/cell relative flex w-full items-center gap-1">
+  const commitText = (raw: string, inputEl: HTMLInputElement) => {
+    setEditing(false);
+    if (raw === serialized) return;
+    if (isNumber) {
+      if (raw.trim() === '') {
+        onChange(null);
+        return;
+      }
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) {
+        inputEl.value = serialized;
+        pushToast({ kind: 'error', message: `"${prop.name}" must be a valid number` });
+        return;
+      }
+      onChange(parsed);
+      return;
+    }
+    onChange(raw.trim() || null);
+  };
+
+  if (editing) {
+    return (
       <input
         key={`${record?.id ?? 'tpl'}:${prop.id}:${serialized}`}
+        autoFocus
         defaultValue={serialized}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
+            e.stopPropagation();
             (e.currentTarget as HTMLInputElement).value = serialized;
-            e.currentTarget.blur();
+            setEditing(false);
           } else if (e.key === 'Enter') {
             e.currentTarget.blur();
           }
         }}
-        onBlur={(e) => {
-          const raw = e.target.value;
-          if (raw === serialized) return;
-          if (prop.type === 'number') {
-            if (raw.trim() === '') {
-              onChange(null);
-              return;
-            }
-            const parsed = Number(raw);
-            if (!Number.isFinite(parsed)) {
-              e.target.value = serialized;
-              pushToast({ kind: 'error', message: `"${prop.name}" must be a valid number` });
-              return;
-            }
-            onChange(parsed);
-            return;
-          }
-          onChange(raw.trim() || null);
-        }}
-        placeholder="—"
-        className={`w-full min-w-0 rounded-md bg-transparent px-1 py-0.5 text-[12.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/40 focus:bg-[var(--mote-accent-soft)] ${
-          isUrl && serialized ? 'text-[var(--mote-accent)] underline decoration-dotted' : ''
+        onBlur={(e) => commitText(e.target.value, e.currentTarget)}
+        placeholder={emptyLabel}
+        className={`h-[26px] w-full min-w-0 rounded-[7px] bg-[var(--mote-accent-soft)]/70 px-[6px] text-[12px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/45 placeholder:text-[var(--mote-placeholder)] ${
+          isNumber ? 'tabular-nums' : ''
         }`}
       />
+    );
+  }
+
+  return (
+    <div className="group/cell relative flex h-[26px] w-full min-w-0 items-center">
+      <button
+        type="button"
+        title={serialized || undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          setEditing(true);
+        }}
+        className={`flex h-full w-full min-w-0 items-center rounded-[7px] px-[4px] text-left text-[12px] transition-colors hover:bg-[var(--mote-wash-hover)] cursor-text ${
+          isUrl && serialized
+            ? 'text-[var(--mote-accent)]'
+            : serialized
+              ? `text-[var(--mote-fg)] ${isNumber ? 'tabular-nums' : ''}`
+              : 'text-[var(--mote-placeholder)]'
+        }`}
+      >
+        <span className="min-w-0 flex-1 truncate">{serialized || emptyLabel}</span>
+      </button>
+
       {isUrl && serialized && (
         <a
           href={/^https?:\/\//i.test(serialized) ? serialized : `https://${serialized}`}
@@ -580,9 +676,9 @@ export function PropertyCellEditor({
           rel="noreferrer"
           onClick={(e) => e.stopPropagation()}
           title="Open link"
-          className="shrink-0 rounded p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover/cell:opacity-100 hover:text-[var(--mote-accent)]"
+          className="absolute right-[2px] top-1/2 hidden h-[20px] w-[20px] -translate-y-1/2 items-center justify-center rounded-[6px] bg-[var(--mote-surface-solid)]/92 text-[var(--mote-muted)] shadow-sm ring-1 ring-[var(--mote-border)] group-hover/cell:inline-flex hover:text-[var(--mote-accent)]"
         >
-          <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="h-[11px] w-[11px]" />
         </a>
       )}
       {isCopyable && serialized && (
@@ -594,9 +690,9 @@ export function PropertyCellEditor({
             void navigator.clipboard.writeText(serialized);
             pushToast({ kind: 'success', message: `${prop.name} copied` });
           }}
-          className="shrink-0 rounded p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover/cell:opacity-100 hover:text-[var(--mote-accent)] cursor-pointer"
+          className="absolute right-[2px] top-1/2 hidden h-[20px] w-[20px] -translate-y-1/2 items-center justify-center rounded-[6px] bg-[var(--mote-surface-solid)]/92 text-[var(--mote-muted)] shadow-sm ring-1 ring-[var(--mote-border)] group-hover/cell:inline-flex hover:text-[var(--mote-accent)] cursor-pointer"
         >
-          <Copy className="h-3 w-3" />
+          <Copy className="h-[11px] w-[11px]" />
         </button>
       )}
     </div>

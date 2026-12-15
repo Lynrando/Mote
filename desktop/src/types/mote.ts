@@ -418,15 +418,31 @@ export interface SearchHit {
 
 export interface SyncStatus {
   enabled: boolean;
+  encrypted?: boolean;
   sync_dir: string;
+  local_data_dir?: string;
   locked: boolean;
+  vault_id?: string;
+  state?: 'disabled' | 'idle' | 'syncing' | 'locked' | 'error' | string;
   has_recovery_key?: boolean;
   recovery_acknowledged?: boolean;
+  pending_recovery_key?: string;
   recovery_key?: string;
+  last_synced_at?: number;
   last_sync_at?: number;
   last_error?: string;
   pending_ops?: number;
+  last_pushed_ops?: number;
+  last_pulled_ops?: number;
+  last_conflicts?: number;
   device_id?: string;
+}
+
+export interface SyncInspectResult {
+  state: 'empty' | 'unlocked' | 'locked' | 'invalid';
+  sync_dir?: string;
+  vault_id?: string;
+  error?: string;
 }
 
 export interface SyncActionResponse {

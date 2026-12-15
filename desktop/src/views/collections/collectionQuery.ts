@@ -47,28 +47,57 @@ export interface VisiblePropsConfig {
 }
 
 export const SEMANTIC_COLORS: Array<{ id: string; label: string; dot: string; badge: string }> = [
-  { id: 'blue', label: 'Blue', dot: 'bg-blue-500', badge: 'bg-blue-500/14 text-blue-700 dark:text-blue-300' },
-  { id: 'green', label: 'Green', dot: 'bg-emerald-500', badge: 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300' },
-  { id: 'amber', label: 'Amber', dot: 'bg-amber-500', badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' },
-  { id: 'purple', label: 'Purple', dot: 'bg-purple-500', badge: 'bg-purple-500/14 text-purple-700 dark:text-purple-300' },
-  { id: 'rose', label: 'Rose', dot: 'bg-rose-500', badge: 'bg-rose-500/14 text-rose-700 dark:text-rose-300' },
-  { id: 'slate', label: 'Slate', dot: 'bg-slate-400', badge: 'bg-zinc-500/14 text-[var(--mote-fg)]' },
+  { id: 'blue', label: 'Blue', dot: 'bg-[#007aff] dark:bg-[#409cff]', badge: 'bg-[#007aff]/[0.12] text-[#0062cc] dark:bg-[#409cff]/[0.20] dark:text-[#7dc1ff]' },
+  { id: 'green', label: 'Green', dot: 'bg-[#10b981] dark:bg-[#34d399]', badge: 'bg-[#10b981]/[0.12] text-[#047857] dark:bg-[#34d399]/[0.20] dark:text-[#6ee7b7]' },
+  { id: 'amber', label: 'Amber', dot: 'bg-[#f59e0b] dark:bg-[#fbbf24]', badge: 'bg-[#f59e0b]/[0.13] text-[#b45309] dark:bg-[#fbbf24]/[0.20] dark:text-[#fcd34d]' },
+  { id: 'purple', label: 'Purple', dot: 'bg-[#8b5cf6] dark:bg-[#a78bfa]', badge: 'bg-[#8b5cf6]/[0.12] text-[#6d28d9] dark:bg-[#a78bfa]/[0.20] dark:text-[#c4b5fd]' },
+  { id: 'rose', label: 'Rose', dot: 'bg-[#f43f5e] dark:bg-[#fb7185]', badge: 'bg-[#f43f5e]/[0.13] text-[#be123c] dark:bg-[#fb7185]/[0.20] dark:text-[#fda4af]' },
+  { id: 'slate', label: 'Slate', dot: 'bg-[#737373] dark:bg-[#a1a1a1]', badge: 'bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]' },
 ];
+
+export const OPTION_DOT_CLASSES: Record<string, string> = {
+  ...Object.fromEntries(SEMANTIC_COLORS.map((c) => [c.id, c.dot])),
+  red: 'bg-[#ef4444] dark:bg-[#f87171]',
+  pink: 'bg-[#ec4899] dark:bg-[#f472b6]',
+  orange: 'bg-[#f97316] dark:bg-[#fb923c]',
+  yellow: 'bg-[#eab308] dark:bg-[#facc15]',
+  emerald: 'bg-[#10b981] dark:bg-[#34d399]',
+  teal: 'bg-[#0d9488] dark:bg-[#2dd4bf]',
+  cyan: 'bg-[#06b6d4] dark:bg-[#22d3ee]',
+  sky: 'bg-[#0284c7] dark:bg-[#38bdf8]',
+  indigo: 'bg-[#6366f1] dark:bg-[#818cf8]',
+  violet: 'bg-[#7c3aed] dark:bg-[#a78bfa]',
+  gray: 'bg-[#737373] dark:bg-[#a1a1a1]',
+  grey: 'bg-[#737373] dark:bg-[#a1a1a1]',
+};
+
+export function resolveOptionDotClass(color?: string, label?: string): string {
+  const norm = (color || '').trim().toLowerCase();
+  if (norm && norm !== 'slate' && norm !== 'gray' && norm !== 'grey' && norm !== 'default') {
+    const hit = OPTION_DOT_CLASSES[norm];
+    if (hit) return hit;
+  }
+  const l = (label || '').trim().toLowerCase();
+  if (l === 'p0' || l === 'urgent' || l === 'critical' || l === 'blocker') return OPTION_DOT_CLASSES.rose;
+  if (l === 'p1' || l === 'high') return OPTION_DOT_CLASSES.amber;
+  if (l === 'p2' || l === 'medium') return OPTION_DOT_CLASSES.blue;
+  return OPTION_DOT_CLASSES[norm] ?? OPTION_DOT_CLASSES.slate;
+}
 
 export const OPTION_COLOR_CLASSES: Record<string, string> = {
   ...Object.fromEntries(SEMANTIC_COLORS.map((c) => [c.id, c.badge])),
-  red: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
-  pink: 'bg-rose-500/14 text-rose-700 dark:text-rose-300',
-  orange: 'bg-orange-500/15 text-orange-700 dark:text-orange-300',
-  yellow: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
-  emerald: 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300',
-  teal: 'bg-teal-500/14 text-teal-700 dark:text-teal-300',
-  cyan: 'bg-cyan-500/14 text-cyan-700 dark:text-cyan-300',
-  sky: 'bg-sky-500/14 text-sky-700 dark:text-sky-300',
-  indigo: 'bg-indigo-500/14 text-indigo-700 dark:text-indigo-300',
-  violet: 'bg-purple-500/14 text-purple-700 dark:text-purple-300',
-  gray: 'bg-zinc-500/14 text-[var(--mote-fg)]',
-  grey: 'bg-zinc-500/14 text-[var(--mote-fg)]',
+  red: 'bg-[#ef4444]/[0.13] text-[#b91c1c] dark:bg-[#f87171]/[0.20] dark:text-[#fca5a5]',
+  pink: 'bg-[#ec4899]/[0.13] text-[#be185d] dark:bg-[#f472b6]/[0.20] dark:text-[#f9a8d4]',
+  orange: 'bg-[#f97316]/[0.13] text-[#c2410c] dark:bg-[#fb923c]/[0.20] dark:text-[#fdba74]',
+  yellow: 'bg-[#f59e0b]/[0.13] text-[#b45309] dark:bg-[#fbbf24]/[0.20] dark:text-[#fcd34d]',
+  emerald: 'bg-[#10b981]/[0.12] text-[#047857] dark:bg-[#34d399]/[0.20] dark:text-[#6ee7b7]',
+  teal: 'bg-[#0d9488]/[0.12] text-[#0f766e] dark:bg-[#2dd4bf]/[0.20] dark:text-[#5eead4]',
+  cyan: 'bg-[#06b6d4]/[0.12] text-[#0e7490] dark:bg-[#22d3ee]/[0.20] dark:text-[#67e8f9]',
+  sky: 'bg-[#0284c7]/[0.12] text-[#0369a1] dark:bg-[#38bdf8]/[0.20] dark:text-[#7dd3fc]',
+  indigo: 'bg-[#6366f1]/[0.12] text-[#4338ca] dark:bg-[#818cf8]/[0.20] dark:text-[#a5b4fc]',
+  violet: 'bg-[#8b5cf6]/[0.12] text-[#6d28d9] dark:bg-[#a78bfa]/[0.20] dark:text-[#c4b5fd]',
+  gray: 'bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]',
+  grey: 'bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]',
 };
 
 /**
@@ -236,21 +265,28 @@ export function parseVisiblePropsConfig(view: CollectionViewDef | null, allProps
   try {
     const raw = JSON.parse(view.visible_props_json);
     if (Array.isArray(raw)) {
+      if (raw.length === 0) {
+        return { hidden: [], order: allIds, columnWidths: {} };
+      }
       const shown = new Set(raw.map(String));
       const hidden = allIds.filter((id) => !shown.has(id));
       const ordered = [...raw.map(String).filter((id) => allIds.includes(id)), ...allIds.filter((id) => !shown.has(id))];
       return { hidden, order: ordered, columnWidths: {} };
     }
     if (raw && typeof raw === 'object') {
-      const obj = raw as { hidden?: string[]; shown?: string[]; order?: string[]; columnWidths?: Record<string, number> };
-      let hidden: string[] = [];
-      if (Array.isArray(obj.hidden)) {
-        hidden = obj.hidden.map(String);
-      } else if (Array.isArray(obj.shown)) {
-        const shownSet = new Set(obj.shown.map(String));
-        hidden = allIds.filter((id) => !shownSet.has(id));
-      }
-      const orderRaw = Array.isArray(obj.order) ? obj.order.map(String) : Array.isArray(obj.shown) ? obj.shown.map(String) : [];
+      const obj = raw as {
+        hidden?: string[];
+        shown?: string[];
+        order?: string[];
+        columnOrder?: string[];
+        columnWidths?: Record<string, number>;
+      };
+      const hidden = Array.isArray(obj.hidden) ? obj.hidden.map(String) : [];
+      const orderRaw = Array.isArray(obj.columnOrder)
+        ? obj.columnOrder.map(String)
+        : Array.isArray(obj.order)
+          ? obj.order.map(String)
+          : [];
       const order = [...orderRaw.filter((id) => allIds.includes(id)), ...allIds.filter((id) => !orderRaw.includes(id))];
       return {
         hidden,

@@ -3,11 +3,15 @@ import {
   ArrowDownUp,
   Calendar as CalendarIcon,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Columns3,
   ExternalLink,
   EyeOff,
+  FileText,
   FolderInput,
+  Hash,
   Layers,
   LayoutGrid,
   Link2,
@@ -30,7 +34,6 @@ import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } fro
 import { MemorySyncPopover } from './collections/MemorySyncPopover';
 import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
 import {
-  OPTION_COLOR_CLASSES,
   PROPERTY_TYPES,
   SEMANTIC_COLORS,
   SYS_PROP_CREATED,
@@ -48,6 +51,8 @@ import {
   parseViewSortRules,
   parseVisiblePropsConfig,
   resolveOption,
+  resolveOptionColorClass,
+  resolveOptionDotClass,
   type PropertyVisibility,
   type SelectOption,
   type ViewFilterConfig,
@@ -276,24 +281,45 @@ export default function CollectionView({
   const tableVirtual = useVirtualRows(records.length, TABLE_ROW_HEIGHT, 4);
   const listVirtual = useVirtualRows(records.length, LIST_ROW_HEIGHT, 4);
 
-  // Dynamic column widths (persisted in visible_props_json.columnWidths)
+  // Dynamic column widths (persisted in visible_props_json.columnWidths, 1:1 backup/mygo-0.1.1 defaults)
   const [draftColWidths, setDraftColWidths] = useState<Record<string, number>>({});
+  const defaultPropWidth = (p: PropertyDefinition) => {
+    if (p.type === 'multi_select') return 164;
+    if (p.type === 'checkbox') return 108;
+    if (p.type === 'created_time' || p.type === 'updated_time') return 132;
+    return 144;
+  };
   const getColWidth = (key: string, fallback: number) => draftColWidths[key] ?? visConfig.columnWidths[key] ?? fallback;
 
   const tableGridCols = useMemo(() => {
-    const titleW = getColWidth(SYS_PROP_TITLE, 230);
-    const propCols = orderedVisibleProps.map((p) => `${getColWidth(p.id, 150)}px`).join(' ');
-    const tagsW = getColWidth(SYS_PROP_TAGS, 130);
-    return `34px ${titleW}px ${propCols}${propCols ? ' ' : ''}${tagsW}px 44px`;
+    const titleW = getColWidth(SYS_PROP_TITLE, 276);
+    const propCols = orderedVisibleProps.map((p) => `${getColWidth(p.id, defaultPropWidth(p))}px`).join(' ');
+    const tagsW = getColWidth(SYS_PROP_TAGS, 164);
+    return `32px ${titleW}px ${propCols}${propCols ? ' ' : ''}${tagsW}px minmax(44px, 1fr)`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftColWidths, orderedVisibleProps, visConfig.columnWidths]);
 
   const tableMinWidth = useMemo(() => {
-    let w = 34 + getColWidth(SYS_PROP_TITLE, 230) + getColWidth(SYS_PROP_TAGS, 130) + 44;
-    for (const p of orderedVisibleProps) w += getColWidth(p.id, 150);
+    let w = 32 + getColWidth(SYS_PROP_TITLE, 276) + getColWidth(SYS_PROP_TAGS, 164) + 44;
+    for (const p of orderedVisibleProps) w += getColWidth(p.id, defaultPropWidth(p));
     return w;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftColWidths, orderedVisibleProps, visConfig.columnWidths]);
+
+  // Ancestor folder chain for breadcrumb trail (1:1 backup/mygo-0.1.1)
+  const parentFolderChain = useMemo(() => {
+    const chain: Array<{ id: string; name: string }> = [];
+    let cur = collection?.folder_id ?? null;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const found = (workspace?.folders || []).find((f) => f.id === cur && !f.deleted_at);
+      if (!found) break;
+      chain.unshift({ id: found.id, name: found.name });
+      cur = found.parent_id ?? null;
+    }
+    return chain;
+  }, [collection?.folder_id, workspace?.folders]);
 
   // View persistence helpers
   const persistViewPatch = async (
@@ -616,7 +642,7 @@ export default function CollectionView({
                   <MoreHorizontal className="h-4 w-4" />
                 </button>
                 {colMenuOpen && (
-                  <div className="mote-glass absolute right-0 top-full z-50 mt-1 w-52 rounded-xl p-1 text-xs shadow-2xl">
+                  <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-[18px] p-1.5 text-xs">
                     <button
                       type="button"
                       onClick={() => setColMoveOpen((v) => !v)}
@@ -718,18 +744,30 @@ export default function CollectionView({
           </div>
         </div>
 
-        {/* Unified Floating Liquid Glass Capsule Context for Primary Non-Split Collection (1:1 main) */}
+        {/* Unified Floating Liquid Glass Capsule Context for Primary Non-Split Collection (1:1 backup/mygo-0.1.1) */}
         <TopbarLeft enabled={useGlobalTopbar && !embedded}>
-          <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] max-w-full min-w-0 items-center gap-1.5 rounded-full px-[12px] text-[12.5px] text-[var(--mote-muted)]">
+          <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] max-w-full min-w-0 items-center gap-1 rounded-full px-[12px] text-[12.5px] text-[var(--mote-muted)]">
             <button
               type="button"
               onClick={() => navigate({ kind: 'home' })}
-              className="shrink-0 hover:text-[var(--mote-fg)] cursor-pointer"
+              className="shrink-0 rounded-full px-1 py-0.5 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               Workspace
             </button>
-            <span className="opacity-45">›</span>
-            <Layers className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+            {parentFolderChain.map((f) => (
+              <React.Fragment key={f.id}>
+                <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
+                <button
+                  type="button"
+                  onClick={() => navigate({ kind: 'home', folderId: f.id })}
+                  className="max-w-[140px] truncate rounded-full px-1 py-0.5 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  {f.name}
+                </button>
+              </React.Fragment>
+            ))}
+            <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
+            <Layers className="ml-0.5 h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
             <span className="truncate font-semibold text-[var(--mote-fg)]">{collection.name}</span>
           </div>
         </TopbarLeft>
@@ -778,7 +816,7 @@ export default function CollectionView({
                 <MoreHorizontal className="h-4 w-4" />
               </button>
             {colMenuOpen && (
-              <div className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-xl p-1 text-xs shadow-2xl">
+              <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-52 rounded-[18px] p-1.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setColMoveOpen((v) => !v)}
@@ -879,15 +917,15 @@ export default function CollectionView({
           </div>
         </TopbarRight>
 
-        {/* Saved Views Tab Strip + Action Toolbar */}
-        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--mote-border)] pb-2">
+        {/* Saved Views Tab Strip + Action Toolbar (flush against table header — 1:1 backup/mygo-0.1.1) */}
+        <div className="mb-0 flex shrink-0 items-center justify-between gap-2 border-b-[0.5px] border-[var(--mote-border)] pb-[6px]">
           {/* Saved Views Tabs */}
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
             {views.map((v, vIdx) => {
               const Icon = viewIcon(v.view_type);
               const isActive = activeView?.id === v.id;
               return (
-                <div key={v.id} className="relative">
+                <div key={v.id} className="relative shrink-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -898,15 +936,17 @@ export default function CollectionView({
                         setViewOptsOpenId(null);
                       }
                     }}
-                    className={`group/tab inline-flex h-[28px] items-center gap-1.5 rounded-[14px] pr-[8px] pl-[10px] text-[12px] transition-colors cursor-pointer ${
+                    className={`group/tab inline-flex h-[28px] items-center gap-1.5 rounded-[14px] px-[10px] text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                       isActive
-                        ? 'bg-[var(--mote-wash-hover)] font-medium text-[var(--mote-fg)]'
+                        ? 'bg-[var(--mote-wash-hover)] text-[var(--mote-fg)]'
                         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
                     <span>{v.name}</span>
-                    <ChevronDown className={`h-[11px] w-[11px] transition-opacity ${isActive ? 'opacity-0 group-hover/tab:opacity-75' : 'opacity-0'}`} />
+                    {isActive && (
+                      <ChevronDown className="h-[11px] w-[11px] shrink-0 opacity-45 transition-opacity group-hover/tab:opacity-85" />
+                    )}
                   </button>
 
                   {viewOptsOpenId === v.id && (
@@ -1026,13 +1066,13 @@ export default function CollectionView({
                   setSortOpen(false);
                   setPropsPopOpen(false);
                 }}
-                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] transition-colors cursor-pointer ${
+                className={`inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                   filterConfig.rules.length > 0
-                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
                     : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
-                <ListFilter className="h-3.5 w-3.5" />
+                <ListFilter className="h-[12.5px] w-[12.5px]" />
                 <span>Filter{filterConfig.rules.length > 0 ? ` (${filterConfig.rules.length})` : ''}</span>
               </button>
               {filterOpen && (
@@ -1054,13 +1094,13 @@ export default function CollectionView({
                   setFilterOpen(false);
                   setPropsPopOpen(false);
                 }}
-                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] transition-colors cursor-pointer ${
+                className={`inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                   sortRules.length > 0
-                    ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
                     : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
-                <ArrowDownUp className="h-3.5 w-3.5" />
+                <ArrowDownUp className="h-[12.5px] w-[12.5px]" />
                 <span>Sort{sortRules.length > 0 ? ` (${sortRules.length})` : ''}</span>
               </button>
               {sortOpen && (
@@ -1082,9 +1122,9 @@ export default function CollectionView({
                   setFilterOpen(false);
                   setSortOpen(false);
                 }}
-                className="inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[12px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <SlidersHorizontal className="h-[12.5px] w-[12.5px]" />
                 {!embedded && <span>Properties</span>}
               </button>
               {propsPopOpen && (
@@ -1263,10 +1303,10 @@ export default function CollectionView({
               className="flex min-h-0 flex-1 flex-col overflow-x-auto"
             >
               <div className="flex min-h-0 flex-1 flex-col" style={{ minWidth: tableMinWidth }}>
-                {/* Pinned Header Row (36px, Name + Property-Type Icons + Sort Arrows) */}
+                {/* Pinned Header Row (36px, Name + Property-Type Icons + Sort Arrows — 1:1 backup/mygo-0.1.1) */}
                 <div
                   style={{ gridTemplateColumns: tableGridCols }}
-                  className="grid h-[36px] shrink-0 items-center border-b border-[var(--mote-border)] text-left text-[12px]"
+                  className="group/hdr grid h-[36px] shrink-0 items-center border-b-[0.5px] border-[var(--mote-border)] text-left text-[12px]"
                 >
                   <div className="sticky left-0 z-10 flex h-full items-center justify-center">
                     <Checkbox
@@ -1277,37 +1317,46 @@ export default function CollectionView({
                         if (e.target.checked) setSelectedIds(new Set(records.map((r) => r.id)));
                         else setSelectedIds(new Set());
                       }}
-                      className={selectedIds.size > 0 ? 'opacity-100' : 'opacity-70 hover:opacity-100'}
+                      className={selectedIds.size > 0 ? 'opacity-100' : 'opacity-0 group-hover/hdr:opacity-100'}
                     />
                   </div>
 
-                  {/* Sticky Name Column Header + Resize Handle */}
+                  {/* Sticky Name Column Header + Sort Arrow + Resize Handle */}
                   <div
-                    className={`sticky left-[34px] z-10 flex h-full items-center ${
-                      hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] bg-[var(--mote-canvas-veil)]' : ''
+                    className={`sticky left-[32px] z-10 flex h-full items-center ${
+                      hScrollShadow.left ? 'border-r-[0.5px] border-[var(--mote-border-strong)] bg-[var(--mote-canvas-solid)]' : ''
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const cur = sortRules.find((s) => s.prop === SYS_PROP_TITLE);
-                        const next: ViewSortRule[] =
-                          cur?.dir === 'asc'
-                            ? [{ prop: SYS_PROP_TITLE, dir: 'desc' }]
-                            : [{ prop: SYS_PROP_TITLE, dir: 'asc' }];
-                        void persistViewPatch({ sort_json: next });
-                      }}
-                      className="flex-1 cursor-pointer truncate px-3 py-2 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
-                    >
-                      Name
-                    </button>
+                    {(() => {
+                      const titleSort = sortRules.find((s) => s.prop === SYS_PROP_TITLE);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: ViewSortRule[] =
+                              titleSort?.dir === 'asc'
+                                ? [{ prop: SYS_PROP_TITLE, dir: 'desc' }]
+                                : [{ prop: SYS_PROP_TITLE, dir: 'asc' }];
+                            void persistViewPatch({ sort_json: next });
+                          }}
+                          className="flex flex-1 cursor-pointer items-center gap-1.5 truncate py-2 pr-[8px] pl-[6px] text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                        >
+                          <span className="truncate">Name</span>
+                          {titleSort && (
+                            <span className="shrink-0 text-[11px] font-semibold text-[var(--mote-accent)]">
+                              {titleSort.dir === 'asc' ? '↑' : '↓'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
                     <div
-                      onMouseDown={(e) => startColumnResize(e, SYS_PROP_TITLE, getColWidth(SYS_PROP_TITLE, 230))}
+                      onMouseDown={(e) => startColumnResize(e, SYS_PROP_TITLE, getColWidth(SYS_PROP_TITLE, 276))}
                       className="absolute top-1 right-0 bottom-1 w-1.5 cursor-col-resize hover:bg-[var(--mote-accent)]/60"
                     />
                   </div>
 
-                  {/* Dynamic Property Column Headers with 13px property-type icons & accent sort arrows */}
+                  {/* Dynamic Property Column Headers with 12.5px property-type icons & accent sort arrows */}
                   {orderedVisibleProps.map((p) => {
                     const activeSort = sortRules.find((s) => s.prop === p.id);
                     return (
@@ -1318,9 +1367,9 @@ export default function CollectionView({
                           e.stopPropagation();
                           setHeaderMenuPropId((cur) => (cur === p.id ? null : p.id));
                         }}
-                        className="flex flex-1 cursor-pointer items-center gap-1.5 truncate px-3 py-2 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                        className="flex flex-1 cursor-pointer items-center gap-1.5 truncate px-[10px] py-2 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
                       >
-                        <PropertyTypeIcon type={p.type} className="h-[13px] w-[13px] shrink-0 opacity-75" />
+                        <PropertyTypeIcon type={p.type} className="h-[12.5px] w-[12.5px] shrink-0 opacity-75" />
                         <span className="truncate">{p.name}</span>
                         {activeSort && (
                           <span className="shrink-0 text-[11px] font-semibold text-[var(--mote-accent)]">
@@ -1329,13 +1378,13 @@ export default function CollectionView({
                         )}
                       </button>
                       <div
-                        onMouseDown={(e) => startColumnResize(e, p.id, getColWidth(p.id, 150))}
+                        onMouseDown={(e) => startColumnResize(e, p.id, getColWidth(p.id, defaultPropWidth(p)))}
                         className="absolute top-1 right-0 bottom-1 w-1.5 cursor-col-resize hover:bg-[var(--mote-accent)]/60"
                       />
                       {headerMenuPropId === p.id && (
                         <div
                           onMouseDown={(e) => e.stopPropagation()}
-                          className="mote-glass absolute left-0 top-full z-50 mt-0.5 w-44 rounded-xl p-1 text-xs shadow-xl"
+                          className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-0.5 w-44 rounded-[16px] p-1.5 text-xs"
                         >
                           <button
                             type="button"
@@ -1343,7 +1392,7 @@ export default function CollectionView({
                               setHeaderMenuPropId(null);
                               void persistViewPatch({ sort_json: [{ prop: p.id, dir: 'asc' }] });
                             }}
-                            className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                            className="block w-full rounded-[9px] px-2.5 py-1.5 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                           >
                             Sort ascending
                           </button>
@@ -1353,7 +1402,7 @@ export default function CollectionView({
                               setHeaderMenuPropId(null);
                               void persistViewPatch({ sort_json: [{ prop: p.id, dir: 'desc' }] });
                             }}
-                            className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                            className="block w-full rounded-[9px] px-2.5 py-1.5 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                           >
                             Sort descending
                           </button>
@@ -1363,7 +1412,7 @@ export default function CollectionView({
                               setHeaderMenuPropId(null);
                               setEditingProp(p);
                             }}
-                            className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                            className="block w-full rounded-[9px] px-2.5 py-1.5 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                           >
                             Edit property…
                           </button>
@@ -1375,7 +1424,7 @@ export default function CollectionView({
                                 visible_props_json: { ...visConfig, hidden: [...visConfig.hidden, p.id] },
                               });
                             }}
-                            className="block w-full rounded-lg px-2.5 py-1.5 text-left text-[var(--mote-muted)] hover:bg-zinc-500/10 cursor-pointer"
+                            className="block w-full rounded-[9px] px-2.5 py-1.5 text-left text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                           >
                             Hide in view
                           </button>
@@ -1385,16 +1434,45 @@ export default function CollectionView({
                   );
                   })}
 
-                  {/* Global Tags Header */}
-                  <div className="px-3 py-2 font-medium text-[var(--mote-muted)]">Tags</div>
+                  {/* Global Tags Header with # icon + sort + resize */}
+                  <div className="relative flex h-full items-center">
+                    {(() => {
+                      const tagsSort = sortRules.find((s) => s.prop === SYS_PROP_TAGS);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: ViewSortRule[] =
+                              tagsSort?.dir === 'asc'
+                                ? [{ prop: SYS_PROP_TAGS, dir: 'desc' }]
+                                : [{ prop: SYS_PROP_TAGS, dir: 'asc' }];
+                            void persistViewPatch({ sort_json: next });
+                          }}
+                          className="flex flex-1 cursor-pointer items-center gap-1.5 truncate px-[10px] py-2 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                        >
+                          <Hash className="h-[12.5px] w-[12.5px] shrink-0 opacity-75" />
+                          <span className="truncate">Tags</span>
+                          {tagsSort && (
+                            <span className="shrink-0 text-[11px] font-semibold text-[var(--mote-accent)]">
+                              {tagsSort.dir === 'asc' ? '↑' : '↓'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
+                    <div
+                      onMouseDown={(e) => startColumnResize(e, SYS_PROP_TAGS, getColWidth(SYS_PROP_TAGS, 164))}
+                      className="absolute top-1 right-0 bottom-1 w-1.5 cursor-col-resize hover:bg-[var(--mote-accent)]/60"
+                    />
+                  </div>
 
                   {/* + Add Property Quick Column */}
-                  <div className="flex items-center justify-center py-2">
+                  <div className="flex items-center justify-start px-2 py-2">
                     <button
                       type="button"
                       title="Add property"
                       onClick={() => setAddingProp(true)}
-                      className="rounded p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+                      className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
@@ -1441,11 +1519,11 @@ export default function CollectionView({
                               key={rec.id}
                               style={{ gridTemplateColumns: tableGridCols, height: TABLE_ROW_HEIGHT }}
                               onMouseEnter={() => void prefetchNote(rec.id)}
-                              className={`group relative grid items-center border-b border-[var(--mote-border)]/75 text-[13px] transition-colors ${
+                              className={`group relative grid items-center overflow-hidden border-b-[0.5px] border-[var(--mote-border)] text-[13px] transition-colors ${
                                 isActivePeek
-                                  ? 'bg-[var(--mote-accent-soft)] shadow-[inset_2.5px_0_0_var(--mote-accent)]'
+                                  ? 'bg-[#007aff]/[0.07] shadow-[inset_2px_0_0_var(--mote-accent)] dark:bg-[#409cff]/[0.13]'
                                   : isChecked
-                                    ? 'bg-[var(--mote-accent-soft)]/50'
+                                    ? 'bg-[#007aff]/[0.05] dark:bg-[#409cff]/[0.10]'
                                     : 'hover:bg-[var(--mote-wash-hover)]'
                               }`}
                             >
@@ -1454,14 +1532,18 @@ export default function CollectionView({
                                   checked={isChecked}
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
-                                  className={isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}
+                                  className={isChecked || selectedIds.size > 0 ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}
                                 />
                               </div>
 
-                              {/* Sticky Name cell: 14px medium title + hover Open pill */}
+                              {/* Sticky Name cell: 13.5px medium title + hover Open pill */}
                               <div
-                                className={`sticky left-[34px] z-10 flex h-full min-w-0 items-center justify-between gap-1 px-3 text-[14px] font-medium ${
-                                  hScrollShadow.left ? 'border-r border-[var(--mote-border-strong)] bg-[var(--mote-canvas-veil)]' : ''
+                                className={`sticky left-[32px] z-10 flex h-full min-w-0 items-center justify-between gap-1.5 pr-[8px] pl-[6px] text-[13.5px] font-medium ${
+                                  hScrollShadow.left
+                                    ? `border-r-[0.5px] border-[var(--mote-border-strong)] ${
+                                        isActivePeek || isChecked ? 'bg-[var(--mote-canvas-solid)]/90 backdrop-blur-sm' : 'bg-[var(--mote-canvas-solid)]'
+                                      }`
+                                    : ''
                                 }`}
                               >
                                 {isEditingRow ? (
@@ -1482,7 +1564,7 @@ export default function CollectionView({
                                         setEditingRowTitleId(null);
                                       }
                                     }}
-                                    className="w-full rounded border border-[var(--mote-accent)] bg-transparent px-1 py-0.5 text-xs outline-none"
+                                    className="w-full rounded border border-[var(--mote-accent)] bg-transparent px-1 py-0.5 text-[13px] outline-none"
                                   />
                                 ) : (
                                   <>
@@ -1499,7 +1581,7 @@ export default function CollectionView({
                                           setSidePeekNoteId(rec.id);
                                         }
                                       }}
-                                      className="min-w-0 flex-1 truncate text-left hover:text-[var(--mote-accent)] cursor-pointer"
+                                      className="min-w-0 flex-1 truncate text-left text-[var(--mote-fg)] hover:text-[var(--mote-accent)] cursor-pointer"
                                     >
                                       {rec.title || 'Untitled'}
                                     </button>
@@ -1510,7 +1592,7 @@ export default function CollectionView({
                                         if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
                                         else setSidePeekNoteId(rec.id);
                                       }}
-                                      className="shrink-0 rounded border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
+                                      className="shrink-0 rounded-[6px] border-[0.5px] border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] px-1.5 py-[1px] text-[10.5px] font-medium text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
                                     >
                                       Open
                                     </button>
@@ -1518,23 +1600,27 @@ export default function CollectionView({
                                 )}
                               </div>
 
-                              {/* Dynamic Property Cells */}
+                              {/* Dynamic Property Cells (single-line, zero wrapping/overflow) */}
                               {orderedVisibleProps.map((p) => (
-                                <div key={p.id} className="min-w-0 px-3">
+                                <div key={p.id} className="flex h-full min-w-0 items-center overflow-hidden px-[6px]">
                                   <PropertyCellEditor
                                     record={rec}
                                     prop={p}
                                     value={getCell(rec.id, p.id)}
+                                    singleLine
+                                    emptyLabel="—"
                                     onChange={(next) => void handleCellUpdate(rec.id, p, next)}
                                     onCreateOption={handleCreateOptionInline}
                                   />
                                 </div>
                               ))}
 
-                              {/* Global #Tags Cell */}
-                              <div className="min-w-0 px-3">
+                              {/* Global #Tags Cell (single-line borderless pills) */}
+                              <div className="flex h-full min-w-0 items-center overflow-hidden px-[6px]">
                                 <RecordTagsCell
                                   tags={rec.tags || []}
+                                  singleLine
+                                  emptyLabel="—"
                                   onChangeTags={async (nextTags) => {
                                     await api.updateNote(rec.id, { tags: nextTags });
                                     await refreshWorkspace();
@@ -1543,12 +1629,12 @@ export default function CollectionView({
                               </div>
 
                               {/* Delete Row */}
-                              <div className="px-2 text-right">
+                              <div className="flex h-full items-center justify-end px-2">
                                 <button
                                   type="button"
                                   title="Move to Trash"
                                   onClick={() => void handleDeleteRecords([rec])}
-                                  className="rounded p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-red-500 cursor-pointer"
+                                  className="rounded-full p-1 text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:bg-red-500/10 hover:text-[var(--mote-danger)] cursor-pointer"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1559,12 +1645,12 @@ export default function CollectionView({
                       </div>
                     </div>
                   )}
-                  {/* Inline 1-Click Ghost Row below records */}
+                  {/* Inline 1-Click Ghost Row below records (1:1 backup/mygo-0.1.1 — pl-[38px], h-[36px], border-0) */}
                   {records.length > 0 && (
                     <button
                       type="button"
                       onClick={() => void handleCreateRecord()}
-                      className="flex h-10 w-full items-center gap-2 border-b border-[var(--mote-border)]/60 px-4 text-left text-xs text-[var(--mote-muted)]/75 transition-colors hover:bg-[var(--mote-accent-soft)]/30 hover:text-[var(--mote-fg)] cursor-pointer"
+                      className="flex h-[36px] w-full items-center gap-1.5 pr-4 pl-[38px] text-left text-[12px] text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>New record</span>
@@ -1615,18 +1701,20 @@ export default function CollectionView({
                       });
                       if (filterConfig.hideEmptyGroups && items.length === 0) return null;
 
-                      const dotCls = SEMANTIC_COLORS.find((c) => c.id === bucket.color)?.dot || 'bg-slate-400';
+                      const dotCls = resolveOptionDotClass(bucket.color, bucket.label);
+                      const pillCls = bucket.id
+                        ? resolveOptionColorClass(bucket.color, bucket.label)
+                        : 'bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]';
                       const colDropId = `board-col:${bucket.id ?? '__ungrouped'}`;
 
                       return (
                         <DroppableZone
                           key={bucket.id ?? '__ungrouped'}
                           id={colDropId}
-                          className="mote-card flex w-72 shrink-0 flex-col rounded-[22px] p-3 transition-shadow"
+                          className="mt-3 flex w-[256px] shrink-0 flex-col rounded-[22px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-[10px] transition-shadow"
                         >
-                          <div className="relative mb-2.5 flex items-center justify-between gap-2 text-xs font-semibold">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              {bucket.id && <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />}
+                          <div className="relative mb-2 flex items-center justify-between gap-2 px-1 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
                               {renamingGroupOpt?.id === bucket.id ? (
                                 <input
                                   autoFocus
@@ -1646,12 +1734,15 @@ export default function CollectionView({
                                     if (e.key === 'Enter') e.currentTarget.blur();
                                     else if (e.key === 'Escape') setRenamingGroupOpt(null);
                                   }}
-                                  className="w-36 rounded border border-[var(--mote-accent)] bg-transparent px-1 outline-none"
+                                  className="w-36 rounded border border-[var(--mote-accent)] bg-transparent px-1 font-medium outline-none"
                                 />
                               ) : (
-                                <span className="truncate">{bucket.label}</span>
+                                <span className={`inline-flex max-w-[175px] items-center gap-[5px] truncate rounded-full px-[8px] py-[2px] text-[11.5px] font-medium ${pillCls}`}>
+                                  {bucket.id && <span className={`h-[5.5px] w-[5.5px] shrink-0 rounded-full ${dotCls}`} />}
+                                  <span className="truncate">{bucket.label}</span>
+                                </span>
                               )}
-                              <span className="rounded-full bg-zinc-500/12 px-2 py-0.5 text-[11px] font-normal text-[var(--mote-muted)]">
+                              <span className="text-[11.5px] font-medium tabular-nums text-[var(--mote-muted)]">
                                 {items.length}
                               </span>
                             </div>
@@ -1663,7 +1754,7 @@ export default function CollectionView({
                                   e.stopPropagation();
                                   setBoardColMenuId((cur) => (cur === bucket.id ? null : bucket.id));
                                 }}
-                                className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+                                className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                               >
                                 <MoreHorizontal className="h-3.5 w-3.5" />
                               </button>
@@ -1672,7 +1763,7 @@ export default function CollectionView({
                             {boardColMenuId && boardColMenuId === bucket.id && groupProp && cfg && (
                               <div
                                 onMouseDown={(e) => e.stopPropagation()}
-                                className="mote-glass absolute right-0 top-full z-40 mt-1 w-44 rounded-xl p-1.5 text-xs font-normal shadow-xl"
+                                className="mote-glass-popover mote-pop-in absolute right-0 top-full z-40 mt-1 w-44 rounded-[16px] p-1.5 text-xs font-normal"
                               >
                                 <button
                                   type="button"
@@ -1680,11 +1771,11 @@ export default function CollectionView({
                                     setBoardColMenuId(null);
                                     setRenamingGroupOpt({ id: bucket.id!, label: bucket.label });
                                   }}
-                                  className="block w-full rounded-lg px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                                  className="block w-full rounded-[9px] px-2 py-1.5 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                                 >
                                   Rename group
                                 </button>
-                                <div className="my-1.5 flex items-center gap-1.5 px-2">
+                                <div className="my-1.5 flex flex-wrap items-center gap-1.5 px-2">
                                   {SEMANTIC_COLORS.map((c) => (
                                     <button
                                       key={c.id}
@@ -1714,7 +1805,7 @@ export default function CollectionView({
                                     });
                                     await refreshWorkspace();
                                   }}
-                                  className="block w-full rounded-lg px-2 py-1 text-left text-red-500 hover:bg-red-500/10 cursor-pointer"
+                                  className="block w-full rounded-[9px] px-2 py-1.5 text-left text-[var(--mote-danger)] hover:bg-red-500/10 cursor-pointer"
                                 >
                                   Delete group
                                 </button>
@@ -1723,40 +1814,52 @@ export default function CollectionView({
                           </div>
 
                           <div className="space-y-2">
-                            {items.map((rec) => (
-                              <DraggableSurface
-                                key={rec.id}
-                                id={rec.id}
-                                onMouseEnter={() => void prefetchNote(rec.id)}
-                                onClick={(e) => {
-                                  if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
-                                  else setSidePeekNoteId(rec.id);
-                                }}
-                                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 68px' }}
-                                className="cursor-pointer rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3 text-xs hover:border-[var(--mote-accent)]"
-                              >
-                                <div className="font-semibold">{rec.title || 'Untitled'}</div>
-                                {rec.excerpt && <p className="mt-1 line-clamp-2 text-[11px] text-[var(--mote-muted)]">{rec.excerpt}</p>}
-                                <div className="mt-1.5 flex flex-wrap gap-1">
-                                  {orderedVisibleProps
-                                    .filter((p) => p.id !== groupProp?.id)
-                                    .slice(0, 3)
-                                    .flatMap((p) =>
-                                      formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
-                                        <span key={`${p.id}-${i}`} className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${b.colorClass}`}>
-                                          {b.label}
-                                        </span>
-                                      )),
-                                    )}
-                                </div>
-                              </DraggableSurface>
-                            ))}
+                            {items.map((rec) => {
+                              const isPeek = sidePeekNoteId === rec.id;
+                              return (
+                                <DraggableSurface
+                                  key={rec.id}
+                                  id={rec.id}
+                                  onMouseEnter={() => void prefetchNote(rec.id)}
+                                  onClick={(e) => {
+                                    if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                                    else setSidePeekNoteId(rec.id);
+                                  }}
+                                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 68px' }}
+                                  className={`mote-card mote-card-interactive cursor-pointer rounded-[14px] p-3 text-xs ${
+                                    isPeek ? 'ring-[1.5px] ring-[var(--mote-accent)]' : ''
+                                  }`}
+                                >
+                                  <div className="text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
+                                    {rec.title || 'Untitled'}
+                                  </div>
+                                  {rec.excerpt && <p className="mt-1 line-clamp-2 text-[11px] leading-[15px] text-[var(--mote-muted)]">{rec.excerpt}</p>}
+                                  <div className="mt-2 flex flex-wrap gap-1">
+                                    {orderedVisibleProps
+                                      .filter((p) => p.id !== groupProp?.id)
+                                      .slice(0, 3)
+                                      .flatMap((p) =>
+                                        formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
+                                          <span key={`${p.id}-${i}`} className={`inline-flex items-center gap-1 rounded-full px-2 py-[1.5px] text-[10.5px] font-medium ${b.colorClass}`}>
+                                            {b.label}
+                                          </span>
+                                        )),
+                                      )}
+                                    {(rec.tags || []).slice(0, 2).map((t) => (
+                                      <span key={t} className={`inline-flex items-center rounded-full border-0 px-2 py-[1.5px] text-[10.5px] font-medium ${tagColorClass(t)}`}>
+                                        #{t}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </DraggableSurface>
+                              );
+                            })}
                             <button
                               type="button"
                               onClick={() =>
                                 void handleCreateRecord(groupProp && bucket.id ? { [groupProp.name]: bucket.id } : undefined)
                               }
-                              className="flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
+                              className="flex w-full items-center gap-1.5 rounded-[10px] px-2 py-1.5 text-[12px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                             >
                               <Plus className="h-3.5 w-3.5" /> Add card
                             </button>
@@ -1767,9 +1870,9 @@ export default function CollectionView({
 
                     {/* + Add Group inline column creator */}
                     {groupProp && (
-                      <div className="w-64 shrink-0">
+                      <div className="mt-3 w-[236px] shrink-0">
                         {addingGroupOpen ? (
-                          <div className="mote-card rounded-2xl p-3 text-xs">
+                          <div className="mote-card rounded-[20px] p-3 text-xs">
                             <input
                               autoFocus
                               value={addingGroupName}
@@ -1786,7 +1889,7 @@ export default function CollectionView({
                                 }
                               }}
                               placeholder="Group name…"
-                              className="mb-2 w-full rounded-lg border border-[var(--mote-accent)] bg-transparent px-2 py-1 outline-none"
+                              className="mb-2 w-full rounded-[10px] border border-[var(--mote-accent)] bg-transparent px-2.5 py-1 outline-none"
                             />
                             <div className="flex justify-end gap-1.5">
                               <button type="button" onClick={() => setAddingGroupOpen(false)} className="px-2 py-1 text-[var(--mote-muted)] cursor-pointer">
@@ -1800,7 +1903,7 @@ export default function CollectionView({
                                   setAddingGroupName('');
                                   setAddingGroupOpen(false);
                                 }}
-                                className="rounded-lg bg-[var(--mote-accent)] px-2.5 py-1 text-white cursor-pointer"
+                                className="rounded-[9px] bg-[var(--mote-accent)] px-2.5 py-1 font-medium text-white cursor-pointer"
                               >
                                 Add
                               </button>
@@ -1810,7 +1913,7 @@ export default function CollectionView({
                           <button
                             type="button"
                             onClick={() => setAddingGroupOpen(true)}
-                            className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--mote-border-strong)] py-3 text-xs text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
+                            className="flex w-full items-center justify-center gap-1.5 rounded-[18px] border border-dashed border-[var(--mote-border-strong)] py-2.5 text-[12px] text-[var(--mote-muted)] hover:border-[var(--mote-accent)] hover:text-[var(--mote-accent)] cursor-pointer"
                           >
                             <Plus className="h-3.5 w-3.5" /> Add group
                           </button>
@@ -1840,30 +1943,33 @@ export default function CollectionView({
         )}
 
         {/* ================================================================ */}
-        {/* GALLERY VIEW (+New Card, Cover, Excerpt, Badges)                 */}
+        {/* GALLERY VIEW (+New Card, Inset Cover, Excerpt, Chromatic Pills)  */}
         {/* ================================================================ */}
         {activeViewType === 'gallery' && (
-          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {records.map((rec) => (
-                <div
-                  key={rec.id}
-                  onMouseEnter={() => void prefetchNote(rec.id)}
-                  onClick={(e) => {
-                    if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
-                    else setSidePeekNoteId(rec.id);
-                  }}
-                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' }}
-                  className="mote-card mote-card-interactive flex cursor-pointer flex-col overflow-hidden rounded-[22px]"
-                >
-                  {/* Cover image ONLY when record explicitly has a cover (1:1 main — NO forced blue gradient!) */}
-                  {rec.cover_blob_hash && (
-                    <div className="h-[112px] overflow-hidden border-b border-[var(--mote-border)]">
-                      <img src={api.blobUrl(rec.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                    </div>
-                  )}
-                  <div className="flex flex-1 flex-col justify-between px-[16px] py-[14px]">
+          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {records.map((rec) => {
+                const isPeek = sidePeekNoteId === rec.id;
+                return (
+                  <div
+                    key={rec.id}
+                    onMouseEnter={() => void prefetchNote(rec.id)}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                      else setSidePeekNoteId(rec.id);
+                    }}
+                    style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' }}
+                    className={`mote-card mote-card-interactive flex cursor-pointer flex-col justify-between overflow-hidden rounded-[22px] px-[16px] py-[14px] ${
+                      isPeek ? 'ring-[1.5px] ring-[var(--mote-accent)]' : ''
+                    }`}
+                  >
                     <div>
+                      {/* Inset Cover image ONLY when record explicitly has a cover */}
+                      {rec.cover_blob_hash && (
+                        <div className="mb-2.5 h-[112px] overflow-hidden rounded-[14px] border-[0.5px] border-[var(--mote-border)]">
+                          <img src={api.blobUrl(rec.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
+                        </div>
+                      )}
                       <div className="truncate text-[14px] font-semibold text-[var(--mote-fg)]">{rec.title || 'Untitled'}</div>
                       {!rec.cover_blob_hash && rec.excerpt && (
                         <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--mote-muted)]">{rec.excerpt}</p>
@@ -1871,20 +1977,26 @@ export default function CollectionView({
                       <div className="mt-2 flex flex-wrap gap-1">
                         {orderedVisibleProps.slice(0, 3).flatMap((p) =>
                           formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
-                            <span key={`${p.id}-${i}`} className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${b.colorClass}`}>
+                            <span key={`${p.id}-${i}`} className={`rounded-full px-2 py-[2px] text-[10.5px] font-medium ${b.colorClass}`}>
                               {b.label}
                             </span>
                           )),
                         )}
                       </div>
                     </div>
-                    <div className="mt-2.5 flex items-center justify-between text-[10.5px] text-[var(--mote-muted)]">
-                      <span className="truncate">{rec.tags.slice(0, 2).map((t) => `#${t}`).join(' ')}</span>
-                      <span>{formatRelativeTime(rec.updated_at)}</span>
+                    <div className="mt-2.5 flex items-center justify-between gap-2 text-[10.5px] text-[var(--mote-muted)]">
+                      <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+                        {(rec.tags || []).slice(0, 2).map((t) => (
+                          <span key={t} className={`inline-flex shrink-0 items-center rounded-full border-0 px-[6px] py-[1px] text-[10px] font-medium ${tagColorClass(t)}`}>
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="shrink-0 tabular-nums">{formatRelativeTime(rec.updated_at)}</span>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
               {/* + New Card */}
               <button
@@ -1900,10 +2012,10 @@ export default function CollectionView({
         )}
 
         {/* ================================================================ */}
-        {/* LIST VIEW (Flush Frameless — 1:1 main/collection_gallery_list)   */}
+        {/* LIST VIEW (Flush Frameless — 1:1 backup/mygo-0.1.1)              */}
         {/* ================================================================ */}
         {activeViewType === 'list' && (
-          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden pt-2 ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
             <div
               ref={listVirtual.containerRef}
               onScroll={listVirtual.onScroll}
@@ -1924,6 +2036,7 @@ export default function CollectionView({
                   {records.slice(listVirtual.virtual.startIndex, listVirtual.virtual.endIndex).map((rec, relIdx) => {
                     const absIdx = listVirtual.virtual.startIndex + relIdx;
                     const isChecked = selectedIds.has(rec.id);
+                    const isPeek = sidePeekNoteId === rec.id;
                     return (
                       <div
                         key={rec.id}
@@ -1933,50 +2046,76 @@ export default function CollectionView({
                           if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
                           else setSidePeekNoteId(rec.id);
                         }}
-                        className={`group flex cursor-pointer items-center justify-between gap-3 border-b border-[var(--mote-border)] px-4 text-sm ${
-                          isChecked ? 'bg-[var(--mote-accent-soft)]/50' : 'hover:bg-[var(--mote-accent-soft)]/35'
+                        className={`group flex cursor-pointer items-center justify-between gap-3 rounded-[14px] px-[10px] text-[13.5px] transition-colors ${
+                          isPeek
+                            ? 'bg-[#007aff]/[0.08] dark:bg-[#409cff]/[0.14]'
+                            : isChecked
+                              ? 'bg-[#007aff]/[0.05] dark:bg-[#409cff]/[0.10]'
+                              : 'hover:bg-[var(--mote-wash-hover)]'
                         }`}
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <Checkbox
-                            checked={isChecked}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
-                            className={isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}
-                          />
-                          <span className="truncate font-medium">{rec.title || 'Untitled'}</span>
-                          {rec.tags.slice(0, 2).map((t) => (
-                            <span key={t} className={`hidden sm:inline-flex rounded-full border px-2 py-0.2 text-[10px] ${tagColorClass(t)}`}>
-                              #{t}
-                            </span>
-                          ))}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <div className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+                            <FileText
+                              className={`h-[14.5px] w-[14.5px] text-[var(--mote-muted)] transition-opacity ${
+                                isChecked || selectedIds.size > 0 ? 'opacity-0' : 'opacity-80 group-hover:opacity-0'
+                              }`}
+                            />
+                            <div
+                              className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                                isChecked || selectedIds.size > 0 ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                              }`}
+                            >
+                              <Checkbox
+                                checked={isChecked}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
+                              />
+                            </div>
+                          </div>
+                          <span className="truncate font-medium text-[var(--mote-fg)]">{rec.title || 'Untitled'}</span>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--mote-muted)]">
+                        <div className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--mote-muted)]">
                           {orderedVisibleProps.slice(0, 3).flatMap((p) =>
                             formatCellBadges(p, getCell(rec.id, p.id)).map((b, i) => (
-                              <span key={`${p.id}-${i}`} className={`rounded px-2 py-0.5 text-[11px] font-medium ${b.colorClass}`}>
+                              <span key={`${p.id}-${i}`} className={`rounded-full px-2 py-[2px] text-[11px] font-medium ${b.colorClass}`}>
                                 {b.label}
                               </span>
                             )),
                           )}
-                          <span className="hidden text-[11px] md:inline">{formatRelativeTime(rec.updated_at)}</span>
+                          {(rec.tags || []).slice(0, 2).map((t) => (
+                            <span key={t} className={`hidden sm:inline-flex items-center rounded-full border-0 px-[7px] py-[2px] text-[11px] font-medium ${tagColorClass(t)}`}>
+                              #{t}
+                            </span>
+                          ))}
+                          <span className="hidden pl-1 text-[11px] tabular-nums md:inline">{formatRelativeTime(rec.updated_at)}</span>
                         </div>
                       </div>
                     );
                   })}
                 </div>
               </div>
+              {records.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleCreateRecord()}
+                  className="mt-1 flex h-[36px] w-full items-center gap-1.5 rounded-[14px] px-[10px] text-left text-[12px] text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New record</span>
+                </button>
+              )}
             </div>
           </div>
         )}
 
         {/* ================================================================ */}
-        {/* CALENDAR VIEW (Date Prop Switcher, Empty Date CTA, Hover + Day)  */}
+        {/* CALENDAR VIEW (Header above unified 22px 0.5px-hairline grid)    */}
         {/* ================================================================ */}
         {activeViewType === 'calendar' && (
-          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
+          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
             {!dateProp ? (
-              <div className="mote-card flex flex-col items-center justify-center gap-3 rounded-2xl py-16 text-center text-xs">
+              <div className="mote-card flex flex-col items-center justify-center gap-3 rounded-[22px] py-16 text-center text-xs">
                 <CalendarIcon className="h-8 w-8 text-[var(--mote-muted)]/60" />
                 <div className="text-sm font-semibold">Add a Date property to use Calendar view</div>
                 <button
@@ -1987,23 +2126,23 @@ export default function CollectionView({
                       void persistViewPatch({ filter_json: { ...filterConfig, dateProp: created.id } });
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--mote-accent)] px-3.5 py-2 text-xs font-medium text-white cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-accent)] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
                 >
                   <Plus className="h-3.5 w-3.5" /> Create Date property
                 </button>
               </div>
             ) : (
-              <div className="mote-card rounded-2xl p-4">
+              <div>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <span className="text-sm font-semibold">
+                    <span className="text-[15px] font-semibold text-[var(--mote-fg)]">
                       {calBase.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
                     </span>
                     {dateProps.length > 1 && (
                       <select
                         value={dateProp.id}
                         onChange={(e) => void persistViewPatch({ filter_json: { ...filterConfig, dateProp: e.target.value } })}
-                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-0.5 text-xs"
+                        className="rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-2.5 py-0.5 text-[12px] text-[var(--mote-fg)]"
                       >
                         {dateProps.map((dp) => (
                           <option key={dp.id} value={dp.id}>By {dp.name}</option>
@@ -2011,82 +2150,88 @@ export default function CollectionView({
                       </select>
                     )}
                   </div>
-                  <div className="flex items-center gap-1 text-xs">
+                  <div className="inline-flex h-[28px] items-center rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-[2px] text-[12px]">
                     <button
                       type="button"
+                      aria-label="Previous month"
                       onClick={() => setCalMonthOffset((m) => m - 1)}
-                      className="rounded-lg border border-[var(--mote-border)] px-2 py-1 hover:bg-zinc-500/8 cursor-pointer"
+                      className="inline-flex h-full w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                     >
-                      ←
+                      <ChevronLeft className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setCalMonthOffset(0)}
-                      className="rounded-lg border border-[var(--mote-border)] px-2.5 py-1 hover:bg-zinc-500/8 cursor-pointer"
+                      className="h-full rounded-full px-2.5 font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                     >
                       Today
                     </button>
                     <button
                       type="button"
+                      aria-label="Next month"
                       onClick={() => setCalMonthOffset((m) => m + 1)}
-                      className="rounded-lg border border-[var(--mote-border)] px-2 py-1 hover:bg-zinc-500/8 cursor-pointer"
+                      className="inline-flex h-full w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                     >
-                      →
+                      <ChevronRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[var(--mote-muted)]">
-                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-                    <div key={d} className="py-1">{d}</div>
-                  ))}
-                </div>
-                <div className="mt-1 grid grid-cols-7 gap-1">
-                  {calGridDays.map((cell) => {
-                    const dayItems = records.filter((r) => String(getCell(r.id, dateProp.id) ?? '').slice(0, 10) === cell.iso);
-                    return (
-                      <div
-                        key={cell.iso}
-                        className={`group/day min-h-[86px] rounded-xl border border-[var(--mote-border)] p-1.5 text-xs ${
-                          cell.inCurrentMonth ? 'bg-[var(--mote-surface-solid)]/65' : 'bg-zinc-500/4 opacity-55'
-                        }`}
-                      >
-                        <div className="mb-1 flex items-center justify-between">
-                          <span
-                            className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] ${
-                              cell.isToday ? 'bg-[var(--mote-accent)] font-bold text-white' : 'text-[var(--mote-muted)]'
-                            }`}
-                          >
-                            {cell.day}
-                          </span>
-                          <button
-                            type="button"
-                            title={`Add record on ${cell.iso}`}
-                            onClick={() => void handleCreateRecord({ [dateProp.name]: cell.iso })}
-                            className="rounded p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover/day:opacity-100 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)] cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
-                        </div>
-                        <div className="space-y-1">
-                          {dayItems.map((rec) => (
-                            <button
-                              key={rec.id}
-                              type="button"
-                              onMouseEnter={() => void prefetchNote(rec.id)}
-                              onClick={(e) => {
-                                if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
-                                else setSidePeekNoteId(rec.id);
-                              }}
-                              className="block w-full truncate rounded-md bg-[var(--mote-accent-soft)] px-1.5 py-0.5 text-left text-[11px] font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
+                <div className="mote-card overflow-hidden rounded-[22px]">
+                  <div className="grid grid-cols-7 border-b-[0.5px] border-[var(--mote-border)] text-center text-[11px] font-semibold text-[var(--mote-muted)]">
+                    {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                      <div key={d} className="py-2">{d}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7">
+                    {calGridDays.map((cell, cIdx) => {
+                      const dayItems = records.filter((r) => String(getCell(r.id, dateProp.id) ?? '').slice(0, 10) === cell.iso);
+                      return (
+                        <div
+                          key={cell.iso}
+                          className={`group/day min-h-[92px] border-r-[0.5px] border-b-[0.5px] border-[var(--mote-border)] p-1.5 text-xs ${
+                            (cIdx + 1) % 7 === 0 ? 'border-r-0' : ''
+                          } ${cIdx >= calGridDays.length - 7 ? 'border-b-0' : ''} ${
+                            cell.inCurrentMonth ? '' : 'bg-[var(--mote-surface-subtle)]/55 opacity-55'
+                          }`}
+                        >
+                          <div className="mb-1 flex items-center justify-between">
+                            <span
+                              className={`inline-flex h-[20px] w-[20px] items-center justify-center rounded-full text-[11px] tabular-nums ${
+                                cell.isToday ? 'bg-[var(--mote-accent)] font-semibold text-white' : 'text-[var(--mote-muted)]'
+                              }`}
                             >
-                              {rec.title || 'Untitled'}
+                              {cell.day}
+                            </span>
+                            <button
+                              type="button"
+                              title={`Add record on ${cell.iso}`}
+                              onClick={() => void handleCreateRecord({ [dateProp.name]: cell.iso })}
+                              className="rounded-full p-0.5 text-[var(--mote-muted)] opacity-0 transition-opacity group-hover/day:opacity-100 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
                             </button>
-                          ))}
+                          </div>
+                          <div className="space-y-1">
+                            {dayItems.map((rec) => (
+                              <button
+                                key={rec.id}
+                                type="button"
+                                onMouseEnter={() => void prefetchNote(rec.id)}
+                                onClick={(e) => {
+                                  if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
+                                  else setSidePeekNoteId(rec.id);
+                                }}
+                                className="block w-full truncate rounded-[7px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-[2px] text-left text-[11px] font-medium text-[var(--mote-fg)] hover:border-[var(--mote-accent)]/55 hover:text-[var(--mote-accent)] cursor-pointer"
+                              >
+                                {rec.title || 'Untitled'}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}

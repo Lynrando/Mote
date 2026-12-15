@@ -14,7 +14,7 @@ import type { ToastItem } from '../components/ToastHost';
 
 const DEFAULT_PREFS: UIPrefs = {
   theme_mode: 'system',
-  sidebar_width: 224,
+  sidebar_width: 220,
   sidebar_collapsed: true,
   recent_note_ids: [],
   language: 'zh-CN',

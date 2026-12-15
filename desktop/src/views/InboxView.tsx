@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   Brain,
+  ChevronRight,
   Clock,
   ExternalLink,
   FolderInput,
@@ -291,10 +292,21 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   }, [items]);
 
   const topbarLeftNode = (
-    <div className="flex items-center gap-2.5">
-      <h1 className="text-[16px] font-semibold tracking-tight text-[var(--mote-fg)]">Inbox</h1>
+    <div className="flex items-center gap-2">
+      <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-[12px] text-[12.5px]">
+        <button
+          type="button"
+          onClick={() => navigate({ kind: 'home' })}
+          className="rounded-full px-1.5 py-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+        >
+          Workspace
+        </button>
+        <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
+        <Inbox className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+        <h1 className="m-0 text-[12.5px] font-semibold text-[var(--mote-fg)]">Inbox</h1>
+      </div>
       {staleCount > 0 && (
-        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/14 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+        <span className="mote-glass-pill inline-flex h-[26px] items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
           {staleCount} stale
         </span>
@@ -303,9 +315,9 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   );
 
   const topbarRightNode = (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-[4px]">
       {/* Segmented filter pill */}
-      <div className="mote-glass-toolbar inline-flex items-center rounded-full p-[3px] text-[12px]">
+      <div className="mote-glass-pill inline-flex h-[34px] items-center gap-[2px] rounded-full p-[2.1px] text-[12px]">
         {(
           [
             { id: 'active', label: `Active${activeCount > 0 ? ` (${activeCount})` : ''}` },
@@ -318,10 +330,10 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
             type="button"
             data-testid={`inbox-tab-${seg.id}`}
             onClick={() => setTab(seg.id)}
-            className={`rounded-full px-2.5 py-[3px] font-medium transition-colors cursor-pointer ${
+            className={`h-full rounded-full px-3 font-medium transition-colors cursor-pointer ${
               tab === seg.id
                 ? 'mote-glass-bubble text-[var(--mote-fg)]'
-                : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
             }`}
           >
             {seg.label}
@@ -335,8 +347,8 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
           type="button"
           data-testid="inbox-policy-trigger"
           onClick={() => setPolicyOpen((v) => !v)}
-          className={`mote-glass-toolbar inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors cursor-pointer ${
-            policyOpen ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+          className={`mote-glass-pill inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors cursor-pointer ${
+            policyOpen ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15'
           }`}
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />

@@ -11,7 +11,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from 'd3-force';
-import { Columns2, Plus, RotateCcw, Search, Share2, X } from 'lucide-react';
+import { ChevronRight, Columns2, Plus, RotateCcw, Search, Share2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
@@ -419,17 +419,25 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
 
   return (
     <div className="relative h-full w-full overflow-hidden">
-      {/* 1:1 main Graph Topbar Left: Share2 accent icon + "Graph" (no count) */}
+      {/* 1:1 mygo-0.1.1 Graph Topbar Left: Workspace › Share2 accent icon + "Graph" */}
       <TopbarLeft enabled={useGlobalTopbar}>
-        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-2 rounded-full px-3.5 text-[13px]">
-          <Share2 className="h-[14px] w-[14px] shrink-0 text-[var(--mote-accent)]" />
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-[12px] text-[12.5px]">
+          <button
+            type="button"
+            onClick={() => navigate({ kind: 'home' })}
+            className="rounded-full px-1.5 py-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Workspace
+          </button>
+          <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
+          <Share2 className="h-[13px] w-[13px] shrink-0 text-[var(--mote-accent)]" />
           <span className="font-semibold text-[var(--mote-fg)]">Graph</span>
         </div>
       </TopbarLeft>
 
-      {/* 1:1 main Graph Topbar Right: single glass pill with Split View (+ collapsed +/Search) */}
+      {/* 1:1 mygo-0.1.1 Graph Topbar Right: single glass pill with Split View (+ collapsed +/Search) */}
       <TopbarRight enabled={useGlobalTopbar}>
-        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-0.5 rounded-full px-1.5">
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-[4px] rounded-full px-[4px]">
           {prefs.sidebar_collapsed && (
             <>
               <div ref={createMenuRef} className="relative">
@@ -437,7 +445,7 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
                   type="button"
                   title="Create"
                   onClick={() => setCreateMenuOpen((v) => !v)}
-                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-fg)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
+                  className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                 >
                   <Plus className="h-[14.5px] w-[14.5px]" />
                 </button>
@@ -447,11 +455,10 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
                 type="button"
                 title="Search"
                 onClick={() => setCommandPaletteOpen(true)}
-                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <Search className="h-[13.5px] w-[13.5px]" />
               </button>
-              <span className="mx-0.5 h-[14px] w-[0.5px] bg-[var(--mote-border-strong)]" />
             </>
           )}
           <button
@@ -461,7 +468,7 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
             className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-full cursor-pointer ${
               splitRoute
                 ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                : 'text-[var(--mote-muted)] hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08]'
+                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
             }`}
           >
             <Columns2 className="h-[14px] w-[14px]" />

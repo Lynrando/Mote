@@ -54,10 +54,14 @@ export function Sidebar({
   floating,
   onMouseEnter,
   onMouseLeave,
+  onInteractionChange,
+  onCollapse,
 }: {
   floating: boolean;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
+  onInteractionChange?: (busy: boolean) => void;
+  onCollapse?: () => void;
 }) {
   const {
     api,
@@ -94,6 +98,14 @@ export function Sidebar({
   const treeRef = useRef<HTMLDivElement | null>(null);
   const wsCreateRef = useRef<HTMLDivElement | null>(null);
   const filterRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const busy = Boolean(rowMenu || filterOpen || wsCreateOpen || renaming || draggingItem || vaultModalOpen || moveTarget);
+    onInteractionChange?.(busy);
+    return () => {
+      if (busy) onInteractionChange?.(false);
+    };
+  }, [draggingItem, filterOpen, moveTarget, onInteractionChange, renaming, rowMenu, vaultModalOpen, wsCreateOpen]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -392,7 +404,7 @@ export function Sidebar({
     e.preventDefault();
     const startX = e.clientX;
     const startW = sidebarWidth;
-    const maxW = Math.min(400, Math.max(220, window.innerWidth - 540));
+    const maxW = Math.min(800, Math.max(220, window.innerWidth - 540));
     let finalW = startW;
     const onMove = (ev: MouseEvent) => {
       finalW = Math.max(180, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
@@ -412,7 +424,7 @@ export function Sidebar({
     `group relative flex h-[32px] w-full cursor-pointer items-center gap-[8px] rounded-[9px] pl-[10px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
       active
         ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-        : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+        : 'border-[0.8px] border-transparent text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
     }`;
 
   // Unified Workspace Tree (1:1 main/sidebar.go — Folders + Collections + Canvases + Notes in one calm tree)
@@ -704,7 +716,7 @@ export function Sidebar({
       v.path.toLowerCase().includes(vaultQuery.trim().toLowerCase()),
   );
 
-  return (
+  const panelBody = (
     <aside
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
@@ -713,7 +725,7 @@ export function Sidebar({
         floating ? 'mote-glass-sidebar-floating fixed top-[67px] left-[14px] bottom-[14px] z-40' : 'relative h-full shrink-0'
       }`}
     >
-      {/* Top 54px Header Row (traffic-light safe on macOS docked island, 1:1 main HeaderH = 54pt) */}
+      {/* Top 54px Header Row (traffic-light safe on macOS docked island, 1:1 mygo-0.1.1 HeaderH = 54pt) */}
       {!floating && (
         <div
           className={`mote-drag-region flex h-[54px] shrink-0 items-center justify-end pr-[12px] ${
@@ -723,20 +735,23 @@ export function Sidebar({
           <button
             type="button"
             title={`Collapse sidebar (${modKey('CmdOrCtrl+\\')})`}
-            onClick={() => void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed })}
+            onClick={() => {
+              onCollapse?.();
+              void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed });
+            }}
             className="mote-no-drag inline-flex h-[28px] w-[28px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
-            <PanelLeft className="h-[15px] w-[15px]" />
+            <PanelLeft className="h-[15.5px] w-[15.5px]" />
           </button>
         </div>
       )}
 
-      {/* Search Trigger Capsule (33px tall, luminous glass fill, UI sans shortcut — 1:1 main) */}
-      <div className={`px-[10px] pb-[6px] ${floating ? 'pt-[12px]' : 'pt-0'}`}>
+      {/* Pinned Top Nav Chrome: Search Trigger + Primary Nav (1:1 mygo-0.1.1 sidebar.go:433-442) */}
+      <div className={`shrink-0 px-[10px] pb-[6px] ${floating ? 'pt-[12px]' : 'pt-0'}`}>
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex h-[33px] w-full items-center justify-between rounded-full border-[0.75px] border-white/80 bg-white/44 px-[11px] text-[12.5px] text-[var(--mote-muted)] transition-colors hover:bg-white/80 hover:text-[var(--mote-fg)] dark:border-white/14 dark:bg-white/10 dark:hover:bg-white/20 cursor-pointer"
+          className="mb-[6px] flex h-[33px] w-full items-center justify-between rounded-full border-[0.75px] border-white/80 bg-white/44 px-[11px] text-[12.5px] text-[var(--mote-muted)] transition-colors hover:bg-white/80 hover:text-[var(--mote-fg)] dark:border-white/14 dark:bg-white/10 dark:hover:bg-white/[0.22] cursor-pointer"
         >
           <span className="inline-flex items-center gap-[7px]">
             <Search className="h-[13.5px] w-[13.5px]" />
@@ -744,9 +759,70 @@ export function Sidebar({
           </span>
           <span className="text-[10.5px] font-medium opacity-70">{modKey('CmdOrCtrl+K')}</span>
         </button>
+
+        {/* Primary Navigation pinned above scroll tree (Home if pinned, Inbox, Tags, Graph) */}
+        <div className="space-y-[2px]">
+          {homeNote && (
+            <button
+              type="button"
+              data-sidebar-item="true"
+              onClick={() => navigate({ kind: 'note', noteId: homeNote.id })}
+              className={rowCls(route.kind === 'note' && route.noteId === homeNote.id)}
+            >
+              <Home className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+              <span className="min-w-0 flex-1 truncate text-left">Home</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-sidebar-item="true"
+            data-testid="sidebar-inbox"
+            onClick={() => navigate({ kind: 'inbox' })}
+            className={rowCls(route.kind === 'inbox')}
+          >
+            <Inbox className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+            <span className="min-w-0 flex-1 truncate text-left">Inbox</span>
+            <span className="flex shrink-0 items-center justify-end gap-1.5">
+              {inboxCounts.stale > 0 && (
+                <span
+                  title={`${inboxCounts.stale} stale memo(s)`}
+                  className="h-[6px] w-[6px] rounded-full bg-amber-500"
+                />
+              )}
+              {inboxCounts.total > 0 && (
+                <span className="inline-flex w-[24px] items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                  {inboxCounts.total}
+                </span>
+              )}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-sidebar-item="true"
+            onClick={() => navigate({ kind: 'home', filter: 'tags' })}
+            className={rowCls(route.kind === 'home' && route.filter === 'tags')}
+          >
+            <Hash className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+            <span className="min-w-0 flex-1 truncate text-left">Tags</span>
+            {activeTagsCount > 0 && (
+              <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                {activeTagsCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            data-sidebar-item="true"
+            onClick={() => navigate({ kind: 'graph' })}
+            className={rowCls(route.kind === 'graph')}
+          >
+            <Share2 className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
+            <span className="min-w-0 flex-1 truncate text-left">Graph</span>
+          </button>
+        </div>
       </div>
 
-      {/* Primary Nav + 2 Scrollable Sections (Favorites & unified Workspace Tree — 1:1 main) */}
+      {/* Scrollable Favorites + Unified Workspace Tree */}
       <DndContext
         sensors={dndSensors}
         onDragStart={(ev) => {
@@ -757,66 +833,6 @@ export function Sidebar({
         onDragEnd={handleSidebarDragEnd}
       >
         <div ref={treeRef} onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[10px] py-1">
-          {/* Primary Navigation (Home if pinned, Inbox, Tags, Graph) */}
-          <div className="space-y-[2px]">
-            {homeNote && (
-              <button
-                type="button"
-                data-sidebar-item="true"
-                onClick={() => navigate({ kind: 'note', noteId: homeNote.id })}
-                className={rowCls(route.kind === 'note' && route.noteId === homeNote.id)}
-              >
-                <Home className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
-                <span className="min-w-0 flex-1 truncate text-left">Home</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-sidebar-item="true"
-              data-testid="sidebar-inbox"
-              onClick={() => navigate({ kind: 'inbox' })}
-              className={rowCls(route.kind === 'inbox')}
-            >
-              <Inbox className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
-              <span className="min-w-0 flex-1 truncate text-left">Inbox</span>
-              <span className="flex shrink-0 items-center justify-end gap-1.5">
-                {inboxCounts.stale > 0 && (
-                  <span
-                    title={`${inboxCounts.stale} stale memo(s)`}
-                    className="h-[6px] w-[6px] rounded-full bg-amber-500"
-                  />
-                )}
-                {inboxCounts.total > 0 && (
-                  <span className="inline-flex w-[24px] items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
-                    {inboxCounts.total}
-                  </span>
-                )}
-              </span>
-            </button>
-            <button
-              type="button"
-              data-sidebar-item="true"
-              onClick={() => navigate({ kind: 'home', filter: 'tags' })}
-              className={rowCls(route.kind === 'home' && route.filter === 'tags')}
-            >
-              <Hash className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
-              <span className="min-w-0 flex-1 truncate text-left">Tags</span>
-              {activeTagsCount > 0 && (
-                <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
-                  {activeTagsCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              data-sidebar-item="true"
-              onClick={() => navigate({ kind: 'graph' })}
-              className={rowCls(route.kind === 'graph')}
-            >
-              <Share2 className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
-              <span className="min-w-0 flex-1 truncate text-left">Graph</span>
-            </button>
-          </div>
 
           {/* Section 1: Favorites (title-case clickable 26px header, 0pt when empty) */}
           {favoriteItems.length > 0 && (
@@ -1038,23 +1054,24 @@ export function Sidebar({
         </DragOverlay>
       </DndContext>
 
-      {/* Bottom-Pinned Hidden Utility Row (directly above footer divider — 1:1 main) */}
-      {desktopSettings.show_hidden_in_sidebar && (
-        <div className="shrink-0 px-[10px] pb-1">
-          <button
-            type="button"
-            data-sidebar-item="true"
-            onClick={() => navigate({ kind: 'hidden' })}
-            className={rowCls(route.kind === 'hidden')}
-          >
-            <EyeOff className="h-[14.5px] w-[14.5px] shrink-0 opacity-75" />
-            <span className="min-w-0 flex-1 truncate text-left">Hidden</span>
-          </button>
-        </div>
-      )}
+      {/* Bottom Utility Rail: single hairline divider above Hidden (when shown) or Footer (1:1 mygo-0.1.1) */}
+      <div className="shrink-0 border-t border-[var(--mote-border)]">
+        {desktopSettings.show_hidden_in_sidebar && (
+          <div className="px-[10px] pt-[6px]">
+            <button
+              type="button"
+              data-sidebar-item="true"
+              onClick={() => navigate({ kind: 'hidden' })}
+              className={rowCls(route.kind === 'hidden')}
+            >
+              <EyeOff className="h-[14.5px] w-[14.5px] shrink-0 opacity-75" />
+              <span className="min-w-0 flex-1 truncate text-left">Hidden</span>
+            </button>
+          </div>
+        )}
 
-      {/* Bottom 46px Footer: Settings + Switch Vault (icon/name) + Trash (with badge) — 1:1 main */}
-      <div className="flex h-[46px] shrink-0 items-center gap-[4px] border-t border-[var(--mote-border)] px-[10px] text-[13px]">
+        {/* Bottom 46px Footer: Settings + Switch Vault (icon/name) + Trash (with badge) — 1:1 mygo-0.1.1 */}
+        <div className="flex h-[46px] items-center gap-[4px] px-[10px] text-[13px]">
         <button
           type="button"
           title={`Settings (${modKey('CmdOrCtrl+,')})`}
@@ -1101,6 +1118,7 @@ export function Sidebar({
             <span className="text-[11px] font-medium tabular-nums">{trashCount > 99 ? '99+' : trashCount}</span>
           )}
         </button>
+        </div>
       </div>
 
       {/* Anchored Row Overflow Menu (Portal to body so never clipped by sidebar bounds) */}
@@ -1274,17 +1292,22 @@ export function Sidebar({
           onClose={() => setMoveTarget(null)}
         />
       )}
-
-      {/* Draggable Right-Edge Sidebar Resizer (inset 24px from top/bottom to respect rounded corners) */}
-      {!floating && (
-        <div
-          onMouseDown={startResize}
-          title="Drag to resize sidebar"
-          className="group absolute top-[24px] right-0 bottom-[24px] flex w-[10px] cursor-col-resize items-center justify-end"
-        >
-          <div className="h-full w-[2px] rounded-full bg-transparent transition-colors group-hover:bg-[var(--mote-accent)]/60" />
-        </div>
-      )}
     </aside>
+  );
+
+  if (floating) return panelBody;
+
+  return (
+    <div className="relative flex h-full shrink-0">
+      {panelBody}
+      {/* Straddling Right-Edge Sidebar Resizer outside overflow-hidden glass edge (1:1 mygo-0.1.1 sidebar.go:1194) */}
+      <div
+        onMouseDown={startResize}
+        title="Drag to resize sidebar"
+        className="group absolute top-0 -right-[7px] bottom-0 z-[25] flex w-[14px] cursor-col-resize items-center justify-center py-[24px]"
+      >
+        <div className="h-full w-[2px] rounded-full bg-transparent transition-colors group-hover:bg-[var(--mote-accent)]/60" />
+      </div>
+    </div>
   );
 }

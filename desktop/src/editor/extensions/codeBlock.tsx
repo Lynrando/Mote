@@ -237,16 +237,16 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
 
   return (
     <NodeViewWrapper
-      className={`group relative my-3 rounded-[12px] transition-colors ${
+      className={`group relative my-2.5 rounded-[12px] transition-colors ${
         isBorderlessMermaid
           ? 'border border-transparent bg-transparent hover:border-[var(--mote-border)]'
-          : 'border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)]'
+          : 'border border-[var(--mote-code-border)] bg-[var(--mote-code-bg)]'
       }`}
     >
-      {/* Hover/focus-only floating Liquid Glass corner pill (1:1 main — ZERO permanent header bar!) */}
+      {/* Hover/focus-only floating Liquid Glass corner pill (1:1 backup/mygo-0.1.1 — ZERO permanent header bar or resting watermark!) */}
       <div
         contentEditable={false}
-        className={`mote-glass mote-no-print absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[18px] p-[3px] text-[11px] text-[var(--mote-muted)] transition-opacity ${
+        className={`mote-glass-popover mote-no-print absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[18px] p-[3px] text-[11px] text-[var(--mote-muted)] transition-opacity ${
           langPickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
         }`}
       >
@@ -265,7 +265,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
           </button>
 
           {langPickerOpen && (
-            <div className="mote-glass absolute left-0 top-full z-40 mt-1 w-48 rounded-xl p-1.5 shadow-xl">
+            <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-40 mt-1 w-48 rounded-[16px] p-1.5">
               <div className="mb-1 flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1">
                 <Search className="h-3 w-3 text-[var(--mote-muted)]" />
                 <input
@@ -393,21 +393,11 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         </div>
       </div>
 
-      {/* Subtle language watermark at rest for regular code blocks */}
-      {!isMermaid && language !== 'plaintext' && (
-        <div
-          contentEditable={false}
-          className="pointer-events-none absolute top-2 right-3 text-[10px] font-mono uppercase tracking-wider text-[var(--mote-muted)]/55 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0"
-        >
-          {language}
-        </div>
-      )}
-
-      {/* Body: Mermaid tri-mode OR standard code block */}
+      {/* Body: Mermaid tri-mode OR standard code block (zero resting watermark — 1:1 backup/mygo-0.1.1) */}
       {isMermaid ? (
         <div className={mermaidMode === 'split' ? 'grid grid-cols-1 divide-y divide-[var(--mote-border)] md:grid-cols-2 md:divide-x md:divide-y-0' : ''}>
           <pre
-            className={`m-0 overflow-x-auto p-3.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+            className={`m-0 overflow-x-auto px-[14px] py-[12px] font-mono text-[13px] leading-[1.55] whitespace-pre-wrap break-words ${
               mermaidMode === 'preview' ? 'hidden' : 'block'
             }`}
           >
@@ -441,7 +431,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
             <div
               contentEditable={false}
               aria-hidden="true"
-              className="select-none border-r border-[var(--mote-border)] bg-zinc-500/4 py-3.5 pl-3 pr-2.5 text-right font-mono text-[12px] leading-[1.625] text-[var(--mote-muted)]/60"
+              className="select-none border-r border-[var(--mote-border)] bg-zinc-500/4 py-[12px] pr-2.5 pl-3 text-right font-mono text-[12px] leading-[1.55] text-[var(--mote-muted)]/60"
             >
               {Array.from({ length: lineCount }, (_, i) => (
                 <div key={i}>{i + 1}</div>
@@ -449,7 +439,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
             </div>
           )}
           <pre
-            className={`m-0 flex-1 overflow-x-auto p-3.5 font-mono text-[13px] leading-[1.625] ${
+            className={`m-0 flex-1 overflow-x-auto px-[14px] py-[12px] font-mono text-[13px] leading-[1.55] ${
               softWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
             }`}
           >

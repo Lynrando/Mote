@@ -205,7 +205,7 @@ export default function NoteEditor({
   const loadedNoteIdRef = useRef<string>('');
   const loadSeqRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const backspaceToTitleRef = useRef(prefs.backspace_to_title !== false);
   backspaceToTitleRef.current = prefs.backspace_to_title !== false;
   const autoLocalizeRef = useRef(desktopSettings.auto_localize_images !== false);
@@ -315,7 +315,7 @@ export default function NoteEditor({
     ],
     editorProps: {
       attributes: {
-        class: 'mote-prose',
+        class: compact ? 'mote-prose mote-prose-compact' : 'mote-prose',
       },
       handleClick: (_view, _pos, event) => {
         const target = event.target as HTMLElement | null;
@@ -1641,7 +1641,7 @@ export default function NoteEditor({
             <List className="h-[15px] w-[15px]" />
           </button>
           {tocOpen && (
-            <div className="mote-glass mote-pop-in mt-1.5 max-h-[60vh] w-[232px] overflow-y-auto rounded-[18px] p-2">
+            <div className="mote-glass-popover mote-pop-in mt-1.5 max-h-[60vh] w-[232px] overflow-y-auto rounded-[18px] p-2">
               <div className="border-b border-[var(--mote-border)] px-2 pb-1.5 text-[12px] font-semibold text-[var(--mote-fg)]">
                 Outline
               </div>
@@ -1663,13 +1663,13 @@ export default function NoteEditor({
         </div>
       )}
 
-      {/* Main document scroll area (full-bleed beneath floating glass capsules, balanced 28px gutter in Side-Peek) */}
+      {/* Main document scroll area (full-bleed beneath floating glass capsules; 50px left gutter in Side-Peek for block handle clearance!) */}
       <div
         ref={scrollContainerRef}
         data-mote-scroll={scrollTarget}
         className={`relative flex-1 overflow-y-auto ${
           compact
-            ? 'px-7 pt-6 pb-16'
+            ? 'pt-[18px] pr-[28px] pb-[24px] pl-[50px]'
             : `px-[48px] pb-28 ${useGlobalTopbar ? 'pt-[96px]' : 'pt-5'}`
         }`}
       >
@@ -1803,9 +1803,10 @@ export default function NoteEditor({
             </div>
           )}
 
-          {/* Document Title (34px Bold full page; auto-wrapping 26px Bold in Side-Peek) */}
+          {/* Document Title (auto-wrapping 34px Bold full page; auto-wrapping 24px Bold in Side-Peek) */}
           {compact ? (
             <textarea
+              ref={titleInputRef}
               rows={1}
               readOnly={Boolean(previewRev)}
               value={previewRev ? previewRev.title || '' : title}
@@ -1828,16 +1829,17 @@ export default function NoteEditor({
               }}
               placeholder="Untitled"
               style={{ fieldSizing: 'content' } as React.CSSProperties}
-              className="mb-3 block w-full resize-none overflow-hidden bg-transparent text-[26px] font-bold leading-[1.3] tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]/65"
+              className="mb-2.5 block w-full resize-none overflow-hidden bg-transparent text-[24px] font-bold leading-[1.3] tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]/65"
             />
           ) : (
-            <input
+            <textarea
               ref={titleInputRef}
+              rows={1}
               readOnly={Boolean(previewRev)}
               value={previewRev ? previewRev.title || '' : title}
               onChange={(e) => {
                 if (previewRev) return;
-                const v = e.target.value;
+                const v = e.target.value.replace(/\r?\n/g, ' ');
                 setTitle(v);
                 editSeqRef.current++;
                 dirtyRef.current = true;
@@ -1853,34 +1855,34 @@ export default function NoteEditor({
                 }
               }}
               placeholder="Untitled"
-              className="w-full bg-transparent text-[34px] font-bold leading-[1.35] tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]/65"
+              style={{ fieldSizing: 'content' } as React.CSSProperties}
+              className="block w-full resize-none overflow-hidden bg-transparent text-[34px] font-bold leading-[1.35] tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]/65"
             />
           )}
 
-          {/* Clickable Chromatic Tags Bar + Workspace Tag Autocomplete */}
+          {/* Clickable Chromatic Tags Bar + Workspace Tag Autocomplete (1:1 backup/mygo-0.1.1 — clean borderless #tag pills) */}
           {!compact && !previewRev && (
             <div className="mt-2.5 mb-5 flex flex-wrap items-center gap-1.5">
               {tags.map((t) => (
                 <span
                   key={t}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium ${tagColorClass(t)}`}
+                  className={`inline-flex h-[22px] items-center gap-1 rounded-full border-0 pr-[5px] pl-[8px] text-[11.5px] font-medium ${tagColorClass(t)}`}
                 >
                   <button
                     type="button"
                     onClick={() => navigate({ kind: 'home', tag: t })}
                     title={`Filter workspace by #${t}`}
-                    className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                    className="inline-flex items-center hover:underline cursor-pointer"
                   >
-                    <Hash className="h-3 w-3 opacity-70" />
-                    {t}
+                    #{t}
                   </button>
                   <button
                     type="button"
                     aria-label={`Remove tag ${t}`}
                     onClick={() => void handleRemoveTag(t)}
-                    className="ml-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+                    className="inline-flex h-[14px] w-[14px] items-center justify-center rounded-full opacity-60 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/15 cursor-pointer"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-2.5 w-2.5" />
                   </button>
                 </span>
               ))}
@@ -1924,7 +1926,7 @@ export default function NoteEditor({
                     className="w-32 rounded-full border border-[var(--mote-accent)] bg-transparent px-2.5 py-0.5 text-xs outline-none"
                   />
                   {tagSuggestions.length > 0 && (
-                    <div className="mote-glass absolute left-0 top-full z-40 mt-1 w-48 rounded-xl p-1 text-xs shadow-xl">
+                    <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-40 mt-1 w-48 rounded-[16px] p-1.5 text-xs">
                       {tagSuggestions.map((ts, idx) => (
                         <button
                           key={ts.id}

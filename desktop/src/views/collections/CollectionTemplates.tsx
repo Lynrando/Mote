@@ -46,7 +46,7 @@ export function SplitNewRecordButton({
       open={open}
       onOpenChange={handleOpenChange}
       placement="bottom-end"
-      className="mote-glass w-68 rounded-[18px] p-1.5 text-xs"
+      className="mote-glass-popover mote-pop-in w-68 rounded-[18px] p-1.5 text-xs"
       trigger={({ ref, getReferenceProps }) => (
         <div ref={ref} {...getReferenceProps()} className="mote-glass-accent inline-flex h-[32px] items-stretch overflow-hidden rounded-full">
           <button
@@ -117,7 +117,7 @@ export function SplitNewRecordButton({
                   <Files className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
                   <span className="truncate font-medium">{tpl.name || 'Untitled Template'}</span>
                   {tpl.is_default && (
-                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.2 text-[9px] font-semibold text-amber-600 dark:text-amber-300">
+                    <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-[1px] text-[9.5px] font-semibold text-amber-600 dark:text-amber-300">
                       Default
                     </span>
                   )}
@@ -135,7 +135,7 @@ export function SplitNewRecordButton({
                 </button>
 
                 {menuId === tpl.id && (
-                  <div className="mote-glass absolute right-1 top-full z-50 mt-0.5 w-44 rounded-xl p-1 text-xs shadow-xl">
+                  <div className="mote-glass-popover mote-pop-in absolute right-1 top-full z-50 mt-0.5 w-44 rounded-[14px] p-1 text-xs">
                     <button
                       type="button"
                       onClick={() => {
@@ -295,12 +295,12 @@ export function CollectionTemplateEditorDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-[65] flex justify-end bg-black/20" onClick={onClose}>
+    <div className="fixed inset-0 z-[65] flex justify-end pt-[74px] pr-[14px] pb-[14px]" onClick={onClose}>
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass flex h-full w-[min(560px,92vw)] flex-col border-l border-[var(--mote-border)] shadow-2xl"
+        className="mote-glass-drawer mote-slide-in-right flex h-full w-[min(560px,90vw)] flex-col overflow-hidden rounded-[24px]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-5 py-3">
+        <div className="flex h-[46px] shrink-0 items-center justify-between border-b-[0.5px] border-[var(--mote-border)] px-5">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Files className="h-4 w-4 text-[var(--mote-accent)]" />
             <span>{template ? 'Edit Template' : 'New Collection Template'}</span>

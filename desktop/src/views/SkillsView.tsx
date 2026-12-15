@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Blocks,
   Check,
+  ChevronRight,
   Download,
   ExternalLink,
   FolderPlus,
@@ -232,23 +233,34 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
   };
 
   const topbarLeftNode = (
-    <div className="flex items-center gap-2.5">
-      <h1 className="text-[16px] font-semibold tracking-tight text-[var(--mote-fg)]">Skills</h1>
-      <span className="rounded-full bg-[var(--mote-wash-hover)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--mote-muted)]">
-        {skills.length}
+    <div className="flex items-center gap-2">
+      <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-[12px] text-[12.5px]">
+        <button
+          type="button"
+          onClick={() => navigate({ kind: 'home' })}
+          className="rounded-full px-1.5 py-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+        >
+          Workspace
+        </button>
+        <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
+        <Blocks className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+        <h1 className="m-0 text-[12.5px] font-semibold text-[var(--mote-fg)]">Skills</h1>
+      </div>
+      <span className="text-[12px] tabular-nums text-[var(--mote-muted)]">
+        {skills.length} {skills.length === 1 ? 'skill' : 'skills'}
       </span>
     </div>
   );
 
   const topbarRightNode = (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-[4px]">
       {/* Sync to Apps Popover */}
       <div ref={syncRef} className="relative">
         <button
           type="button"
           data-testid="skills-sync-trigger"
           onClick={() => setSyncOpen((v) => !v)}
-          className="mote-glass-toolbar inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+          className="mote-glass-pill inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-[var(--mote-accent)]' : ''}`} />
           <span>Sync to Apps</span>
@@ -338,7 +350,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
       <button
         type="button"
         onClick={() => setImportOpen(true)}
-        className="mote-glass-toolbar inline-flex h-[32px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+        className="mote-glass-pill inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
       >
         <Download className="h-3.5 w-3.5" />
         <span>Import</span>
@@ -348,7 +360,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
         type="button"
         data-testid="skills-new-btn"
         onClick={() => setCreateOpen(true)}
-        className="inline-flex h-[32px] items-center gap-1.5 rounded-full bg-[var(--mote-accent)] px-3.5 text-[12px] font-medium text-white shadow-sm hover:opacity-92 cursor-pointer"
+        className="mote-glass-accent inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium hover:opacity-92 cursor-pointer"
       >
         <Plus className="h-3.5 w-3.5" />
         <span>New Skill</span>

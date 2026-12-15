@@ -65,7 +65,7 @@ export function LintModal() {
       <div
         data-testid="lint-modal"
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-popover mote-pop-in flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[22px]"
+        className="mote-glass-sheet mote-pop-in flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[26px]"
       >
         <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-5 py-3.5">
           <div className="flex items-center gap-2">

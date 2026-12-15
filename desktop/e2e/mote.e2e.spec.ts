@@ -105,7 +105,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
   test('E2E-02: Block Editor — Create, Type, Inline Math, Slash Callout, Tags & SQLite Persistence', async () => {
     // Create a note via shortcut Cmd/Ctrl+N
     await page.keyboard.press(`${MOD}+n`);
-    const titleInput = page.locator('input[placeholder="Untitled"]');
+    const titleInput = page.locator('textarea[placeholder="Untitled"], input[placeholder="Untitled"]').first();
     await expect(titleInput).toBeVisible();
 
     await titleInput.fill('E2E Architecture Note');
@@ -131,7 +131,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const tagInput = page.locator('input[placeholder="tag name…"]');
     await tagInput.fill('e2e-tag');
     await tagInput.press('Enter');
-    await expect(page.getByRole('button', { name: 'e2e-tag', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '#e2e-tag', exact: true })).toBeVisible();
 
     // Force immediate save (Cmd/Ctrl+S) and verify persisted in Go SQLite sidecar
     await page.keyboard.press(`${MOD}+s`);
@@ -321,7 +321,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const paletteHit = page.locator('div.fixed.inset-0').getByRole('option', { name: /E2E Architecture Note/i }).first();
     await expect(paletteHit).toBeVisible();
     await paletteHit.click();
-    await expect(page.locator('input[placeholder="Untitled"]')).toHaveValue('E2E Architecture Note');
+    await expect(page.locator('textarea[placeholder="Untitled"], input[placeholder="Untitled"]').first()).toHaveValue('E2E Architecture Note');
 
     await page.keyboard.press(`${MOD}+Alt+\\`);
     await expect(page.locator('button[title="Swap left and right panes"]')).toBeVisible();
@@ -380,18 +380,39 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.locator('aside').getByText('Secret E2E Note')).toBeVisible();
   });
 
-  test('E2E-08: Settings — Sync, Markdown Import, Trash & Software Updates UI', async () => {
+  test('E2E-08: Settings — 1:1 Appearance, Progressive E2EE Sync, Shortcuts & Updates UI', async () => {
     await page.keyboard.press(`${MOD}+,`);
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 
-    // Sync & Data tab (Encrypted Sync + Backup & Import + Software Updates)
+    // Appearance tab: exact 4 sections (Theme, Page width, Text size, Reduce transparency) — NO Offline spellcheck!
+    await expect(page.getByText('Theme', { exact: true })).toBeVisible();
+    await expect(page.getByText('Page width', { exact: true })).toBeVisible();
+    await expect(page.getByText('Text size', { exact: true })).toBeVisible();
+    await expect(page.getByText('Reduce transparency', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Offline spellcheck/i)).toHaveCount(0);
+
+    // Sync & Data tab (1:1 progressive Sync folder + Data & backup + Hidden Space + Updates + Developer tools)
     await page.getByRole('button', { name: /Sync & Data/i }).click();
-    await expect(page.getByText('End-to-End Encrypted Cloud Folder Sync')).toBeVisible();
-    await expect(page.getByText('Import Markdown Files…')).toBeVisible();
-    await expect(page.getByText('Import Markdown Folder…')).toBeVisible();
-    await expect(page.getByText(/Software Updates/)).toBeVisible();
-    await expect(page.getByRole('button', { name: /Check for Updates/i })).toBeVisible();
+    await expect(page.getByText('Sync folder', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Choose…|Change…/i })).toBeVisible();
+    await expect(page.getByText('Import files…')).toBeVisible();
+    await expect(page.getByText('Import folder…')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Export .zip…' })).toBeVisible();
+    await expect(page.getByText('Hidden Space', { exact: true })).toBeVisible();
+    await expect(page.getByText('Updates', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Check for updates/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Replay welcome setup/i })).toBeVisible();
+
+    // Shortcuts tab: unified click-to-record Global Quick Note field inside Global & Navigation + × clear button
+    await page.getByRole('button', { name: /Shortcuts/i }).click();
+    await expect(page.getByText('Global & Navigation')).toBeVisible();
+    await expect(page.getByText('Global Quick Note')).toBeVisible();
+    await expect(page.getByText('Global Quick Note Hotkey')).toHaveCount(0);
+    const clearBtn = page.getByRole('button', { name: 'Disable global Quick Note shortcut' });
+    if ((await clearBtn.count()) > 0) {
+      await clearBtn.click();
+      await expect(page.getByText('Click to set…')).toBeVisible();
+    }
   });
 
   test('E2E-09: Real Secondary Window — Quick Note Floating Capture (Save & New + Tag Chips)', async () => {

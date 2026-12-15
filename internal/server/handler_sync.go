@@ -72,6 +72,49 @@ func (s *Server) handleGetSyncStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.currentSyncStatus())
 }
 
+func (s *Server) handlePostSyncInspect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SyncDir string `json:"sync_dir"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	dataDir := ""
+	if s.cfg != nil {
+		dataDir = s.cfg.DataDir
+	}
+	norm, err := config.ValidateSyncDirCandidate(dataDir, req.SyncDir)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"state": "invalid",
+			"error": err.Error(),
+		})
+		return
+	}
+	insp := syncfolder.InspectSyncFolder(dataDir, norm)
+	stateStr := "empty"
+	switch insp.State {
+	case syncfolder.VaultUnlocked:
+		stateStr = "unlocked"
+	case syncfolder.VaultLocked:
+		stateStr = "locked"
+	case syncfolder.VaultInvalid:
+		stateStr = "invalid"
+	}
+	resp := map[string]any{
+		"state":    stateStr,
+		"sync_dir": norm,
+	}
+	if insp.VaultID != "" {
+		resp["vault_id"] = insp.VaultID
+	}
+	if insp.Err != nil {
+		resp["error"] = insp.Err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handlePutSyncConfig(w http.ResponseWriter, r *http.Request) {
 	var req syncConfigRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
