@@ -678,10 +678,10 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                     key={item.id}
                     data-testid="inbox-card"
                     onMouseEnter={() => void prefetchNote(item.id)}
-                    className={`group rounded-[15px] border bg-[var(--mote-card)] px-4 py-3.5 transition-colors hover:border-[var(--mote-fg)]/18 ${
+                    className={`group rounded-[15px] border bg-[var(--mote-card)] px-4 py-3.5 transition-colors ${
                       isStale
-                        ? 'border-amber-500/45 shadow-[inset_3px_0_0_rgba(245,158,11,0.8)]'
-                        : 'border-[var(--mote-border)]'
+                        ? 'border-amber-500/40 hover:border-amber-500/65 dark:border-amber-400/35 dark:hover:border-amber-400/55'
+                        : 'border-[var(--mote-border)] hover:border-[var(--mote-fg)]/18'
                     }`}
                   >
                     {/* Card Header: timestamp + stage badge + 0pt-jitter hover action rail */}
