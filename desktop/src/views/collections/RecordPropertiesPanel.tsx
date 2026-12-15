@@ -137,11 +137,8 @@ export function RecordPropertiesSection({
 
   if (layout === 'right') {
     return (
-      <div className="flex h-full w-[232px] shrink-0 flex-col overflow-x-hidden overflow-y-auto border-l-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[14px] pt-[14px] pb-[20px] text-[12px]">
-        <div className="mb-2.5 px-[4px] text-[11.5px] font-semibold text-[var(--mote-muted)]">
-          Details
-        </div>
-        <div className="space-y-[10px]">
+      <div className="flex h-full w-[232px] shrink-0 flex-col overflow-x-hidden overflow-y-auto border-l-[0.5px] border-[var(--mote-border)] px-[16px] pt-[22px] pb-[20px] text-[12px]">
+        <div className="space-y-[12px]">
           {visibleProps.map((p) => (
             <div key={p.id} className="min-w-0">
               <div className="mb-[3px] flex items-center gap-[5px] px-[4px] text-[11.5px] font-medium text-[var(--mote-muted)]">
@@ -182,7 +179,7 @@ export function RecordPropertiesSection({
           )}
         </div>
 
-        {/* Relative timestamps flowing naturally below properties (1:1 backup/mygo-0.1.1) */}
+        {/* Relative timestamps flowing naturally below properties on the same unified surface */}
         <div className="mt-4 space-y-1.5 border-t-[0.5px] border-[var(--mote-border)] px-[4px] pt-3 text-[11px] text-[var(--mote-muted)]">
           <div className="flex items-center justify-between gap-2">
             <span>Last edited</span>
