@@ -755,7 +755,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(preview.locator('table')).toBeVisible({ timeout: 10_000 });
     await expect(preview).toContainText('Base Query');
     await expect(preview).toContainText('SELECT base_id, label_value');
-    await expect(preview).toContainText('sql');
+    await expect(preview).not.toContainText('sql');
 
     // Global invariant: zero uncaught page errors across the entire E2E session
     expect(pageErrors).toEqual([]);

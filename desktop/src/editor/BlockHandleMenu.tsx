@@ -83,13 +83,13 @@ export function BlockHandleMenu({
           const b = blocks[i];
           const tag = el.tagName;
           const yOffset =
-            tag === 'H1' ? 10 : tag === 'H2' ? 7 : tag === 'H3' ? 4 : tag === 'H4' ? 3 : 2;
+            tag === 'H1' ? 6 : tag === 'H2' ? 4 : tag === 'H3' ? 3 : 2;
           setHovered({
             index: i,
             pos: b.pos,
             nodeSize: b.nodeSize,
             top: r.top - scrollRect.top + scroller.scrollTop + yOffset,
-            left: pmRect.left - scrollRect.left - 44,
+            left: pmRect.left - scrollRect.left - 37,
             blockId: b.blockId,
           });
           return;
@@ -353,15 +353,15 @@ export function BlockHandleMenu({
 
       <div
         style={{ top: hovered.top, left: Math.max(4, hovered.left) }}
-        className="mote-no-print absolute z-20 flex items-center gap-0.5"
+        className="mote-no-print absolute z-20 flex items-center gap-[1px]"
       >
         <button
           type="button"
           title="Insert block below"
           onClick={() => insertParagraphAfter(hovered)}
-          className="flex h-6 w-5 items-center justify-center rounded text-[var(--mote-muted)]/60 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+          className="flex h-[22px] w-[16px] items-center justify-center rounded text-[var(--mote-muted)]/55 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
-          <Plus className="h-3.5 w-3.5" />
+          <Plus className="h-[13px] w-[13px]" />
         </button>
         <button
           type="button"
@@ -370,9 +370,9 @@ export function BlockHandleMenu({
             e.preventDefault();
             startDrag(e, hovered.index);
           }}
-          className="flex h-6 w-5 items-center justify-center rounded text-[var(--mote-muted)]/60 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-grab active:cursor-grabbing"
+          className="flex h-[22px] w-[16px] items-center justify-center rounded text-[var(--mote-muted)]/55 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-grab active:cursor-grabbing"
         >
-          <GripVertical className="h-3.5 w-3.5" />
+          <GripVertical className="h-[13px] w-[13px]" />
         </button>
 
         {menuOpen && (

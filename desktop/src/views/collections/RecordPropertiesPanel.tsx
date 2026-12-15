@@ -137,15 +137,15 @@ export function RecordPropertiesSection({
 
   if (layout === 'right') {
     return (
-      <div className="flex h-full w-[232px] shrink-0 flex-col overflow-x-hidden overflow-y-auto border-l-[0.5px] border-[var(--mote-border)] px-[16px] pt-[22px] pb-[20px] text-[12px]">
+      <div className="flex h-full w-[232px] shrink-0 flex-col overflow-x-hidden overflow-y-auto border-l-[0.5px] border-[var(--mote-border)] px-[18px] pt-[24px] pb-[20px] text-[12px]">
         <div className="space-y-[12px]">
           {visibleProps.map((p) => (
             <div key={p.id} className="min-w-0">
-              <div className="mb-[3px] flex items-center gap-[5px] px-[4px] text-[11.5px] font-medium text-[var(--mote-muted)]">
-                <PropertyTypeIcon type={p.type} />
+              <div className="mb-[3px] flex items-center gap-[5px] text-[11px] font-medium text-[var(--mote-muted)]">
+                <PropertyTypeIcon type={p.type} className="h-[11.5px] w-[11.5px] shrink-0 text-[var(--mote-muted)]/75" />
                 <span className="truncate">{p.name}</span>
               </div>
-              <div className="flex min-h-[26px] min-w-0 items-center">
+              <div className="-mx-[4px] flex min-h-[26px] min-w-0 items-center">
                 <PropertyCellEditor
                   record={record}
                   prop={p}
@@ -161,7 +161,7 @@ export function RecordPropertiesSection({
             <button
               type="button"
               onClick={() => setShowHidden((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-[7px] px-[4px] py-1 text-[11.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="-mx-[4px] inline-flex items-center gap-1 rounded-[7px] px-[4px] py-1 text-[11.5px] text-[var(--mote-muted)]/85 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <ChevronRight className={`h-3 w-3 transition-transform ${showHidden ? 'rotate-90' : ''}`} />
               {showHidden ? 'Hide empty properties' : `Show ${hiddenCount} hidden ${hiddenCount === 1 ? 'property' : 'properties'}`}
@@ -171,7 +171,7 @@ export function RecordPropertiesSection({
             <button
               type="button"
               onClick={onAddProperty}
-              className="flex w-full items-center gap-1.5 rounded-[7px] px-[4px] py-1 text-[11.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="-mx-[4px] flex w-[calc(100%+8px)] items-center gap-1.5 rounded-[7px] px-[4px] py-1 text-[11.5px] text-[var(--mote-muted)]/70 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <Plus className="h-3 w-3" />
               <span>Add a property</span>
@@ -180,7 +180,7 @@ export function RecordPropertiesSection({
         </div>
 
         {/* Relative timestamps flowing naturally below properties on the same unified surface */}
-        <div className="mt-4 space-y-1.5 border-t-[0.5px] border-[var(--mote-border)] px-[4px] pt-3 text-[11px] text-[var(--mote-muted)]">
+        <div className="mt-4 space-y-1.5 border-t-[0.5px] border-[var(--mote-border)] pt-3 text-[11px] text-[var(--mote-muted)]/85">
           <div className="flex items-center justify-between gap-2">
             <span>Last edited</span>
             <span className="tabular-nums">{formatRelativeTime(record.updated_at)}</span>
@@ -384,9 +384,9 @@ export function RecordSidePeekDrawer({
               <button
                 type="button"
                 onClick={() => setDetailsOpen((v) => !v)}
-                className={`inline-flex h-[26px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`inline-flex h-[25px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   detailsOpen
-                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                    ? 'bg-[var(--mote-wash-active)]/70 text-[var(--mote-fg)]'
                     : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                 }`}
               >
@@ -491,7 +491,7 @@ export function RecordSidePeekDrawer({
               title="Move record to Trash"
               aria-label="Move record to Trash"
               onClick={() => onDeleteRecord(record)}
-              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-danger)] hover:bg-red-500/12 cursor-pointer"
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] transition-colors hover:bg-red-500/12 hover:text-[var(--mote-danger)] cursor-pointer"
             >
               <Trash2 className="h-[13.5px] w-[13.5px]" />
             </button>
@@ -511,7 +511,7 @@ export function RecordSidePeekDrawer({
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {recordLayout === 'top' && (
-              <div className="shrink-0 pr-[28px] pl-[50px] pt-[18px]">
+              <div className="shrink-0 pt-[20px] pr-[30px] pl-[42px]">
                 <RecordPropertiesSection
                   collection={collection}
                   record={record}

@@ -152,7 +152,7 @@ describe('Mote Electron Frontend Core', () => {
     );
     expect(container.textContent).toContain('Base Query');
     expect(container.textContent).toContain('SELECT base_id');
-    expect(container.textContent).toContain('sql');
+    expect(container.textContent).not.toContain('sql');
     expect(container.querySelector('table')).not.toBeNull();
     expect(container.querySelectorAll('table tr')).toHaveLength(2);
     expect(container.textContent).toContain('Ship structured previews');

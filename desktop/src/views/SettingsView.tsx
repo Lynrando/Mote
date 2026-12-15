@@ -1502,9 +1502,9 @@ export default function SettingsView({
               </div>
             </div>
 
-            {/* Section 4: Hidden Space (1:1 hidden_view.go:2812-2860) */}
+            {/* Section 4: Hidden Space (single-row left-text / right-controls matching Updates & Demo rows) */}
             <div className="flex flex-wrap items-center justify-between gap-[16px] px-[20px] py-[14px]">
-              <div className="space-y-[3px]">
+              <div className="min-w-0 flex-1 space-y-[3px]">
                 <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Hidden Space</div>
                 <div className="text-[11.5px] text-[var(--mote-muted)]">
                   Hides selected items from views and search ({modKey('CmdOrCtrl+Shift+H')}). Not password-locked or encrypted.
@@ -1807,10 +1807,12 @@ export default function SettingsView({
                                   setRecordingHotkey(true);
                                 }
                               }}
-                              className={`relative inline-flex h-[28px] min-w-[136px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
+                              className={`relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
                                 recordingHotkey
-                                  ? 'border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
-                                  : 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
+                                  ? 'min-w-[122px] border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
+                                  : curHotkeyTokens.length > 0
+                                    ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
+                                    : 'min-w-[116px] border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
                               }`}
                             >
                               {recordingHotkey ? (
@@ -1819,7 +1821,7 @@ export default function SettingsView({
                                 </span>
                               ) : curHotkeyTokens.length > 0 ? (
                                 <>
-                                  <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[10px]">
+                                  <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[6px]">
                                     {curHotkeyTokens.map((tok, i) => (
                                       <KbdCap key={i}>{tok}</KbdCap>
                                     ))}

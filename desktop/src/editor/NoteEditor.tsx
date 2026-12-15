@@ -1636,7 +1636,9 @@ export default function NoteEditor({
             type="button"
             title="Outline"
             onClick={() => setTocOpen((v) => !v)}
-            className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className={`mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full transition-opacity hover:text-[var(--mote-fg)] cursor-pointer ${
+              tocOpen ? 'text-[var(--mote-accent)] opacity-100' : 'text-[var(--mote-muted)] opacity-60 hover:opacity-100'
+            }`}
           >
             <List className="h-[15px] w-[15px]" />
           </button>
@@ -1663,13 +1665,13 @@ export default function NoteEditor({
         </div>
       )}
 
-      {/* Main document scroll area (full-bleed beneath floating glass capsules; 50px left gutter in Side-Peek for block handle clearance!) */}
+      {/* Main document scroll area (full-bleed beneath floating glass capsules; balanced 42/30 gutter in Side-Peek) */}
       <div
         ref={scrollContainerRef}
         data-mote-scroll={scrollTarget}
         className={`relative flex-1 overflow-y-auto ${
           compact
-            ? 'pt-[18px] pr-[28px] pb-[24px] pl-[50px]'
+            ? 'pt-[20px] pr-[30px] pb-[28px] pl-[42px]'
             : `px-[48px] pb-28 ${useGlobalTopbar ? 'pt-[96px]' : 'pt-5'}`
         }`}
       >
@@ -1829,7 +1831,7 @@ export default function NoteEditor({
               }}
               placeholder="Untitled"
               style={{ fieldSizing: 'content' } as React.CSSProperties}
-              className="mb-2.5 block w-full resize-none overflow-hidden bg-transparent text-[24px] font-bold leading-[1.3] tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]/65"
+              className="mb-[14px] block w-full resize-none overflow-hidden bg-transparent text-[26px] font-bold leading-[1.25] tracking-[-0.025em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]/65"
             />
           ) : (
             <textarea
@@ -1860,13 +1862,13 @@ export default function NoteEditor({
             />
           )}
 
-          {/* Clickable Chromatic Tags Bar + Workspace Tag Autocomplete (1:1 backup/mygo-0.1.1 — clean borderless #tag pills) */}
+          {/* Clickable Chromatic Tags Bar + Workspace Tag Autocomplete (clean borderless #tag pills; × on hover) */}
           {!compact && !previewRev && (
             <div className="mt-2.5 mb-5 flex flex-wrap items-center gap-1.5">
               {tags.map((t) => (
                 <span
                   key={t}
-                  className={`inline-flex h-[22px] items-center gap-1 rounded-full border-0 pr-[5px] pl-[8px] text-[11.5px] font-medium ${tagColorClass(t)}`}
+                  className={`group/tag inline-flex h-[22px] items-center gap-[3px] rounded-full border-0 pr-[4px] pl-[8px] text-[11.5px] font-medium ${tagColorClass(t)}`}
                 >
                   <button
                     type="button"
@@ -1880,7 +1882,7 @@ export default function NoteEditor({
                     type="button"
                     aria-label={`Remove tag ${t}`}
                     onClick={() => void handleRemoveTag(t)}
-                    className="inline-flex h-[14px] w-[14px] items-center justify-center rounded-full opacity-60 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/15 cursor-pointer"
+                    className="inline-flex h-[14px] w-[14px] items-center justify-center rounded-full opacity-0 transition-opacity group-hover/tag:opacity-65 hover:bg-black/10 hover:!opacity-100 dark:hover:bg-white/15 cursor-pointer"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>

@@ -585,7 +585,7 @@ export default function CollectionView({
 
   return (
     <div className={`relative flex min-h-0 flex-1 overflow-hidden ${embedded ? 'rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-card)]' : 'h-full'}`}>
-      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : useGlobalTopbar ? 'px-[28px] pt-[78px]' : 'px-6 pt-5'}`}>
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${embedded ? 'p-3' : useGlobalTopbar ? 'px-[36px] pt-[78px]' : 'px-8 pt-5'}`}>
         {/* Clean Borderless 28px Bold Collection Title (1:1 main — no icon square, no description clutter) */}
         <div className={`flex shrink-0 items-center justify-between gap-3 ${embedded ? 'mb-2' : 'mb-3'}`}>
           <div className="flex min-w-0 items-center gap-2">
@@ -1011,14 +1011,14 @@ export default function CollectionView({
               );
             })}
 
-            {/* Icon-only 26×26 + Add View button (1:1 main) */}
+            {/* Icon-only 28×28 + Add View button */}
             <div className="relative">
               <button
                 type="button"
                 title="Add saved view"
                 aria-label="Add saved view"
                 onClick={() => setAddViewOpen((o) => !o)}
-                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -1039,10 +1039,10 @@ export default function CollectionView({
             </div>
           </div>
 
-          {/* Right Toolbar Controls: Exact main order: Search Pill -> Borderless Filter/Sort/Properties -> Full-Pill +New ▾ */}
+          {/* Right Toolbar Controls: Uniform 28px height across Search Pill, Filter/Sort/Properties, and +New ▾ */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Quick Search Full Pill (142×26px) */}
-            <div className="flex h-[26px] w-[142px] items-center gap-1.5 rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-2.5 focus-within:border-[var(--mote-accent)]">
+            {/* Quick Search Full Pill (148×28px) */}
+            <div className="flex h-[28px] w-[148px] items-center gap-1.5 rounded-full border-[0.5px] border-[var(--mote-border)] bg-white/65 px-2.5 focus-within:border-[var(--mote-accent)] dark:bg-white/[0.06]">
               <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
               <input
                 value={search}
@@ -1066,7 +1066,7 @@ export default function CollectionView({
                   setSortOpen(false);
                   setPropsPopOpen(false);
                 }}
-                className={`inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
+                className={`inline-flex h-[28px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                   filterConfig.rules.length > 0
                     ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
                     : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
@@ -1094,7 +1094,7 @@ export default function CollectionView({
                   setFilterOpen(false);
                   setPropsPopOpen(false);
                 }}
-                className={`inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
+                className={`inline-flex h-[28px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                   sortRules.length > 0
                     ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
                     : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
@@ -1122,7 +1122,7 @@ export default function CollectionView({
                   setFilterOpen(false);
                   setSortOpen(false);
                 }}
-                className="inline-flex h-[24px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="inline-flex h-[28px] items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <SlidersHorizontal className="h-[12.5px] w-[12.5px]" />
                 {!embedded && <span>Properties</span>}
@@ -1284,9 +1284,9 @@ export default function CollectionView({
         {/* ================================================================ */}
         {/* TABLE VIEW (Virtualized, Column Resize, Multi-Select, Inline Edit) */}
         {/* ================================================================ */}
-        {/* Flush Edge-to-Edge Table View directly on prose veil (1:1 main — NO opaque outer card box!) */}
+        {/* Flush Edge-to-Edge Table View — checkbox gutter recessed -32px so Name aligns 1:1 with Title & Tabs! */}
         {activeViewType === 'table' && (
-          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
+          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5 -ml-[32px] w-[calc(100%+32px)]'}`}>
             {/* Subtle Right-Edge Horizontal Overflow Fade Shadow */}
             {hScrollShadow.right && (
               <div
@@ -1339,7 +1339,7 @@ export default function CollectionView({
                                 : [{ prop: SYS_PROP_TITLE, dir: 'asc' }];
                             void persistViewPatch({ sort_json: next });
                           }}
-                          className="flex flex-1 cursor-pointer items-center gap-1.5 truncate py-2 pr-[8px] pl-[6px] text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                          className="flex flex-1 cursor-pointer items-center gap-1.5 truncate py-2 pr-[8px] pl-0 text-left font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
                         >
                           <span className="truncate">Name</span>
                           {titleSort && (
@@ -1536,9 +1536,9 @@ export default function CollectionView({
                                 />
                               </div>
 
-                              {/* Sticky Name cell: 13.5px medium title + hover Open pill */}
+                              {/* Sticky Name cell: flush with Title & Tabs vertical axis + hover Open pill */}
                               <div
-                                className={`sticky left-[32px] z-10 flex h-full min-w-0 items-center justify-between gap-1.5 pr-[8px] pl-[6px] text-[13.5px] font-medium ${
+                                className={`sticky left-[32px] z-10 flex h-full min-w-0 items-center justify-between gap-1.5 pr-[8px] pl-0 text-[13.5px] font-medium ${
                                   hScrollShadow.left
                                     ? `border-r-[0.5px] border-[var(--mote-border-strong)] ${
                                         isActivePeek || isChecked ? 'bg-[var(--mote-canvas-solid)]/90 backdrop-blur-sm' : 'bg-[var(--mote-canvas-solid)]'
@@ -1645,12 +1645,12 @@ export default function CollectionView({
                       </div>
                     </div>
                   )}
-                  {/* Inline 1-Click Ghost Row below records (1:1 backup/mygo-0.1.1 — pl-[38px], h-[36px], border-0) */}
+                  {/* Inline 1-Click Ghost Row aligned flush with Name column */}
                   {records.length > 0 && (
                     <button
                       type="button"
                       onClick={() => void handleCreateRecord()}
-                      className="flex h-[36px] w-full items-center gap-1.5 pr-4 pl-[38px] text-left text-[12px] text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                      className="flex h-[36px] w-full items-center gap-1.5 pr-4 pl-[32px] text-left text-[12px] text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>New record</span>

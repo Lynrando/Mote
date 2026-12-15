@@ -305,6 +305,27 @@ function AppShellInner() {
     updatePrefs,
   ]);
 
+  // Native macOS scroll-activity fade: show slim scrollbar ONLY while actively scrolling (zero React re-renders)
+  useEffect(() => {
+    const timers = new WeakMap<Element, number>();
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      target.classList.add('mote-scrolling');
+      const prev = timers.get(target);
+      if (prev) window.clearTimeout(prev);
+      const id = window.setTimeout(() => {
+        target.classList.remove('mote-scrolling');
+        timers.delete(target);
+      }, 720);
+      timers.set(target, id);
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('scroll', onScroll, { capture: true });
+    };
+  }, []);
+
   const startSplitResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const container = mainContainerRef.current;

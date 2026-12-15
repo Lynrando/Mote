@@ -572,11 +572,6 @@ export const MiniNotePreview = React.memo(function MiniNotePreview({
                 key={i}
                 className="relative min-w-0 shrink-0 overflow-hidden rounded-[5px] border border-[var(--mote-border)] bg-black/[0.038] px-[6px] py-[4px] dark:bg-white/[0.06]"
               >
-                {!compact && b.variant && (
-                  <span className="float-right ml-1.5 rounded-[3px] bg-black/[0.05] px-[3px] py-[0.5px] font-mono text-[6.5px] uppercase leading-[9px] text-[var(--mote-placeholder)] dark:bg-white/[0.08]">
-                    {b.variant}
-                  </span>
-                )}
                 <div
                   className={`font-mono text-[8px] leading-[11px] text-[var(--mote-fg)]/80 whitespace-pre-wrap break-all ${
                     compact ? 'line-clamp-2' : 'line-clamp-3'
