@@ -464,11 +464,15 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Quick Note capture from E2E-09 should already be visible in Inbox Active stream!
     await expect(page.getByText('Quick E2E Capture')).toBeVisible();
 
-    // Inline Memos capture
+    // Inline Memos capture with interactive todo checkbox
     const composer = page.getByTestId('inbox-composer');
-    await composer.fill('Inline memo thought from E2E #memos');
+    await composer.fill('Inline memo thought from E2E #memos\n- [ ] Check off directly in Inbox');
     await page.getByTestId('inbox-capture-btn').click();
     await expect(page.getByText('Inline memo thought from E2E')).toBeVisible();
+    const inboxTodo = page.locator('input.mote-checkbox[aria-label="Check off directly in Inbox"]');
+    await expect(inboxTodo).toBeVisible();
+    await inboxTodo.click();
+    await expect(inboxTodo).toBeChecked();
 
     // Open Policy popover, inspect 3-step diagram, and switch Stage 1 to 14d
     await page.getByTestId('inbox-policy-trigger').click();
@@ -520,6 +524,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.getByTestId('skill-desc-input').fill('Skill created in Playwright E2E');
     await page.getByTestId('skill-create-submit').click();
     await expect(page.locator('.mote-prose')).toBeVisible();
+    // Skill editor topbar exposes direct Sync pill without returning to Skills Hub
+    await expect(page.getByTestId('editor-skill-sync-btn')).toBeVisible();
 
     // Return to Skills Hub via breadcrumb or sidebar
     await page.getByTestId('sidebar-skills').click();
@@ -531,6 +537,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.getByTestId('skills-sync-trigger').click();
     const syncPop = page.getByTestId('skills-sync-popover');
     await expect(syncPop).toBeVisible();
+    await expect(syncPop.getByText(/This device only/i)).toBeVisible();
+    await expect(syncPop.getByText(/Auto-sync on edit/i)).toBeVisible();
     // Verify Tahoe unified checkbox inside popover
     await expect(syncPop.locator('input.mote-checkbox')).toHaveCount(1);
     await syncPop.locator('input[placeholder="Optional custom folder path…"]').fill(syncOutDir);
@@ -574,13 +582,15 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(unstyledCheckboxes).toBe(0);
     await page.keyboard.press('Escape');
 
-    // Open Sync Agents popover and export fenced block to a temp CLAUDE.md
+    // Open Sync Agents popover, preview dry-run, and export fenced block to a temp CLAUDE.md
     const exportFile = path.join(tmpRoot, 'CLAUDE.md');
     fs.writeFileSync(exportFile, '# Existing Manual Rules\n\nKeep me intact.\n', 'utf8');
     await page.getByTestId('memory-sync-trigger').click();
     const memPop = page.getByTestId('memory-sync-popover');
     await expect(memPop).toBeVisible();
     await memPop.locator('input[placeholder="Optional custom .md / rules path…"]').fill(exportFile);
+    await page.getByTestId('memory-preview-btn').click();
+    await expect(page.getByTestId('memory-preview-box')).toBeVisible();
     await page.getByTestId('memory-export-btn').click();
 
     await expect

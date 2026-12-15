@@ -200,6 +200,7 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
+	ops.SetDataDir(cfg.DataDir)
 	desktopSettings := config.NewDesktopSettingsStore(cfg)
 
 	syncMgr, err := syncfolder.OpenForDataDir(store, cfg.DataDir, nil)
@@ -254,6 +255,7 @@ func openDirectMCPEngine(ctx context.Context, dataDir string) (*mcp.Engine, func
 	}
 
 	ops := noteops.NewService(store, events.NewBroker())
+	ops.SetDataDir(cfg.DataDir)
 	var blobSvc *blob.Service
 	if localStore, lsErr := local.New(cfg.DataDir); lsErr == nil {
 		blobSvc = blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)

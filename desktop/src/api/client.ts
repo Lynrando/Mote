@@ -178,12 +178,18 @@ export class MoteApiClient {
     folder_id?: string | null;
     database_id?: string | null;
     content_json?: JSONContent;
+    content?: string;
     markdown?: string;
     tags?: string[];
     pinned?: boolean;
     hidden?: boolean;
   }): Promise<NoteDetail> {
-    return this.request('POST', '/api/v1/notes', input);
+    const body: Record<string, unknown> = { ...input };
+    if (body.content === undefined && typeof body.markdown === 'string') {
+      body.content = body.markdown;
+    }
+    delete body.markdown;
+    return this.request('POST', '/api/v1/notes', body);
   }
 
   updateNote(
@@ -194,6 +200,7 @@ export class MoteApiClient {
       clear_folder?: boolean;
       database_id?: string | null;
       content_json?: JSONContent;
+      content?: string;
       markdown?: string;
       plain_text?: string;
       excerpt?: string;
@@ -205,7 +212,12 @@ export class MoteApiClient {
       snapshot_label?: string;
     },
   ): Promise<NoteDetail> {
-    return this.request('PATCH', `/api/v1/notes/${encodeURIComponent(id)}`, patch);
+    const body: Record<string, unknown> = { ...patch };
+    if (body.content === undefined && typeof body.markdown === 'string') {
+      body.content = body.markdown;
+    }
+    delete body.markdown;
+    return this.request('PATCH', `/api/v1/notes/${encodeURIComponent(id)}`, body);
   }
 
   deleteNote(id: string, permanent = false): Promise<unknown> {

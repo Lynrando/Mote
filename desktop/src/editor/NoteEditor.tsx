@@ -22,6 +22,7 @@ import {
   MessageSquare,
   Pin,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Share2,
@@ -1394,6 +1395,33 @@ export default function NoteEditor({
           ? 'Saved'
           : '';
 
+  const isSkillNote = useMemo(
+    () => folderBreadcrumbs.some((f) => f.id === SYS_FOLDER_SKILLS_ID),
+    [folderBreadcrumbs],
+  );
+  const [syncingSkill, setSyncingSkill] = useState(false);
+
+  const handleSyncSkillFromEditor = async () => {
+    if (syncingSkill) return;
+    setSyncingSkill(true);
+    try {
+      const res = await api.syncSkills({});
+      const synced = res.results.filter((r) => r.status === 'installed' || r.status === 'updated').length;
+      const upToDate = res.results.filter((r) => r.status === 'up_to_date').length;
+      pushToast({
+        kind: 'success',
+        message:
+          synced > 0
+            ? `Synced ${synced} skill target(s) on this device`
+            : `All ${upToDate} local skill target(s) up to date`,
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Skill sync failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setSyncingSkill(false);
+    }
+  };
+
   const parentCollection = useMemo(
     () => (note?.database_id ? workspace?.databases.find((d) => !d.deleted_at && d.id === note.database_id) ?? null : null),
     [note?.database_id, workspace?.databases],
@@ -1448,9 +1476,22 @@ export default function NoteEditor({
     </div>
   );
 
-  // Single unified right glass pill (1:1 main/topbar.go: [+?] [Search?] [★] [💬 count] [📌] [Split] [⋯])
+  // Single unified right glass pill (1:1 main/topbar.go: [+?] [Search?] [Sync?] [★] [💬 count] [📌] [Split] [⋯])
   const noteHeaderActions = (
     <div className="flex items-center gap-[4px] text-[var(--mote-fg)]">
+      {isSkillNote && (
+        <button
+          type="button"
+          data-testid="editor-skill-sync-btn"
+          disabled={syncingSkill}
+          title="Sync Skills to this computer's configured AI apps"
+          onClick={() => void handleSyncSkillFromEditor()}
+          className="mr-1 inline-flex h-[26px] items-center gap-1 rounded-full bg-[var(--mote-accent-soft)] px-2.5 text-[11.5px] font-medium text-[var(--mote-accent)] hover:opacity-85 disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw className={`h-3 w-3 ${syncingSkill ? 'animate-spin' : ''}`} />
+          <span>{syncingSkill ? 'Syncing…' : 'Sync'}</span>
+        </button>
+      )}
       {useGlobalTopbar && prefs.sidebar_collapsed && (
         <>
           <div ref={quickCreateRef} className="relative">

@@ -33,7 +33,12 @@ import { MoveToFolderModal } from './MoveToFolderModal';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
 import { QuickCreateMenu } from './QuickCreateMenu';
 import { IS_MAC, modKey } from '../utils/format';
-import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
+import {
+  SYS_COLLECTION_MEMORY_ID,
+  SYS_FOLDER_INBOX_ID,
+  SYS_FOLDER_SKILLS_ID,
+  SYS_MEMORY_PROP_STATUS_ID,
+} from '../types/mote';
 
 type SidebarFilter = 'all' | 'notes' | 'collections' | 'canvases' | 'folders';
 
@@ -187,10 +192,22 @@ export function Sidebar({
     return directFolders + directNotes;
   }, [workspace?.folders, workspace?.notes]);
 
-  const memoryCount = useMemo(
-    () => (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === SYS_COLLECTION_MEMORY_ID).length,
-    [workspace?.notes],
-  );
+  const memoryStats = useMemo(() => {
+    const activeMemIds = new Set(
+      (workspace?.notes || [])
+        .filter((n) => !n.deleted_at && n.database_id === SYS_COLLECTION_MEMORY_ID)
+        .map((n) => n.id),
+    );
+    let needsReview = 0;
+    for (const pv of workspace?.property_values || []) {
+      if (pv.deleted_at || pv.property_id !== SYS_MEMORY_PROP_STATUS_ID || !activeMemIds.has(pv.note_id)) continue;
+      const raw = (pv.value_json || '').trim();
+      if (raw === '"needs_review"' || raw === 'needs_review') {
+        needsReview++;
+      }
+    }
+    return { total: activeMemIds.size, needsReview };
+  }, [workspace?.notes, workspace?.property_values]);
 
   const activeTagsCount = useMemo(() => {
     const set = new Set<string>();
@@ -991,11 +1008,19 @@ export function Sidebar({
                 >
                   <Brain className="h-[14.5px] w-[14.5px] shrink-0 opacity-80" />
                   <span className="min-w-0 flex-1 truncate text-left">Memory</span>
-                  {memoryCount > 0 && (
-                    <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
-                      {memoryCount}
-                    </span>
-                  )}
+                  <span className="flex shrink-0 items-center justify-end gap-1.5">
+                    {memoryStats.needsReview > 0 && (
+                      <span
+                        title={`${memoryStats.needsReview} memory item(s) need review`}
+                        className="h-[6px] w-[6px] rounded-full bg-amber-500"
+                      />
+                    )}
+                    {memoryStats.total > 0 && (
+                      <span className="inline-flex w-[24px] shrink-0 items-center justify-center text-[11px] tabular-nums text-[var(--mote-muted)]">
+                        {memoryStats.total}
+                      </span>
+                    )}
+                  </span>
                 </button>
               </div>
             )}

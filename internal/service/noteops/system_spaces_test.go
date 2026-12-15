@@ -607,3 +607,87 @@ func TestParityTrashStatusAndGraph(t *testing.T) {
 		t.Fatalf("expected Alpha and Beta in 1-hop graph around Alpha, got %+v", graph)
 	}
 }
+
+
+func TestSkillsMachineLocalConfigAutoDetectAndAutoSync(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+	dataDir := t.TempDir()
+	ops.SetDataDir(dataDir)
+
+	if err := ops.EnsureSystemSpaces(ctx); err != nil {
+		t.Fatalf("EnsureSystemSpaces: %v", err)
+	}
+
+	// 1. skills.sync_config MUST NOT exist in synced workspace_prefs!
+	prefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	if _, leaked := prefs["skills.sync_config"]; leaked {
+		t.Fatalf("skills.sync_config must stay machine-local and NOT be written to synced workspace_prefs")
+	}
+
+	// 2. Auto-detect installed apps on a hermetic fake HOME containing ONLY .claude and .cursor
+	fakeHome := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".claude"), 0o755)
+	_ = os.MkdirAll(filepath.Join(fakeHome, ".cursor"), 0o755)
+
+	listRes, err := ops.ListSkills(ctx, fakeHome)
+	if err != nil {
+		t.Fatalf("ListSkills(fakeHome): %v", err)
+	}
+	detectedSet := map[string]bool{}
+	for _, tgt := range listRes.Targets {
+		if tgt.Detected {
+			detectedSet[tgt.Name] = true
+		}
+	}
+	if !detectedSet["claude"] || !detectedSet["cursor"] || detectedSet["codex"] || detectedSet["windsurf"] {
+		t.Fatalf("unexpected detected targets: %+v", detectedSet)
+	}
+	if len(listRes.Config.EnabledTargets) != 2 {
+		t.Fatalf("expected default enabled_targets to match 2 detected apps (claude, cursor), got %+v", listRes.Config.EnabledTargets)
+	}
+
+	// 3. Persist machine-local config with AutoSync=true and hermetic custom dir -> edits auto-sync!
+	autoSyncDir := t.TempDir()
+	if _, err := ops.UpdateSkillSyncConfig(ctx, model.SkillSyncConfig{
+		EnabledTargets: []string{},
+		CustomDirs:     []string{autoSyncDir},
+		AutoSync:       true,
+	}); err != nil {
+		t.Fatalf("UpdateSkillSyncConfig: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "skills_sync_local.json")); err != nil {
+		t.Fatalf("expected machine-local skills_sync_local.json: %v", err)
+	}
+	// Verify still zero leakage into workspace_prefs
+	prefsAfter, _ := ops.ListWorkspacePrefs(ctx)
+	if _, leaked := prefsAfter["skills.sync_config"]; leaked {
+		t.Fatalf("UpdateSkillSyncConfig leaked into workspace_prefs!")
+	}
+	// Enabling AutoSync should have synced built-in skills immediately
+	if _, err := os.Stat(filepath.Join(autoSyncDir, "mote", "SKILL.md")); err != nil {
+		t.Fatalf("expected AutoSync to write built-in mote skill: %v", err)
+	}
+	// Creating & editing a custom skill via UpdateNote should auto-sync too!
+	sk, err := ops.CreateSkill(ctx, noteops.CreateSkillInput{
+		Slug:    "auto-synced-skill",
+		Content: "# Initial Auto Sync\n",
+	})
+	if err != nil {
+		t.Fatalf("CreateSkill: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(autoSyncDir, "auto-synced-skill", "SKILL.md")); err != nil {
+		t.Fatalf("expected CreateSkill to trigger AutoSync: %v", err)
+	}
+	updatedBody := "---\nname: auto-synced-skill\ndescription: Updated body\n---\n\n# Updated Auto Sync V2\n"
+	if _, err := ops.UpdateNote(ctx, sk.PrimaryNoteID, noteops.UpdateNoteInput{Content: &updatedBody}); err != nil {
+		t.Fatalf("UpdateNote on skill: %v", err)
+	}
+	syncedRaw, err := os.ReadFile(filepath.Join(autoSyncDir, "auto-synced-skill", "SKILL.md"))
+	if err != nil || !strings.Contains(string(syncedRaw), "Updated Auto Sync V2") {
+		t.Fatalf("expected UpdateNote on skill to trigger AutoSync, got (%v): %s", err, string(syncedRaw))
+	}
+}

@@ -90,6 +90,7 @@ func runSidecar(args []string) error {
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
+	ops.SetDataDir(cfg.DataDir)
 	ops.SetBlobService(blobSvc)
 	if err := ops.EnsureSystemSpaces(ctx); err != nil {
 		logger.Warn("ensure system spaces failed", "err", err)
@@ -117,6 +118,7 @@ func runSidecar(args []string) error {
 		defer syncMgr.Close()
 		syncMgr.SetOnRemoteNotesApplied(func(rCtx context.Context) {
 			_, _ = ops.ResolveAllPendingLinks(rCtx)
+			_, _ = ops.AutoSyncSkillsIfEnabled(rCtx)
 		})
 		syncMgr.Start(ctx)
 	}

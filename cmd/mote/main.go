@@ -359,6 +359,7 @@ func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktop
 	broker := events.NewBroker()
 	blobSvc := blob.NewService(store, localStore, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
 	ops := noteops.NewService(store, broker)
+	ops.SetDataDir(cfg.DataDir)
 	if desktopSettings == nil {
 		desktopSettings = config.NewDesktopSettingsStore(cfg)
 	}
@@ -397,6 +398,7 @@ func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktop
 	if syncMgr != nil && ops != nil {
 		syncMgr.SetOnRemoteNotesApplied(func(rCtx context.Context) {
 			_, _ = ops.ResolveAllPendingLinks(rCtx)
+			_, _ = ops.AutoSyncSkillsIfEnabled(rCtx)
 		})
 	}
 

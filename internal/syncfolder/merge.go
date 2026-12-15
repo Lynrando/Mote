@@ -343,6 +343,53 @@ func mergeHiddenAtFailClosed(local, remote *int64) *int64 {
 	}
 }
 
+func isNoteInInbox(n model.Note) bool {
+	return n.DatabaseID == nil && n.FolderID != nil && *n.FolderID == model.SysFolderInboxID
+}
+
+// applyInboxGraduationPreference ensures that when concurrent offline ops race between
+// a user graduating a memo out of Inbox (moving it to a permanent folder/collection/root)
+// and another device's Inbox lifecycle sweep (marking stale or auto-trashing it while still in Inbox),
+// explicit graduation out of Inbox ALWAYS wins and clears expiration metadata.
+func applyInboxGraduationPreference(local, remote model.Note, target *model.Note) bool {
+	localInInbox := isNoteInInbox(local)
+	remoteInInbox := isNoteInInbox(remote)
+	if localInInbox == remoteInInbox {
+		return false
+	}
+	var graduated model.Note
+	if !localInInbox && local.DeletedAt == nil {
+		graduated = local
+	} else if !remoteInInbox && remote.DeletedAt == nil {
+		graduated = remote
+	} else {
+		return false
+	}
+	changed := !stringPtrEqual(target.FolderID, graduated.FolderID) ||
+		!stringPtrEqual(target.DatabaseID, graduated.DatabaseID) ||
+		target.DeletedAt != nil ||
+		target.InboxState != "" ||
+		target.InboxEnteredAt != nil ||
+		target.InboxStageChangedAt != nil
+	target.FolderID = cloneStringPtr(graduated.FolderID)
+	target.DatabaseID = cloneStringPtr(graduated.DatabaseID)
+	target.DeletedAt = nil
+	target.InboxState = model.InboxStateNone
+	target.InboxEnteredAt = nil
+	target.InboxStageChangedAt = nil
+	return changed
+}
+
+func stringPtrEqual(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 func int64PtrEqual(a, b *int64) bool {
 	if a == nil && b == nil {
 		return true
@@ -429,6 +476,7 @@ func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx
 				merged.Title = mergedTitle
 				merged.ContentJSON = mergedContent
 				merged.HiddenAt = mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
+				applyInboxGraduationPreference(*existing, remote, &merged)
 				if existing.UpdatedAt > merged.UpdatedAt {
 					merged.UpdatedAt = existing.UpdatedAt
 				}
@@ -527,9 +575,10 @@ func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx
 	if existing != nil && isConcurrentOp {
 		mergedHidden := mergeHiddenAtFailClosed(existing.HiddenAt, remote.HiddenAt)
 		if !remoteWins {
-			if !int64PtrEqual(existing.HiddenAt, mergedHidden) {
-				updated := *existing
-				updated.HiddenAt = mergedHidden
+			updated := *existing
+			updated.HiddenAt = mergedHidden
+			gradChanged := applyInboxGraduationPreference(*existing, remote, &updated)
+			if !int64PtrEqual(existing.HiddenAt, mergedHidden) || gradChanged {
 				if err := tx.UpsertNote(ctx, updated); err != nil {
 					return false, conflict, err
 				}
@@ -538,6 +587,7 @@ func applyNoteUpsertTx(ctx context.Context, store *db.SQLStore, tx db.Tx, syncTx
 			return false, conflict, nil
 		}
 		remote.HiddenAt = mergedHidden
+		applyInboxGraduationPreference(*existing, remote, &remote)
 	} else if !remoteWins {
 		return false, conflict, nil
 	}

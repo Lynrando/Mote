@@ -70,28 +70,20 @@ func (s *Service) EnsureSystemSpaces(ctx context.Context) error {
 		}, nil)
 	}
 
-	// 3. Ensure default InboxPolicy & SkillSyncConfig prefs exist if absent.
-	var prefUpserts []model.WorkspacePref
+	// 3. Ensure default InboxPolicy pref exists if absent (synced across devices).
+	// NOTE: skills.sync_config is intentionally machine-local (<data_dir>/skills_sync_local.json)
+	// and MUST NOT be written into synced workspace_prefs so per-machine installed AI apps
+	// and local filesystem paths never collide across computers.
 	if _, ok := prefs[prefKeyInboxPolicy]; !ok {
 		if b, mErr := json.Marshal(model.DefaultInboxPolicy()); mErr == nil {
-			prefUpserts = append(prefUpserts, model.WorkspacePref{
-				Key:       prefKeyInboxPolicy,
-				ValueJSON: string(b),
-				UpdatedAt: nowMs,
-			})
+			_, _ = s.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+				{
+					Key:       prefKeyInboxPolicy,
+					ValueJSON: string(b),
+					UpdatedAt: nowMs,
+				},
+			}, nil)
 		}
-	}
-	if _, ok := prefs[prefKeySkillsSyncConfig]; !ok {
-		if b, mErr := json.Marshal(model.DefaultSkillSyncConfig()); mErr == nil {
-			prefUpserts = append(prefUpserts, model.WorkspacePref{
-				Key:       prefKeySkillsSyncConfig,
-				ValueJSON: string(b),
-				UpdatedAt: nowMs,
-			})
-		}
-	}
-	if len(prefUpserts) > 0 {
-		_, _ = s.ApplyWorkspacePrefChanges(ctx, prefUpserts, nil)
 	}
 
 	if mutated {
@@ -126,11 +118,19 @@ func ensureSystemFolderTx(ctx context.Context, tx db.Tx, id, name, icon, sortOrd
 }
 
 func memoryOptionJSON(opts []PropertyOption) string {
+	return memoryOptionJSONWithVisibility(opts, "")
+}
+
+func memoryOptionJSONWithVisibility(opts []PropertyOption, visibility string) string {
 	m := make(map[string]PropertyOption, len(opts))
 	for _, o := range opts {
 		m[o.ID] = o
 	}
-	b, _ := json.Marshal(PropertyConfig{Options: m})
+	payload := map[string]any{"options": m}
+	if visibility != "" {
+		payload["visibility"] = visibility
+	}
+	b, _ := json.Marshal(payload)
 	return string(b)
 }
 
@@ -184,20 +184,20 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			DatabaseID: &dbID,
 			Name:       "Scope",
 			Type:       model.PropTypeSelect,
-			ConfigJSON: memoryOptionJSON([]PropertyOption{
+			ConfigJSON: memoryOptionJSONWithVisibility([]PropertyOption{
 				{ID: "global", Label: "Global", Color: "indigo", Order: "a0"},
 				{ID: "project", Label: "Project", Color: "blue", Order: "a1"},
 				{ID: "temporary", Label: "Temporary", Color: "amber", Order: "a2"},
-			}),
-			SortOrder: "a1",
+			}, model.PropVisibilityAlwaysHide),
+			SortOrder: "a5",
 		},
 		{
 			ID:         model.SysMemoryPropProjectID,
 			DatabaseID: &dbID,
 			Name:       "Project",
 			Type:       model.PropTypeText,
-			ConfigJSON: `{}`,
-			SortOrder:  "a2",
+			ConfigJSON: `{"visibility":"hide_when_empty"}`,
+			SortOrder:  "a4",
 		},
 		{
 			ID:         model.SysMemoryPropSourceAgentID,
@@ -213,7 +213,7 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 				{ID: "opencode", Label: "OpenCode", Color: "teal", Order: "a5"},
 				{ID: "other", Label: "Other", Color: "amber", Order: "a6"},
 			}),
-			SortOrder: "a3",
+			SortOrder: "a1",
 		},
 		{
 			ID:         model.SysMemoryPropStatusID,
@@ -226,19 +226,19 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 				{ID: "superseded", Label: "Superseded", Color: "rose", Order: "a2", Group: model.StatusGroupComplete},
 				{ID: "archived", Label: "Archived", Color: "blue", Order: "a3", Group: model.StatusGroupComplete},
 			}),
-			SortOrder: "a4",
+			SortOrder: "a2",
 		},
 		{
 			ID:         model.SysMemoryPropConfidenceID,
 			DatabaseID: &dbID,
 			Name:       "Confidence",
 			Type:       model.PropTypeSelect,
-			ConfigJSON: memoryOptionJSON([]PropertyOption{
+			ConfigJSON: memoryOptionJSONWithVisibility([]PropertyOption{
 				{ID: "high", Label: "High", Color: "emerald", Order: "a0"},
 				{ID: "medium", Label: "Medium", Color: "amber", Order: "a1"},
 				{ID: "low", Label: "Low", Color: "rose", Order: "a2"},
-			}),
-			SortOrder: "a5",
+			}, model.PropVisibilityAlwaysHide),
+			SortOrder: "a6",
 		},
 		{
 			ID:         model.SysMemoryPropPinnedID,
@@ -246,14 +246,14 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			Name:       "Pinned",
 			Type:       model.PropTypeCheckbox,
 			ConfigJSON: `{}`,
-			SortOrder:  "a6",
+			SortOrder:  "a3",
 		},
 		{
 			ID:         model.SysMemoryPropLastVerifiedID,
 			DatabaseID: &dbID,
 			Name:       "Last Verified",
 			Type:       model.PropTypeDate,
-			ConfigJSON: `{}`,
+			ConfigJSON: `{"visibility":"always_hide"}`,
 			SortOrder:  "a7",
 		},
 		{
@@ -261,7 +261,7 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			DatabaseID: &dbID,
 			Name:       "External Ref",
 			Type:       model.PropTypeText,
-			ConfigJSON: `{"visibility":"hide_when_empty"}`,
+			ConfigJSON: `{"visibility":"always_hide"}`,
 			SortOrder:  "a8",
 		},
 	}
@@ -282,7 +282,9 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 		}
 	}
 
-	defaultVisible := `["` + model.SysMemoryPropKindID + `","` + model.SysMemoryPropScopeID + `","` + model.SysMemoryPropProjectID + `","` + model.SysMemoryPropSourceAgentID + `","` + model.SysMemoryPropStatusID + `","` + model.SysMemoryPropPinnedID + `"]`
+	// Lean default visible columns: 4 core fields upfront (no horizontal scrolling clutter).
+	// Secondary metadata (Scope, Confidence, Last Verified, External Ref) remains available under hidden properties & CLI/MCP.
+	defaultVisible := `["` + model.SysMemoryPropKindID + `","` + model.SysMemoryPropSourceAgentID + `","` + model.SysMemoryPropStatusID + `","` + model.SysMemoryPropPinnedID + `"]`
 	viewSpecs := []model.View{
 		{
 			ID:               model.SysMemoryViewActiveID,

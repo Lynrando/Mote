@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/store/db"
+	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
 // InboxItem extends NoteSummary with computed lifecycle countdowns for the Memos-style Inbox UI & CLI/MCP.
@@ -250,8 +251,12 @@ func buildInboxItem(sum NoteSummary, n model.Note, pol model.InboxPolicy, nowMs 
 		Exempt:      exempt,
 	}
 	if len(n.ContentJSON) > 0 {
-		// Include compact plain markdown/text for rich Memos card preview.
-		item.Markdown = strings.TrimSpace(n.PlainText)
+		// Render real Markdown so Memos cards can display interactive - [ ] task lists and mote-blob images.
+		md := strings.TrimSpace(tiptap.DocToMarkdown(n.ContentJSON))
+		if md == "" {
+			md = strings.TrimSpace(n.PlainText)
+		}
+		item.Markdown = md
 	}
 
 	if pol.Enabled && !exempt {

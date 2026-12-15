@@ -81,6 +81,9 @@ func New(deps Dependencies) *Server {
 	if ops != nil && deps.BlobService != nil {
 		ops.SetBlobService(deps.BlobService)
 	}
+	if ops != nil && deps.Config != nil && ops.DataDir() == "" {
+		ops.SetDataDir(deps.Config.DataDir)
+	}
 	desktopSettings := deps.DesktopSettings
 	if desktopSettings == nil {
 		desktopSettings = config.NewDesktopSettingsStore(deps.Config)

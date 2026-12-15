@@ -99,6 +99,23 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
     }
   };
 
+  const toggleAutoSync = async (auto_sync: boolean) => {
+    const nextCfg: SkillSyncConfig = { ...config, auto_sync };
+    setConfig(nextCfg);
+    try {
+      await api.updateSkillSyncConfig(nextCfg);
+      await loadSkills();
+      pushToast({
+        kind: 'success',
+        message: auto_sync ? 'Auto-sync enabled for this computer' : 'Auto-sync disabled for this computer',
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Failed to update auto-sync: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const sortedTargets = [...targets].sort((a, b) => Number(Boolean(b.detected)) - Number(Boolean(a.detected)));
+
   const handleSync = async (slug?: string) => {
     setSyncing(true);
     try {
@@ -243,12 +260,15 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
             className="absolute right-0 top-full z-50 mt-2 w-[350px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
           >
             <div className="mb-2.5 flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-[var(--mote-fg)]">External Agent Targets</span>
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--mote-fg)]">External Agent Targets</div>
+                <div className="text-[10.5px] text-[var(--mote-muted)]">This device only · not synced across computers</div>
+              </div>
               <span className="text-[11px] text-[var(--mote-muted)]">{config.enabled_targets.length} selected</span>
             </div>
 
             <div className="mb-3 max-h-[240px] space-y-1.5 overflow-y-auto pr-0.5">
-              {targets.map((t) => {
+              {sortedTargets.map((t) => {
                 const checked = config.enabled_targets.includes(t.name);
                 return (
                   <div
@@ -256,7 +276,14 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                     className="flex items-center justify-between rounded-[10px] border border-[var(--mote-border)]/70 bg-[var(--mote-surface)] px-2.5 py-2"
                   >
                     <div className="min-w-0 pr-2">
-                      <div className="text-[12.5px] font-medium text-[var(--mote-fg)]">{t.label}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[12.5px] font-medium text-[var(--mote-fg)]">{t.label}</span>
+                        {t.detected && (
+                          <span className="rounded-full bg-emerald-500/12 px-1.5 py-[0.5px] text-[9.5px] font-medium text-emerald-600 dark:text-emerald-400">
+                            Installed
+                          </span>
+                        )}
+                      </div>
                       <div className="truncate font-mono text-[10.5px] text-[var(--mote-muted)]">{t.base_dir}</div>
                     </div>
                     <PillSwitch
@@ -270,6 +297,14 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
             </div>
 
             <div className="mb-3 space-y-2 border-t border-[var(--mote-border)] pt-2.5">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-[var(--mote-fg)]">Auto-sync on edit &amp; cloud pull</span>
+                <PillSwitch
+                  checked={Boolean(config.auto_sync)}
+                  ariaLabel="Auto-sync skills on this computer"
+                  onChange={(next) => void toggleAutoSync(next)}
+                />
+              </div>
               <input
                 value={customDirInput}
                 onChange={(e) => setCustomDirInput(e.target.value)}
@@ -346,8 +381,9 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
               {skills.map((sk) => {
                 const isBuiltin = Boolean(sk.builtin_id);
-                const enabledStatuses = (sk.sync_status || []).filter((st) =>
-                  config.enabled_targets.includes(st.target),
+                // Show targets enabled on THIS device OR already present on this device (zero noise for uninstalled apps)
+                const enabledStatuses = (sk.sync_status || []).filter(
+                  (st) => config.enabled_targets.includes(st.target) || st.status !== 'not_installed',
                 );
                 return (
                   <div

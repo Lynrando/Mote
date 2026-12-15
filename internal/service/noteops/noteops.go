@@ -61,13 +61,16 @@ func BadRequestCode(err error) string {
 // Service implements all local domain operations for notes, folders, database,
 // properties, views, search, tags, and export, publishing change events to SSE subscribers.
 type Service struct {
-	store            db.Store
-	broker           *events.Broker
-	blobSvc          *blob.Service
-	nowFn            func() time.Time
-	revisionInterval time.Duration
-	maxRevisions     int
-	linkResolveMu    sync.Mutex
+	store             db.Store
+	broker            *events.Broker
+	blobSvc           *blob.Service
+	dataDir           string
+	nowFn             func() time.Time
+	revisionInterval  time.Duration
+	maxRevisions      int
+	linkResolveMu     sync.Mutex
+	skillSyncMu       sync.Mutex
+	skillSyncFallback *model.SkillSyncConfig
 }
 
 // NewService constructs a noteops Service.
@@ -94,6 +97,22 @@ func (s *Service) BlobService() *blob.Service {
 		return nil
 	}
 	return s.blobSvc
+}
+
+// SetDataDir sets the machine-local data directory used for non-synced per-machine files
+// such as skills_sync_local.json.
+func (s *Service) SetDataDir(dir string) {
+	if s != nil {
+		s.dataDir = strings.TrimSpace(dir)
+	}
+}
+
+// DataDir returns the configured machine-local data directory (empty in pure in-memory/test mode).
+func (s *Service) DataDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.dataDir
 }
 
 // GetNoteByRefOrTitle loads full NoteDetail by UUID, unique short prefix, folder/title path, or note title.
@@ -3663,7 +3682,39 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		return nil, err
 	}
 	detail.CommentsChanged = commentRec.changed()
+	if updated.DatabaseID == nil && updated.FolderID != nil {
+		if cfg, cfgErr := s.GetSkillSyncConfig(ctx); cfgErr == nil && cfg.AutoSync {
+			if !foldersLoaded && *updated.FolderID != model.SysFolderSkillsID {
+				folders, _ = s.store.ListFolders(ctx)
+			}
+			if isSkillSubtreeFolder(folders, *updated.FolderID) {
+				_, _ = s.AutoSyncSkillsIfEnabled(ctx)
+			}
+		}
+	}
 	return detail, nil
+}
+
+func isSkillSubtreeFolder(folders []model.Folder, folderID string) bool {
+	if folderID == model.SysFolderSkillsID {
+		return true
+	}
+	byID := make(map[string]*string, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f.ParentID
+	}
+	cur := folderID
+	for i := 0; i < 32; i++ {
+		if cur == model.SysFolderSkillsID {
+			return true
+		}
+		p, ok := byID[cur]
+		if !ok || p == nil || *p == "" {
+			return false
+		}
+		cur = *p
+	}
+	return false
 }
 
 func (s *Service) finalizeTargetedNoteDetail(
@@ -4176,6 +4227,13 @@ func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 		return nil, err
 	}
 	detail.CommentsChanged = commentRec.changed()
+	if updated.DatabaseID == nil && updated.FolderID != nil {
+		if cfg, cfgErr := s.GetSkillSyncConfig(ctx); cfgErr == nil && cfg.AutoSync {
+			if isSkillSubtreeFolder(ws.folders, *updated.FolderID) {
+				_, _ = s.AutoSyncSkillsIfEnabled(ctx)
+			}
+		}
+	}
 	return detail, nil
 }
 

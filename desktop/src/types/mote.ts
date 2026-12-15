@@ -52,6 +52,7 @@ export interface SearchBenchResult {
 export const SYS_FOLDER_INBOX_ID = '00000000-0000-7000-8000-000000000010';
 export const SYS_FOLDER_SKILLS_ID = '00000000-0000-7000-8000-000000000011';
 export const SYS_COLLECTION_MEMORY_ID = '00000000-0000-7000-8000-000000000012';
+export const SYS_MEMORY_PROP_STATUS_ID = '00000000-0000-7000-8000-000000000025';
 
 export function isSystemFolderId(id?: string | null): boolean {
   return id === SYS_FOLDER_INBOX_ID || id === SYS_FOLDER_SKILLS_ID;
@@ -515,6 +516,7 @@ export interface SkillTargetInfo {
   name: string;
   label: string;
   base_dir: string;
+  detected?: boolean;
 }
 
 export interface SkillTargetStatus {

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Brain, RefreshCw } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Brain, Eye, RefreshCw } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
 import { Checkbox } from '../../components/Checkbox';
 
@@ -10,13 +10,19 @@ const AGENT_SOURCES = [
   { id: 'agy', label: 'Antigravity', hint: '~/.gemini/antigravity/knowledge' },
 ] as const;
 
+interface PreviewSummary {
+  importText: string;
+  exportTargets: Array<{ target: string; path: string; status: string; count: number }>;
+}
+
 export function MemorySyncPopover() {
   const { api, refreshWorkspace, pushToast } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>(['claude', 'cursor', 'codex', 'agy']);
   const [pinnedOnly, setPinnedOnly] = useState(true);
   const [customPath, setCustomPath] = useState('');
-  const [busy, setBusy] = useState<'import' | 'export' | null>(null);
+  const [busy, setBusy] = useState<'preview' | 'import' | 'export' | null>(null);
+  const [preview, setPreview] = useState<PreviewSummary | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -36,7 +42,35 @@ export function MemorySyncPopover() {
   }, [open]);
 
   const toggleAgent = (id: string, next: boolean) => {
+    setPreview(null);
     setSelected((prev) => (next ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)));
+  };
+
+  const handlePreview = async () => {
+    setBusy('preview');
+    try {
+      const [imp, exp] = await Promise.all([
+        api.importExternalMemories({
+          from: customPath.trim() ? undefined : selected,
+          custom_path: customPath.trim() || undefined,
+          dry_run: true,
+        }),
+        api.exportMemories({
+          targets: customPath.trim() ? undefined : selected,
+          file_path: customPath.trim() || undefined,
+          pinned_only: pinnedOnly,
+          dry_run: true,
+        }),
+      ]);
+      setPreview({
+        importText: `Import: ${imp.scanned_files} file(s) → +${imp.imported} new, ~${imp.updated} update, ${imp.skipped} unchanged`,
+        exportTargets: exp.results || [],
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Preview failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handleImport = async () => {
@@ -46,6 +80,7 @@ export function MemorySyncPopover() {
         from: customPath.trim() ? undefined : selected,
         custom_path: customPath.trim() || undefined,
       });
+      setPreview(null);
       await refreshWorkspace();
       pushToast({
         kind: 'success',
@@ -66,6 +101,7 @@ export function MemorySyncPopover() {
         file_path: customPath.trim() || undefined,
         pinned_only: pinnedOnly,
       });
+      setPreview(null);
       const updated = res.results.filter((r) => r.status === 'updated').length;
       const upToDate = res.results.filter((r) => r.status === 'up_to_date').length;
       pushToast({
@@ -94,7 +130,7 @@ export function MemorySyncPopover() {
       {open && (
         <div
           data-testid="memory-sync-popover"
-          className="absolute right-0 top-full z-50 mt-2 w-[330px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
+          className="absolute right-0 top-full z-50 mt-2 w-[348px] rounded-[18px] border border-[var(--mote-border)] bg-white/95 p-4 shadow-[0_18px_48px_rgba(0,0,0,0.16)] backdrop-blur-2xl dark:bg-[#1b202d]/95"
         >
           <div className="mb-2.5 flex items-center justify-between">
             <span className="text-[13px] font-semibold text-[var(--mote-fg)]">External Agent Memory</span>
@@ -126,19 +162,58 @@ export function MemorySyncPopover() {
           <div className="mb-3 space-y-2 border-t border-[var(--mote-border)] pt-2.5">
             <input
               value={customPath}
-              onChange={(e) => setCustomPath(e.target.value)}
+              onChange={(e) => {
+                setPreview(null);
+                setCustomPath(e.target.value);
+              }}
               placeholder="Optional custom .md / rules path…"
               className="w-full rounded-[9px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-2.5 py-1.5 text-[12px] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/70 outline-none focus:border-[var(--mote-accent)]"
             />
-            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--mote-fg)] select-none">
-              <Checkbox
-                checked={pinnedOnly}
-                onChange={(e) => setPinnedOnly(e.target.checked)}
-                aria-label="Export pinned memories only"
-              />
-              <span>Export pinned memories only</span>
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--mote-fg)] select-none">
+                <Checkbox
+                  checked={pinnedOnly}
+                  onChange={(e) => {
+                    setPreview(null);
+                    setPinnedOnly(e.target.checked);
+                  }}
+                  aria-label="Export pinned memories only"
+                />
+                <span>Pinned only</span>
+              </label>
+              <button
+                type="button"
+                data-testid="memory-preview-btn"
+                disabled={busy !== null}
+                onClick={() => void handlePreview()}
+                className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--mote-wash-hover)] px-2 py-1 text-[11px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] disabled:opacity-50 cursor-pointer"
+              >
+                {busy === 'preview' ? <RefreshCw className="h-3 w-3 animate-spin" /> : <Eye className="h-3 w-3" />}
+                <span>Preview</span>
+              </button>
+            </div>
           </div>
+
+          {preview && (
+            <div
+              data-testid="memory-preview-box"
+              className="mb-3 space-y-1.5 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] p-2.5 text-[11px]"
+            >
+              <div className="font-medium text-[var(--mote-fg)]">{preview.importText}</div>
+              {preview.exportTargets.length > 0 && (
+                <div className="space-y-0.5 border-t border-[var(--mote-border)]/70 pt-1.5 text-[var(--mote-muted)]">
+                  {preview.exportTargets.map((r) => (
+                    <div key={`${r.target}-${r.path}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[10px]">{r.path}</span>
+                      <span className="shrink-0 rounded-full bg-[var(--mote-wash-hover)] px-1.5 py-[1px] text-[10px] text-[var(--mote-fg)]">
+                        {r.status} ({r.count})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <button

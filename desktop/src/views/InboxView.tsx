@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FolderInput,
   Hash,
+  ImagePlus,
   Inbox,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
+import { Checkbox } from '../components/Checkbox';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { formatRelativeTime, modKey, tagColorClass } from '../utils/format';
 import type { InboxItem, InboxPolicy } from '../types/mote';
@@ -58,7 +60,9 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   const [addingTag, setAddingTag] = useState(false);
   const [draftPinned, setDraftPinned] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [uploadingImg, setUploadingImg] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Policy popover & Move modal state
   const [policyOpen, setPolicyOpen] = useState(false);
@@ -120,6 +124,35 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     }
     setDraftTagInput('');
     setAddingTag(false);
+  };
+
+  const uploadInboxImage = async (file: File) => {
+    setUploadingImg(true);
+    try {
+      const uploaded = await api.uploadBlob(file, file.name || 'inbox-image.png');
+      const snippet = `![${file.name || 'image'}](mote-blob://${uploaded.sha256})`;
+      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n${snippet}` : snippet));
+      pushToast({ kind: 'success', message: 'Image attached to memo' });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Image upload failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setUploadingImg(false);
+    }
+  };
+
+  const handleToggleTodoLine = async (item: InboxItem, lineIdx: number, nextChecked: boolean) => {
+    const raw = (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n');
+    const lines = raw.split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+    lines[lineIdx] = lines[lineIdx].replace(/^- \[[ xX]\] /, nextChecked ? '- [x] ' : '- [ ] ');
+    const nextMd = lines.join('\n');
+    setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, markdown: nextMd } : it)));
+    try {
+      await api.updateNote(item.id, { markdown: nextMd });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Todo update failed: ${err instanceof Error ? err.message : String(err)}` });
+      await loadInbox();
+    }
   };
 
   const handleCapture = async () => {
@@ -470,6 +503,14 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
               data-testid="inbox-composer"
               value={draft}
               onChange={(e) => handleDraftChange(e.target.value)}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items || []);
+                const img = items.find((i) => i.type.startsWith('image/'))?.getAsFile();
+                if (img) {
+                  e.preventDefault();
+                  void uploadInboxImage(img);
+                }
+              }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
@@ -524,6 +565,26 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                     <span>Tag</span>
                   </button>
                 )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void uploadInboxImage(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingImg}
+                  title="Attach image (or paste with ⌘V)"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer disabled:opacity-45"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   title={draftPinned ? 'Starred (exempt from expiration)' : 'Star to exempt from expiration'}
@@ -700,21 +761,72 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       </div>
                     </div>
 
-                    {/* Memo Content Body */}
+                    {/* Memo Content Body (supports inline interactive todos & local blob image thumbnails) */}
                     <div
                       onClick={() => navigate({ kind: 'note', noteId: item.id })}
-                      className="cursor-pointer space-y-1"
+                      className="cursor-pointer space-y-1.5"
                     >
                       {item.title && (
                         <div className="text-[14px] font-semibold leading-snug text-[var(--mote-fg)]">
                           {item.title}
                         </div>
                       )}
-                      {(item.markdown || item.excerpt) && (
-                        <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.6] text-[var(--mote-fg)]/88 line-clamp-6">
-                          {(item.markdown || item.excerpt).trim()}
-                        </p>
-                      )}
+                      {(item.markdown || item.excerpt) && (() => {
+                        const raw = (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n').trim();
+                        const lines = raw.split('\n');
+                        const hasSpecial = lines.some(
+                          (ln) => /^- \[[ xX]\] /.test(ln) || /^!\[[^\]]*\]\(mote-blob:\/\/[a-f0-9]+\)$/.test(ln.trim()),
+                        );
+                        if (!hasSpecial) {
+                          return (
+                            <p className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.6] text-[var(--mote-fg)]/88 line-clamp-6">
+                              {raw}
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="space-y-1 text-[13.5px] leading-[1.6] text-[var(--mote-fg)]/88">
+                            {lines.slice(0, 10).map((ln, idx) => {
+                              const todoMatch = ln.match(/^- \[([ xX])\] (.*)$/);
+                              if (todoMatch) {
+                                const checked = todoMatch[1].toLowerCase() === 'x';
+                                return (
+                                  <div
+                                    key={idx}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="flex items-start gap-2 py-0.5"
+                                  >
+                                    <Checkbox
+                                      checked={checked}
+                                      onChange={(e) => void handleToggleTodoLine(item, idx, e.target.checked)}
+                                      aria-label={todoMatch[2]}
+                                      className="mt-[3px]"
+                                    />
+                                    <span className={checked ? 'line-through opacity-55' : ''}>{todoMatch[2]}</span>
+                                  </div>
+                                );
+                              }
+                              const imgMatch = ln.trim().match(/^!\[([^\]]*)\]\(mote-blob:\/\/([a-f0-9]+)\)$/);
+                              if (imgMatch) {
+                                return (
+                                  <img
+                                    key={idx}
+                                    src={api.blobUrl(imgMatch[2])}
+                                    alt={imgMatch[1] || 'attachment'}
+                                    className="mt-1 max-h-[180px] rounded-[10px] border border-[var(--mote-border)] object-cover"
+                                  />
+                                );
+                              }
+                              if (!ln.trim()) return null;
+                              return (
+                                <p key={idx} className="break-words">
+                                  {ln}
+                                </p>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Tags row */}

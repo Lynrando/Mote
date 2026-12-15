@@ -25,24 +25,27 @@ const skillManifestFileName = ".mote-skill.json"
 
 // SkillTargetInfo describes an external AI agent skill target directory.
 type SkillTargetInfo struct {
-	Name    string   `json:"name"`
-	Label   string   `json:"label"`
-	RelDir  []string `json:"-"`
-	BaseDir string   `json:"base_dir"`
+	Name      string   `json:"name"`
+	Label     string   `json:"label"`
+	RelDir    []string `json:"-"`
+	DetectDir []string `json:"-"`
+	BaseDir   string   `json:"base_dir"`
+	Detected  bool     `json:"detected"`
 }
 
 var knownExternalSkillTargets = []struct {
-	Name   string
-	Label  string
-	RelDir []string
+	Name      string
+	Label     string
+	RelDir    []string
+	DetectDir []string
 }{
-	{Name: "agents", Label: "Agents Standard", RelDir: []string{".agents", "skills"}},
-	{Name: "claude", Label: "Claude Code", RelDir: []string{".claude", "skills"}},
-	{Name: "codex", Label: "Codex CLI", RelDir: []string{".codex", "skills"}},
-	{Name: "cursor", Label: "Cursor", RelDir: []string{".cursor", "skills"}},
-	{Name: "agy", Label: "Antigravity", RelDir: []string{".gemini", "antigravity", "skills"}},
-	{Name: "opencode", Label: "OpenCode", RelDir: []string{".config", "opencode", "skills"}},
-	{Name: "windsurf", Label: "Windsurf", RelDir: []string{".codeium", "windsurf", "skills"}},
+	{Name: "agents", Label: "Agents Standard", RelDir: []string{".agents", "skills"}, DetectDir: []string{".agents"}},
+	{Name: "claude", Label: "Claude Code", RelDir: []string{".claude", "skills"}, DetectDir: []string{".claude"}},
+	{Name: "codex", Label: "Codex CLI", RelDir: []string{".codex", "skills"}, DetectDir: []string{".codex"}},
+	{Name: "cursor", Label: "Cursor", RelDir: []string{".cursor", "skills"}, DetectDir: []string{".cursor"}},
+	{Name: "agy", Label: "Antigravity", RelDir: []string{".gemini", "antigravity", "skills"}, DetectDir: []string{".gemini", "antigravity"}},
+	{Name: "opencode", Label: "OpenCode", RelDir: []string{".config", "opencode", "skills"}, DetectDir: []string{".config", "opencode"}},
+	{Name: "windsurf", Label: "Windsurf", RelDir: []string{".codeium", "windsurf", "skills"}, DetectDir: []string{".codeium", "windsurf"}},
 }
 
 // SkillFile represents one file in a skill bundle (relative slash path, e.g. SKILL.md or references/commands.md).
@@ -164,35 +167,142 @@ func NormalizeSkillSlug(raw string) string {
 	return s
 }
 
-// GetSkillSyncConfig loads the workspace-wide Skills sync preferences.
-func (s *Service) GetSkillSyncConfig(ctx context.Context) (model.SkillSyncConfig, error) {
-	cfg := model.DefaultSkillSyncConfig()
-	prefs, err := s.ListWorkspacePrefs(ctx)
-	if err != nil {
-		return cfg, err
+const localSkillSyncConfigFile = "skills_sync_local.json"
+
+func dirExists(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
 	}
-	if row, ok := prefs[prefKeySkillsSyncConfig]; ok && strings.TrimSpace(row.ValueJSON) != "" {
-		_ = json.Unmarshal([]byte(row.ValueJSON), &cfg)
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func defaultDetectedSkillSyncConfig(homeOverride string) model.SkillSyncConfig {
+	targets, err := resolveSkillBaseTargets([]string{"all"}, nil, homeOverride)
+	detected := make([]string, 0, len(targets))
+	if err == nil {
+		for _, t := range targets {
+			if t.Detected {
+				detected = append(detected, t.Name)
+			}
+		}
+	}
+	if len(detected) == 0 {
+		detected = []string{"agents"}
+	}
+	return model.SkillSyncConfig{
+		EnabledTargets: detected,
+		CustomDirs:     []string{},
+		AutoSync:       false,
+	}
+}
+
+// GetSkillSyncConfig loads the machine-local Skills sync configuration (<data_dir>/skills_sync_local.json).
+// It is intentionally kept out of E2EE synced workspace_prefs so per-machine installed AI tools
+// and local filesystem paths never collide across different computers.
+func (s *Service) GetSkillSyncConfig(ctx context.Context) (model.SkillSyncConfig, error) {
+	return s.getSkillSyncConfigForHome(ctx, "")
+}
+
+func (s *Service) getSkillSyncConfigForHome(_ context.Context, homeOverride string) (model.SkillSyncConfig, error) {
+	s.skillSyncMu.Lock()
+	defer s.skillSyncMu.Unlock()
+
+	if s.dataDir != "" {
+		p := filepath.Join(s.dataDir, localSkillSyncConfigFile)
+		if raw, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			var cfg model.SkillSyncConfig
+			if json.Unmarshal(raw, &cfg) == nil {
+				if cfg.EnabledTargets == nil {
+					cfg.EnabledTargets = []string{}
+				}
+				if cfg.CustomDirs == nil {
+					cfg.CustomDirs = []string{}
+				}
+				return cfg, nil
+			}
+		}
+		return defaultDetectedSkillSyncConfig(homeOverride), nil
+	}
+
+	if s.skillSyncFallback != nil {
+		cp := *s.skillSyncFallback
+		return cp, nil
+	}
+	return defaultDetectedSkillSyncConfig(homeOverride), nil
+}
+
+// UpdateSkillSyncConfig persists the machine-local Skills sync configuration atomically.
+func (s *Service) UpdateSkillSyncConfig(ctx context.Context, cfg model.SkillSyncConfig) (model.SkillSyncConfig, error) {
+	if cfg.EnabledTargets == nil {
+		cfg.EnabledTargets = []string{}
+	}
+	if cfg.CustomDirs == nil {
+		cfg.CustomDirs = []string{}
+	}
+	s.skillSyncMu.Lock()
+	if s.dataDir != "" {
+		if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
+			s.skillSyncMu.Unlock()
+			return cfg, err
+		}
+		raw, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			s.skillSyncMu.Unlock()
+			return cfg, err
+		}
+		raw = append(raw, '\n')
+		tmp, err := os.CreateTemp(s.dataDir, ".skills_sync_local-*.tmp")
+		if err != nil {
+			s.skillSyncMu.Unlock()
+			return cfg, err
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(raw); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			s.skillSyncMu.Unlock()
+			return cfg, err
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			s.skillSyncMu.Unlock()
+			return cfg, err
+		}
+		if err := os.Rename(tmpName, filepath.Join(s.dataDir, localSkillSyncConfigFile)); err != nil {
+			_ = os.Remove(tmpName)
+			s.skillSyncMu.Unlock()
+			return cfg, err
+		}
+	} else {
+		cp := cfg
+		s.skillSyncFallback = &cp
+	}
+	s.skillSyncMu.Unlock()
+
+	s.publish("workspace", "skills_sync_config", "upsert")
+	if cfg.AutoSync {
+		_, _ = s.AutoSyncSkillsIfEnabled(ctx)
 	}
 	return cfg, nil
 }
 
-// UpdateSkillSyncConfig persists workspace-wide Skills sync preferences.
-func (s *Service) UpdateSkillSyncConfig(ctx context.Context, cfg model.SkillSyncConfig) (model.SkillSyncConfig, error) {
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return cfg, err
+// AutoSyncSkillsIfEnabled runs a safe non-destructive sync to this machine's configured targets
+// whenever machine-local auto_sync is enabled.
+func (s *Service) AutoSyncSkillsIfEnabled(ctx context.Context) (*SyncSkillsResult, error) {
+	if s == nil {
+		return nil, nil
 	}
-	if _, err := s.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
-		{
-			Key:       prefKeySkillsSyncConfig,
-			ValueJSON: string(raw),
-			UpdatedAt: s.nowMs(),
-		},
-	}, nil); err != nil {
-		return cfg, err
+	cfg, err := s.GetSkillSyncConfig(ctx)
+	if err != nil || !cfg.AutoSync {
+		return nil, err
 	}
-	return cfg, nil
+	if len(cfg.EnabledTargets) == 0 && len(cfg.CustomDirs) == 0 {
+		return nil, nil
+	}
+	return s.SyncSkills(ctx, SyncSkillsInput{
+		Targets: cfg.EnabledTargets,
+	})
 }
 
 func resolveSkillBaseTargets(names []string, customDirs []string, homeOverride string) ([]SkillTargetInfo, error) {
@@ -209,11 +319,14 @@ func resolveSkillBaseTargets(names []string, customDirs []string, homeOverride s
 	allKnown := make([]SkillTargetInfo, 0, len(knownExternalSkillTargets))
 	for _, k := range knownExternalSkillTargets {
 		parts := append([]string{home}, k.RelDir...)
+		detectParts := append([]string{home}, k.DetectDir...)
 		info := SkillTargetInfo{
-			Name:    k.Name,
-			Label:   k.Label,
-			RelDir:  k.RelDir,
-			BaseDir: filepath.Join(parts...),
+			Name:      k.Name,
+			Label:     k.Label,
+			RelDir:    k.RelDir,
+			DetectDir: k.DetectDir,
+			BaseDir:   filepath.Join(parts...),
+			Detected:  dirExists(filepath.Join(detectParts...)),
 		}
 		knownMap[k.Name] = info
 		allKnown = append(allKnown, info)
@@ -293,7 +406,7 @@ func (s *Service) ListSkills(ctx context.Context, homeOverride string) (*ListSki
 	if err := s.EnsureSystemSpaces(ctx); err != nil {
 		return nil, err
 	}
-	cfg, err := s.GetSkillSyncConfig(ctx)
+	cfg, err := s.getSkillSyncConfigForHome(ctx, homeOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -301,12 +414,9 @@ func (s *Service) ListSkills(ctx context.Context, homeOverride string) (*ListSki
 	if err != nil {
 		return nil, err
 	}
-	inspectTargets, err := resolveSkillBaseTargets(cfg.EnabledTargets, cfg.CustomDirs, homeOverride)
-	if err != nil {
-		inspectTargets = allTargets
-	}
-
-	details, err := s.loadAllSkillDetails(ctx, inspectTargets)
+	// Inspect all known + custom targets on THIS machine so UI can surface installed/outdated
+	// status accurately even when a target is toggled off, without ever displaying uninstalled noise.
+	details, err := s.loadAllSkillDetails(ctx, allTargets)
 	if err != nil {
 		return nil, err
 	}
@@ -644,6 +754,7 @@ func (s *Service) CreateSkill(ctx context.Context, in CreateSkillInput) (*SkillD
 	_, _ = s.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
 		{Key: prefKeySkillMetaPrefix + created.ID, ValueJSON: string(raw), UpdatedAt: s.nowMs()},
 	}, nil)
+	_, _ = s.AutoSyncSkillsIfEnabled(ctx)
 
 	return s.GetSkill(ctx, created.ID, "")
 }
@@ -682,6 +793,7 @@ func (s *Service) UpdateSkill(ctx context.Context, slugOrID string, in UpdateSki
 	_, _ = s.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
 		{Key: prefKeySkillMetaPrefix + sk.ID, ValueJSON: string(raw), UpdatedAt: s.nowMs()},
 	}, nil)
+	_, _ = s.AutoSyncSkillsIfEnabled(ctx)
 
 	return s.GetSkill(ctx, sk.ID, "")
 }
@@ -730,6 +842,7 @@ func (s *Service) ResetBuiltinSkill(ctx context.Context, slug string) (*SkillDet
 		if err := s.seedBuiltinSkills(ctx, true, nowMs); err != nil {
 			return nil, err
 		}
+		_, _ = s.AutoSyncSkillsIfEnabled(ctx)
 		return s.GetSkill(ctx, "mote", "")
 	}
 
@@ -764,6 +877,7 @@ func (s *Service) ResetBuiltinSkill(ctx context.Context, slug string) (*SkillDet
 		{Key: prefKeySkillMetaPrefix + noteID, ValueJSON: string(encoded), UpdatedAt: nowMs},
 	}, nil)
 	s.publish("note", noteID, "upsert")
+	_, _ = s.AutoSyncSkillsIfEnabled(ctx)
 	return s.GetSkill(ctx, noteID, "")
 }
 
@@ -772,7 +886,7 @@ func (s *Service) SyncSkills(ctx context.Context, in SyncSkillsInput) (*SyncSkil
 	if err := s.EnsureSystemSpaces(ctx); err != nil {
 		return nil, err
 	}
-	cfg, err := s.GetSkillSyncConfig(ctx)
+	cfg, err := s.getSkillSyncConfigForHome(ctx, in.HomeDirOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,6 +1175,7 @@ func (s *Service) ImportSkillDir(ctx context.Context, srcDir, slugOverride strin
 	_, _ = s.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
 		{Key: prefKeySkillMetaPrefix + subFolder.ID, ValueJSON: string(encoded), UpdatedAt: s.nowMs()},
 	}, nil)
+	_, _ = s.AutoSyncSkillsIfEnabled(ctx)
 	return s.GetSkill(ctx, subFolder.ID, "")
 }
 
