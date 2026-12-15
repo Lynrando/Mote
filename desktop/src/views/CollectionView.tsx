@@ -65,6 +65,7 @@ import {
 import { CollectionTemplateEditorDrawer, SplitNewRecordButton } from './collections/CollectionTemplates';
 import { PropertyTypeIcon, RecordSidePeekDrawer } from './collections/RecordPropertiesPanel';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
+import { Checkbox } from '../components/Checkbox';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
 
 const TABLE_ROW_HEIGHT = 40;
@@ -1265,15 +1266,15 @@ export default function CollectionView({
                   className="grid h-[36px] shrink-0 items-center border-b border-[var(--mote-border)] text-left text-[12px]"
                 >
                   <div className="sticky left-0 z-10 flex h-full items-center justify-center">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       aria-label="Select all records"
                       checked={records.length > 0 && selectedIds.size === records.length}
+                      indeterminate={selectedIds.size > 0 && selectedIds.size < records.length}
                       onChange={(e) => {
                         if (e.target.checked) setSelectedIds(new Set(records.map((r) => r.id)));
                         else setSelectedIds(new Set());
                       }}
-                      className="h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer opacity-65 hover:opacity-100"
+                      className={selectedIds.size > 0 ? 'opacity-100' : 'opacity-70 hover:opacity-100'}
                     />
                   </div>
 
@@ -1446,14 +1447,11 @@ export default function CollectionView({
                               }`}
                             >
                               <div className="sticky left-0 z-10 flex h-full items-center justify-center">
-                                <input
-                                  type="checkbox"
+                                <Checkbox
                                   checked={isChecked}
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
-                                  className={`h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer transition-opacity ${
-                                    isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                                  }`}
+                                  className={isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}
                                 />
                               </div>
 
@@ -1937,14 +1935,11 @@ export default function CollectionView({
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={isChecked}
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) => toggleRowCheck(absIdx, rec.id, (e.nativeEvent as MouseEvent).shiftKey)}
-                            className={`h-3.5 w-3.5 accent-[var(--mote-accent)] cursor-pointer transition-opacity ${
-                              isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                            }`}
+                            className={isChecked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}
                           />
                           <span className="truncate font-medium">{rec.title || 'Untitled'}</span>
                           {rec.tags.slice(0, 2).map((t) => (

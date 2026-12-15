@@ -11,6 +11,7 @@ import {
   type SelectOption,
 } from './collectionQuery';
 import { useWorkspace } from '../../state/useWorkspace';
+import { Checkbox } from '../../components/Checkbox';
 import { FloatingPopover } from '../../components/FloatingPopover';
 
 function toIsoDate(d: Date): string {
@@ -493,12 +494,11 @@ export function PropertyCellEditor({
 
   if (prop.type === 'checkbox') {
     return (
-      <input
-        type="checkbox"
+      <Checkbox
+        aria-label={prop.name}
         checked={Boolean(value)}
         onChange={(e) => onChange(e.target.checked)}
         onClick={(e) => e.stopPropagation()}
-        className="h-4 w-4 accent-[var(--mote-accent)] cursor-pointer"
       />
     );
   }

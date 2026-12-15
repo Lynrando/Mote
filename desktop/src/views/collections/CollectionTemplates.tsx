@@ -5,6 +5,7 @@ import { resolveTemplateTitle, unwrapPropValue } from '../../utils/format';
 import { PropertyCellEditor, RecordTagsCell } from './CollectionCells';
 import type { SelectOption } from './collectionQuery';
 import { useWorkspace } from '../../state/useWorkspace';
+import { Checkbox } from '../../components/Checkbox';
 import { FloatingPopover } from '../../components/FloatingPopover';
 
 /* -------------------------------------------------------------------------- */
@@ -370,11 +371,9 @@ export function CollectionTemplateEditorDrawer({
           </div>
 
           <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={isDefault}
               onChange={(e) => setIsDefault(e.target.checked)}
-              className="accent-[var(--mote-accent)]"
             />
             <span>Set as default template for this Collection</span>
           </label>

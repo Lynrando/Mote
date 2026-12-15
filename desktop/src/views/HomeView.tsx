@@ -32,6 +32,7 @@ import { folderToneForID, formatHumanDate, formatRelativeTime, tagColorClass, un
 import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
+import { Checkbox } from '../components/Checkbox';
 import { SEMANTIC_COLORS, parsePropertyConfig, resolveOption } from './collections/collectionQuery';
 import type { Database, NotePropertyValue, NoteSummary, WhiteboardSummary } from '../types/mote';
 
@@ -969,7 +970,7 @@ export default function HomeView({
                       }`}
                     >
                       <div className="flex min-w-0 flex-[3] items-center gap-2.5">
-                        {batchMode && <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} className="accent-[var(--mote-accent)]" />}
+                        {batchMode && <Checkbox checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
                         <Folder className="h-[18px] w-[18px] shrink-0 text-[var(--mote-fg)] opacity-80" />
                         <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{f.name}</span>
                         <span className="shrink-0 text-[12px] text-[var(--mote-muted)]">
@@ -1014,7 +1015,7 @@ export default function HomeView({
                       }`}
                     >
                       <div className="flex min-w-0 flex-[3] items-center gap-2.5">
-                        {batchMode && <input type="checkbox" checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} className="accent-[var(--mote-accent)]" />}
+                        {batchMode && <Checkbox checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
                         {it.kind === 'col' ? (
                           <Layers className="h-[18px] w-[18px] shrink-0 text-[var(--mote-accent)]" />
                         ) : it.kind === 'board' ? (

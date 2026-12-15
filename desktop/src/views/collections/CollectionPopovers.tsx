@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CollectionViewDef, PropertyDefinition } from '../../types/mote';
+import { Checkbox } from '../../components/Checkbox';
 import {
   PROPERTY_TYPES,
   SEMANTIC_COLORS,
@@ -244,11 +245,9 @@ export function ViewOptionsPopover({
           </select>
           <label className="flex items-center justify-between pt-1 cursor-pointer">
             <span>Hide empty groups</span>
-            <input
-              type="checkbox"
+            <Checkbox
               checked={Boolean(filterConfig.hideEmptyGroups)}
               onChange={onToggleHideEmpty}
-              className="accent-[var(--mote-accent)]"
             />
           </label>
         </div>

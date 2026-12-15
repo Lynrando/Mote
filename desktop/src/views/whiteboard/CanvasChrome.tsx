@@ -49,6 +49,7 @@ import type { FolderInfo, WhiteboardElement } from '../../types/mote';
 import { TopbarLeft, TopbarRight } from '../../components/TopbarSlot';
 import { QuickCreateMenu } from '../../components/QuickCreateMenu';
 import { useWorkspace } from '../../state/useWorkspace';
+import { Checkbox } from '../../components/Checkbox';
 import {
   FILL_PALETTE,
   STICKY_TONES,
@@ -1085,11 +1086,9 @@ export function ImportMermaidModal({
           className="mb-3 w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3 font-mono text-xs outline-none focus:border-[var(--mote-accent)]"
         />
         <label className="mb-4 flex items-center gap-2 cursor-pointer">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={replace}
             onChange={(e) => setReplace(e.target.checked)}
-            className="accent-[var(--mote-accent)]"
           />
           <span>Replace existing canvas elements (unchecked merges into canvas)</span>
         </label>
