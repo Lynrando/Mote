@@ -32,7 +32,8 @@ func TestSkillShowAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("skill show: %v", err)
 	}
-	if !strings.HasPrefix(plain, "---\nname: mote\n") {
+	plainNorm := strings.ReplaceAll(plain, "\r\n", "\n")
+	if !strings.HasPrefix(plainNorm, "---\nname: mote\n") {
 		t.Fatalf("skill show output missing YAML frontmatter: %q", plain[:min(80, len(plain))])
 	}
 
@@ -151,13 +152,27 @@ func TestSkillSafetyRefusesNonMoteDirectory(t *testing.T) {
 func TestSkillTargetResolutionHomeOverride(t *testing.T) {
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 
 	out, err := runSkillCLI(t, "skill", "install", "--target", "agents,claude", "--json")
 	if err != nil {
 		t.Fatalf("skill install --target agents,claude: %v", err)
 	}
-	if !strings.Contains(out, filepath.Join(fakeHome, ".agents", "skills", "mote")) ||
-		!strings.Contains(out, filepath.Join(fakeHome, ".claude", "skills", "mote")) {
+	var parsed struct {
+		Results []struct {
+			Target string `json:"target"`
+			Dir    string `json:"dir"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("unmarshal skill install JSON: %v\n%s", err, out)
+	}
+	dirs := map[string]string{}
+	for _, r := range parsed.Results {
+		dirs[r.Target] = r.Dir
+	}
+	if dirs["agents"] != filepath.Join(fakeHome, ".agents", "skills", "mote") ||
+		dirs["claude"] != filepath.Join(fakeHome, ".claude", "skills", "mote") {
 		t.Fatalf("unexpected target paths in output: %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(fakeHome, ".agents", "skills", "mote", "SKILL.md")); err != nil {

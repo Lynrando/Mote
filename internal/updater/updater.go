@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -196,15 +197,16 @@ func DetectInstallTarget(execPath string, goos string, cliOnly bool) (InstallFla
 // <Something>.app/Contents/MacOS/<binary> or <Something>.app/Contents/Resources/(bin/)?<binary>
 // (used by both single-binary and Electron + Go sidecar bundles).
 func FindMacAppBundle(execPath string) (string, bool) {
-	clean := filepath.Clean(strings.TrimSpace(execPath))
-	if clean == "" || clean == "." {
+	trimmed := strings.TrimSpace(execPath)
+	if trimmed == "" || trimmed == "." {
 		return "", false
 	}
-	dir := filepath.Dir(clean)
+	clean := path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
+	dir := path.Dir(clean)
 	// Walk upward up to 4 levels to find <App>.app/Contents/(MacOS|Resources[/bin]).
 	for depth := 0; depth < 4; depth++ {
-		base := filepath.Base(dir)
-		parent := filepath.Dir(dir)
+		base := path.Base(dir)
+		parent := path.Dir(dir)
 		if base == "Contents" && strings.HasSuffix(strings.ToLower(parent), ".app") {
 			return parent, true
 		}
