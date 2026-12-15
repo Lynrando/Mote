@@ -193,25 +193,27 @@ func DetectInstallTarget(execPath string, goos string, cliOnly bool) (InstallFla
 }
 
 // FindMacAppBundle returns the enclosing *.app bundle path when execPath points to
-// <Something>.app/Contents/MacOS/<binary>.
+// <Something>.app/Contents/MacOS/<binary> or <Something>.app/Contents/Resources/(bin/)?<binary>
+// (used by both single-binary and Electron + Go sidecar bundles).
 func FindMacAppBundle(execPath string) (string, bool) {
 	clean := filepath.Clean(strings.TrimSpace(execPath))
 	if clean == "" || clean == "." {
 		return "", false
 	}
-	macOSDir := filepath.Dir(clean)
-	if filepath.Base(macOSDir) != "MacOS" {
-		return "", false
+	dir := filepath.Dir(clean)
+	// Walk upward up to 4 levels to find <App>.app/Contents/(MacOS|Resources[/bin]).
+	for depth := 0; depth < 4; depth++ {
+		base := filepath.Base(dir)
+		parent := filepath.Dir(dir)
+		if base == "Contents" && strings.HasSuffix(strings.ToLower(parent), ".app") {
+			return parent, true
+		}
+		if parent == dir {
+			break
+		}
+		dir = parent
 	}
-	contentsDir := filepath.Dir(macOSDir)
-	if filepath.Base(contentsDir) != "Contents" {
-		return "", false
-	}
-	appDir := filepath.Dir(contentsDir)
-	if !strings.HasSuffix(strings.ToLower(appDir), ".app") {
-		return "", false
-	}
-	return appDir, true
+	return "", false
 }
 
 // ExpectedAssetName returns the canonical GitHub Release filename for a given tag, OS, arch, and flavor.

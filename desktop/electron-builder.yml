@@ -17,8 +17,11 @@ files:
   - "!**/*.map"
   - "!**/*.d.ts"
 extraResources:
-  - from: ../bin/mote-sidecar
-    to: bin/mote-sidecar
+  - from: ../bin
+    to: bin
+    filter:
+      - "mote-sidecar"
+      - "mote-sidecar.exe"
 mac:
   category: public.app-category.productivity
   icon: ../build/icons/AppIcon.icns
@@ -46,10 +49,12 @@ mac:
           - mkd
 linux:
   category: Office
+  icon: ../build/icons/mote-icon-512.png
+  executableName: mote
   target:
     - AppImage
     - deb
 win:
+  icon: ../build/icons/AppIcon.ico
   target:
-    - nsis
     - zip

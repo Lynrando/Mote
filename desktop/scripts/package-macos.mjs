@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,39 @@ const desktopDir = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(desktopDir, '..');
 const binDir = path.join(repoRoot, 'bin');
 const releaseDir = path.join(desktopDir, 'release');
+
+function parseArgs(argv) {
+  const opts = {
+    arch: process.env.ARCH || 'arm64',
+    version: process.env.VERSION || '0.2.0',
+    commit: process.env.COMMIT || '',
+    outDir: process.env.OUT_DIR || releaseDir,
+    skipBuildWeb: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--arch' && argv[i + 1]) {
+      opts.arch = argv[++i];
+    } else if (a.startsWith('--arch=')) {
+      opts.arch = a.slice('--arch='.length);
+    } else if (a === '--version' && argv[i + 1]) {
+      opts.version = argv[++i];
+    } else if (a.startsWith('--version=')) {
+      opts.version = a.slice('--version='.length);
+    } else if (a === '--commit' && argv[i + 1]) {
+      opts.commit = argv[++i];
+    } else if (a.startsWith('--commit=')) {
+      opts.commit = a.slice('--commit='.length);
+    } else if (a === '--out-dir' && argv[i + 1]) {
+      opts.outDir = path.resolve(process.cwd(), argv[++i]);
+    } else if (a.startsWith('--out-dir=')) {
+      opts.outDir = path.resolve(process.cwd(), a.slice('--out-dir='.length));
+    } else if (a === '--skip-build-web') {
+      opts.skipBuildWeb = true;
+    }
+  }
+  return opts;
+}
 
 function run(cmd, args, cwd = desktopDir, env = process.env) {
   console.log(`\n$ ${cmd} ${args.join(' ')}`);
@@ -30,11 +64,29 @@ function fmtMB(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
-// 1. Build stripped pure-Go sidecar (CGO_ENABLED=0, zero MyGo)
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+const opts = parseArgs(process.argv.slice(2));
+const arch = opts.arch === 'x64' ? 'amd64' : opts.arch;
+if (arch !== 'arm64' && arch !== 'amd64') {
+  throw new Error(`Unsupported macOS arch "${opts.arch}" (expected arm64 or amd64)`);
+}
+const ebArchFlag = arch === 'arm64' ? '--arm64' : '--x64';
+const ebMacSubdir = arch === 'arm64' ? 'mac-arm64' : 'mac';
+const version = opts.version;
+const cleanVersion = version.replace(/^v/i, '').split('-')[0] || '0.2.0';
+const commit =
+  opts.commit ||
+  execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot }).toString().trim();
+
+// 1. Build stripped pure-Go sidecar for target darwin/<arch> (CGO_ENABLED=0)
+fs.rmSync(binDir, { recursive: true, force: true });
 fs.mkdirSync(binDir, { recursive: true });
 const sidecarPath = path.join(binDir, 'mote-sidecar');
-const version = process.env.VERSION || '0.1.0-electron';
-const commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoRoot }).toString().trim();
 run(
   'go',
   [
@@ -46,32 +98,50 @@ run(
     './cmd/mote-sidecar',
   ],
   repoRoot,
-  { ...process.env, CGO_ENABLED: '0' },
+  { ...process.env, CGO_ENABLED: '0', GOOS: 'darwin', GOARCH: arch },
 );
 
 // 2. Build Vite frontend + single-file esbuild Electron main/preload
-run('pnpm', ['run', 'build']);
-
-// 3. Package macOS arm64 .app via electron-builder (directory output -> extreme afterPack -> ULMO LZMA .dmg)
-fs.rmSync(releaseDir, { recursive: true, force: true });
-run('pnpm', ['exec', 'electron-builder', '--mac', 'dir', '--arm64', '--config', 'electron-builder.yml']);
-
-const appPath = path.join(releaseDir, 'mac-arm64', 'Mote.app');
-if (!fs.existsSync(appPath)) {
-  throw new Error(`Expected packaged app at ${appPath}`);
+if (!opts.skipBuildWeb) {
+  run('pnpm', ['run', 'build']);
 }
 
-// Re-sign ad-hoc after Fuse flipping so macOS arm64 executes cleanly without code signature violation
-run('codesign', ['--force', '--deep', '--sign', '-', appPath], desktopDir);
+// 3. Package macOS .app via electron-builder (directory output -> extreme afterPack -> ULMO LZMA .dmg)
+fs.rmSync(releaseDir, { recursive: true, force: true });
+run('pnpm', [
+  'exec',
+  'electron-builder',
+  '--mac',
+  'dir',
+  ebArchFlag,
+  '--config',
+  'electron-builder.yml',
+  `-c.extraMetadata.version=${cleanVersion}`,
+]);
 
-// 4. Create ultra-compressed ULMO (LZMA) DMG
-const dmgStage = path.join(releaseDir, 'dmg-stage');
+const builtAppPath = path.join(releaseDir, ebMacSubdir, 'Mote.app');
+if (!fs.existsSync(builtAppPath)) {
+  throw new Error(`Expected packaged app at ${builtAppPath}`);
+}
+
+// 4. Sign app bundle (Developer ID if configured, otherwise ad-hoc after Fuse flipping)
+const signingIdentity = (process.env.APPLE_SIGNING_IDENTITY || '').trim();
+if (signingIdentity) {
+  run('codesign', ['--force', '--deep', '--options', 'runtime', '--timestamp', '--sign', signingIdentity, builtAppPath], desktopDir);
+} else {
+  run('codesign', ['--force', '--deep', '--sign', '-', builtAppPath], desktopDir);
+}
+
+// 5. Create ultra-compressed ULMO (LZMA) DMG
+fs.mkdirSync(opts.outDir, { recursive: true });
+const dmgName = `Mote-${version}-darwin-${arch}.dmg`;
+const dmgPath = path.join(opts.outDir, dmgName);
+const dmgStage = path.join(releaseDir, `dmg-stage-${arch}`);
 fs.rmSync(dmgStage, { recursive: true, force: true });
 fs.mkdirSync(dmgStage, { recursive: true });
-execFileSync('cp', ['-a', appPath, path.join(dmgStage, 'Mote.app')]);
+execFileSync('cp', ['-a', builtAppPath, path.join(dmgStage, 'Mote.app')]);
 fs.symlinkSync('/Applications', path.join(dmgStage, 'Applications'));
 
-const dmgPath = path.join(releaseDir, `Mote-${version}-darwin-arm64.dmg`);
 if (fs.existsSync(dmgPath)) fs.unlinkSync(dmgPath);
 run('hdiutil', [
   'create',
@@ -86,17 +156,56 @@ run('hdiutil', [
 ]);
 fs.rmSync(dmgStage, { recursive: true, force: true });
 
-// 5. Print full size breakdown
-const asarSize = dirSizeBytes(path.join(appPath, 'Contents', 'Resources', 'app.asar'));
-const sidecarSize = dirSizeBytes(path.join(appPath, 'Contents', 'Resources', 'bin', 'mote-sidecar'));
-const appSize = dirSizeBytes(appPath);
-const dmgSize = dirSizeBytes(dmgPath);
-const frameworkSize = dirSizeBytes(path.join(appPath, 'Contents', 'Frameworks'));
+// Optional Apple notarization if all credentials are set
+const appleId = (process.env.APPLE_ID || '').trim();
+const appleTeamId = (process.env.APPLE_TEAM_ID || '').trim();
+const appleAppPass = (process.env.APPLE_APP_SPECIFIC_PASSWORD || '').trim();
+if (signingIdentity && appleId && appleTeamId && appleAppPass) {
+  run('codesign', ['--force', '--timestamp', '--sign', signingIdentity, dmgPath], desktopDir);
+  run(
+    'xcrun',
+    [
+      'notarytool',
+      'submit',
+      dmgPath,
+      '--apple-id',
+      appleId,
+      '--team-id',
+      appleTeamId,
+      '--password',
+      appleAppPass,
+      '--wait',
+    ],
+    desktopDir,
+  );
+  run('xcrun', ['stapler', 'staple', dmgPath], desktopDir);
+}
 
-console.log('\n================ Mote Electron + Go Sidecar Size Report ================');
+// Mirror Mote.app into outDir/Mote.app when outDir differs from releaseDir (for CI validation)
+const outAppPath = path.join(opts.outDir, 'Mote.app');
+if (path.resolve(opts.outDir) !== path.resolve(releaseDir)) {
+  fs.rmSync(outAppPath, { recursive: true, force: true });
+  execFileSync('cp', ['-a', builtAppPath, outAppPath]);
+}
+
+// Write per-arch checksum file
+const sumsPath = path.join(opts.outDir, `SHA256SUMS-darwin-${arch}.txt`);
+const dmgSha = sha256File(dmgPath);
+fs.writeFileSync(sumsPath, `${dmgSha}  ${dmgName}\n`);
+
+// 6. Print full size breakdown
+const asarSize = dirSizeBytes(path.join(builtAppPath, 'Contents', 'Resources', 'app.asar'));
+const sidecarSize = dirSizeBytes(path.join(builtAppPath, 'Contents', 'Resources', 'bin', 'mote-sidecar'));
+const appSize = dirSizeBytes(builtAppPath);
+const dmgSize = dirSizeBytes(dmgPath);
+const frameworkSize = dirSizeBytes(path.join(builtAppPath, 'Contents', 'Frameworks'));
+
+console.log(`\n================ Mote Electron + Go Sidecar Size Report (${arch}) ================`);
+console.log(`  Version / Commit:           ${version} (${commit})`);
 console.log(`  app.asar (frontend + main): ${fmtMB(asarSize)}`);
 console.log(`  Go sidecar (mote-sidecar):  ${fmtMB(sidecarSize)}`);
 console.log(`  Electron Frameworks:        ${fmtMB(frameworkSize)}`);
 console.log(`  Unpacked Mote.app total:    ${fmtMB(appSize)}`);
 console.log(`  Compressed ULMO .dmg:       ${fmtMB(dmgSize)}`);
-console.log('========================================================================\n');
+console.log(`  SHA-256:                    ${dmgSha}`);
+console.log('==================================================================================\n');

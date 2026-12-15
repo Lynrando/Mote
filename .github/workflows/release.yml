@@ -1,26 +1,18 @@
-# Automated desktop & CLI release pipeline for Mote.
+# Automated desktop (Electron + Pure-Go Sidecar) & standalone CLI release pipeline for Mote.
 #
-# Supported platforms (verified zero-CGO pure-Go builds via github.com/egoist/mygo@v0.11.2-0.20261204000232-e577a4d76f94
-# and modernc.org/sqlite — zero external C toolchain required):
+# Supported platforms:
 #   - macOS (darwin/arm64, darwin/amd64):
-#       Packaged on macos-15 via scripts/package_macos.sh into a signed Mote.app bundle
-#       (with AppIcon.icns, Info.plist, mote:// URL scheme, and .md/.markdown/.mdown/.mkd
-#       file associations), drag-to-Applications .dmg disk image (optionally notarized),
-#       and standalone CLI/desktop .tar.gz archive.
+#       Packaged on macos-15 via desktop/scripts/package-macos.mjs into an ultra-lean Electron +
+#       Pure-Go Sidecar Mote.app bundle (with AppIcon.icns, mote:// URL scheme, .md associations,
+#       stripped locales, Electron Fuses, and optional Apple signing/notarization) and ULMO .dmg.
 #   - Linux (linux/amd64, linux/arm64):
-#       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .tar.gz archives,
-#       Debian .deb packages, and portable .AppImage bundles via scripts/package_linux.sh.
+#       Packaged on ubuntu-latest via electron-builder into .AppImage and .deb packages bundling
+#       the zero-CGO Go sidecar binary.
 #   - Windows (windows/amd64, windows/arm64):
-#       Cross-compiled with CGO_ENABLED=0 on ubuntu-latest into standalone .zip archives.
-#
-# Optional macOS Developer ID signing & Apple notarization secrets:
-#   - MACOS_CERTIFICATE           (base64-encoded .p12 certificate)
-#   - MACOS_CERTIFICATE_PASSWORD  (password for the .p12 certificate)
-#   - APPLE_SIGNING_IDENTITY      (e.g. "Developer ID Application: ... (TEAMID)")
-#   - APPLE_ID                    (Apple ID email for notarytool)
-#   - APPLE_TEAM_ID               (Apple Developer Team ID for notarytool)
-#   - APPLE_APP_SPECIFIC_PASSWORD (app-specific password for notarytool)
-# When unset, scripts/package_macos.sh cleanly falls back to ad-hoc codesigning and skips notarization.
+#       Packaged on windows-latest via electron-builder into portable .zip archives bundling
+#       the zero-CGO mote-sidecar.exe binary.
+#   - Standalone CLI (darwin/linux/windows × arm64/amd64):
+#       Zero-GUI pure-Go CLI (-tags cli) + all 4 bundled Agent Skills (skills/mote*).
 
 name: Release
 
@@ -31,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version/tag (e.g. v0.1.0). Defaults to exact git tag or v0.1.0-dev.<short-sha>."
+        description: "Release version/tag (e.g. v0.2.0). Defaults to exact git tag or v0.2.0-dev.<short-sha>."
         required: false
         type: string
         default: ""
@@ -64,11 +56,22 @@ jobs:
         with:
           fetch-depth: 0
 
-      # go.mod pins the exact Go toolchain version (e.g. go 1.27.3); setup-go fetches it automatically.
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Resolve release metadata
         id: meta
@@ -89,7 +92,7 @@ jobs:
             if [[ -n "${TRIMMED_VERSION}" ]]; then
               VERSION="${TRIMMED_VERSION}"
             else
-              VERSION="$(git describe --tags --exact-match 2>/dev/null || echo "v0.1.0-dev.${COMMIT}")"
+              VERSION="$(git describe --tags --exact-match 2>/dev/null || echo "v0.2.0-dev.${COMMIT}")"
             fi
             if [[ "${INPUT_DRAFT}" == "false" ]]; then
               DRAFT="false"
@@ -118,12 +121,8 @@ jobs:
       - name: Run go vet across target platforms
         run: |
           set -euo pipefail
-          go vet ./...
-          go vet -tags cli ./cmd/mote
-          if go list -tags cli -deps ./cmd/mote | grep -Eq 'egoist/mygo|internal/ui|internal/desktop|internal/gallery'; then
-            echo "ERROR: standalone CLI build (-tags cli) unexpectedly depends on GUI packages" >&2
-            exit 1
-          fi
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go vet -tags cli ./cmd/mote
           for pair in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
             GOOS="${pair%/*}"
             GOARCH="${pair#*/}"
@@ -132,17 +131,24 @@ jobs:
             CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go vet -tags cli ./cmd/mote
           done
 
-      - name: Run unit tests
+      - name: Run Go unit tests
         run: |
           set -euo pipefail
-          go test -timeout 20m -count=1 ./...
-          go test -timeout 10m -count=1 -tags cli ./cmd/mote
+          CGO_ENABLED=0 go test -timeout 20m -count=1 ./...
+          CGO_ENABLED=0 go test -timeout 10m -count=1 -tags cli ./cmd/mote
+
+      - name: Verify Electron frontend & main bundle
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run test
+          pnpm run build
 
   package-macos:
-    name: Package macOS (${{ matrix.arch }})
+    name: Package macOS Desktop (${{ matrix.arch }})
     needs: verify
-    # Both darwin/arm64 and darwin/amd64 compile cleanly on Apple Silicon macOS with CGO_ENABLED=0,
-    # and macOS-native plutil/codesign/hdiutil produce & validate Mote.app and .dmg directly.
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -160,6 +166,22 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
       - name: Import Apple Developer ID certificate (optional)
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -167,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${MACOS_CERTIFICATE}" || -z "${MACOS_CERTIFICATE_PASSWORD}" ]]; then
-            echo "No MACOS_CERTIFICATE secret configured; scripts/package_macos.sh will use ad-hoc signing."
+            echo "No MACOS_CERTIFICATE secret configured; packaging will use ad-hoc signing."
             exit 0
           fi
 
@@ -184,7 +206,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
           security list-keychains -d user -s "${KEYCHAIN}" login.keychain
 
-      - name: Build and package macOS bundle, DMG, and archive
+      - name: Build and package macOS Electron + Go Sidecar DMG
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           COMMIT: ${{ needs.verify.outputs.commit }}
@@ -195,13 +217,13 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           set -euo pipefail
-          ./scripts/package_macos.sh \
+          node desktop/scripts/package-macos.mjs \
             --version "${VERSION}" \
             --commit "${COMMIT}" \
             --arch "${ARCH}" \
             --out-dir dist
 
-      - name: Validate Mote.app, DMG, tarball, and checksums
+      - name: Validate Mote.app, sidecar, DMG, and checksums
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           COMMIT: ${{ needs.verify.outputs.commit }}
@@ -210,25 +232,29 @@ jobs:
           set -euo pipefail
           APP="dist/Mote.app"
           DMG="dist/Mote-${VERSION}-darwin-${ARCH}.dmg"
-          TAR="dist/mote-${VERSION}-darwin-${ARCH}.tar.gz"
           SUMS="SHA256SUMS-darwin-${ARCH}.txt"
+          SIDECAR="${APP}/Contents/Resources/bin/mote-sidecar"
 
           plutil -lint "${APP}/Contents/Info.plist"
           test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLName raw -o - "${APP}/Contents/Info.plist")" = "io.github.lynrando.mote.url"
           test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "${APP}/Contents/Info.plist")" = "mote"
-          cmp -s build/icons/AppIcon.icns "${APP}/Contents/Resources/AppIcon.icns"
+          test -f "${APP}/Contents/Resources/app.asar"
+          test -x "${SIDECAR}"
           codesign --verify --deep --strict "${APP}"
 
           EXPECTED_MACHO_ARCH="arm64"
           if [[ "${ARCH}" == "amd64" ]]; then
             EXPECTED_MACHO_ARCH="x86_64"
           fi
-          LIPO_OUT="$(lipo -info "${APP}/Contents/MacOS/mote")"
-          echo "${LIPO_OUT}"
-          grep -q "${EXPECTED_MACHO_ARCH}" <<< "${LIPO_OUT}"
+          LIPO_APP="$(lipo -info "${APP}/Contents/MacOS/Mote")"
+          LIPO_SC="$(lipo -info "${SIDECAR}")"
+          echo "${LIPO_APP}"
+          echo "${LIPO_SC}"
+          grep -q "${EXPECTED_MACHO_ARCH}" <<< "${LIPO_APP}"
+          grep -q "${EXPECTED_MACHO_ARCH}" <<< "${LIPO_SC}"
 
           if [[ "${ARCH}" == "arm64" ]]; then
-            VER_OUT="$("${APP}/Contents/MacOS/mote" --version)"
+            VER_OUT="$("${SIDECAR}" --version)"
             echo "${VER_OUT}"
             grep -Fq "${VERSION}" <<< "${VER_OUT}"
             grep -Fq "${COMMIT}" <<< "${VER_OUT}"
@@ -249,8 +275,6 @@ jobs:
           trap - EXIT
           rm -rf "${MOUNT_DIR}"
 
-          TAR_LIST="$(tar -tzf "${TAR}")"
-          grep -qx "mote" <<< "${TAR_LIST}"
           (cd dist && shasum -a 256 -c "${SUMS}")
 
       - name: Upload macOS release artifacts
@@ -260,34 +284,23 @@ jobs:
           if-no-files-found: error
           path: |
             dist/Mote-*-darwin-${{ matrix.arch }}.dmg
-            dist/mote-*-darwin-${{ matrix.arch }}.tar.gz
             dist/SHA256SUMS-darwin-${{ matrix.arch }}.txt
 
-  package-cross:
-    name: Package ${{ matrix.goos }}/${{ matrix.goarch }}
+  package-linux:
+    name: Package Linux Desktop (${{ matrix.arch }})
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - goos: linux
-            goarch: amd64
-            ext: ""
-            archive: tar.gz
-          - goos: linux
-            goarch: arm64
-            ext: ""
-            archive: tar.gz
-          - goos: windows
-            goarch: amd64
-            ext: ".exe"
-            archive: zip
-          - goos: windows
-            goarch: arm64
-            ext: ".exe"
-            archive: zip
+          - arch: amd64
+            eb_arch: x64
+            deb_arch: amd64
+          - arch: arm64
+            eb_arch: arm64
+            deb_arch: arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -297,142 +310,158 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Cache appimagetool (Linux)
-        if: matrix.goos == 'linux'
-        uses: actions/cache@v4
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
         with:
-          path: ~/.cache/appimagetool
-          key: appimagetool-1.9.1-x86_64
+          version: 10
 
-      - name: Install and verify appimagetool (Linux)
-        if: matrix.goos == 'linux'
-        run: |
-          set -euo pipefail
-          CACHE_DIR="${HOME}/.cache/appimagetool"
-          TOOL_BIN="${CACHE_DIR}/appimagetool-x86_64.AppImage"
-          EXPECTED_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-          mkdir -p "${CACHE_DIR}"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
-          if [[ ! -f "${TOOL_BIN}" ]] || ! echo "${EXPECTED_SHA256}  ${TOOL_BIN}" | sha256sum -c - >/dev/null 2>&1; then
-            rm -f "${TOOL_BIN}"
-            curl -fsSL --retry 3 --retry-delay 2 \
-              "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" \
-              -o "${TOOL_BIN}"
-          fi
-
-          echo "${EXPECTED_SHA256}  ${TOOL_BIN}" | sha256sum -c -
-          chmod +x "${TOOL_BIN}"
-          ln -sf "${TOOL_BIN}" "${CACHE_DIR}/appimagetool"
-          APPIMAGE_EXTRACT_AND_RUN=1 "${CACHE_DIR}/appimagetool" --version
-          echo "${CACHE_DIR}" >> "${GITHUB_PATH}"
-
-      - name: Build and archive binary
+      - name: Build Go sidecar + Electron Linux packages (.AppImage & .deb)
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           COMMIT: ${{ needs.verify.outputs.commit }}
-          TARGET_GOOS: ${{ matrix.goos }}
-          TARGET_GOARCH: ${{ matrix.goarch }}
-          TARGET_EXT: ${{ matrix.ext }}
-          TARGET_ARCHIVE: ${{ matrix.archive }}
+          ARCH: ${{ matrix.arch }}
+          EB_ARCH: ${{ matrix.eb_arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
         run: |
           set -euo pipefail
-          mkdir -p dist
-          STAGE="$(mktemp -d "${RUNNER_TEMP}/mote-stage.XXXXXX")"
-          trap 'rm -rf "${STAGE}"' EXIT
+          CLEAN_VER="${VERSION#v}"
+          CLEAN_VER="${CLEAN_VER%%-*}"
+          rm -rf bin dist
+          mkdir -p bin dist
 
-          BIN_NAME="mote${TARGET_EXT}"
           LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
-
-          CGO_ENABLED=0 GOOS="${TARGET_GOOS}" GOARCH="${TARGET_GOARCH}" go build \
+          CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build \
             -trimpath \
             -ldflags "${LDFLAGS}" \
-            -o "${STAGE}/${BIN_NAME}" \
-            ./cmd/mote
+            -o bin/mote-sidecar \
+            ./cmd/mote-sidecar
 
-          if [[ "${TARGET_GOOS}" == "linux" && "${TARGET_GOARCH}" == "amd64" ]]; then
-            VER_OUT="$("${STAGE}/${BIN_NAME}" --version)"
+          if [[ "${ARCH}" == "amd64" ]]; then
+            VER_OUT="$(./bin/mote-sidecar --version)"
             echo "${VER_OUT}"
             grep -Fq "${VERSION}" <<< "${VER_OUT}"
-            grep -Fq "${COMMIT}" <<< "${VER_OUT}"
           fi
 
-          ENTRIES=("${BIN_NAME}")
-          for doc in README.md LICENSE; do
-            if [[ -f "${doc}" ]]; then
-              cp "${doc}" "${STAGE}/${doc}"
-              ENTRIES+=("${doc}")
-            fi
-          done
+          cd desktop
+          pnpm install --frozen-lockfile
+          pnpm run build
+          rm -rf release
+          pnpm exec electron-builder --linux AppImage deb "--${EB_ARCH}" \
+            --config electron-builder.yml \
+            "-c.extraMetadata.version=${CLEAN_VER}"
 
-          ARCHIVE_NAME="mote-${VERSION}-${TARGET_GOOS}-${TARGET_GOARCH}.${TARGET_ARCHIVE}"
-          if [[ "${TARGET_ARCHIVE}" == "tar.gz" ]]; then
-            tar -czf "dist/${ARCHIVE_NAME}" -C "${STAGE}" "${ENTRIES[@]}"
-            TAR_LIST="$(tar -tzf "dist/${ARCHIVE_NAME}")"
-            grep -qx "${BIN_NAME}" <<< "${TAR_LIST}"
-          else
-            (cd "${STAGE}" && zip -q -r "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "${ENTRIES[@]}")
-            ZIP_LIST="$(unzip -Z1 "dist/${ARCHIVE_NAME}")"
-            grep -qx "${BIN_NAME}" <<< "${ZIP_LIST}"
-          fi
+          APPIMAGE_SRC="$(find release -maxdepth 1 -name '*.AppImage' | head -n 1)"
+          DEB_SRC="$(find release -maxdepth 1 -name '*.deb' | head -n 1)"
+          test -n "${APPIMAGE_SRC}"
+          test -n "${DEB_SRC}"
 
-          ARTIFACTS=("${ARCHIVE_NAME}")
-          if [[ "${TARGET_GOOS}" == "linux" ]]; then
-            ./scripts/package_linux.sh \
-              --version "${VERSION}" \
-              --arch "${TARGET_GOARCH}" \
-              --bin "${STAGE}/${BIN_NAME}" \
-              --out-dir dist \
-              --artifacts-file "${STAGE}/linux-artifacts.txt"
+          APPIMAGE_DST="../dist/Mote-${VERSION}-linux-${ARCH}.AppImage"
+          DEB_DST="../dist/mote_${CLEAN_VER}_${DEB_ARCH}.deb"
+          cp "${APPIMAGE_SRC}" "${APPIMAGE_DST}"
+          chmod +x "${APPIMAGE_DST}"
+          cp "${DEB_SRC}" "${DEB_DST}"
 
-            HAS_DEB=false
-            HAS_APPIMAGE=false
-            while IFS= read -r artifact_path; do
-              [[ -z "${artifact_path}" ]] && continue
-              test -f "${artifact_path}"
-              artifact_name="$(basename "${artifact_path}")"
-              case "${artifact_name}" in
-                *.deb)
-                  HAS_DEB=true
-                  if command -v dpkg-deb >/dev/null 2>&1; then
-                    dpkg-deb --info "${artifact_path}"
-                  fi
-                  ;;
-                *.AppImage)
-                  HAS_APPIMAGE=true
-                  test -x "${artifact_path}"
-                  if [[ "${TARGET_GOARCH}" == "amd64" ]]; then
-                    APPIMAGE_VER_OUT="$(APPIMAGE_EXTRACT_AND_RUN=1 "${artifact_path}" --version)"
-                    echo "${APPIMAGE_VER_OUT}"
-                    grep -Fq "${VERSION}" <<< "${APPIMAGE_VER_OUT}"
-                  fi
-                  ;;
-              esac
-              ARTIFACTS+=("${artifact_name}")
-            done < "${STAGE}/linux-artifacts.txt"
+          cd ../dist
+          sha256sum "Mote-${VERSION}-linux-${ARCH}.AppImage" "mote_${CLEAN_VER}_${DEB_ARCH}.deb" > "SHA256SUMS-linux-${ARCH}.txt"
+          sha256sum -c "SHA256SUMS-linux-${ARCH}.txt"
 
-            if [[ "${HAS_DEB}" != "true" || "${HAS_APPIMAGE}" != "true" ]]; then
-              echo "ERROR: expected both .deb and .AppImage artifacts from package_linux.sh (got: ${ARTIFACTS[*]})" >&2
-              exit 1
-            fi
-          fi
-
-          SUMS="SHA256SUMS-${TARGET_GOOS}-${TARGET_GOARCH}.txt"
-          (
-            cd dist
-            sha256sum "${ARTIFACTS[@]}" > "${SUMS}"
-            sha256sum -c "${SUMS}"
-          )
-
-      - name: Upload cross-compiled release artifacts
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mote-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: mote-linux-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            dist/mote-*-${{ matrix.goos }}-${{ matrix.goarch }}.*
-            dist/mote_*_${{ matrix.goarch }}.deb
-            dist/Mote-*-${{ matrix.goos }}-${{ matrix.goarch }}.AppImage
-            dist/SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}.txt
+            dist/Mote-*-linux-${{ matrix.arch }}.AppImage
+            dist/mote_*_${{ matrix.deb_arch }}.deb
+            dist/SHA256SUMS-linux-${{ matrix.arch }}.txt
+
+  package-windows:
+    name: Package Windows Desktop (${{ matrix.arch }})
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            eb_arch: x64
+          - arch: arm64
+            eb_arch: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Build Go sidecar + Electron Windows portable zip
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          ARCH: ${{ matrix.arch }}
+          EB_ARCH: ${{ matrix.eb_arch }}
+        run: |
+          set -euo pipefail
+          CLEAN_VER="${VERSION#v}"
+          CLEAN_VER="${CLEAN_VER%%-*}"
+          rm -rf bin dist
+          mkdir -p bin dist
+
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
+          CGO_ENABLED=0 GOOS=windows GOARCH="${ARCH}" go build \
+            -trimpath \
+            -ldflags "${LDFLAGS}" \
+            -o bin/mote-sidecar.exe \
+            ./cmd/mote-sidecar
+
+          cd desktop
+          pnpm install --frozen-lockfile
+          pnpm run build
+          rm -rf release
+          pnpm exec electron-builder --win zip "--${EB_ARCH}" \
+            --config electron-builder.yml \
+            "-c.extraMetadata.version=${CLEAN_VER}"
+
+          ZIP_SRC="$(find release -maxdepth 1 -name '*.zip' | head -n 1)"
+          test -n "${ZIP_SRC}"
+          ZIP_NAME="Mote-${VERSION}-windows-${ARCH}.zip"
+          cp "${ZIP_SRC}" "../dist/${ZIP_NAME}"
+
+          cd ../dist
+          sha256sum "${ZIP_NAME}" > "SHA256SUMS-windows-${ARCH}.txt"
+          sha256sum -c "SHA256SUMS-windows-${ARCH}.txt"
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mote-windows-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/Mote-*-windows-${{ matrix.arch }}.zip
+            dist/SHA256SUMS-windows-${{ matrix.arch }}.txt
 
   package-cli:
     name: Package Standalone CLI (${{ matrix.goos }}/${{ matrix.goarch }})
@@ -476,7 +505,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build and archive standalone CLI + Agent Skill
+      - name: Build and archive standalone CLI + 4 Bundled Agent Skills
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           COMMIT: ${{ needs.verify.outputs.commit }}
@@ -512,8 +541,10 @@ jobs:
 
           ENTRIES=("${BIN_NAME}")
           mkdir -p "${STAGE}/skills"
-          cp -R skills/mote "${STAGE}/skills/mote"
-          ENTRIES+=("skills/mote")
+          for sk in mote mote-inbox-organizer mote-workspace-lint mote-agent-memory; do
+            cp -R "skills/${sk}" "${STAGE}/skills/${sk}"
+            ENTRIES+=("skills/${sk}")
+          done
           for doc in README.md LICENSE; do
             if [[ -f "${doc}" ]]; then
               cp "${doc}" "${STAGE}/${doc}"
@@ -527,11 +558,13 @@ jobs:
             TAR_LIST="$(tar -tzf "dist/${ARCHIVE_NAME}")"
             grep -qx "${BIN_NAME}" <<< "${TAR_LIST}"
             grep -qx "skills/mote/SKILL.md" <<< "${TAR_LIST}"
+            grep -qx "skills/mote-agent-memory/SKILL.md" <<< "${TAR_LIST}"
           else
             (cd "${STAGE}" && zip -q -r "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "${ENTRIES[@]}")
             ZIP_LIST="$(unzip -Z1 "dist/${ARCHIVE_NAME}")"
             grep -qx "${BIN_NAME}" <<< "${ZIP_LIST}"
             grep -qx "skills/mote/SKILL.md" <<< "${ZIP_LIST}"
+            grep -qx "skills/mote-agent-memory/SKILL.md" <<< "${ZIP_LIST}"
           fi
 
           SUMS="SHA256SUMS-cli-${TARGET_GOOS}-${TARGET_GOARCH}.txt"
@@ -555,7 +588,8 @@ jobs:
     needs:
       - verify
       - package-macos
-      - package-cross
+      - package-linux
+      - package-windows
       - package-cli
     runs-on: ubuntu-latest
     timeout-minutes: 15

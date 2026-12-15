@@ -268,3 +268,22 @@ func TestUpdateStateCooldown(t *testing.T) {
 		t.Fatal("expected ShouldAutoCheck == false when MOTE_NO_UPDATE_CHECK=1")
 	}
 }
+
+func TestFindMacAppBundleElectronSidecar(t *testing.T) {
+	cases := []struct {
+		execPath string
+		wantApp  string
+		wantOK   bool
+	}{
+		{"/Applications/Mote.app/Contents/MacOS/mote", "/Applications/Mote.app", true},
+		{"/Applications/Mote.app/Contents/Resources/bin/mote-sidecar", "/Applications/Mote.app", true},
+		{"/Users/test/Applications/Mote.app/Contents/Resources/mote-sidecar", "/Users/test/Applications/Mote.app", true},
+		{"/usr/local/bin/mote", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := FindMacAppBundle(tc.execPath)
+		if ok != tc.wantOK || got != tc.wantApp {
+			t.Errorf("FindMacAppBundle(%q) = (%q, %v), want (%q, %v)", tc.execPath, got, ok, tc.wantApp, tc.wantOK)
+		}
+	}
+}

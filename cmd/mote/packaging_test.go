@@ -158,8 +158,8 @@ func TestPackagingAssetsAndWorkflowPresent(t *testing.T) {
 		"workflow_dispatch:",
 		"contents: write",
 		"go-version-file: go.mod",
-		"./scripts/package_macos.sh",
-		"./scripts/package_linux.sh",
+		"desktop/scripts/package-macos.mjs",
+		"electron-builder",
 		"./scripts/gen_dist_manifests.sh",
 		"APPLE_ID",
 		"APPLE_TEAM_ID",
@@ -169,24 +169,23 @@ func TestPackagingAssetsAndWorkflowPresent(t *testing.T) {
 		"softprops/action-gh-release@v2",
 		"generate_release_notes: true",
 		"SHA256SUMS.txt",
-		"appimagetool-x86_64.AppImage",
-		"APPIMAGE_EXTRACT_AND_RUN=1",
-		"--artifacts-file",
-		"dist/Mote-*-${{ matrix.goos }}-${{ matrix.goarch }}.AppImage",
+		"package-macos:",
+		"package-linux:",
+		"package-windows:",
+		"release-assets/*.dmg",
 		"release-assets/*.deb",
 		"release-assets/*.AppImage",
+		"release-assets/*.zip",
 		"mote.rb",
 		"Lynrando.Mote.installer.yaml",
 		"package-cli:",
 		"-tags cli",
 		"skills/mote/SKILL.md",
+		"skills/mote-agent-memory/SKILL.md",
 	} {
 		if !strings.Contains(workflowText, needle) {
 			t.Errorf("%s missing expected workflow directive %q", workflowPath, needle)
 		}
-	}
-	if strings.Contains(workflowText, "CLEAN_VER") {
-		t.Errorf("%s should not duplicate CLEAN_VER normalization from scripts/package_linux.sh", workflowPath)
 	}
 
 	linuxScriptPath := filepath.Join(repoRoot, "scripts", "package_linux.sh")
@@ -857,7 +856,6 @@ func TestPackagingDistManifestsGenerator(t *testing.T) {
 		`desc "`,
 		`homepage "https://github.com/Lynrando/Mote"`,
 		`app "Mote.app"`,
-		`binary "#{appdir}/Mote.app/Contents/MacOS/mote"`,
 	} {
 		if !strings.Contains(caskText, want) {
 			t.Errorf("mote.rb missing %q:\n%s", want, caskText)

@@ -49,7 +49,7 @@ jobs:
           CGO_ENABLED=0 go vet -tags cli ./cmd/mote
           CGO_ENABLED=0 go build ./...
           CGO_ENABLED=0 go build -tags cli ./cmd/mote
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/mote-sidecar ./cmd/mote
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/mote-sidecar ./cmd/mote-sidecar
       - name: Run Go Unit Tests
         run: |
           set -euo pipefail

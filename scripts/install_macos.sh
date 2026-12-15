@@ -266,7 +266,9 @@ hdiutil detach "${MOUNT_DIR}" -quiet >/dev/null 2>&1 || hdiutil detach "${MOUNT_
 MOUNTED=false
 
 log "Installed: ${DEST_APP}"
-if [[ -x "${DEST_APP}/Contents/MacOS/mote" ]]; then
+if [[ -x "${DEST_APP}/Contents/Resources/bin/mote-sidecar" ]]; then
+  log "Version: $("${DEST_APP}/Contents/Resources/bin/mote-sidecar" --version)"
+elif [[ -x "${DEST_APP}/Contents/MacOS/mote" ]]; then
   log "Version: $("${DEST_APP}/Contents/MacOS/mote" --version)"
 fi
 

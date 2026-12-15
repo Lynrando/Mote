@@ -89,8 +89,9 @@ export default async function afterPack(context) {
       }
     }
 
-    // On Apple Silicon (arm64, arch === 3 in builder-util), all Macs have Metal GPU -> SwiftShader software Vulkan is unused
-    if (arch === 3 || process.arch === 'arm64') {
+    // On Apple Silicon (Arch.arm64 === 3 in builder-util), all Macs have Metal GPU -> SwiftShader software Vulkan is unused.
+    // Never check host process.arch here so arm64 CI runners cross-packaging x64 keep SwiftShader intact for older Intel Macs.
+    if (arch === 3) {
       for (const f of ['libvk_swiftshader.dylib', 'vk_swiftshader_icd.json']) {
         const p = path.join(efBase, 'Libraries', f);
         if (fs.existsSync(p)) {

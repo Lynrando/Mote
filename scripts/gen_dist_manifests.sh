@@ -183,8 +183,14 @@ fi
 
 DARWIN_ARM64_DMG="Mote-${RELEASE_TAG}-darwin-arm64.dmg"
 DARWIN_AMD64_DMG="Mote-${RELEASE_TAG}-darwin-amd64.dmg"
-WINDOWS_AMD64_ZIP="mote-${RELEASE_TAG}-windows-amd64.zip"
-WINDOWS_ARM64_ZIP="mote-${RELEASE_TAG}-windows-arm64.zip"
+WINDOWS_AMD64_ZIP="Mote-${RELEASE_TAG}-windows-amd64.zip"
+WINDOWS_ARM64_ZIP="Mote-${RELEASE_TAG}-windows-arm64.zip"
+WIN_NESTED_EXE="Mote.exe"
+if [[ -z "$(lookup_sha256 "${WINDOWS_AMD64_ZIP}")" ]]; then
+  WINDOWS_AMD64_ZIP="mote-${RELEASE_TAG}-windows-amd64.zip"
+  WINDOWS_ARM64_ZIP="mote-${RELEASE_TAG}-windows-arm64.zip"
+  WIN_NESTED_EXE="mote.exe"
+fi
 
 DARWIN_ARM64_RAW="$(lookup_sha256 "${DARWIN_ARM64_DMG}")"
 DARWIN_AMD64_RAW="$(lookup_sha256 "${DARWIN_AMD64_DMG}")"
@@ -227,13 +233,12 @@ cask "mote" do
 
   url "${CASK_URL}"
   name "Mote"
-  desc "Local-first Markdown notes, Collections, and infinite vector Canvas"
+  desc "Local-first Markdown notes, Inbox, Agent Skills, Memory, Collections, and infinite vector Canvas"
   homepage "https://github.com/${REPO}"
 
   depends_on macos: ">= :ventura"
 
   app "Mote.app"
-  binary "#{appdir}/Mote.app/Contents/MacOS/mote"
 
   zap trash: [
     "~/.mote",
@@ -275,7 +280,7 @@ PackageName: Mote
 PackageUrl: https://github.com/${REPO}
 License: MIT
 LicenseUrl: https://github.com/${REPO}/blob/main/LICENSE
-ShortDescription: Local-first pure-Go Markdown notes, Collections, and infinite vector Canvas.
+ShortDescription: Local-first Markdown notes, Agent Skills, Memory, Collections, and infinite vector Canvas.
 Moniker: mote
 Tags:
   - canvas
@@ -297,7 +302,7 @@ PackageVersion: ${CLEAN_VERSION}
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-  - RelativeFilePath: mote.exe
+  - RelativeFilePath: ${WIN_NESTED_EXE}
     PortableCommandAlias: mote
 Protocols:
   - mote
