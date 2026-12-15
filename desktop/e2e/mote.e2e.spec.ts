@@ -757,6 +757,43 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(preview).toContainText('SELECT base_id, label_value');
     await expect(preview).not.toContainText('sql');
 
+    // Also verify htmlBlock notes render real sandboxed miniature visual previews in Home Grid
+    const htmlNoteRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiHeaders() },
+      body: JSON.stringify({
+        title: 'Live Architecture HTML Card',
+        tags: ['design'],
+        content: [
+          '<!-- mote:html -->',
+          '<div style="padding:16px;border-radius:12px;background:var(--mote-surface);border:1px solid var(--mote-border)">',
+          '  <h3 style="margin:0 0 8px;font-size:15px">System Throughput</h3>',
+          '  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">',
+          '    <div style="padding:10px;border-radius:8px;background:var(--mote-accent-soft)"><strong>99.98%</strong></div>',
+          '    <div style="padding:10px;border-radius:8px;background:var(--mote-card)"><strong>12 ms</strong></div>',
+          '  </div>',
+          '</div>',
+          '<!-- /mote:html -->',
+        ].join('\n'),
+      }),
+    });
+    expect(htmlNoteRes.status).toBe(201);
+
+    const htmlCard = page.locator('.mote-card', { hasText: 'Live Architecture HTML Card' }).first();
+    await expect(htmlCard).toBeVisible({ timeout: 10_000 });
+    const htmlPreview = htmlCard.locator('[data-mote-html-preview="true"]');
+    await expect(htmlPreview).toBeVisible({ timeout: 10_000 });
+    const iframe = htmlPreview.locator('iframe');
+    await expect(iframe).toBeVisible({ timeout: 10_000 });
+    expect(await iframe.getAttribute('sandbox')).toBe('');
+    const srcDoc = (await iframe.getAttribute('srcdoc')) || '';
+    expect(srcDoc).toContain('System Throughput');
+    expect(srcDoc).toContain('99.98%');
+
+    // Verify Electron preload exposes relaunchAfterUpdate for auto-update Restart button
+    const hasRelaunchBridge = await page.evaluate(() => typeof window.moteDesktop?.relaunchAfterUpdate === 'function');
+    expect(hasRelaunchBridge).toBe(true);
+
     // Global invariant: zero uncaught page errors across the entire E2E session
     expect(pageErrors).toEqual([]);
   });

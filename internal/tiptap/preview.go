@@ -34,10 +34,19 @@ type PreviewBlock struct {
 	Variant    string             `json:"variant,omitempty"`
 	Checked    bool               `json:"checked,omitempty"`
 	BlobHash   string             `json:"blob_hash,omitempty"`
+	HTML       string             `json:"html,omitempty"`
+	HTMLState  string             `json:"html_state,omitempty"`
+	HTMLHeight int                `json:"html_height,omitempty"`
 	TableRows  int                `json:"table_rows,omitempty"`
 	TableCols  int                `json:"table_cols,omitempty"`
 	TableCells [][]string         `json:"table_cells,omitempty"`
 }
+
+const (
+	maxPreviewHTMLBytes      = 64 * 1024
+	maxPreviewHTMLStateBytes = 16 * 1024
+	maxPreviewHTMLPerNote    = 2
+)
 
 type rawPreviewMark struct {
 	Type  string         `json:"type"`
@@ -64,11 +73,12 @@ func ExtractPreviewBlocks(rawJSON json.RawMessage, limit int) ([]PreviewBlock, s
 	}
 	blocks := make([]PreviewBlock, 0, min(limit, 9))
 	var firstImage string
-	collectPreviewBlocks(root.Content, &blocks, &firstImage, limit)
+	var htmlCount int
+	collectPreviewBlocks(root.Content, &blocks, &firstImage, &htmlCount, limit)
 	return blocks, firstImage
 }
 
-func collectPreviewBlocks(nodes []rawPreviewNode, out *[]PreviewBlock, firstImg *string, limit int) {
+func collectPreviewBlocks(nodes []rawPreviewNode, out *[]PreviewBlock, firstImg *string, htmlCount *int, limit int) {
 	for _, n := range nodes {
 		if len(*out) >= limit {
 			return
@@ -102,7 +112,7 @@ func collectPreviewBlocks(nodes []rawPreviewNode, out *[]PreviewBlock, firstImg 
 					return
 				}
 				if ch.Type == "toggleHeadingContent" || ch.Type == "toggleBlockContent" {
-					collectPreviewBlocks(ch.Content, out, firstImg, limit)
+					collectPreviewBlocks(ch.Content, out, firstImg, htmlCount, limit)
 				}
 			}
 
@@ -311,7 +321,17 @@ func collectPreviewBlocks(nodes []rawPreviewNode, out *[]PreviewBlock, firstImg 
 				continue
 			}
 			sum := SummarizeHTMLBlock(rawHTML)
-			mb := PreviewBlock{Kind: "html"}
+			mb := PreviewBlock{
+				Kind:       "html",
+				HTMLHeight: sum.EstimatedHeight,
+			}
+			if *htmlCount < maxPreviewHTMLPerNote && len(rawHTML) <= maxPreviewHTMLBytes {
+				mb.HTML = rawHTML
+				if stateJSON, _ := n.Attrs["state"].(string); strings.TrimSpace(stateJSON) != "" && len(stateJSON) <= maxPreviewHTMLStateBytes {
+					mb.HTMLState = stateJSON
+				}
+				*htmlCount++
+			}
 			if sum.Title != "" {
 				mb.Text = truncatePreviewRunes(sum.Title, 44)
 			} else if len(sum.Lines) > 0 {
@@ -358,12 +378,12 @@ func collectPreviewBlocks(nodes []rawPreviewNode, out *[]PreviewBlock, firstImg 
 				if len(*out) >= limit {
 					return
 				}
-				collectPreviewBlocks(col.Content, out, firstImg, limit)
+				collectPreviewBlocks(col.Content, out, firstImg, htmlCount, limit)
 			}
 
 		default:
 			if len(n.Content) > 0 {
-				collectPreviewBlocks(n.Content, out, firstImg, limit)
+				collectPreviewBlocks(n.Content, out, firstImg, htmlCount, limit)
 			}
 		}
 	}

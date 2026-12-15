@@ -575,6 +575,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadAllFromSidecar, openDeepLink, pushToast]);
 
+  // Gentle background update check after startup (respects Go's 6-hour cooldown & MOTE_NO_UPDATE_CHECK).
+  const autoCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!ready || autoCheckedRef.current || !desktopSettings.auto_check_updates || !window.moteDesktop?.isElectron) {
+      return;
+    }
+    autoCheckedRef.current = true;
+    const timer = window.setTimeout(() => {
+      void apiRef.current.checkForUpdates({ auto: true }).catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [ready, desktopSettings.auto_check_updates]);
+
   const createAndOpenNote = useCallback(
     async (opts?: { folderId?: string | null; title?: string; databaseId?: string | null }) => {
       try {

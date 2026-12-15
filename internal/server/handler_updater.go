@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +21,9 @@ type UpdateStatusDTO struct {
 	ReleaseNotes    string `json:"release_notes,omitempty"`
 	ReleaseURL      string `json:"release_url,omitempty"`
 	AssetName       string `json:"asset_name,omitempty"`
+	TargetPath      string `json:"target_path,omitempty"`
+	Flavor          string `json:"flavor,omitempty"`
+	Method          string `json:"method,omitempty"`
 	DownloadedBytes int64  `json:"downloaded_bytes,omitempty"`
 	TotalBytes      int64  `json:"total_bytes,omitempty"`
 	Percent         int    `json:"percent,omitempty"`
@@ -70,6 +76,27 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	// Respect the 6-hour cooldown & MOTE_NO_UPDATE_CHECK when called by automatic startup checks.
+	autoMode := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("auto")), "1") ||
+		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("auto")), "true")
+	if autoMode {
+		s.updater.mu.Lock()
+		busy := s.updater.downloading || s.updater.dto.State == "ready"
+		s.updater.mu.Unlock()
+		if busy {
+			writeJSON(w, http.StatusOK, s.snapshotUpdateStatus())
+			return
+		}
+		dataDir := ""
+		if s.cfg != nil {
+			dataDir = s.cfg.DataDir
+		}
+		if !updater.ShouldAutoCheck(dataDir, time.Now(), updater.DefaultCheckInterval) {
+			writeJSON(w, http.StatusOK, s.snapshotUpdateStatus())
+			return
+		}
+	}
+
 	client := s.updaterClient()
 	s.updater.mu.Lock()
 	s.updater.dto.State = "checking"
@@ -108,6 +135,8 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		LatestVersion:   res.LatestVersion,
 		UpdateAvailable: res.UpdateAvailable,
 		AssetName:       res.AssetName(),
+		TargetPath:      res.TargetPath,
+		Flavor:          string(res.Flavor),
 		LastCheckedAt:   now.UnixMilli(),
 	}
 	if res.UpdateAvailable {
@@ -178,6 +207,10 @@ func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 		if applied != nil {
 			s.updater.dto.RelaunchNeeded = applied.RelaunchNeeded
 			s.updater.dto.InstallerPath = applied.InstallerPath
+			if applied.TargetPath != "" {
+				s.updater.dto.TargetPath = applied.TargetPath
+			}
+			s.updater.dto.Method = string(applied.Method)
 		}
 	}()
 
@@ -185,6 +218,15 @@ func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ManagedByHost bool `json:"managed_by_host"`
+	}
+	if r.Body != nil {
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, 4096)); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+			_ = json.Unmarshal(raw, &req)
+		}
+	}
+
 	s.updater.mu.Lock()
 	applied := s.updater.lastApply
 	check := s.updater.lastCheck
@@ -195,7 +237,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "not_ready", "no downloaded update ready to apply")
 		return
 	}
-	if applied.RelaunchNeeded {
+	if applied.RelaunchNeeded && !req.ManagedByHost {
 		if err := updater.Relaunch(applied.TargetPath, check.Flavor); err != nil {
 			writeErrorJSON(w, http.StatusInternalServerError, "relaunch_failed", err.Error())
 			return

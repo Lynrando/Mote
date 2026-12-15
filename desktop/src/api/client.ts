@@ -791,16 +791,17 @@ export class MoteApiClient {
     return this.request('GET', '/api/v1/update/status');
   }
 
-  checkForUpdates(): Promise<UpdateStatus> {
-    return this.request('POST', '/api/v1/update/check', {});
+  checkForUpdates(opts?: { auto?: boolean }): Promise<UpdateStatus> {
+    const qs = opts?.auto ? '?auto=1' : '';
+    return this.request('POST', `/api/v1/update/check${qs}`, {});
   }
 
   downloadUpdate(): Promise<UpdateStatus> {
     return this.request('POST', '/api/v1/update/download', {});
   }
 
-  applyUpdate(): Promise<UpdateStatus> {
-    return this.request('POST', '/api/v1/update/apply', {});
+  applyUpdate(opts?: { managedByHost?: boolean }): Promise<UpdateStatus> {
+    return this.request('POST', '/api/v1/update/apply', opts?.managedByHost ? { managed_by_host: true } : {});
   }
 
   // --- Inbox (Memos-style zero-friction capture & 2-stage lifecycle) ---

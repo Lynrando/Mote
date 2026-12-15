@@ -93,6 +93,7 @@ export class GoSidecar {
       GOGC: '35',
       GOMEMLIMIT: '36MiB',
       ...(opts.sessionToken ? { MOTE_SESSION_TOKEN: opts.sessionToken } : {}),
+      ...(process.env.MOTE_E2E || process.env.MOTE_BENCH_OUT ? { MOTE_NO_UPDATE_CHECK: '1' } : {}),
     };
 
     const child = spawn(opts.binaryPath, args, {

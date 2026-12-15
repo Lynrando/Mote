@@ -1,6 +1,8 @@
 package tiptap
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -77,5 +79,58 @@ WHERE priority = 1;
 	}
 	if tblBlk == nil || tblBlk.TableRows < 2 || tblBlk.TableCols != 3 || len(tblBlk.TableCells) < 2 {
 		t.Fatalf("unexpected miniature table preview: %+v", tblBlk)
+	}
+}
+
+func TestExtractPreviewBlocksHTMLBlockPayloadAndCaps(t *testing.T) {
+	doc := map[string]any{
+		"type": "doc",
+		"content": []any{
+			map[string]any{
+				"type": "htmlBlock",
+				"attrs": map[string]any{
+					"html":  `<div style="padding:12px"><h3>Metrics</h3><svg viewBox="0 0 200 100"><rect width="200" height="100"/></svg></div>`,
+					"state": `{"tab":"overview"}`,
+				},
+			},
+			map[string]any{
+				"type": "htmlBlock",
+				"attrs": map[string]any{
+					"html": `<div><p>Second HTML card</p></div>`,
+				},
+			},
+			map[string]any{
+				"type": "htmlBlock",
+				"attrs": map[string]any{
+					"html": `<div><p>Third HTML card exceeds per-note visual cap</p></div>`,
+				},
+			},
+			map[string]any{
+				"type": "htmlBlock",
+				"attrs": map[string]any{
+					"html": "<div>" + strings.Repeat("a", maxPreviewHTMLBytes+64) + "</div>",
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, _ := ExtractPreviewBlocks(raw, 9)
+	if len(blocks) != 4 {
+		t.Fatalf("expected 4 html preview blocks, got %d", len(blocks))
+	}
+	if blocks[0].Kind != "html" || blocks[0].Text != "Metrics" || blocks[0].HTML == "" || blocks[0].HTMLState != `{"tab":"overview"}` || blocks[0].HTMLHeight <= 0 {
+		t.Fatalf("unexpected first htmlBlock preview: %+v", blocks[0])
+	}
+	if blocks[1].HTML == "" {
+		t.Fatalf("expected second htmlBlock to include visual HTML payload")
+	}
+	if blocks[2].HTML != "" {
+		t.Fatalf("expected third htmlBlock to omit HTML payload due to per-note cap, got len=%d", len(blocks[2].HTML))
+	}
+	if blocks[3].HTML != "" {
+		t.Fatalf("expected oversized htmlBlock to omit HTML payload, got len=%d", len(blocks[3].HTML))
 	}
 }

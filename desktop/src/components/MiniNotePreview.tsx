@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, FileText, GitBranch, Image as ImageIcon, Layers, Paperclip, Shapes } from 'lucide-react';
 import type { MoteApiClient } from '../api/client';
 import { useRenderedLatex } from '../utils/katex';
@@ -435,6 +435,281 @@ function MiniTable({
 }
 
 /* -------------------------------------------------------------------------- */
+/* Miniature Live Sandboxed HTML Block Visual Preview                         */
+/* -------------------------------------------------------------------------- */
+
+const MINI_HTML_VIRTUAL_WIDTH = 480;
+const MINI_HTML_MAX_STATE_BYTES = 16 * 1024;
+const MINI_HTML_STATIC_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https: data:; img-src mote-asset: http://127.0.0.1:* http://localhost:* https: data: blob:; font-src https: data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+const MINI_HTML_SCRIPT_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data:; img-src mote-asset: http://127.0.0.1:* http://localhost:* https: data: blob:; font-src https: data:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+
+function previewThemeVarsCss(dark: boolean): string {
+  return dark
+    ? `--mote-bg:#14171f;--mote-page-bg:#14171f;--mote-surface:#1c202a;--mote-card:#202531;--mote-fg:#f1f5f9;--mote-text:#f1f5f9;--mote-muted:#94a3b8;--mote-border:rgba(255,255,255,0.1);--mote-accent:#3b9cff;--mote-link:#3b9cff;--mote-accent-soft:rgba(59,156,255,0.16);--mote-font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;--mote-font-mono:"SF Mono",Menlo,Monaco,Consolas,monospace;color-scheme:dark;`
+    : `--mote-bg:#ffffff;--mote-page-bg:#ffffff;--mote-surface:#f8fafc;--mote-card:#ffffff;--mote-fg:#0f172a;--mote-text:#0f172a;--mote-muted:#64748b;--mote-border:rgba(15,23,42,0.1);--mote-accent:#007aff;--mote-link:#007aff;--mote-accent-soft:rgba(0,122,255,0.12);--mote-font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;--mote-font-mono:"SF Mono",Menlo,Monaco,Consolas,monospace;color-scheme:light;`;
+}
+
+function estimateSvgVirtualHeight(rawHTML: string, virtualWidth: number): number | null {
+  const m = /<svg\b[^>]*\bviewBox=["']\s*[-+]?[\d.]+\s+[-+]?[\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i.exec(rawHTML);
+  if (!m) return null;
+  const vbW = Number(m[1]);
+  const vbH = Number(m[2]);
+  if (!Number.isFinite(vbW) || !Number.isFinite(vbH) || vbW <= 0 || vbH <= 0) return null;
+  return Math.max(80, Math.min(480, Math.round((virtualWidth * vbH) / vbW)));
+}
+
+function buildMiniHtmlSrcDoc(
+  rawHTML: string,
+  stateJson: string | undefined,
+  dark: boolean,
+  needsScripts: boolean,
+  nonce: string,
+  blobUrl: (sha256: string) => string,
+): string {
+  const vars = previewThemeVarsCss(dark);
+  const csp = needsScripts ? MINI_HTML_SCRIPT_CSP : MINI_HTML_STATIC_CSP;
+
+  const safeState = (() => {
+    try {
+      const s = stateJson?.trim() || '{}';
+      if (s.length <= MINI_HTML_MAX_STATE_BYTES && JSON.parse(s) !== undefined) {
+        return s.replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+      }
+    } catch {
+      // fall back
+    }
+    return '{}';
+  })();
+
+  const scriptShim = needsScripts
+    ? `<script>(function(){
+var NONCE=${JSON.stringify(nonce)};
+var _state=${safeState};
+var _dark=${dark ? 'true' : 'false'};
+window.mote={
+  getState:function(){return JSON.parse(JSON.stringify(_state));},
+  setState:function(){return window.mote.getState();},
+  navigate:function(){},
+  queryCollection:function(){return Promise.resolve({records:[],rows:[],properties:[],views:[]});},
+  onDataChange:function(){return function(){};},
+  onThemeChange:function(){return function(){};},
+  getTheme:function(){return _dark?'dark':'light';}
+};
+function report(){
+  var b=document.body;
+  var h=b?Math.max(b.scrollHeight,Math.ceil(b.getBoundingClientRect().height)):48;
+  parent.postMessage({__moteMiniHtmlResize:true,nonce:NONCE,height:Math.min(Math.max(Math.ceil(h),48),1200)},'*');
+}
+document.addEventListener('DOMContentLoaded',report);
+window.addEventListener('load',function(){report();setTimeout(report,150);});
+})();</script>`
+    : '';
+
+  const injectedHead = `<meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="${csp}"/>
+<style id="__mote_mini_theme">
+:root{${vars}}
+html,body{margin:0;padding:0;height:auto!important;min-height:0!important;background:transparent;color:var(--mote-fg);font-family:var(--mote-font-sans);overflow:hidden!important;pointer-events:none!important;user-select:none!important;-webkit-user-select:none!important;}
+*{box-sizing:border-box;}
+img,svg,canvas{max-width:100%;}
+a{color:var(--mote-link);}
+</style>${scriptShim}`;
+
+  const rewritten = rawHTML.replace(
+    /(["'(])(?:\.?\/)?assets\/([a-fA-F0-9]{32,64})(?=["')?#])/g,
+    (_m, prefix: string, sha: string) => `${prefix}${blobUrl(sha)}`,
+  );
+  const trimmed = rewritten.trim();
+  const themeName = dark ? 'dark' : 'light';
+
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    let out = rewritten.replace(/<html([^>]*)>/i, (_full, attrs: string) => {
+      let nextAttrs = attrs;
+      if (!/\bdata-theme=/i.test(nextAttrs)) {
+        nextAttrs += ` data-theme="${themeName}"`;
+      }
+      if (dark) {
+        if (/\bclass=["']([^"']*)["']/i.test(nextAttrs)) {
+          nextAttrs = nextAttrs.replace(/\bclass=["']([^"']*)["']/i, (_cm, cls: string) =>
+            /\bdark\b/.test(cls) ? `class="${cls}"` : `class="${cls} dark"`,
+          );
+        } else {
+          nextAttrs += ' class="dark"';
+        }
+      }
+      return `<html${nextAttrs}>`;
+    });
+    if (/<head[\s>]/i.test(out)) {
+      return out.replace(/<head([^>]*)>/i, `<head$1>${injectedHead}`);
+    }
+    if (/<html([^>]*)>/i.test(out)) {
+      return out.replace(/<html([^>]*)>/i, `<html$1><head>${injectedHead}</head>`);
+    }
+    return out;
+  }
+
+  return `<!doctype html><html class="${dark ? 'dark' : ''}" data-theme="${themeName}"><head>${injectedHead}</head><body>${rewritten}</body></html>`;
+}
+
+const MiniHtmlBlock = React.memo(function MiniHtmlBlock({
+  html,
+  htmlState,
+  htmlHeight,
+  label,
+  compact,
+  isSoleBlock,
+  isHero,
+  isDark,
+  blobUrl,
+}: {
+  html: string;
+  htmlState?: string;
+  htmlHeight?: number;
+  label: string;
+  compact: boolean;
+  isSoleBlock: boolean;
+  isHero: boolean;
+  isDark: boolean;
+  blobUrl: (sha256: string) => string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const nonceRef = useRef(`mmh-${Math.random().toString(36).slice(2, 10)}`);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({
+    w: compact ? 148 : 196,
+    h: compact ? 52 : 184,
+  });
+  const [measuredVirtualH, setMeasuredVirtualH] = useState<number | null>(null);
+
+  const needsScripts = useMemo(() => /<script[\s>]/i.test(html), [html]);
+
+  useEffect(() => {
+    setMeasuredVirtualH(null);
+  }, [html, htmlState]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 24) {
+        setContainerSize((prev) =>
+          prev.w === w && (h <= 24 || prev.h === h) ? prev : { w, h: h > 24 ? h : prev.h },
+        );
+      }
+    };
+    updateSize();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateSize);
+      ro.observe(el);
+    }
+
+    let io: IntersectionObserver | null = null;
+    if (!visible && typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setVisible(true);
+            io?.disconnect();
+          }
+        },
+        { rootMargin: '180px' },
+      );
+      io.observe(el);
+    }
+
+    return () => {
+      ro?.disconnect();
+      io?.disconnect();
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!needsScripts || !visible) return;
+    const onMessage = (ev: MessageEvent) => {
+      const d = ev.data as Record<string, unknown> | null;
+      if (!d || d.__moteMiniHtmlResize !== true || d.nonce !== nonceRef.current) return;
+      if (typeof d.height === 'number' && Number.isFinite(d.height) && d.height >= 40) {
+        setMeasuredVirtualH(d.height);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [needsScripts, visible]);
+
+  const srcDoc = useMemo(() => {
+    if (!visible) return '';
+    return buildMiniHtmlSrcDoc(html, htmlState, isDark, needsScripts, nonceRef.current, blobUrl);
+  }, [blobUrl, html, htmlState, isDark, needsScripts, visible]);
+
+  const scale = Math.max(0.22, Math.min(0.65, containerSize.w / MINI_HTML_VIRTUAL_WIDTH));
+  const estimatedVirtualH = useMemo(() => {
+    if (measuredVirtualH !== null) return measuredVirtualH;
+    const svgH = estimateSvgVirtualHeight(html, MINI_HTML_VIRTUAL_WIDTH);
+    if (svgH !== null) {
+      return Math.max(svgH, htmlHeight || 0);
+    }
+    return htmlHeight && htmlHeight > 0 ? htmlHeight : 180;
+  }, [html, htmlHeight, measuredVirtualH]);
+
+  const headroom = measuredVirtualH !== null ? 1.02 : 1.24;
+  const minSlotH = compact ? 44 : isHero ? 88 : 50;
+  const maxSlotH = compact ? 66 : isHero ? 176 : 116;
+  const scaledNaturalH = Math.ceil(estimatedVirtualH * headroom * scale) + 8;
+  const slotHeight = isSoleBlock ? containerSize.h : Math.max(minSlotH, Math.min(maxSlotH, scaledNaturalH));
+  const isOverflowing = isSoleBlock
+    ? measuredVirtualH !== null && measuredVirtualH * scale > containerSize.h + 6
+    : scaledNaturalH > maxSlotH + 8;
+  const iframeVirtualH = Math.max(Math.ceil(slotHeight / scale) + 24, estimatedVirtualH);
+
+  return (
+    <div
+      ref={containerRef}
+      data-mote-html-preview="true"
+      aria-label={label}
+      style={isSoleBlock ? undefined : { height: `${slotHeight}px` }}
+      className={`pointer-events-none relative w-full select-none overflow-hidden rounded-[7px] ${
+        isSoleBlock ? 'h-full min-h-[120px] flex-1' : 'shrink-0'
+      }`}
+    >
+      {visible ? (
+        <iframe
+          title={label}
+          tabIndex={-1}
+          aria-hidden="true"
+          sandbox={needsScripts ? 'allow-scripts' : ''}
+          srcDoc={srcDoc}
+          style={{
+            width: `${MINI_HTML_VIRTUAL_WIDTH}px`,
+            height: `${iframeVirtualH}px`,
+            transform: `scale(${scale})`,
+            transformOrigin: 'top left',
+          }}
+          className="pointer-events-none block border-0 bg-transparent"
+        />
+      ) : (
+        <div className="h-full w-full rounded-[7px] bg-[var(--mote-surface-subtle)]/70" />
+      )}
+      {isOverflowing && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[14px]"
+          style={{
+            background: 'linear-gradient(to bottom, transparent, var(--mote-card))',
+          }}
+        />
+      )}
+    </div>
+  );
+});
+
+/* -------------------------------------------------------------------------- */
 /* Main Miniature Structured Note Preview Component                           */
 /* -------------------------------------------------------------------------- */
 
@@ -442,6 +717,7 @@ export interface MiniNotePreviewProps {
   blocks: PreviewBlock[];
   maxBlocks?: number;
   compact?: boolean;
+  isDark?: boolean;
   blobUrl: (sha256: string) => string;
 }
 
@@ -449,13 +725,23 @@ export const MiniNotePreview = React.memo(function MiniNotePreview({
   blocks,
   maxBlocks = 9,
   compact = false,
+  isDark,
   blobUrl,
 }: MiniNotePreviewProps) {
   const visible = blocks.slice(0, maxBlocks);
+  const resolvedDark =
+    typeof isDark === 'boolean'
+      ? isDark
+      : typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const maxLiveHtml = compact ? 1 : 2;
+  let liveHtmlRendered = 0;
   if (visible.length === 0) return null;
 
+  const isSoleHtmlCard =
+    !compact && visible.length === 1 && visible[0]?.kind === 'html' && Boolean(visible[0]?.html?.trim());
+
   return (
-    <div className={`flex min-w-0 flex-col ${compact ? 'gap-[3px]' : 'gap-[4px]'}`}>
+    <div className={`flex min-w-0 flex-col ${isSoleHtmlCard ? 'h-full' : ''} ${compact ? 'gap-[3px]' : 'gap-[4px]'}`}>
       {visible.map((b, i) => {
         switch (b.kind) {
           case 'heading': {
@@ -689,6 +975,23 @@ export const MiniNotePreview = React.memo(function MiniNotePreview({
           }
 
           case 'html': {
+            if (b.html && b.html.trim() && liveHtmlRendered < maxLiveHtml) {
+              liveHtmlRendered += 1;
+              return (
+                <MiniHtmlBlock
+                  key={i}
+                  html={b.html}
+                  htmlState={b.html_state}
+                  htmlHeight={b.html_height}
+                  label={b.text || 'HTML block preview'}
+                  compact={compact}
+                  isSoleBlock={isSoleHtmlCard}
+                  isHero={!compact && visible.length <= 2}
+                  isDark={resolvedDark}
+                  blobUrl={blobUrl}
+                />
+              );
+            }
             return (
               <div
                 key={i}

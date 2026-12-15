@@ -213,6 +213,9 @@ export interface PreviewBlock {
   variant?: string;
   checked?: boolean;
   blob_hash?: string;
+  html?: string;
+  html_state?: string;
+  html_height?: number;
   table_rows?: number;
   table_cols?: number;
   table_cells?: string[][];
@@ -527,6 +530,9 @@ export interface UpdateStatus {
   release_notes?: string;
   release_url?: string;
   asset_name?: string;
+  target_path?: string;
+  flavor?: string;
+  method?: string;
   downloaded_bytes?: number;
   total_bytes?: number;
   percent?: number;

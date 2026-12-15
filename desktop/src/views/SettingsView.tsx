@@ -333,6 +333,7 @@ export default function SettingsView({
 
   // Software updater state
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [restartingUpdate, setRestartingUpdate] = useState(false);
 
   // Shortcuts recording state
   const [recordingHotkey, setRecordingHotkey] = useState(false);
@@ -1569,7 +1570,9 @@ export default function SettingsView({
                     </div>
                   ) : updateStatus?.state === 'ready' ? (
                     <span className="text-emerald-600 dark:text-emerald-400">
-                      {updateStatus.latest_version || 'Update'} installed · Restart to apply
+                      {updateStatus.relaunch_needed === false
+                        ? `${updateStatus.latest_version || 'Update'} downloaded · Open installer to finish`
+                        : `${updateStatus.latest_version || 'Update'} installed · Restart to apply`}
                     </span>
                   ) : updateStatus?.state === 'error' && updateStatus.error ? (
                     <span className="text-[var(--mote-danger)]">Mote {version} · {updateStatus.error}</span>
@@ -1606,21 +1609,52 @@ export default function SettingsView({
                 ) : updateStatus?.state === 'ready' ? (
                   <button
                     type="button"
+                    disabled={restartingUpdate}
                     onClick={async () => {
+                      if (restartingUpdate) return;
+                      setRestartingUpdate(true);
                       try {
-                        const st = await api.applyUpdate();
+                        const hostRelaunch = window.moteDesktop?.relaunchAfterUpdate;
+                        const st = await api.applyUpdate({ managedByHost: Boolean(hostRelaunch) });
                         setUpdateStatus(st);
-                        pushToast({
-                          kind: 'success',
-                          message: st.relaunch_needed ? 'Update applied — please restart Mote' : 'Installer launched',
-                        });
+                        if (hostRelaunch) {
+                          const res = await hostRelaunch({
+                            targetPath: st.target_path,
+                            installerPath: st.installer_path,
+                            relaunchNeeded: st.relaunch_needed,
+                          });
+                          if (res?.canceled) {
+                            setRestartingUpdate(false);
+                            return;
+                          }
+                          if (res && !res.ok) {
+                            setRestartingUpdate(false);
+                            pushToast({ kind: 'error', message: res.error || 'Could not restart Mote' });
+                            return;
+                          }
+                          if (st.relaunch_needed === false) {
+                            setRestartingUpdate(false);
+                            pushToast({ kind: 'success', message: 'Installer opened' });
+                          }
+                        } else {
+                          setRestartingUpdate(false);
+                          pushToast({
+                            kind: 'success',
+                            message: st.relaunch_needed === false ? 'Installer launched' : 'Update applied — please restart Mote',
+                          });
+                        }
                       } catch (err) {
+                        setRestartingUpdate(false);
                         pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
                       }
                     }}
                     className={`${BTN_PRIMARY_SM} min-w-[136px]`}
                   >
-                    Restart Mote
+                    {updateStatus.relaunch_needed === false
+                      ? 'Open installer'
+                      : restartingUpdate
+                        ? 'Restarting…'
+                        : 'Restart Mote'}
                   </button>
                 ) : (
                   <button

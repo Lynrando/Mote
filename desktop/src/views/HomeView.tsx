@@ -1448,6 +1448,7 @@ export default function HomeView({
                                     blocks={notePreviews[stats.previewNoteId].blocks}
                                     maxBlocks={4}
                                     compact
+                                    isDark={isDark}
                                     blobUrl={(sha) => api.blobUrl(sha, 240)}
                                   />
                                 </div>
@@ -1907,6 +1908,7 @@ export default function HomeView({
                                   blocks={previewBlocks}
                                   maxBlocks={9}
                                   compact={false}
+                                  isDark={isDark}
                                   blobUrl={(sha) => api.blobUrl(sha, 320)}
                                 />
                               ) : n.excerpt ? (

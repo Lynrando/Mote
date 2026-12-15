@@ -276,6 +276,7 @@ func TestFindMacAppBundleElectronSidecar(t *testing.T) {
 		wantOK   bool
 	}{
 		{"/Applications/Mote.app/Contents/MacOS/mote", "/Applications/Mote.app", true},
+		{"/Applications/Mote.app/Contents/MacOS/Mote", "/Applications/Mote.app", true},
 		{"/Applications/Mote.app/Contents/Resources/bin/mote-sidecar", "/Applications/Mote.app", true},
 		{"/Users/test/Applications/Mote.app/Contents/Resources/mote-sidecar", "/Users/test/Applications/Mote.app", true},
 		{"/usr/local/bin/mote", "", false},
@@ -285,5 +286,45 @@ func TestFindMacAppBundleElectronSidecar(t *testing.T) {
 		if ok != tc.wantOK || got != tc.wantApp {
 			t.Errorf("FindMacAppBundle(%q) = (%q, %v), want (%q, %v)", tc.execPath, got, ok, tc.wantApp, tc.wantOK)
 		}
+	}
+}
+
+func TestHasMacOSBundleExecutableCaseSafe(t *testing.T) {
+	// Electron macOS bundle ships Contents/MacOS/Mote
+	electronApp := filepath.Join(t.TempDir(), "Mote.app")
+	if err := os.MkdirAll(filepath.Join(electronApp, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if hasMacOSBundleExecutable(electronApp) {
+		t.Fatal("expected false before executable exists")
+	}
+	if err := os.WriteFile(filepath.Join(electronApp, "Contents", "MacOS", "Mote"), []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !hasMacOSBundleExecutable(electronApp) {
+		t.Fatal("expected true for Electron Contents/MacOS/Mote")
+	}
+
+	// Legacy standalone bundle ships Contents/MacOS/mote
+	legacyApp := filepath.Join(t.TempDir(), "Legacy.app")
+	if err := os.MkdirAll(filepath.Join(legacyApp, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyApp, "Contents", "MacOS", "mote"), []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !hasMacOSBundleExecutable(legacyApp) {
+		t.Fatal("expected true for standalone Contents/MacOS/mote")
+	}
+}
+
+func TestDetectLinuxAppImageTarget(t *testing.T) {
+	f, p := DetectInstallTarget("/home/user/Applications/Mote.AppImage", "linux", false)
+	if f != FlavorDesktopApp || p != "/home/user/Applications/Mote.AppImage" {
+		t.Fatalf("Linux AppImage detection = (%s, %q)", f, p)
+	}
+	want := ExpectedAssetName("v0.2.2", "linux", "amd64", FlavorDesktopApp)
+	if want != "Mote-v0.2.2-linux-amd64.AppImage" {
+		t.Fatalf("ExpectedAssetName Linux AppImage = %q", want)
 	}
 }

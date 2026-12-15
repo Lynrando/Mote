@@ -158,4 +158,48 @@ describe('Mote Electron Frontend Core', () => {
     expect(container.textContent).toContain('Ship structured previews');
     expect(container.textContent).toContain('Zero workspace payload bloat');
   });
+
+  it('renders live sandboxed miniature previews for htmlBlock (static, scripted, and text fallback)', () => {
+    const { container } = render(
+      <MiniNotePreview
+        isDark={true}
+        blobUrl={(sha) => `/api/v1/blobs/${sha}`}
+        blocks={[
+          {
+            kind: 'html',
+            text: 'Static KPI Card',
+            html: '<div class="kpi"><img src="assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"/><span>99.9%</span></div>',
+            html_height: 160,
+          },
+          {
+            kind: 'html',
+            text: 'Scripted Chart',
+            html: '<canvas id="c"></canvas><script>window.mote.getTheme()</script>',
+            html_state: '{"mode":"bar"}',
+            html_height: 220,
+          },
+          {
+            kind: 'html',
+            text: 'Oversized HTML Fallback',
+            variant: 'Summary line when html omitted',
+          },
+        ]}
+      />,
+    );
+    const iframes = container.querySelectorAll('iframe');
+    expect(iframes).toHaveLength(2);
+    // Static HTML uses sandbox="" (zero JS overhead) and rewrites local CAS assets + dark theme
+    expect(iframes[0].getAttribute('sandbox')).toBe('');
+    const staticDoc = iframes[0].getAttribute('srcdoc') || '';
+    expect(staticDoc).toContain('/api/v1/blobs/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+    expect(staticDoc).toContain('data-theme="dark"');
+    // Scripted HTML uses sandbox="allow-scripts" with read-only window.mote shim and serialized state
+    expect(iframes[1].getAttribute('sandbox')).toBe('allow-scripts');
+    const scriptDoc = iframes[1].getAttribute('srcdoc') || '';
+    expect(scriptDoc).toContain('"mode":"bar"');
+    expect(scriptDoc).toContain('window.mote=');
+    // 3rd block without html payload falls back cleanly to summary chip
+    expect(container.textContent).toContain('Oversized HTML Fallback');
+    expect(container.textContent).toContain('Summary line when html omitted');
+  });
 });

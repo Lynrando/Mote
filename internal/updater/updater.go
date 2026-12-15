@@ -132,6 +132,14 @@ func NewClient(currentVersion string, cliOnly bool) *Client {
 	if resolved, err := filepath.EvalSymlinks(execPath); err == nil && resolved != "" {
 		execPath = resolved
 	}
+	// When running inside a packaged Linux AppImage, Electron/AppRun exposes the
+	// outer AppImage file path in $APPIMAGE (the sidecar itself sits inside the
+	// read-only FUSE mount). Prefer $APPIMAGE so updates replace the AppImage cleanly.
+	if runtime.GOOS == "linux" && !cliOnly {
+		if appImage := strings.TrimSpace(os.Getenv("APPIMAGE")); appImage != "" {
+			execPath = appImage
+		}
+	}
 	return &Client{
 		Repo:           repo,
 		APIBaseURL:     DefaultAPIBaseURL,
@@ -190,6 +198,9 @@ func DetectInstallTarget(execPath string, goos string, cliOnly bool) (InstallFla
 			return FlavorDesktopApp, appPath
 		}
 	}
+	if goos == "linux" && strings.HasSuffix(strings.ToLower(cleanExec), ".appimage") {
+		return FlavorDesktopApp, cleanExec
+	}
 	return FlavorBinary, cleanExec
 }
 
@@ -226,6 +237,9 @@ func ExpectedAssetName(tag, goos, goarch string, flavor InstallFlavor) string {
 	}
 	switch flavor {
 	case FlavorDesktopApp:
+		if goos == "linux" {
+			return fmt.Sprintf("Mote-%s-%s-%s.AppImage", tag, goos, goarch)
+		}
 		return fmt.Sprintf("Mote-%s-%s-%s.dmg", tag, goos, goarch)
 	case FlavorCLIOnly:
 		return fmt.Sprintf("mote-cli-%s-%s-%s.%s", tag, goos, goarch, ext)
@@ -372,8 +386,27 @@ func (c *Client) Apply(ctx context.Context, check *CheckResult, onProgress Progr
 	}
 
 	// 3. Apply according to artifact type and install flavor.
-	if strings.HasSuffix(strings.ToLower(check.Asset.Name), ".dmg") && check.Flavor == FlavorDesktopApp {
+	lowerAsset := strings.ToLower(check.Asset.Name)
+	if strings.HasSuffix(lowerAsset, ".dmg") && check.Flavor == FlavorDesktopApp {
 		return c.applyMacOSDMG(ctx, check, assetPath, actualHash)
+	}
+	if strings.HasSuffix(lowerAsset, ".appimage") && check.Flavor == FlavorDesktopApp {
+		goos, _ := c.effectivePlatform()
+		targetPath := strings.TrimSpace(check.TargetPath)
+		if targetPath == "" {
+			targetPath = strings.TrimSpace(c.ExecPath)
+		}
+		if err := replaceExecutableAtomic(targetPath, assetPath, goos); err != nil {
+			return nil, err
+		}
+		return &ApplyResult{
+			PreviousVersion: check.CurrentVersion,
+			NewVersion:      check.LatestVersion,
+			Method:          ApplyMethodBinary,
+			TargetPath:      targetPath,
+			SHA256:          actualHash,
+			RelaunchNeeded:  true,
+		}, nil
 	}
 	return c.applyArchiveBinary(check, assetPath, actualHash, tmpDir)
 }
@@ -709,10 +742,12 @@ func (c *Client) applyMacOSDMG(ctx context.Context, check *CheckResult, dmgPath,
 	}
 
 	// Verify the new bundle contains the executable before swapping.
-	stagedBin := filepath.Join(stagedApp, "Contents", "MacOS", "mote")
-	if _, err := os.Stat(stagedBin); err != nil {
+	// Electron macOS bundles ship Contents/MacOS/Mote (and Contents/Resources/bin/mote-sidecar),
+	// while legacy single-binary bundles ship Contents/MacOS/mote. Accept either so
+	// case-sensitive APFS volumes never fail verification.
+	if !hasMacOSBundleExecutable(stagedApp) {
 		_ = os.RemoveAll(stagedApp)
-		return nil, fmt.Errorf("updated Mote.app is missing Contents/MacOS/mote")
+		return nil, fmt.Errorf("updated Mote.app is missing Contents/MacOS/Mote executable")
 	}
 
 	// Atomic two-step bundle swap with automatic rollback on error.
@@ -735,6 +770,19 @@ func (c *Client) applyMacOSDMG(ctx context.Context, check *CheckResult, dmgPath,
 		SHA256:          hash,
 		RelaunchNeeded:  true,
 	}, nil
+}
+
+// hasMacOSBundleExecutable reports whether appDir contains a regular executable
+// at Contents/MacOS/Mote (Electron) or Contents/MacOS/mote (standalone).
+func hasMacOSBundleExecutable(appDir string) bool {
+	for _, name := range []string{"Mote", "mote"} {
+		p := filepath.Join(appDir, "Contents", "MacOS", name)
+		info, err := os.Stat(p)
+		if err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func isDirWritable(dir string) bool {
@@ -778,13 +826,21 @@ func Relaunch(targetPath string, flavor InstallFlavor) error {
 	}
 	if runtime.GOOS == "windows" {
 		cmd := exec.Command("cmd", "/C", "ping 127.0.0.1 -n 2 > nul && start \"\" \""+clean+"\"")
+		detachRelaunchCommand(cmd)
 		return cmd.Start()
 	}
+	pidStr := fmt.Sprintf("%d", os.Getpid())
 	if runtime.GOOS == "darwin" && flavor == FlavorDesktopApp {
-		cmd := exec.Command("/bin/sh", "-c", `sleep 0.7; open -n "$1"`, "_", clean)
+		cmd := exec.Command("/bin/sh", "-c",
+			`pid="$1"; app="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.15; open -n "$app" || open "$app"`,
+			"_", pidStr, clean)
+		detachRelaunchCommand(cmd)
 		return cmd.Start()
 	}
-	cmd := exec.Command("/bin/sh", "-c", `sleep 0.7; exec "$1"`, "_", clean)
+	cmd := exec.Command("/bin/sh", "-c",
+		`pid="$1"; exe="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.15; exec "$exe"`,
+		"_", pidStr, clean)
+	detachRelaunchCommand(cmd)
 	return cmd.Start()
 }
 

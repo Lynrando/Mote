@@ -12,7 +12,7 @@ import {
   shell,
   Tray,
 } from 'electron';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -434,6 +434,129 @@ function registerIpcHandlers(binaryPath: string): void {
   ipcMain.handle('mote:show-in-folder', (_ev, targetPath: string) => {
     if (targetPath) shell.showItemInFolder(path.resolve(targetPath));
   });
+
+  ipcMain.handle(
+    'mote:relaunch-after-update',
+    async (
+      _ev,
+      opts?: { targetPath?: string; installerPath?: string; relaunchNeeded?: boolean },
+    ): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => {
+      if (winMgr && !winMgr.confirmCloseDirtyExternalWindows()) {
+        return { ok: false, canceled: true };
+      }
+
+      if (opts?.relaunchNeeded === false) {
+        const installer = (opts.installerPath || '').trim();
+        if (installer) {
+          const openErr = await shell.openPath(installer);
+          if (openErr) {
+            shell.showItemInFolder(path.resolve(installer));
+          }
+        }
+        return { ok: true };
+      }
+
+      const findMacAppBundle = (rawPath?: string): string | null => {
+        const clean = (rawPath || '').trim();
+        if (!clean) return null;
+        const resolved = path.resolve(clean);
+        if (resolved.toLowerCase().endsWith('.app') && fs.existsSync(resolved)) {
+          return resolved;
+        }
+        let dir = path.dirname(resolved);
+        for (let depth = 0; depth < 5; depth++) {
+          const parent = path.dirname(dir);
+          if (path.basename(dir) === 'Contents' && parent.toLowerCase().endsWith('.app') && fs.existsSync(parent)) {
+            return parent;
+          }
+          if (parent === dir) break;
+          dir = parent;
+        }
+        return null;
+      };
+
+      const rawTarget = (opts?.targetPath || '').trim();
+      const macAppBundle =
+        process.platform === 'darwin'
+          ? findMacAppBundle(rawTarget) ?? findMacAppBundle(process.execPath)
+          : null;
+      const resolvedExe =
+        rawTarget && fs.existsSync(rawTarget)
+          ? rawTarget
+          : process.env.APPIMAGE && fs.existsSync(process.env.APPIMAGE)
+            ? process.env.APPIMAGE
+            : process.execPath;
+
+      // Return immediately so the renderer IPC promise resolves before windows close,
+      // then cleanly stop the sidecar, release Electron's single-instance lock, spawn
+      // a detached PID-waiting relauncher, and exit so the newly installed app opens cleanly.
+      setImmediate(() => {
+        void (async () => {
+          isQuitting = true;
+          winMgr?.setQuitting(true);
+          try {
+            globalShortcut.unregisterAll();
+          } catch {
+            // ignore
+          }
+          if (appTray && !appTray.isDestroyed()) {
+            appTray.destroy();
+            appTray = null;
+          }
+          for (const w of BrowserWindow.getAllWindows()) {
+            if (!w.isDestroyed()) w.destroy();
+          }
+
+          await sidecar.stop().catch(() => {});
+          try {
+            app.releaseSingleInstanceLock();
+          } catch {
+            // ignore
+          }
+
+          try {
+            if (process.platform === 'darwin' && macAppBundle) {
+              const child = spawn(
+                '/bin/sh',
+                [
+                  '-c',
+                  'pid="$1"; app="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; open -n "$app" || open "$app"',
+                  '_',
+                  String(process.pid),
+                  macAppBundle,
+                ],
+                { detached: true, stdio: 'ignore' },
+              );
+              child.unref();
+            } else if (process.platform === 'linux' && app.isPackaged && resolvedExe) {
+              const child = spawn(
+                '/bin/sh',
+                [
+                  '-c',
+                  'pid="$1"; exe="$2"; i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; sleep 0.2; exec "$exe"',
+                  '_',
+                  String(process.pid),
+                  resolvedExe,
+                ],
+                { detached: true, stdio: 'ignore' },
+              );
+              child.unref();
+            } else if (process.platform === 'win32' && app.isPackaged && resolvedExe) {
+              app.relaunch({ execPath: resolvedExe });
+            } else {
+              app.relaunch();
+            }
+          } catch (err) {
+            console.error('[mote] failed to spawn relaunch helper:', err);
+          }
+
+          app.exit(0);
+        })();
+      });
+
+      return { ok: true };
+    },
+  );
 
   const resolveBlobDiskPath = (hash: string): string | null => {
     const clean = (hash || '').replace(/[^a-fA-F0-9]/g, '');
