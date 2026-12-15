@@ -114,6 +114,8 @@ run('pnpm', [
   '--mac',
   'dir',
   ebArchFlag,
+  '--publish',
+  'never',
   '--config',
   'electron-builder.yml',
   `-c.extraMetadata.version=${cleanVersion}`,

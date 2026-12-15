@@ -354,6 +354,7 @@ jobs:
           pnpm run build
           rm -rf release
           pnpm exec electron-builder --linux AppImage deb "--${EB_ARCH}" \
+            --publish never \
             --config electron-builder.yml \
             "-c.extraMetadata.version=${CLEAN_VER}"
 
@@ -442,6 +443,7 @@ jobs:
           pnpm run build
           rm -rf release
           pnpm exec electron-builder --win zip "--${EB_ARCH}" \
+            --publish never \
             --config electron-builder.yml \
             "-c.extraMetadata.version=${CLEAN_VER}"
 

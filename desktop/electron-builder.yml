@@ -51,6 +51,8 @@ linux:
   category: Office
   icon: ../build/icons/mote-icon-512.png
   executableName: mote
+  maintainer: Lynran <lynrando@users.noreply.github.com>
+  vendor: Lynran
   target:
     - AppImage
     - deb
