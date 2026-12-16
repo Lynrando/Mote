@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	version = "0.2.1-electron"
+	version = "0.2.2-electron"
 	commit  = "none"
 )
 
