@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { InputRule, Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { useRenderedLatex } from '../../utils/katex';
+import { modKey } from '../../utils/format';
 
 function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
   const latex = String(node.attrs.latex ?? '');
@@ -95,10 +96,53 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
     setEditing(false);
   };
 
+  const cancel = () => {
+    cancelledRef.current = true;
+    setDraft(latex);
+    setEditing(false);
+  };
+
+  const isEditing = editing && editor.isEditable;
+
   return (
-    <NodeViewWrapper className="my-3 rounded-xl border border-transparent p-3 transition-colors hover:border-[var(--mote-border)]" contentEditable={false}>
-      {editing && editor.isEditable ? (
-        <div className="space-y-2">
+    <NodeViewWrapper
+      className={`my-3 transition-colors ${
+        isEditing
+          ? 'mote-card rounded-[18px] !border-[var(--mote-accent)]/35 px-4 py-3 ring-2 ring-[var(--mote-accent)]/10'
+          : 'rounded-xl border border-transparent p-3 hover:border-[var(--mote-border)]'
+      }`}
+      contentEditable={false}
+    >
+      {isEditing ? (
+        <div data-testid="block-math-editor">
+          {/* Unified single-surface header: badge left, actions right */}
+          <div className="mb-2 flex h-[24px] items-center justify-between gap-2">
+            <span className="inline-flex items-center rounded-full bg-[var(--mote-wash-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--mote-muted)]">
+              LaTeX
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="Cancel editing (Esc)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={cancel}
+                className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                title={`Done (${modKey('CmdOrCtrl+↵')})`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={commit}
+                className="inline-flex h-[24px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 cursor-pointer"
+              >
+                <span>Done</span>
+                <span className="text-[10px] opacity-80">{modKey('CmdOrCtrl+↵')}</span>
+              </button>
+            </div>
+          </div>
+
           <textarea
             autoFocus
             rows={2}
@@ -112,32 +156,24 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                cancelledRef.current = true;
-                setDraft(latex);
-                setEditing(false);
+                cancel();
               }
             }}
             placeholder="\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}"
-            className="w-full rounded-lg border border-[var(--mote-border-strong)] bg-[var(--mote-card)] p-2 font-mono text-xs outline-none focus:border-[var(--mote-accent)]"
+            className="w-full resize-none bg-transparent p-0 font-mono text-[13px] leading-[1.6] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/55"
           />
-          <div className="flex items-center justify-between text-xs text-[var(--mote-muted)]">
-            <span>LaTeX block equation (⌘↵ or click outside to save · Esc cancels)</span>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={commit}
-              className="rounded-md bg-[var(--mote-accent)] px-2.5 py-1 text-xs font-medium text-white cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
-          {err ? (
-            <div className="rounded-lg border border-red-500/35 bg-red-500/8 px-3 py-1.5 font-mono text-xs text-red-500">
-              KaTeX error: {err}
+
+          {(err || html) && (
+            <div className="mt-2.5 border-t border-[var(--mote-border)]/70 pt-2.5">
+              {err ? (
+                <div className="rounded-lg bg-red-500/8 px-2.5 py-1.5 font-mono text-xs text-red-500">
+                  {err}
+                </div>
+              ) : (
+                <div className="overflow-x-auto py-1 text-center" dangerouslySetInnerHTML={{ __html: html }} />
+              )}
             </div>
-          ) : html ? (
-            <div className="overflow-x-auto py-2 text-center" dangerouslySetInnerHTML={{ __html: html }} />
-          ) : null}
+          )}
         </div>
       ) : (
         <div

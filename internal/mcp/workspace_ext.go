@@ -219,15 +219,14 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "update_inbox_policy",
-			Description: "Update Mote's synced Inbox lifecycle policy (stale_after_days, delete_after_days, exempt_favorites, reset_timer_on_edit, enabled, delete_mode).",
+			Description: "Update Mote's synced Inbox lifecycle policy (stale_after_days >= 1, auto_delete_after_days >= 1, exempt_favorites, reset_timer_on_edit, quick_note_default, delete_mode). Automatic transitions (Active -> Stale -> Trash) are always enabled and cannot be turned off.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"enabled":                map[string]any{"type": "boolean"},
 					"quick_note_default":     map[string]any{"type": "boolean"},
-					"stale_after_days":       map[string]any{"type": "integer", "description": "Days in Active before moving to Stale (0 = disabled)"},
-					"auto_delete_after_days": map[string]any{"type": "integer", "description": "Days in Stale before moving to Trash (0 = disabled)"},
-					"delete_after_days":      map[string]any{"type": "integer", "description": "Alias for auto_delete_after_days"},
+					"stale_after_days":       map[string]any{"type": "integer", "minimum": 1, "description": "Days in Active before moving to Stale (minimum 1; cannot be disabled)"},
+					"auto_delete_after_days": map[string]any{"type": "integer", "minimum": 1, "description": "Days in Stale before moving to Trash (minimum 1; cannot be disabled)"},
+					"delete_after_days":      map[string]any{"type": "integer", "minimum": 1, "description": "Alias for auto_delete_after_days (minimum 1; cannot be disabled)"},
 					"delete_mode":            map[string]any{"type": "string", "enum": []string{"trash", "permanent"}},
 					"exempt_favorites":       map[string]any{"type": "boolean"},
 					"reset_timer_on_edit":    map[string]any{"type": "boolean"},
@@ -293,18 +292,16 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "remember",
-			Description: "Save a structured long-term memory entry into Mote's unified Memory Collection. Automatically deduplicates and refreshes matching existing memories across agents unless force_new is true.",
+			Description: "Save a lean long-term memory entry into Mote's single unified Memory Collection (Kind, Source Agent, Status, Pinned, optional Project & Tags). Automatically deduplicates and refreshes matching active memories across agents unless force_new is true.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"title":        map[string]any{"type": "string", "description": "Concise single-sentence memory summary"},
 					"content":      map[string]any{"type": "string", "description": "Supporting details, rationale, or examples in Markdown"},
 					"kind":         map[string]any{"type": "string", "enum": []string{"preference", "fact", "decision", "project", "workflow", "person", "rule"}},
-					"scope":        map[string]any{"type": "string", "enum": []string{"global", "project", "temporary"}},
-					"project":      map[string]any{"type": "string"},
+					"project":      map[string]any{"type": "string", "description": "Optional repository or project name (leave empty for global memory)"},
 					"source_agent": map[string]any{"type": "string", "enum": []string{"manual", "claude", "cursor", "codex", "agy", "opencode", "other"}},
 					"status":       map[string]any{"type": "string", "enum": []string{"active", "needs_review", "superseded", "archived"}},
-					"confidence":   map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
 					"pinned":       map[string]any{"type": "boolean"},
 					"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"force_new":    map[string]any{"type": "boolean", "description": "Set true to bypass cross-agent deduplication and always create a separate entry"},
@@ -314,7 +311,7 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "update_memory",
-			Description: "Update an existing Memory entry's title, content, kind, scope, project, status, confidence, pinned flag, or tags.",
+			Description: "Update an existing Memory entry's title, content, kind, project, source_agent, status, pinned flag, or tags.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -322,11 +319,9 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 					"title":        map[string]any{"type": "string"},
 					"content":      map[string]any{"type": "string"},
 					"kind":         map[string]any{"type": "string"},
-					"scope":        map[string]any{"type": "string"},
 					"project":      map[string]any{"type": "string"},
 					"source_agent": map[string]any{"type": "string"},
 					"status":       map[string]any{"type": "string"},
-					"confidence":   map[string]any{"type": "string"},
 					"pinned":       map[string]any{"type": "boolean"},
 					"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				},
@@ -343,10 +338,8 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 					"title":        map[string]any{"type": "string"},
 					"content":      map[string]any{"type": "string"},
 					"kind":         map[string]any{"type": "string"},
-					"scope":        map[string]any{"type": "string"},
 					"project":      map[string]any{"type": "string"},
 					"source_agent": map[string]any{"type": "string"},
-					"confidence":   map[string]any{"type": "string"},
 					"pinned":       map[string]any{"type": "boolean"},
 					"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				},

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
+import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { formatRelativeTime } from '../utils/format';
 
 type FilterKind = 'all' | 'folders' | 'notes' | 'canvases' | 'collections' | 'trash';
@@ -46,6 +47,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
       } else if (e.key === 'Escape') {
         setNewMenuOpen(false);
         setOpenRowMenuId(null);
+        setConfirmPurgeTrash(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -306,42 +308,66 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
               <ChevronDown className="h-3 w-3 opacity-60" />
             </button>
             {newMenuOpen && (
-              <div className="mote-glass-popover mote-pop-in absolute top-full right-0 z-40 mt-2 w-[184px] rounded-[16px] p-1.5 text-[12.5px]">
-                <button
-                  type="button"
-                  onClick={() => void createHiddenNote()}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left font-medium text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  <FilePlus className="h-3.5 w-3.5" />
-                  <span>Note</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void createHiddenCanvas()}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left text-[var(--mote-fg)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <Shapes className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                  <span>Canvas</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewMenuOpen(false);
-                    setCreatingFolder(true);
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left text-[var(--mote-fg)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <FolderPlus className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                  <span>Folder</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void createHiddenCollection()}
-                  className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left text-[var(--mote-fg)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <Layers className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                  <span>Collection</span>
-                </button>
+              <div
+                role="menu"
+                aria-label="Create private item"
+                className="mote-glass-popover mote-pop-in absolute top-full right-0 z-40 mt-2 w-[244px] rounded-[18px] p-2 text-[12.5px]"
+              >
+                {currentFolder && (
+                  <div className="mb-1.5 flex items-center gap-1.5 px-1.5 pt-0.5 text-[11px] font-medium text-[var(--mote-muted)]">
+                    <Folder className="h-3 w-3 shrink-0 opacity-75" />
+                    <span className="truncate">In {currentFolder.name}</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createHiddenNote()}
+                    className="mote-pressable flex flex-col items-start gap-1.5 rounded-[12px] border border-transparent bg-black/[0.025] px-2.5 py-2 text-left transition-colors hover:border-[var(--mote-border-strong)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035] cursor-pointer"
+                  >
+                    <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[8px] bg-blue-500/12 text-blue-600 dark:bg-blue-400/16 dark:text-blue-300">
+                      <FilePlus className="h-[15px] w-[15px]" />
+                    </span>
+                    <span className="font-medium text-[var(--mote-fg)]">Note</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createHiddenCanvas()}
+                    className="mote-pressable flex flex-col items-start gap-1.5 rounded-[12px] border border-transparent bg-black/[0.025] px-2.5 py-2 text-left transition-colors hover:border-[var(--mote-border-strong)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035] cursor-pointer"
+                  >
+                    <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[8px] bg-violet-500/12 text-violet-600 dark:bg-violet-400/16 dark:text-violet-300">
+                      <Shapes className="h-[15px] w-[15px]" />
+                    </span>
+                    <span className="font-medium text-[var(--mote-fg)]">Canvas</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setNewMenuOpen(false);
+                      setCreatingFolder(true);
+                    }}
+                    className="mote-pressable flex flex-col items-start gap-1.5 rounded-[12px] border border-transparent bg-black/[0.025] px-2.5 py-2 text-left transition-colors hover:border-[var(--mote-border-strong)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035] cursor-pointer"
+                  >
+                    <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[8px] bg-amber-500/14 text-amber-600 dark:bg-amber-400/16 dark:text-amber-300">
+                      <FolderPlus className="h-[15px] w-[15px]" />
+                    </span>
+                    <span className="font-medium text-[var(--mote-fg)]">Folder</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void createHiddenCollection()}
+                    className="mote-pressable flex flex-col items-start gap-1.5 rounded-[12px] border border-transparent bg-black/[0.025] px-2.5 py-2 text-left transition-colors hover:border-[var(--mote-border-strong)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035] cursor-pointer"
+                  >
+                    <span className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[8px] bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/16 dark:text-emerald-300">
+                      <Layers className="h-[15px] w-[15px]" />
+                    </span>
+                    <span className="font-medium text-[var(--mote-fg)]">Collection</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -383,39 +409,31 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
           </div>
         </div>
 
-        {/* Glass Filter Pills (shown when >= 2 kinds exist or when viewing Trash) */}
+        {/* Spring-Gliding Glass Filter Pills (shown when >= 2 kinds exist or when viewing Trash) */}
         {(populatedKindsCount >= 2 || filterKind === 'trash') && (
           <div className="mb-4 flex flex-wrap items-center gap-1.5">
-            <div className="mote-glass-pill inline-flex h-[32px] items-center rounded-full p-[2px] text-[12px]">
-              {(
-                [
-                  ['all', 'All'],
-                  ['folders', 'Folders'],
-                  ['notes', 'Notes'],
-                  ['canvases', 'Canvases'],
-                  ['collections', 'Collections'],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setFilterKind(k)}
-                  className={`h-[28px] rounded-full px-3 transition-colors cursor-pointer ${
-                    filterKind === k
-                      ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                      : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedGlassPill
+              ariaLabel="Filter hidden items"
+              value={filterKind === 'trash' ? 'all' : filterKind}
+              onChange={(next) => setFilterKind(next)}
+              heightClass="h-[32px]"
+              defaultButtonClass="px-3 text-[12px]"
+              activeTextClass="font-medium text-[var(--mote-fg)]"
+              inactiveTextClass="text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+              options={[
+                { id: 'all', label: 'All' },
+                { id: 'folders', label: 'Folders' },
+                { id: 'notes', label: 'Notes' },
+                { id: 'canvases', label: 'Canvases' },
+                { id: 'collections', label: 'Collections' },
+              ]}
+            />
           </div>
         )}
 
         {creatingFolder && (
-          <div className="mote-card mb-4 flex items-center gap-2.5 rounded-[18px] px-4 py-3 text-sm">
-            <div className="flex h-[30px] w-[30px] items-center justify-center rounded-[8px] bg-blue-500/12 text-blue-600 dark:text-blue-400">
+          <div className="mote-card mb-4 flex items-center gap-2.5 rounded-[18px] !border-[var(--mote-accent)]/35 px-4 py-2.5 text-sm ring-2 ring-[var(--mote-accent)]/10">
+            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-blue-500/12 text-blue-600 dark:text-blue-400">
               <Folder className="h-4 w-4" />
             </div>
             <input
@@ -424,15 +442,43 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
               onChange={(e) => setFolderDraft(e.target.value)}
               onBlur={() => void commitHiddenFolder()}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void commitHiddenFolder();
-                else if (e.key === 'Escape') {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void commitHiddenFolder();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
                   setCreatingFolder(false);
                   setFolderDraft('');
                 }
               }}
               placeholder="New hidden folder name…"
-              className="flex-1 bg-transparent text-[13.5px] outline-none"
+              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/60"
             />
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                title="Cancel (Esc)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setCreatingFolder(false);
+                  setFolderDraft('');
+                }}
+                className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                title="Create folder (↵)"
+                disabled={!folderDraft.trim()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void commitHiddenFolder()}
+                className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+              >
+                Create
+              </button>
+            </div>
           </div>
         )}
 
@@ -464,13 +510,29 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        for (const n of hiddenTrashedNotes) await api.deleteNote(n.id, true).catch(() => {});
-                        for (const f of hiddenTrashedFolders) await api.deleteFolder(f.id, true).catch(() => {});
-                        for (const c of hiddenTrashedCols) await api.deleteCollection(c.id, true).catch(() => {});
-                        for (const b of hiddenTrashedBoards) await api.deleteWhiteboard(b.id, true).catch(() => {});
+                        let failed = 0;
+                        let deleted = 0;
+                        for (const n of hiddenTrashedNotes) {
+                          try { await api.deleteNote(n.id, true); deleted++; } catch { failed++; }
+                        }
+                        for (const f of hiddenTrashedFolders) {
+                          try { await api.deleteFolder(f.id, true); deleted++; } catch { failed++; }
+                        }
+                        for (const c of hiddenTrashedCols) {
+                          try { await api.deleteCollection(c.id, true); deleted++; } catch { failed++; }
+                        }
+                        for (const b of hiddenTrashedBoards) {
+                          try { await api.deleteWhiteboard(b.id, true); deleted++; } catch { failed++; }
+                        }
                         setConfirmPurgeTrash(false);
                         await refreshWorkspace();
-                        pushToast({ kind: 'success', message: 'Hidden Trash emptied' });
+                        if (deleted === 0 && failed > 0) {
+                          pushToast({ kind: 'error', message: `Failed to empty Hidden Trash (${failed} item${failed === 1 ? '' : 's'} failed)` });
+                        } else if (failed > 0) {
+                          pushToast({ kind: 'info', message: `Deleted ${deleted} item${deleted === 1 ? '' : 's'} (${failed} failed)` });
+                        } else {
+                          pushToast({ kind: 'success', message: 'Hidden Trash emptied' });
+                        }
                       }}
                       className="rounded-full bg-red-600 px-3 py-1 font-medium text-white cursor-pointer"
                     >
@@ -481,8 +543,15 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
               </div>
             )}
             {hiddenTrashTotal === 0 ? (
-              <div className="mote-card rounded-[22px] py-16 text-center text-sm text-[var(--mote-muted)]">
-                Hidden Trash is empty.
+              <div className="mote-card flex flex-col items-center gap-3 rounded-[22px] py-16 text-center text-sm text-[var(--mote-muted)]">
+                <span>Hidden Trash is empty.</span>
+                <button
+                  type="button"
+                  onClick={() => setFilterKind('all')}
+                  className="mote-glass-pill rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                >
+                  Back to Hidden
+                </button>
               </div>
             ) : (
               <div className="mote-card divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
@@ -500,8 +569,13 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.restoreNote(n.id);
-                        await refreshWorkspace();
+                        try {
+                          await api.restoreNote(n.id);
+                          await refreshWorkspace();
+                          pushToast({ kind: 'success', message: `Restored "${n.title || 'Untitled'}"` });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Restore failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
                       }}
                       className="mote-glass-pill inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium cursor-pointer"
                     >
@@ -523,8 +597,13 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.restoreFolder(f.id);
-                        await refreshWorkspace();
+                        try {
+                          await api.restoreFolder(f.id);
+                          await refreshWorkspace();
+                          pushToast({ kind: 'success', message: `Restored "${f.name}"` });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Restore failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
                       }}
                       className="mote-glass-pill inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium cursor-pointer"
                     >
@@ -546,8 +625,13 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.restoreCollection(c.id);
-                        await refreshWorkspace();
+                        try {
+                          await api.restoreCollection(c.id);
+                          await refreshWorkspace();
+                          pushToast({ kind: 'success', message: `Restored "${c.name}"` });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Restore failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
                       }}
                       className="mote-glass-pill inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium cursor-pointer"
                     >
@@ -569,8 +653,13 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.restoreWhiteboard(w.id);
-                        await refreshWorkspace();
+                        try {
+                          await api.restoreWhiteboard(w.id);
+                          await refreshWorkspace();
+                          pushToast({ kind: 'success', message: `Restored "${w.title}"` });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Restore failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
                       }}
                       className="mote-glass-pill inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium cursor-pointer"
                     >
@@ -594,22 +683,38 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
               Private notes, folders, collections, and canvases stay out of Home, default search, and Graph.
             </p>
             {!q && (
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
                   onClick={() => void createHiddenNote()}
-                  className="mote-glass-accent inline-flex h-[34px] items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium cursor-pointer"
+                  className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
                 >
-                  <FilePlus className="h-3.5 w-3.5" />
-                  New Hidden Note
+                  <FilePlus className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />
+                  <span>Note</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void createHiddenCanvas()}
+                  className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+                >
+                  <Shapes className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400" />
+                  <span>Canvas</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setCreatingFolder(true)}
-                  className="mote-glass-pill inline-flex h-[34px] items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                  className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
                 >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                  New Hidden Folder
+                  <FolderPlus className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                  <span>Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void createHiddenCollection()}
+                  className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+                >
+                  <Layers className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+                  <span>Collection</span>
                 </button>
               </div>
             )}
@@ -664,21 +769,33 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                         aria-label="Folder actions"
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={() => setOpenRowMenuId(openRowMenuId === `f:${f.id}` ? null : `f:${f.id}`)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                       {openRowMenuId === `f:${f.id}` && (
                         <div
                           onMouseDown={(e) => e.stopPropagation()}
-                          className="mote-glass-popover absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
+                          className="mote-glass-popover mote-pop-in absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
                         >
                           <button
                             type="button"
                             onClick={async () => {
                               setOpenRowMenuId(null);
-                              await api.deleteFolder(f.id);
-                              await refreshWorkspace();
+                              try {
+                                await api.deleteFolder(f.id);
+                                await refreshWorkspace();
+                                pushToast({
+                                  kind: 'undo',
+                                  message: `Moved "${f.name}" to Hidden Trash`,
+                                  onUndo: async () => {
+                                    await api.restoreFolder(f.id);
+                                    await refreshWorkspace();
+                                  },
+                                });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+                              }
                             }}
                             className="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10 dark:text-red-400 cursor-pointer"
                           >
@@ -740,21 +857,33 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                         aria-label="Note actions"
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={() => setOpenRowMenuId(openRowMenuId === `n:${n.id}` ? null : `n:${n.id}`)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                       {openRowMenuId === `n:${n.id}` && (
                         <div
                           onMouseDown={(e) => e.stopPropagation()}
-                          className="mote-glass-popover absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
+                          className="mote-glass-popover mote-pop-in absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
                         >
                           <button
                             type="button"
                             onClick={async () => {
                               setOpenRowMenuId(null);
-                              await api.deleteNote(n.id);
-                              await refreshWorkspace();
+                              try {
+                                await api.deleteNote(n.id);
+                                await refreshWorkspace();
+                                pushToast({
+                                  kind: 'undo',
+                                  message: `Moved "${n.title || 'Untitled'}" to Hidden Trash`,
+                                  onUndo: async () => {
+                                    await api.restoreNote(n.id);
+                                    await refreshWorkspace();
+                                  },
+                                });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+                              }
                             }}
                             className="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10 dark:text-red-400 cursor-pointer"
                           >
@@ -793,8 +922,20 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.updateWhiteboard(w.id, { hidden: false });
-                        await refreshWorkspace();
+                        try {
+                          await api.updateWhiteboard(w.id, { hidden: false });
+                          await refreshWorkspace();
+                          pushToast({
+                            kind: 'undo',
+                            message: `Unhid "${w.title}"`,
+                            onUndo: async () => {
+                              await api.updateWhiteboard(w.id, { hidden: true });
+                              await refreshWorkspace();
+                            },
+                          });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Unhide failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
                       }}
                       className="mote-glass-pill inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
                     >
@@ -806,21 +947,33 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                         aria-label="Canvas actions"
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={() => setOpenRowMenuId(openRowMenuId === `w:${w.id}` ? null : `w:${w.id}`)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                       {openRowMenuId === `w:${w.id}` && (
                         <div
                           onMouseDown={(e) => e.stopPropagation()}
-                          className="mote-glass-popover absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
+                          className="mote-glass-popover mote-pop-in absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
                         >
                           <button
                             type="button"
                             onClick={async () => {
                               setOpenRowMenuId(null);
-                              await api.deleteWhiteboard(w.id);
-                              await refreshWorkspace();
+                              try {
+                                await api.deleteWhiteboard(w.id);
+                                await refreshWorkspace();
+                                pushToast({
+                                  kind: 'undo',
+                                  message: `Moved "${w.title}" to Hidden Trash`,
+                                  onUndo: async () => {
+                                    await api.restoreWhiteboard(w.id);
+                                    await refreshWorkspace();
+                                  },
+                                });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+                              }
                             }}
                             className="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10 dark:text-red-400 cursor-pointer"
                           >
@@ -859,8 +1012,20 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.updateCollection(c.id, { hidden: false });
-                        await refreshWorkspace();
+                        try {
+                          await api.updateCollection(c.id, { hidden: false });
+                          await refreshWorkspace();
+                          pushToast({
+                            kind: 'undo',
+                            message: `Unhid "${c.name}"`,
+                            onUndo: async () => {
+                              await api.updateCollection(c.id, { hidden: true });
+                              await refreshWorkspace();
+                            },
+                          });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: `Unhide failed: ${err instanceof Error ? err.message : String(err)}` });
+                        }
                       }}
                       className="mote-glass-pill inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
                     >
@@ -872,21 +1037,33 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                         aria-label="Collection actions"
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={() => setOpenRowMenuId(openRowMenuId === `c:${c.id}` ? null : `c:${c.id}`)}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                       {openRowMenuId === `c:${c.id}` && (
                         <div
                           onMouseDown={(e) => e.stopPropagation()}
-                          className="mote-glass-popover absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
+                          className="mote-glass-popover mote-pop-in absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs"
                         >
                           <button
                             type="button"
                             onClick={async () => {
                               setOpenRowMenuId(null);
-                              await api.deleteCollection(c.id);
-                              await refreshWorkspace();
+                              try {
+                                await api.deleteCollection(c.id);
+                                await refreshWorkspace();
+                                pushToast({
+                                  kind: 'undo',
+                                  message: `Moved "${c.name}" to Hidden Trash`,
+                                  onUndo: async () => {
+                                    await api.restoreCollection(c.id);
+                                    await refreshWorkspace();
+                                  },
+                                });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+                              }
                             }}
                             className="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10 dark:text-red-400 cursor-pointer"
                           >

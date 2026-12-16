@@ -5,6 +5,69 @@ export const SYS_PROP_TAGS = '__tags__';
 export const SYS_PROP_CREATED = '__created__';
 export const SYS_PROP_EDITED = '__edited__';
 
+/** Normalize backend/legacy system property aliases (`__sys_edited`, `title`, etc.) into canonical frontend IDs. */
+export function normalizeSystemPropId(raw: string): string {
+  const s = (raw || '').trim();
+  if (s === '__sys_title' || s === 'title') return SYS_PROP_TITLE;
+  if (s === '__sys_tags' || s === 'tags') return SYS_PROP_TAGS;
+  if (s === '__sys_created' || s === 'created_at') return SYS_PROP_CREATED;
+  if (s === '__sys_edited' || s === 'updated_at') return SYS_PROP_EDITED;
+  return s;
+}
+
+/** Human-readable operator label for filter chips (never exposes raw `neq`, `eq`, `is_not`, etc.). */
+export function formatFilterOperatorLabel(op: string, prop?: PropertyDefinition): string {
+  const type = prop?.type;
+  switch (op) {
+    case 'eq':
+      return type === 'number' ? '=' : 'is';
+    case 'neq':
+      return type === 'number' ? '≠' : 'is not';
+    case 'is':
+      return 'is';
+    case 'is_not':
+      return 'is not';
+    case 'gt':
+      return '>';
+    case 'gte':
+      return '≥';
+    case 'lt':
+      return '<';
+    case 'lte':
+      return '≤';
+    case 'contains':
+      return 'contains';
+    case 'not_contains':
+      return 'does not contain';
+    case 'starts_with':
+      return 'starts with';
+    case 'is_empty':
+      return 'is empty';
+    case 'is_not_empty':
+      return 'is not empty';
+    case 'before':
+      return 'is before';
+    case 'after':
+      return 'is after';
+    case 'checked':
+      return 'is checked';
+    case 'unchecked':
+      return 'is unchecked';
+    default:
+      return op.replace(/_/g, ' ');
+  }
+}
+
+/** Resolve select/status option IDs into their human display labels on filter chips. */
+export function formatFilterValueLabel(rawValue: string, prop?: PropertyDefinition): string {
+  if (!rawValue) return '';
+  if (prop && (prop.type === 'select' || prop.type === 'status' || prop.type === 'multi_select')) {
+    const opt = resolveOption(parsePropertyConfig(prop.config_json).options, rawValue);
+    if (opt?.label) return opt.label;
+  }
+  return rawValue;
+}
+
 export type PropertyVisibility = 'always_show' | 'hide_when_empty' | 'always_hide';
 
 export interface SelectOption {
@@ -222,14 +285,14 @@ export function parseViewFilterConfig(view: CollectionViewDef | null): ViewFilte
       const obj = (r || {}) as Record<string, unknown>;
       return {
         id: String(obj.id || `rule_${i}`),
-        prop: String(obj.prop || obj.property || obj.prop_id || SYS_PROP_TITLE),
+        prop: normalizeSystemPropId(String(obj.prop || obj.property || obj.prop_id || SYS_PROP_TITLE)),
         op: String(obj.op || obj.operator || 'contains'),
         value: obj.value != null ? String(obj.value) : '',
       };
     });
     return {
       groupBy: raw.groupBy ? String(raw.groupBy) : undefined,
-      match: raw.match === 'or' ? 'or' : 'and',
+      match: raw.match === 'or' || raw.conjunction === 'or' ? 'or' : 'and',
       rules,
       dateProp: raw.dateProp ? String(raw.dateProp) : undefined,
       hideEmptyGroups: Boolean(raw.hideEmptyGroups),
@@ -247,7 +310,7 @@ export function parseViewSortRules(view: CollectionViewDef | null): ViewSortRule
     return raw
       .map((r: unknown) => {
         const obj = (r || {}) as Record<string, unknown>;
-        const prop = String(obj.prop || obj.property || obj.prop_id || '');
+        const prop = normalizeSystemPropId(String(obj.prop || obj.property || obj.prop_id || ''));
         const dir: 'asc' | 'desc' = String(obj.dir || obj.direction || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
         return { prop, dir };
       })
@@ -413,8 +476,8 @@ function evaluateSingleRule(
     if (!wantLower) return true;
     if (op === 'contains') return sLower.includes(wantLower);
     if (op === 'not_contains') return !sLower.includes(wantLower);
-    if (op === 'is') return sLower === wantLower;
-    if (op === 'is_not') return sLower !== wantLower;
+    if (op === 'is' || op === 'eq') return sLower === wantLower;
+    if (op === 'is_not' || op === 'neq') return sLower !== wantLower;
     if (op === 'starts_with') return sLower.startsWith(wantLower);
     return true;
   }
@@ -474,8 +537,8 @@ function evaluateSingleRule(
       (matched && targetOpt && matched.id === targetOpt.id) ||
       String(raw ?? '').toLowerCase() === wantLower ||
       (matched?.label.toLowerCase() === wantLower);
-    if (op === 'is') return same;
-    if (op === 'is_not') return !same;
+    if (op === 'is' || op === 'eq') return same;
+    if (op === 'is_not' || op === 'neq') return !same;
     return true;
   }
 
@@ -489,8 +552,8 @@ function evaluateSingleRule(
     const has = arr.some(
       (item) => (targetOpt && item.id === targetOpt.id) || item.id.toLowerCase() === wantLower || item.label === wantLower,
     );
-    if (op === 'contains' || op === 'is') return has;
-    if (op === 'not_contains' || op === 'is_not') return !has;
+    if (op === 'contains' || op === 'is' || op === 'eq') return has;
+    if (op === 'not_contains' || op === 'is_not' || op === 'neq') return !has;
     return true;
   }
 

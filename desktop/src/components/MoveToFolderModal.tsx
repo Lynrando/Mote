@@ -74,7 +74,7 @@ export function MoveToFolderModal({
         setSel((i) => (i - 1 + options.length) % options.length);
       } else if (e.key === 'Enter' && options[sel]) {
         e.preventDefault();
-        void onSelectFolder(options[sel].id).then(onClose);
+        void onSelectFolder(options[sel].id).then(onClose).catch(() => {});
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -83,7 +83,7 @@ export function MoveToFolderModal({
 
   return (
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-pop-in w-full max-w-sm rounded-[26px] p-5 text-xs">
+      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-sm rounded-[26px] p-5 text-xs">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 text-[14px] font-semibold">
             <FolderInput className="h-4 w-4 text-[var(--mote-accent)]" />
@@ -94,7 +94,7 @@ export function MoveToFolderModal({
           </button>
         </div>
 
-        <div className="mb-2.5 flex items-center gap-2 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 focus-within:border-[var(--mote-accent)]">
+        <div className="mote-field mb-2.5 flex items-center gap-2 rounded-[12px] px-2.5 py-1.5">
           <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
           <input
             autoFocus
@@ -106,26 +106,32 @@ export function MoveToFolderModal({
         </div>
 
         <div className="max-h-60 space-y-0.5 overflow-y-auto">
-          {options.map((opt, idx) => {
-            const isCurrent = (currentFolderId ?? null) === opt.id;
-            return (
-              <button
-                key={opt.id ?? '__root'}
-                type="button"
-                onMouseEnter={() => setSel(idx)}
-                onClick={() => void onSelectFolder(opt.id).then(onClose)}
-                className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[12.5px] cursor-pointer ${
-                  idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium' : 'hover:bg-[var(--mote-wash-hover)]'
-                }`}
-              >
-                <span className="inline-flex min-w-0 items-center gap-2">
-                  {opt.id === null ? <Home className="h-3.5 w-3.5 shrink-0" /> : <Folder className="h-3.5 w-3.5 shrink-0" />}
-                  <span className="truncate">{opt.label}</span>
-                </span>
-                {isCurrent && <span className="text-[10px] opacity-65">Current</span>}
-              </button>
-            );
-          })}
+          {options.length === 0 ? (
+            <div className="py-6 text-center text-[12px] text-[var(--mote-muted)]">
+              No folders matching “{query.trim()}”
+            </div>
+          ) : (
+            options.map((opt, idx) => {
+              const isCurrent = (currentFolderId ?? null) === opt.id;
+              return (
+                <button
+                  key={opt.id ?? '__root'}
+                  type="button"
+                  onMouseEnter={() => setSel(idx)}
+                  onClick={() => void onSelectFolder(opt.id).then(onClose).catch(() => {})}
+                  className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[12.5px] cursor-pointer ${
+                    idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium' : 'hover:bg-[var(--mote-wash-hover)]'
+                  }`}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    {opt.id === null ? <Home className="h-3.5 w-3.5 shrink-0" /> : <Folder className="h-3.5 w-3.5 shrink-0" />}
+                    <span className="truncate">{opt.label}</span>
+                  </span>
+                  {isCurrent && <span className="text-[10px] opacity-65">Current</span>}
+                </button>
+              );
+            })
+          )}
         </div>
       </div>
     </div>

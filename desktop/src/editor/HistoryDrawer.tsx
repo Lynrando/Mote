@@ -175,7 +175,25 @@ export function HistoryDrawer({
           </div>
         )}
         {revisions.length === 0 ? (
-          <div className="py-10 text-center text-[12px] text-[var(--mote-muted)]">No snapshots recorded yet.</div>
+          <div className="flex flex-col items-center gap-2.5 py-10 text-center text-[12px] text-[var(--mote-muted)]">
+            <span>No snapshots recorded yet.</span>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await onSaveSnapshot();
+                  await api.createRevision(noteId);
+                  await loadList();
+                  pushToast({ kind: 'success', message: 'Snapshot saved' });
+                } catch (err) {
+                  pushToast({ kind: 'error', message: `Snapshot failed: ${err instanceof Error ? err.message : String(err)}` });
+                }
+              }}
+              className="mote-glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] cursor-pointer"
+            >
+              <Bookmark className="h-3 w-3" /> Save snapshot
+            </button>
+          </div>
         ) : (
           grouped.map((g) => (
             <div key={g.day} className="space-y-0.5">

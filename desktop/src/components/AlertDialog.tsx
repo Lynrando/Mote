@@ -56,7 +56,7 @@ export function AlertDialog({
         aria-labelledby="mote-alert-title"
         aria-describedby="mote-alert-desc"
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-pop-in w-full max-w-[420px] rounded-[24px] p-[22px]"
+        className="mote-glass-sheet mote-sheet-in w-full max-w-[420px] rounded-[24px] p-[22px]"
       >
         <h2 id="mote-alert-title" className="text-[15.5px] font-semibold leading-[22px] text-[var(--mote-fg)]">
           {title}
@@ -70,7 +70,7 @@ export function AlertDialog({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="inline-flex h-[32px] items-center justify-center rounded-[10px] border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)]/80 px-3.5 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-50 cursor-pointer"
+            className="mote-pressable inline-flex h-[32px] items-center justify-center rounded-full bg-[var(--mote-wash-subtle)] px-4 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-50 cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -78,7 +78,7 @@ export function AlertDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`inline-flex h-[32px] items-center justify-center rounded-[10px] px-3.5 text-[13px] font-medium disabled:opacity-50 cursor-pointer ${
+            className={`mote-pressable inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium disabled:opacity-50 cursor-pointer ${
               destructive
                 ? 'bg-red-600 text-white hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600'
                 : 'bg-[#171717] text-[#fafafa] hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#171717]'

@@ -34,7 +34,8 @@ import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
 import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { BacklinkItem, CommentThread, FolderInfo, NoteDetail, RevisionSummary, UnlinkedMention } from '../types/mote';
-import { computeLineDiff, formatRelativeTime, tagColorClass } from '../utils/format';
+import { computeLineDiff, formatRelativeTime, modKey, tagColorClass } from '../utils/format';
+import { formatShortcutDisplay, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';
 import { HtmlBlockExtension } from './extensions/htmlBlock';
 import { BlockMathExtension, InlineMathExtension } from './extensions/math';
 import { MoteCodeBlockExtension } from './extensions/codeBlock';
@@ -560,9 +561,12 @@ export default function NoteEditor({
       try {
         const start = ed.view.coordsAtPos(from);
         const end = ed.view.coordsAtPos(to);
+        const bounds = scrollContainerRef.current?.getBoundingClientRect();
+        const minLeft = bounds ? bounds.left + 12 : 16;
+        const maxLeft = Math.max(minLeft, (bounds ? bounds.right : window.innerWidth) - 420);
         setBubblePos({
           top: Math.max(54, Math.min(start.top, end.top) - 46),
-          left: Math.max(16, Math.min(window.innerWidth - 460, (start.left + end.left) / 2 - 200)),
+          left: Math.max(minLeft, Math.min(maxLeft, (start.left + end.left) / 2 - 190)),
         });
       } catch {
         setBubblePos(null);
@@ -751,6 +755,8 @@ export default function NoteEditor({
 
   const closeFind = useCallback(() => {
     setFindOpen(false);
+    setBubblePos(null);
+    setBubbleLinkOpen(false);
     if (editor) {
       updateFindState(editor, { query: '' });
     }
@@ -783,7 +789,7 @@ export default function NoteEditor({
     const st = getFindState(editor);
     setFindMatchCount(st?.matches.length ?? 0);
     if (count > 0) {
-      pushToast({ kind: 'success', message: `Replaced ${count} occurrence${count === 1 ? '' : 's'} (⌘Z to undo)` });
+      pushToast({ kind: 'success', message: `Replaced ${count} occurrence${count === 1 ? '' : 's'} (${modKey('CmdOrCtrl+Z')} to undo)` });
     }
   }, [editor, findOpts.query, pushToast, replaceQuery]);
 
@@ -855,21 +861,26 @@ export default function NoteEditor({
         setTocOpen(false);
         return;
       }
+      const sc = prefs.shortcuts;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 's') {
+      if (matchesShortcutEvent(e, resolveShortcut('save_now', sc))) {
         e.preventDefault();
         if (editor && !previewingRef.current) void persistNow(editor.getJSON(), titleRef.current);
-      } else if (mod && e.key.toLowerCase() === 'f') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('find_replace', sc))) {
         e.preventDefault();
         setFindOpen(true);
-        setShowReplace(e.altKey);
-      } else if (mod && e.key === '.') {
+        setShowReplace(true);
+      } else if (matchesShortcutEvent(e, resolveShortcut('find_in_page', sc))) {
+        e.preventDefault();
+        setFindOpen(true);
+        setShowReplace(false);
+      } else if (matchesShortcutEvent(e, resolveShortcut('focus_mode', sc))) {
         e.preventDefault();
         toggleFocusMode();
       } else if (mod && e.key.toLowerCase() === 'k' && editor?.isFocused && !editor.state.selection.empty) {
         e.preventDefault();
         setBubbleLinkOpen(true);
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('add_comment', sc))) {
         e.preventDefault();
         if (editor) {
           const { from, to, empty } = editor.state.selection;
@@ -913,7 +924,7 @@ export default function NoteEditor({
       window.removeEventListener('mote:window-command', onWinCmd);
       offDirect?.();
     };
-  }, [editor, persistNow, tocOpen, toggleFocusMode]);
+  }, [editor, persistNow, prefs.shortcuts, tocOpen, toggleFocusMode]);
 
   const slashItems = useMemo(
     () =>
@@ -1527,7 +1538,7 @@ export default function NoteEditor({
       </button>
       <button
         type="button"
-        title="Comments (⌘⇧M)"
+        title={`Comments${formatShortcutDisplay('add_comment', prefs.shortcuts) ? ` (${formatShortcutDisplay('add_comment', prefs.shortcuts)})` : ''}`}
         onClick={() => {
           setHistoryOpen(false);
           setCommentsOpen((v) => !v);
@@ -1570,6 +1581,7 @@ export default function NoteEditor({
         isHomeNote={prefs.home_note_id === noteId}
         focusMode={focusMode}
         tocOpen={tocOpen}
+        hasHeadings={headings.length > 0}
         folders={activeFolders}
         onSetPageWidth={(w) =>
           void updatePrefs({ note_page_widths: { ...(prefs.note_page_widths || {}), [noteId]: w } })
@@ -1589,8 +1601,10 @@ export default function NoteEditor({
         onSaveAsTemplate={() => void handleSaveAsTemplate()}
         onToggleHomeNote={handleToggleHomeNote}
         onCopyDeepLink={() => {
-          void navigator.clipboard.writeText(`mote://note/${noteId}`);
-          pushToast({ kind: 'success', message: 'Link copied' });
+          void navigator.clipboard
+            .writeText(`mote://note/${noteId}`)
+            .then(() => pushToast({ kind: 'success', message: 'Link copied' }))
+            .catch(() => pushToast({ kind: 'error', message: 'Could not copy link to clipboard' }));
         }}
         onCopyMarkdown={() => void handleCopyMarkdown()}
         onExportMD={() => void handleExportMD()}
@@ -1925,7 +1939,7 @@ export default function NoteEditor({
                       }
                     }}
                     placeholder="tag name…"
-                    className="w-32 rounded-full border border-[var(--mote-accent)] bg-transparent px-2.5 py-0.5 text-xs outline-none"
+                    className="mote-field-pill w-32 px-2.5 py-0.5 text-xs"
                   />
                   {tagSuggestions.length > 0 && (
                     <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-40 mt-1 w-48 rounded-[16px] p-1.5 text-xs">
@@ -2139,8 +2153,8 @@ export default function NoteEditor({
         </div>
       </div>
 
-      {/* Floating Selection Formatting Toolbar */}
-      {editor && bubblePos && !previewRev && (
+      {/* Floating Selection Formatting Toolbar (hidden while Find & Replace is open) */}
+      {editor && bubblePos && !findOpen && !previewRev && (
         <BubbleFormattingToolbar
           editor={editor}
           position={bubblePos}
@@ -2280,7 +2294,7 @@ export default function NoteEditor({
                             .run();
                           setCollectionPickerOpen(false);
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg border border-[var(--mote-border)] px-3 py-2 text-left hover:border-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                        className="flex w-full items-center gap-2 rounded-[10px] bg-black/[0.025] px-3 py-2 text-left transition-colors hover:bg-[var(--mote-accent-soft)] dark:bg-white/[0.035] cursor-pointer"
                       >
                         <Layers className="h-3.5 w-3.5 text-indigo-500" />
                         <span className="truncate font-medium">{col.name}</span>
@@ -2299,7 +2313,7 @@ export default function NoteEditor({
                 value={newEmbedColName}
                 onChange={(e) => setNewEmbedColName(e.target.value)}
                 placeholder="Collection name…"
-                className="mb-2 w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+                className="mote-field mb-2 w-full px-2.5 py-1.5 text-xs"
               />
               <div className="mb-3 grid grid-cols-4 gap-1">
                 {(['tasks', 'reading', 'meetings', 'blank'] as const).map((tpl) => (
@@ -2307,10 +2321,10 @@ export default function NoteEditor({
                     key={tpl}
                     type="button"
                     onClick={() => setNewEmbedColTpl(tpl)}
-                    className={`rounded-lg border py-1.5 capitalize cursor-pointer ${
+                    className={`rounded-[9px] border py-1.5 capitalize transition-colors cursor-pointer ${
                       newEmbedColTpl === tpl
-                        ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                        : 'border-[var(--mote-border)] hover:bg-zinc-500/8'
+                        ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                        : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
                     }`}
                   >
                     {tpl}

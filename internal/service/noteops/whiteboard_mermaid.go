@@ -307,13 +307,30 @@ func buildWBElementFromMermaidNode(kind mermaid.MermaidKind, n *mermaid.MermaidN
 		elType = "ellipse"
 		w, h = 48, 48
 		fillColor = "tint-gray"
+	case mermaid.ShapeCylinder:
+		elType = "rect"
+		cr := 18.0
+		crPtr = &cr
+		fillColor = "tint-blue"
+		strokeColor = "tint-blue"
+	case mermaid.ShapeSubroutine:
+		elType = "rect"
+		cr := 8.0
+		crPtr = &cr
+		fillColor = "tint-gray"
+	case mermaid.ShapeClass, mermaid.ShapeEREntity:
+		elType = "rect"
+		cr := 10.0
+		crPtr = &cr
+		w = wbClampFloat(math.Max(w, 180), 180, 360)
+		h = wbClampFloat(math.Ceil(float64(max(2, len(rawLines)))*21)+36, 84, 340)
 	case mermaid.ShapeRound, mermaid.ShapeStadium, mermaid.ShapeState:
 		elType = "rect"
 		cr := 24.0
 		crPtr = &cr
 	default:
 		elType = "rect"
-		cr := 6.0
+		cr := 10.0
 		crPtr = &cr
 	}
 
@@ -885,7 +902,7 @@ func convertMindmapMermaidToWBElements(diag *mermaid.MermaidDiagram) ([]Whiteboa
 		el := buildWBElementFromMermaidNode(mermaid.MermaidMindmap, mn)
 		if isRoot {
 			el.FillColor = "tint-blue"
-			el.StrokeColor = "blue"
+			el.StrokeColor = "tint-blue"
 		}
 		b := &mmBuild{node: n, el: el}
 		childrenSum := 0.0
@@ -963,8 +980,18 @@ func convertSequenceMermaidToWBElements(diag *mermaid.MermaidDiagram) ([]Whitebo
 	if len(diag.Participants) == 0 {
 		return nil, &BadRequestError{Code: "empty_mermaid", Message: "sequence diagram contains no participants"}
 	}
-	var out []WhiteboardElement
-	partElemByID := make(map[string]WhiteboardElement, len(diag.Participants))
+
+	const (
+		headerY   = 64.0
+		headerH   = 56.0
+		firstRowY = 176.0
+		rowStepY  = 64.0
+		colGapX   = 112.0
+	)
+
+	// 1. Place participant headers along the top row and compute lifeline centers
+	partHeaders := make([]WhiteboardElement, 0, len(diag.Participants))
+	partCenterX := make(map[string]float64, len(diag.Participants))
 	curX := 80.0
 	for _, p := range diag.Participants {
 		lbl := strings.TrimSpace(p.Label)
@@ -972,49 +999,191 @@ func convertSequenceMermaidToWBElements(diag *mermaid.MermaidDiagram) ([]Whitebo
 			lbl = p.ID
 		}
 		cr := 10.0
-		w := wbSnapToGrid(wbClampFloat(wbMeasureApproxTextWidth(lbl, 14)+48, 144, 280))
+		if p.IsActor {
+			cr = 24.0
+		}
+		w := wbSnapToGrid(wbClampFloat(wbMeasureApproxTextWidth(lbl, 14)+48, 144, 240))
 		el := WhiteboardElement{
 			ID:           newWhiteboardElementID("rect"),
 			Type:         "rect",
 			X:            curX,
-			Y:            80,
+			Y:            headerY,
 			Width:        w,
-			Height:       68,
-			StrokeColor:  "ink",
-			FillColor:    "paper",
+			Height:       headerH,
+			StrokeColor:  "tint-blue",
+			FillColor:    "tint-blue",
 			StrokeWidth:  2,
 			StrokeStyle:  "solid",
 			Opacity:      1,
 			CornerRadius: &cr,
 			Text:         lbl,
 		}
-		out = append(out, el)
-		partElemByID[p.ID] = el
-		curX += w + 96
+		partHeaders = append(partHeaders, el)
+		partCenterX[p.ID] = curX + w*0.5
+		curX += w + colGapX
 	}
-	for _, item := range diag.SeqItems {
-		if item.Kind != mermaid.SeqMessage {
+
+	rowCount := len(diag.SeqItems)
+	lifelineTop := headerY + headerH
+	lifelineBottom := firstRowY + float64(max(1, rowCount))*rowStepY + 32.0
+
+	var frames []WhiteboardElement
+	var lifelines []WhiteboardElement
+	var itemsOut []WhiteboardElement
+
+	// 2. Render loop / alt / opt / par sequence blocks as labeled background frames
+	if len(diag.SeqBlocks) > 0 && len(partHeaders) > 0 {
+		minSpanX := partHeaders[0].X - 24.0
+		lastHdr := partHeaders[len(partHeaders)-1]
+		maxSpanX := lastHdr.X + lastHdr.Width + 24.0
+		for _, blk := range diag.SeqBlocks {
+			startRow := max(0, blk.StartIndex)
+			endRow := max(startRow+1, blk.EndIndex)
+			fy := wbSnapToGrid(firstRowY + float64(startRow)*rowStepY - 36.0)
+			fh := wbSnapToGrid(math.Max(80, float64(endRow-startRow)*rowStepY+16.0))
+			inset := float64(blk.Depth) * 14.0
+			title := strings.TrimSpace(strings.ToUpper(blk.Kind))
+			if lbl := strings.TrimSpace(blk.Label); lbl != "" {
+				if title != "" {
+					title += ": " + lbl
+				} else {
+					title = lbl
+				}
+			}
+			if title == "" {
+				title = "Block"
+			}
+			frames = append(frames, WhiteboardElement{
+				ID:          newWhiteboardElementID("frame"),
+				Type:        "frame",
+				X:           wbSnapToGrid(minSpanX + inset),
+				Y:           fy,
+				Width:       wbSnapToGrid(math.Max(180, (maxSpanX-minSpanX)-inset*2)),
+				Height:      fh,
+				StrokeColor: "tint-gray",
+				FillColor:   "transparent",
+				StrokeWidth: 1.5,
+				StrokeStyle: "dashed",
+				Opacity:     1,
+				Title:       title,
+			})
+		}
+	}
+
+	// 3. Render vertical dashed lifelines under every participant
+	for _, hdr := range partHeaders {
+		cx := hdr.X + hdr.Width*0.5
+		sp := WhiteboardPoint{X: cx, Y: lifelineTop}
+		ep := WhiteboardPoint{X: cx, Y: lifelineBottom}
+		b := computeWBConnectorBounds(sp, ep)
+		lifelines = append(lifelines, WhiteboardElement{
+			ID:             newWhiteboardElementID("line"),
+			Type:           "line",
+			X:              b.x,
+			Y:              b.y,
+			Width:          b.w,
+			Height:         b.h,
+			StrokeColor:    "tint-gray",
+			FillColor:      "transparent",
+			StrokeWidth:    1.5,
+			StrokeStyle:    "dashed",
+			Opacity:        0.7,
+			StartPoint:     &sp,
+			EndPoint:       &ep,
+			Routing:        "straight",
+			StartArrowhead: "none",
+			EndArrowhead:   "none",
+		})
+	}
+
+	// 4. Place chronological messages & notes along staggered Y rows
+	for idx, item := range diag.SeqItems {
+		rowY := firstRowY + float64(idx)*rowStepY
+		if item.Kind == mermaid.SeqNote {
+			noteText := strings.TrimSpace(item.Label)
+			if noteText == "" {
+				continue
+			}
+			noteW := wbSnapToGrid(wbClampFloat(wbMeasureApproxTextWidth(noteText, 13)+36, 144, 260))
+			noteH := wbSnapToGrid(math.Max(48, float64(len(strings.Split(noteText, "\n")))*20+24))
+			cx := partCenterX[item.OverA]
+			if cx == 0 && len(partHeaders) > 0 {
+				cx = partHeaders[0].X + partHeaders[0].Width*0.5
+			}
+			nx := cx - noteW*0.5
+			switch item.NotePos {
+			case mermaid.NoteRightOf:
+				nx = cx + 20.0
+			case mermaid.NoteLeftOf:
+				nx = cx - noteW - 20.0
+			case mermaid.NoteOver:
+				if cxB := partCenterX[item.OverB]; cxB != 0 {
+					nx = (cx+cxB)*0.5 - noteW*0.5
+				}
+			}
+			itemsOut = append(itemsOut, WhiteboardElement{
+				ID:          newWhiteboardElementID("sticky"),
+				Type:        "sticky",
+				X:           wbSnapToGrid(nx),
+				Y:           wbSnapToGrid(rowY - noteH*0.5),
+				Width:       noteW,
+				Height:      noteH,
+				StrokeColor: "ink",
+				FillColor:   "",
+				Tone:        "sun",
+				StrokeWidth: 1,
+				StrokeStyle: "solid",
+				Opacity:     1,
+				Text:        noteText,
+			})
 			continue
 		}
-		fromEl, okFrom := partElemByID[item.From]
-		toEl, okTo := partElemByID[item.To]
+
+		fromX, okFrom := partCenterX[item.From]
+		toX, okTo := partCenterX[item.To]
 		if !okFrom || !okTo {
 			continue
-		}
-		fromAnchor, toAnchor := "right", "left"
-		if fromEl.X > toEl.X {
-			fromAnchor, toAnchor = "left", "right"
-		} else if fromEl.ID == toEl.ID {
-			fromAnchor, toAnchor = "bottom", "right"
 		}
 		style := "solid"
 		if item.Line == mermaid.EdgeLineDotted {
 			style = "dashed"
 		}
-		sp := getWBElementAnchorPoint(fromEl, fromAnchor)
-		ep := getWBElementAnchorPoint(toEl, toAnchor)
+		endHead := "arrow"
+		if item.EndMarker == mermaid.MarkerNone {
+			endHead = "none"
+		}
+
+		// Self-call message: clean curved loop to the right of the participant's lifeline
+		if item.From == item.To {
+			sp := WhiteboardPoint{X: fromX, Y: rowY - 12}
+			ep := WhiteboardPoint{X: fromX + 4, Y: rowY + 18}
+			b := computeWBConnectorBounds(sp, ep)
+			itemsOut = append(itemsOut, WhiteboardElement{
+				ID:             newWhiteboardElementID("arrow"),
+				Type:           "arrow",
+				X:              b.x,
+				Y:              b.y,
+				Width:          math.Max(48, b.w),
+				Height:         b.h,
+				StrokeColor:    "ink",
+				FillColor:      "transparent",
+				StrokeWidth:    2,
+				StrokeStyle:    style,
+				Opacity:        1,
+				StartPoint:     &sp,
+				EndPoint:       &ep,
+				Routing:        "curved",
+				Label:          strings.TrimSpace(item.Label),
+				StartArrowhead: "none",
+				EndArrowhead:   endHead,
+			})
+			continue
+		}
+
+		sp := WhiteboardPoint{X: fromX, Y: rowY}
+		ep := WhiteboardPoint{X: toX, Y: rowY}
 		b := computeWBConnectorBounds(sp, ep)
-		out = append(out, WhiteboardElement{
+		itemsOut = append(itemsOut, WhiteboardElement{
 			ID:             newWhiteboardElementID("arrow"),
 			Type:           "arrow",
 			X:              b.x,
@@ -1026,17 +1195,20 @@ func convertSequenceMermaidToWBElements(diag *mermaid.MermaidDiagram) ([]Whitebo
 			StrokeWidth:    2,
 			StrokeStyle:    style,
 			Opacity:        1,
-			StartPoint:     &WhiteboardPoint{X: sp.X, Y: sp.Y},
-			EndPoint:       &WhiteboardPoint{X: ep.X, Y: ep.Y},
-			StartBinding:   &WhiteboardArrowBinding{ElementID: fromEl.ID, Anchor: fromAnchor},
-			EndBinding:     &WhiteboardArrowBinding{ElementID: toEl.ID, Anchor: toAnchor},
-			Routing:        "curved",
+			StartPoint:     &sp,
+			EndPoint:       &ep,
+			Routing:        "straight",
 			Label:          strings.TrimSpace(item.Label),
 			StartArrowhead: "none",
-			EndArrowhead:   "arrow",
+			EndArrowhead:   endHead,
 		})
 	}
-	syncWBConnectors(out, nil)
+
+	out := make([]WhiteboardElement, 0, len(frames)+len(lifelines)+len(partHeaders)+len(itemsOut))
+	out = append(out, frames...)
+	out = append(out, lifelines...)
+	out = append(out, partHeaders...)
+	out = append(out, itemsOut...)
 	return out, nil
 }
 

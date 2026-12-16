@@ -5,10 +5,42 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseMoteDeepLink } from './state/useWorkspace';
 import { computeLineDiff, folderToneForID, formatHumanDate, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
-import { formatAcceleratorTokens, friendlySyncError } from './utils/shortcuts';
-import { OPTION_COLOR_CLASSES, parseVisiblePropsConfig, resolveOptionColorClass, resolveOptionDotClass } from './views/collections/collectionQuery';
+import {
+  DEFAULT_SHORTCUTS,
+  collectActiveShortcuts,
+  formatAcceleratorTokens,
+  friendlySyncError,
+  matchesShortcutEvent,
+  parseRecordedShortcut,
+  resolveShortcut,
+} from './utils/shortcuts';
+import {
+  OPTION_COLOR_CLASSES,
+  SYS_PROP_EDITED,
+  applyViewFilters,
+  applyViewSorts,
+  formatFilterOperatorLabel,
+  formatFilterValueLabel,
+  normalizeSystemPropId,
+  parseViewFilterConfig,
+  parseViewSortRules,
+  parseVisiblePropsConfig,
+  resolveOptionColorClass,
+  resolveOptionDotClass,
+} from './views/collections/collectionQuery';
 import { MoteApiClient } from './api/client';
 import { MiniNotePreview } from './components/MiniNotePreview';
+import { SegmentedGlassPill } from './components/SegmentedGlassPill';
+import {
+  adaptSvgForDarkMode,
+  alignElements,
+  buildArrowheadPath,
+  buildConnectorPath,
+  distributeElements,
+  isLikelyMermaidSource,
+  wrapSvgText,
+} from './views/whiteboard/canvasEngine';
+import type { WhiteboardElement } from './types/mote';
 
 describe('Mote Electron Frontend Core', () => {
   it('parses mote:// deep links across all surfaces and split flag', () => {
@@ -201,5 +233,255 @@ describe('Mote Electron Frontend Core', () => {
     // 3rd block without html payload falls back cleanly to summary chip
     expect(container.textContent).toContain('Oversized HTML Fallback');
     expect(container.textContent).toContain('Summary line when html omitted');
+  });
+
+  it('renders SegmentedGlassPill with accessible toggle-group semantics and selection callbacks', () => {
+    let selected = 'all';
+    const { getByRole, rerender } = render(
+      <SegmentedGlassPill
+        ariaLabel="Browse filter"
+        value={selected}
+        onChange={(next) => {
+          selected = next;
+        }}
+        options={[
+          { id: 'all', label: 'All' },
+          { id: 'favorites', label: 'Favorites' },
+        ]}
+      />,
+    );
+    const allBtn = getByRole('button', { name: 'All' });
+    const favBtn = getByRole('button', { name: 'Favorites' });
+    expect(allBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(favBtn.getAttribute('aria-pressed')).toBe('false');
+    favBtn.click();
+    expect(selected).toBe('favorites');
+    rerender(
+      <SegmentedGlassPill
+        ariaLabel="Browse filter"
+        value={selected}
+        onChange={(next) => {
+          selected = next;
+        }}
+        options={[
+          { id: 'all', label: 'All' },
+          { id: 'favorites', label: 'Favorites' },
+        ]}
+      />,
+    );
+    expect(getByRole('button', { name: 'Favorites' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('normalizes backend system fields (__sys_edited) & neq operators and formats human-readable chips', () => {
+    expect(normalizeSystemPropId('__sys_edited')).toBe(SYS_PROP_EDITED);
+
+    const statusProp = {
+      id: 'p_status',
+      database_id: 'mem',
+      name: 'Status',
+      type: 'status' as const,
+      config_json: JSON.stringify({
+        options: [
+          { id: 'active', label: 'Active', color: 'green' },
+          { id: 'archived', label: 'Archived', color: 'slate' },
+        ],
+      }),
+      sort_order: 'a0',
+      created_at: 0,
+      updated_at: 0,
+    };
+
+    const view = {
+      id: 'v_active',
+      database_id: 'mem',
+      name: 'Active',
+      view_type: 'table' as const,
+      filter_json: JSON.stringify({
+        conjunction: 'and',
+        rules: [{ prop: 'p_status', op: 'neq', value: 'archived' }],
+      }),
+      sort_json: JSON.stringify([{ prop: '__sys_edited', dir: 'desc' }]),
+      visible_props_json: '[]',
+      sort_order: 'a0',
+      created_at: 0,
+      updated_at: 0,
+    };
+
+    const filterCfg = parseViewFilterConfig(view);
+    const sortRules = parseViewSortRules(view);
+    expect(sortRules).toEqual([{ prop: SYS_PROP_EDITED, dir: 'desc' }]);
+    expect(formatFilterOperatorLabel('neq', statusProp)).toBe('is not');
+    expect(formatFilterValueLabel('archived', statusProp)).toBe('Archived');
+
+    const recs = [
+      { id: 'n1', title: 'Older active', tags: [], created_at: 100, updated_at: 100 },
+      { id: 'n2', title: 'Archived item', tags: [], created_at: 200, updated_at: 200 },
+      { id: 'n3', title: 'Newer active', tags: [], created_at: 300, updated_at: 300 },
+    ] as unknown as Parameters<typeof applyViewFilters>[0];
+    const cells: Record<string, string> = { n1: 'active', n2: 'archived', n3: 'active' };
+    const filtered = applyViewFilters(recs, filterCfg, [statusProp], (id) => cells[id], '');
+    expect(filtered.map((r) => r.id)).toEqual(['n1', 'n3']);
+    const sorted = applyViewSorts(filtered, sortRules, [statusProp], (id) => cells[id]);
+    expect(sorted.map((r) => r.id)).toEqual(['n3', 'n1']);
+  });
+
+  it('enforces consistent Template icons (Files, not LayoutTemplate) and zero full-viewport blur scrims', () => {
+    const srcRoot = path.resolve(__dirname);
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.test.tsx')) out.push(full);
+      }
+      return out;
+    };
+    for (const file of walk(srcRoot)) {
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text, `Use Files instead of LayoutTemplate in ${file}`).not.toMatch(/\bLayoutTemplate\b/);
+      expect(text, `Avoid backdrop-blur scrim in ${file}`).not.toMatch(/backdrop-blur-\[2px\]/);
+    }
+    // LightningCSS drops standard backdrop-filter if -webkit-backdrop-filter appears after it; enforce prefix-first ordering.
+    const moteCss = fs.readFileSync(path.resolve(__dirname, 'styles/mote.css'), 'utf8');
+    expect(moteCss).not.toMatch(/^\s*backdrop-filter:[^\n]+\n\s*-webkit-backdrop-filter:/m);
+  });
+
+  it('serializes clear_folder and clear_parent as explicit null fields for the Go backend', async () => {
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: init?.method, body: typeof init?.body === 'string' ? init.body : undefined });
+      return new Response(JSON.stringify({ id: 'ok' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+    try {
+      const api = new MoteApiClient('http://127.0.0.1:9999', 'tok');
+      await api.updateNote('n1', { clear_folder: true });
+      await api.updateFolder('f1', { clear_parent: true });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    expect(JSON.parse(calls[0].body || '{}')).toEqual({ folder_id: null });
+    expect(JSON.parse(calls[1].body || '{}')).toEqual({ parent_id: null });
+  });
+
+  it('resolves, matches, and validates conflicts across all editable in-app shortcuts', () => {
+    expect(resolveShortcut('new_note', undefined)).toBe(DEFAULT_SHORTCUTS.new_note);
+    expect(resolveShortcut('new_note', { new_note: 'CmdOrCtrl+Shift+N' })).toBe('CmdOrCtrl+Shift+N');
+    expect(resolveShortcut('new_note', { new_note: '' })).toBe('');
+
+    const ev = new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', metaKey: true, shiftKey: true });
+    expect(matchesShortcutEvent(ev, 'CmdOrCtrl+Shift+N')).toBe(true);
+    expect(matchesShortcutEvent(ev, 'CmdOrCtrl+N')).toBe(false);
+
+    // Dynamic conflict detection flags clash against another action but allows re-recording the same action
+    const active = collectActiveShortcuts({ new_note: 'CmdOrCtrl+Shift+N' }, 'Alt+Space');
+    const conflict = parseRecordedShortcut(ev, { editingId: 'command_palette', activeBindings: active });
+    expect(conflict.action).toBe('error');
+    expect(conflict.error).toContain('New Note');
+
+    const selfOk = parseRecordedShortcut(ev, { editingId: 'new_note', activeBindings: active });
+    expect(selfOk.action).toBe('commit');
+  });
+
+  it('adapts Go SVG dark-mode palette without double-mapping, wraps CJK text, and aligns/distributes canvas nodes', () => {
+    // Go SVG emits #1f2329 for default ink text/strokes, #ffffff for card fill, and rgba(255,255,255,0.45) for frames
+    const goSvg = `<svg><rect fill="rgba(255,255,255,0.45)"/><rect fill="#ffffff" stroke="#1f2329"/><text fill="#1f2329">Idea</text><line stroke="#787f8a"/></svg>`;
+    const adapted = adaptSvgForDarkMode(goSvg, true);
+    expect(adapted).toContain('fill="rgba(38,44,58,0.42)"');
+    expect(adapted).toContain('fill="#1e273b"');
+    expect(adapted).toContain('stroke="#f1f5f9"');
+    expect(adapted).toContain('fill="#f1f5f9"');
+    expect(adapted).toContain('stroke="#94a3b8"');
+    expect(adapted).not.toContain('#1f2329');
+
+    // CJK wrapping breaks long Chinese labels within narrow box width
+    const wrapped = wrapSvgText('人工智能知识库架构设计方案', 110, 14);
+    expect(wrapped.length).toBeGreaterThanOrEqual(2);
+    expect(wrapped.join('')).toBe('人工智能知识库架构设计方案');
+
+    // Connector arrowheads + self-loop geometry
+    const loop = buildConnectorPath({ x: 200, y: 180 }, { x: 200, y: 206 }, 'curved');
+    expect(loop.d).toContain('C ');
+    expect(buildArrowheadPath({ x: 200, y: 206 }, loop.endDir, 2)).toContain('L 200.0 206.0');
+
+    // Mermaid clipboard detection
+    expect(isLikelyMermaidSource('sequenceDiagram\n  Alice->>Bob: Hi')).toBe(true);
+    expect(isLikelyMermaidSource('```mermaid\nflowchart LR\n  A --> B\n```')).toBe(true);
+    expect(isLikelyMermaidSource('Just a plain text note')).toBe(false);
+
+    // Multi-select Align & Distribute
+    const mk = (id: string, x: number, y: number, w = 100, h = 50): WhiteboardElement => ({
+      id,
+      type: 'rect',
+      x,
+      y,
+      width: w,
+      height: h,
+      strokeColor: 'ink',
+      fillColor: 'tint-blue',
+      strokeWidth: 2,
+      strokeStyle: 'solid',
+      opacity: 1,
+      zIndex: 0,
+    });
+    const nodes = [mk('a', 10, 20), mk('b', 80, 100), mk('c', 310, 60)];
+    const sel = new Set(['a', 'b', 'c']);
+    const alignedTop = alignElements(nodes, sel, 'top');
+    expect(alignedTop.map((n) => n.y)).toEqual([20, 20, 20]);
+
+    const distH = distributeElements(nodes, sel, 'horizontal');
+    // Span: 10..(310+100=410) = 400, total width = 300, gap = 50 -> x = 10, 160, 310
+    expect(distH.map((n) => n.x)).toEqual([10, 160, 310]);
+  });
+
+  it('exposes equal four-citizen creation (Note, Canvas, Folder, Collection) across QuickCreateMenu, Sidebar & HomeView', () => {
+    const qcm = fs.readFileSync(path.resolve(__dirname, 'components/QuickCreateMenu.tsx'), 'utf8');
+    expect(qcm).toContain('grid-cols-2');
+    expect(qcm).toContain('data-testid={`quick-create-${item.id}`}');
+    expect(qcm).toContain("id: 'note'");
+    expect(qcm).toContain("id: 'canvas'");
+    expect(qcm).toContain("id: 'folder'");
+    expect(qcm).toContain("id: 'collection'");
+
+    const sidebar = fs.readFileSync(path.resolve(__dirname, 'components/Sidebar.tsx'), 'utf8');
+    // Sidebar folder hover "+" must open the 4-type creation menu, never hardcode Note-only
+    expect(sidebar).not.toContain('New note in folder');
+    expect(sidebar).toContain('sidebar-folder-add-');
+
+    const home = fs.readFileSync(path.resolve(__dirname, 'views/HomeView.tsx'), 'utf8');
+    expect(home).toContain('home-new-btn');
+
+    const shell = fs.readFileSync(path.resolve(__dirname, 'components/AppShell.tsx'), 'utf8');
+    // No duplicate collapsed-only "+" button in AppShell now that HomeView owns "+ New"
+    expect(shell).not.toContain('showHomeCollapsedPlus');
+  });
+
+  it('uses unified soft .mote-field / .mote-field-pill styling instead of harsh opaque surface-solid input boxes', () => {
+    const moteCss = fs.readFileSync(path.resolve(__dirname, 'styles/mote.css'), 'utf8');
+    expect(moteCss).toContain('.mote-field');
+    expect(moteCss).toContain('.mote-field-pill');
+
+    const srcRoot = path.resolve(__dirname);
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (entry.name.endsWith('.tsx') && !entry.name.endsWith('.test.tsx')) out.push(full);
+      }
+      return out;
+    };
+    for (const file of walk(srcRoot)) {
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (/(<input\b|<textarea\b|<select\b)/.test(lines[i])) {
+          const chunk = lines.slice(i, i + 16).join(' ');
+          const m = chunk.match(/className=(?:"([^"]+)"|\{`([^`]+)`\})/);
+          const cls = m ? (m[1] || m[2]) : '';
+          expect(cls, `Harsh opaque input box in ${file}:${i + 1}`).not.toContain('bg-[var(--mote-surface-solid)]');
+          expect(cls, `Hard solid blue border on input in ${file}:${i + 1}`).not.toMatch(/\bfocus:border-\[var\(--mote-accent\)\](?!\/)/);
+        }
+      }
+    }
   });
 });

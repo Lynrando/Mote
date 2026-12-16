@@ -219,6 +219,10 @@ export class MoteApiClient {
     },
   ): Promise<NoteDetail> {
     const body: Record<string, unknown> = { ...patch };
+    if (body.clear_folder) {
+      body.folder_id = null;
+    }
+    delete body.clear_folder;
     if (body.content === undefined && typeof body.markdown === 'string') {
       body.content = body.markdown;
     }
@@ -340,7 +344,12 @@ export class MoteApiClient {
     id: string,
     patch: { name?: string; parent_id?: string | null; clear_parent?: boolean; icon?: string; hidden?: boolean },
   ): Promise<FolderInfo> {
-    return this.request('PATCH', `/api/v1/folders/${encodeURIComponent(id)}`, patch);
+    const body: Record<string, unknown> = { ...patch };
+    if (body.clear_parent) {
+      body.parent_id = null;
+    }
+    delete body.clear_parent;
+    return this.request('PATCH', `/api/v1/folders/${encodeURIComponent(id)}`, body);
   }
 
   deleteFolder(id: string, permanent = false): Promise<unknown> {
@@ -618,8 +627,8 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/whiteboards/${encodeURIComponent(id)}/mermaid`);
   }
 
-  exportWhiteboardSvg(id: string): Promise<string> {
-    return this.request('GET', `/api/v1/whiteboards/${encodeURIComponent(id)}/svg`);
+  exportWhiteboardSvg(id: string, dark = false): Promise<string> {
+    return this.request('GET', `/api/v1/whiteboards/${encodeURIComponent(id)}/svg${dark ? '?dark=1' : ''}`);
   }
 
   attachNoteToWhiteboard(

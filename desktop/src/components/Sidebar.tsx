@@ -3,13 +3,16 @@ import { createPortal } from 'react-dom';
 import {
   Blocks,
   Brain,
+  Check,
   ChevronRight,
   ChevronsDownUp,
+  ChevronsUpDown,
   EyeOff,
   FileText,
   Folder,
   FolderInput,
   FolderOpen,
+  FolderPlus,
   Hash,
   Home,
   Inbox,
@@ -32,7 +35,8 @@ import { useWorkspace } from '../state/useWorkspace';
 import { MoveToFolderModal } from './MoveToFolderModal';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
 import { QuickCreateMenu } from './QuickCreateMenu';
-import { IS_MAC, modKey } from '../utils/format';
+import { IS_MAC } from '../utils/format';
+import { compactHomePath, formatShortcutDisplay } from '../utils/shortcuts';
 import {
   SYS_COLLECTION_MEMORY_ID,
   SYS_FOLDER_INBOX_ID,
@@ -52,12 +56,14 @@ interface RowMenuState {
 
 export function Sidebar({
   floating,
+  open = true,
   onMouseEnter,
   onMouseLeave,
   onInteractionChange,
   onCollapse,
 }: {
   floating: boolean;
+  open?: boolean;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
   onInteractionChange?: (busy: boolean) => void;
@@ -76,7 +82,6 @@ export function Sidebar({
     refreshWorkspace,
     pushToast,
     setCommandPaletteOpen,
-    createAndOpenNote,
     switchVault,
     prefetchNote,
   } = useWorkspace();
@@ -86,55 +91,72 @@ export function Sidebar({
   const [vaultQuery, setVaultQuery] = useState('');
   const [treeFilter, setTreeFilter] = useState<SidebarFilter>('all');
   const [filterOpen, setFilterOpen] = useState(false);
-  const [wsCreateOpen, setWsCreateOpen] = useState(false);
+  const [createMenu, setCreateMenu] = useState<{
+    folderId: string | null;
+    folderName: string | null;
+    anchorRect: DOMRect;
+  } | null>(null);
   const [draggingItem, setDraggingItem] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
   const dndSensors = useMoteDndSensors();
   const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
   const [renaming, setRenaming] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; draft: string } | null>(null);
   const [moveTarget, setMoveTarget] = useState<{ kind: 'folder' | 'note' | 'collection' | 'whiteboard'; id: string; label: string } | null>(null);
-  const [liveWidth, setLiveWidth] = useState<number | null>(null);
-  const sidebarWidth = liveWidth ?? prefs.sidebar_width ?? 220;
+  const sidebarWidth = prefs.sidebar_width ?? 220;
+  const asideRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
-  const wsCreateRef = useRef<HTMLDivElement | null>(null);
   const filterRef = useRef<HTMLDivElement | null>(null);
+  const wsSwitcherBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [wsPopoverPos, setWsPopoverPos] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  const [removedVaultPaths, setRemovedVaultPaths] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    const busy = Boolean(rowMenu || filterOpen || wsCreateOpen || renaming || draggingItem || vaultModalOpen || moveTarget);
+    const busy = Boolean(rowMenu || filterOpen || createMenu || renaming || draggingItem || vaultModalOpen || moveTarget);
     onInteractionChange?.(busy);
     return () => {
       if (busy) onInteractionChange?.(false);
     };
-  }, [draggingItem, filterOpen, moveTarget, onInteractionChange, renaming, rowMenu, vaultModalOpen, wsCreateOpen]);
+  }, [createMenu, draggingItem, filterOpen, moveTarget, onInteractionChange, renaming, rowMenu, vaultModalOpen]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (rowMenu && menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setRowMenu(null);
       }
-      if (wsCreateOpen && wsCreateRef.current && !wsCreateRef.current.contains(e.target as Node)) {
-        setWsCreateOpen(false);
-      }
       if (filterOpen && filterRef.current && !filterRef.current.contains(e.target as Node)) {
         setFilterOpen(false);
+      }
+      if (
+        vaultModalOpen &&
+        wsPopoverRef.current &&
+        !wsPopoverRef.current.contains(e.target as Node) &&
+        !(wsSwitcherBtnRef.current && wsSwitcherBtnRef.current.contains(e.target as Node))
+      ) {
+        setVaultModalOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (vaultModalOpen) setVaultModalOpen(false);
+        if (vaultModalOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setVaultModalOpen(false);
+          return;
+        }
         if (rowMenu) setRowMenu(null);
         if (renaming) setRenaming(null);
-        if (wsCreateOpen) setWsCreateOpen(false);
+        if (createMenu) setCreateMenu(null);
         if (filterOpen) setFilterOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
-  }, [filterOpen, renaming, rowMenu, vaultModalOpen, wsCreateOpen]);
+  }, [createMenu, filterOpen, renaming, rowMenu, vaultModalOpen]);
 
   const skillSubtreeIds = useMemo(() => {
     const set = new Set<string>([SYS_FOLDER_SKILLS_ID]);
@@ -403,17 +425,33 @@ export function Sidebar({
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = sidebarWidth;
+    const startW = asideRef.current?.offsetWidth ?? sidebarWidth;
     const maxW = Math.min(800, Math.max(220, window.innerWidth - 540));
     let finalW = startW;
+    let rafId: number | null = null;
+    document.body.classList.add('mote-resizing-col');
+
     const onMove = (ev: MouseEvent) => {
       finalW = Math.max(180, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
-      setLiveWidth(finalW);
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (asideRef.current) {
+          asideRef.current.style.width = `${finalW}px`;
+        }
+      });
     };
     const onUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.classList.remove('mote-resizing-col');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      setLiveWidth(null);
+      if (asideRef.current) {
+        asideRef.current.style.width = `${finalW}px`;
+      }
       void updatePrefs({ sidebar_width: finalW });
     };
     window.addEventListener('mousemove', onMove);
@@ -494,13 +532,25 @@ export function Sidebar({
                       onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                       onBlur={() => void commitRename()}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') void commitRename();
-                        else if (e.key === 'Escape') setRenaming(null);
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void commitRename();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setRenaming(null);
+                        }
                       }}
-                      className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                      className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
                     />
                   ) : (
-                    <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                    <span
+                      className={`mote-sidebar-feather min-w-0 flex-1 truncate ${
+                        createMenu?.folderId === f.id ? 'mote-sidebar-feather-active' : ''
+                      }`}
+                    >
+                      {f.name}
+                    </span>
                   )}
 
                   {/* Fixed 24px right-rail: item count at rest, crossfades to hover + / ⋯ at 0pt reflow */}
@@ -510,15 +560,31 @@ export function Sidebar({
                         {count}
                       </span>
                     )}
-                    <div className="absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div
+                      className={`absolute right-0 flex items-center gap-0.5 transition-opacity ${
+                        createMenu?.folderId === f.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
                       <button
                         type="button"
-                        title="New note in folder"
+                        data-testid={`sidebar-folder-add-${f.id}`}
+                        title={`New in ${f.name}`}
+                        aria-label={`New in ${f.name}`}
+                        onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void createAndOpenNote({ folderId: f.id });
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setRowMenu(null);
+                          setFilterOpen(false);
+                          setCreateMenu((prev) =>
+                            prev && prev.folderId === f.id ? null : { folderId: f.id, folderName: f.name, anchorRect: rect },
+                          );
                         }}
-                        className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-md cursor-pointer ${
+                          createMenu?.folderId === f.id
+                            ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                            : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)]'
+                        }`}
                       >
                         <Plus className="h-3 w-3" />
                       </button>
@@ -570,10 +636,16 @@ export function Sidebar({
                   onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                   onBlur={() => void commitRename()}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void commitRename();
-                    else if (e.key === 'Escape') setRenaming(null);
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenaming(null);
+                    }
                   }}
-                  className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                  className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
                 />
               ) : (
                 <span className="min-w-0 flex-1 truncate">{c.name}</span>
@@ -622,10 +694,16 @@ export function Sidebar({
                   onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                   onBlur={() => void commitRename()}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void commitRename();
-                    else if (e.key === 'Escape') setRenaming(null);
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenaming(null);
+                    }
                   }}
-                  className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                  className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
                 />
               ) : (
                 <span className="min-w-0 flex-1 truncate">{b.title}</span>
@@ -676,10 +754,16 @@ export function Sidebar({
                   onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                   onBlur={() => void commitRename()}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void commitRename();
-                    else if (e.key === 'Escape') setRenaming(null);
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenaming(null);
+                    }
                   }}
-                  className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13px] outline-none"
+                  className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
                 />
               ) : (
                 <span className="min-w-0 flex-1 truncate">{n.title || 'Untitled'}</span>
@@ -709,20 +793,62 @@ export function Sidebar({
   const isWorkspaceRootActive =
     route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all');
   const isDefaultVault = !vaults?.current_name || vaults.current_name === 'vault' || vaults.current_name === '.mote';
-  const filteredVaults = (vaults?.recent || []).filter(
+  const activeWorkspaceName = isDefaultVault ? 'Default' : vaults!.current_name;
+  const allWorkspaces = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ path: string; name: string; isCurrent: boolean }> = [];
+    const currentPath = dataDir || vaults?.current || '';
+    if (currentPath) {
+      seen.add(currentPath);
+      const rawName = vaults?.current_name || currentPath.split(/[/\\]/).filter(Boolean).pop() || 'Default';
+      const isDef = rawName === '.mote' || rawName === 'vault';
+      list.push({ path: currentPath, name: isDef ? 'Default Workspace' : rawName, isCurrent: true });
+    }
+    for (const v of vaults?.recent || []) {
+      if (!v.path || seen.has(v.path) || removedVaultPaths.has(v.path)) continue;
+      seen.add(v.path);
+      const isDef = v.name === '.mote' || v.name === 'vault';
+      list.push({ path: v.path, name: isDef ? 'Default Workspace' : v.name, isCurrent: v.path === currentPath });
+    }
+    return list;
+  }, [dataDir, removedVaultPaths, vaults]);
+
+  const filteredVaults = allWorkspaces.filter(
     (v) =>
       !vaultQuery.trim() ||
       v.name.toLowerCase().includes(vaultQuery.trim().toLowerCase()) ||
       v.path.toLowerCase().includes(vaultQuery.trim().toLowerCase()),
   );
 
+  const openWorkspaceSwitcher = () => {
+    if (vaultModalOpen) {
+      setVaultModalOpen(false);
+      return;
+    }
+    const rect = wsSwitcherBtnRef.current?.getBoundingClientRect();
+    const asideRect = asideRef.current?.getBoundingClientRect();
+    if (rect) {
+      setWsPopoverPos({
+        left: Math.max(12, (asideRect?.left ?? rect.left) + 8),
+        bottom: Math.max(16, window.innerHeight - rect.top + 8),
+        width: Math.max(264, (asideRect?.width ?? 264) - 16),
+      });
+    }
+    setVaultQuery('');
+    setVaultModalOpen(true);
+  };
+
   const panelBody = (
     <aside
+      ref={asideRef}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
+      data-open={floating ? (open ? 'true' : 'false') : undefined}
       style={{ width: sidebarWidth }}
       className={`mote-glass-sidebar mote-no-print flex flex-col overflow-hidden rounded-[24px] select-none ${
-        floating ? 'mote-glass-sidebar-floating fixed top-[67px] left-[14px] bottom-[14px] z-40' : 'relative h-full shrink-0'
+        floating
+          ? 'mote-glass-sidebar-floating mote-sidebar-lens fixed top-[67px] left-[14px] bottom-[14px] z-40'
+          : 'relative h-full shrink-0'
       }`}
     >
       {/* Top 54px Header Row (traffic-light safe on macOS docked island, 1:1 mygo-0.1.1 HeaderH = 54pt) */}
@@ -734,7 +860,7 @@ export function Sidebar({
         >
           <button
             type="button"
-            title={`Collapse sidebar (${modKey('CmdOrCtrl+\\')})`}
+            title={`Collapse sidebar${formatShortcutDisplay('toggle_sidebar', prefs.shortcuts) ? ` (${formatShortcutDisplay('toggle_sidebar', prefs.shortcuts)})` : ''}`}
             onClick={() => {
               onCollapse?.();
               void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed });
@@ -757,7 +883,7 @@ export function Sidebar({
             <Search className="h-[13.5px] w-[13.5px]" />
             <span>Search…</span>
           </span>
-          <span className="text-[10.5px] font-medium opacity-70">{modKey('CmdOrCtrl+K')}</span>
+          <span className="text-[10.5px] font-medium opacity-70">{formatShortcutDisplay('command_palette', prefs.shortcuts)}</span>
         </button>
 
         {/* Primary Navigation pinned above scroll tree (Home if pinned, Inbox, Tags, Graph) */}
@@ -832,7 +958,7 @@ export function Sidebar({
         onDragCancel={() => setDraggingItem(null)}
         onDragEnd={handleSidebarDragEnd}
       >
-        <div ref={treeRef} onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[10px] py-1">
+        <div ref={treeRef} data-mote-scroll="sidebar" onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[10px] py-1">
 
           {/* Section 1: Favorites (title-case clickable 26px header, 0pt when empty) */}
           {favoriteItems.length > 0 && (
@@ -970,18 +1096,29 @@ export function Sidebar({
                     )}
                   </div>
 
-                  {/* Quick Create "+" Popover */}
-                  <div ref={wsCreateRef} className="relative">
-                    <button
-                      type="button"
-                      title="New item"
-                      onClick={() => setWsCreateOpen((v) => !v)}
-                      className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)] cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                    {wsCreateOpen && <QuickCreateMenu onClose={() => setWsCreateOpen(false)} />}
-                  </div>
+                  {/* Quick Create "+" Popover (Portaled 2×2 four-citizen grid) */}
+                  <button
+                    type="button"
+                    data-testid="sidebar-workspace-add"
+                    title="New in Workspace"
+                    aria-label="New in Workspace"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setRowMenu(null);
+                      setFilterOpen(false);
+                      setCreateMenu((prev) =>
+                        prev && prev.folderId === null ? null : { folderId: null, folderName: null, anchorRect: rect },
+                      );
+                    }}
+                    className={`inline-flex h-[22px] w-[22px] items-center justify-center rounded-md cursor-pointer ${
+                      createMenu && createMenu.folderId === null
+                        ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                        : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-active)] hover:text-[var(--mote-fg)]'
+                    }`}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
             </DroppableZone>
@@ -1070,56 +1207,83 @@ export function Sidebar({
           </div>
         )}
 
-        {/* Bottom 46px Footer: Settings + Switch Vault (icon/name) + Trash (with badge) — 1:1 mygo-0.1.1 */}
-        <div className="flex h-[46px] items-center gap-[4px] px-[10px] text-[13px]">
-        <button
-          type="button"
-          title={`Settings (${modKey('CmdOrCtrl+,')})`}
-          onClick={() => navigate({ kind: 'settings' })}
-          className={`flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[9px] px-[8px] text-left transition-colors cursor-pointer ${
-            route.kind === 'settings' && route.tab !== 'trash'
-              ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
-          }`}
-        >
-          <Settings className="h-[14.5px] w-[14.5px] shrink-0" />
-          <span className="truncate">Settings</span>
-        </button>
+        {/* Bottom 46px Footer: Self-evident Workspace Switcher (left) + Settings & Trash icons (right) */}
+        <div className="flex h-[46px] items-center gap-[4px] border-t border-[var(--mote-border)]/60 px-[10px] text-[13px]">
+          <button
+            ref={wsSwitcherBtnRef}
+            type="button"
+            data-testid="sidebar-workspace-switcher"
+            title={`Workspace: ${activeWorkspaceName} — click to switch or create`}
+            onClick={openWorkspaceSwitcher}
+            className={`flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[9px] px-[7px] text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
+              vaultModalOpen
+                ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                : 'text-[var(--mote-fg)]/85 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+            }`}
+          >
+            <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--mote-accent-soft)] text-[11px] font-semibold text-[var(--mote-accent)]">
+              {(activeWorkspaceName[0] || 'M').toUpperCase()}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{activeWorkspaceName}</span>
+            <ChevronsUpDown className="h-[13px] w-[13px] shrink-0 text-[var(--mote-muted)]" />
+          </button>
 
-        <button
-          type="button"
-          title={`Switch vault (${vaults?.current_name || 'Default'})`}
-          onClick={() => {
-            setVaultQuery('');
-            setVaultModalOpen(true);
-          }}
-          className={`inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[9px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer ${
-            isDefaultVault ? 'w-[28px]' : 'max-w-[84px] px-2'
-          }`}
-        >
-          <FolderOpen className="h-[14.5px] w-[14.5px] shrink-0" />
-          {!isDefaultVault && <span className="truncate text-[12px]">{vaults?.current_name}</span>}
-        </button>
+          <button
+            type="button"
+            title={`Settings${formatShortcutDisplay('open_settings', prefs.shortcuts) ? ` (${formatShortcutDisplay('open_settings', prefs.shortcuts)})` : ''}`}
+            aria-label="Settings"
+            onClick={() => navigate({ kind: 'settings' })}
+            className={`inline-flex h-[32px] w-[30px] shrink-0 items-center justify-center rounded-[9px] transition-colors cursor-pointer ${
+              route.kind === 'settings' && route.tab !== 'trash'
+                ? 'mote-glass-bubble text-[var(--mote-fg)]'
+                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+            }`}
+          >
+            <Settings className="h-[14.5px] w-[14.5px] shrink-0" />
+          </button>
 
-        <button
-          type="button"
-          title={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
-          onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
-          className={`inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] transition-colors cursor-pointer ${
-            trashCount > 0 ? 'px-2' : 'w-[28px]'
-          } ${
-            route.kind === 'settings' && route.tab === 'trash'
-              ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
-          }`}
-        >
-          <Trash2 className="h-[14.5px] w-[14.5px] shrink-0" />
-          {trashCount > 0 && (
-            <span className="text-[11px] font-medium tabular-nums">{trashCount > 99 ? '99+' : trashCount}</span>
-          )}
-        </button>
+          <button
+            type="button"
+            title={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
+            aria-label={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
+            onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
+            className={`inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] transition-colors cursor-pointer ${
+              trashCount > 0 ? 'px-2' : 'w-[30px]'
+            } ${
+              route.kind === 'settings' && route.tab === 'trash'
+                ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+            }`}
+          >
+            <Trash2 className="h-[14.5px] w-[14.5px] shrink-0" />
+            {trashCount > 0 && (
+              <span className="text-[11px] font-medium tabular-nums">{trashCount > 99 ? '99+' : trashCount}</span>
+            )}
+          </button>
         </div>
       </div>
+
+      {/* Portaled 2×2 Quick Create Popover for Workspace & Folder hover "+" */}
+      {createMenu && (
+        <QuickCreateMenu
+          folderId={createMenu.folderId}
+          folderName={createMenu.folderName}
+          anchorRect={createMenu.anchorRect}
+          align="left"
+          onClose={() => setCreateMenu(null)}
+          onFolderCreated={(created) => {
+            if (created.parent_id) {
+              setExpanded((prev) => {
+                const next = new Set(prev);
+                next.add(created.parent_id!);
+                void updatePrefs({ expanded_folder_ids: Array.from(next) });
+                return next;
+              });
+            }
+            setRenaming({ kind: 'folder', id: created.id, draft: created.name });
+          }}
+        />
+      )}
 
       {/* Anchored Row Overflow Menu (Portal to body so never clipped by sidebar bounds) */}
       {rowMenu &&
@@ -1157,12 +1321,26 @@ export function Sidebar({
               onClick={async () => {
                 const { kind, id, label } = rowMenu;
                 setRowMenu(null);
-                if (kind === 'folder') await api.updateFolder(id, { hidden: true });
-                else if (kind === 'note') await api.updateNote(id, { hidden: true });
-                else if (kind === 'collection') await api.updateCollection(id, { hidden: true });
-                else await api.updateWhiteboard(id, { hidden: true });
-                await refreshWorkspace();
-                pushToast({ kind: 'info', message: `Moved "${label}" to Hidden` });
+                try {
+                  if (kind === 'folder') await api.updateFolder(id, { hidden: true });
+                  else if (kind === 'note') await api.updateNote(id, { hidden: true });
+                  else if (kind === 'collection') await api.updateCollection(id, { hidden: true });
+                  else await api.updateWhiteboard(id, { hidden: true });
+                  await refreshWorkspace();
+                  pushToast({
+                    kind: 'undo',
+                    message: `Moved "${label}" to Hidden`,
+                    onUndo: async () => {
+                      if (kind === 'folder') await api.updateFolder(id, { hidden: false });
+                      else if (kind === 'note') await api.updateNote(id, { hidden: false });
+                      else if (kind === 'collection') await api.updateCollection(id, { hidden: false });
+                      else await api.updateWhiteboard(id, { hidden: false });
+                      await refreshWorkspace();
+                    },
+                  });
+                } catch (err) {
+                  pushToast({ kind: 'error', message: `Hide failed: ${err instanceof Error ? err.message : String(err)}` });
+                }
               }}
               className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
             >
@@ -1184,100 +1362,143 @@ export function Sidebar({
           document.body,
         )}
 
-      {/* Centered 468px GlassSheet Vault Switcher Modal (1:1 main/vault_switcher.go) */}
+      {/* Anchored Liquid Glass Workspace Switcher Popover (replaces legacy empty modal) */}
       {vaultModalOpen &&
+        wsPopoverPos &&
         createPortal(
           <div
-            className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4"
-            onClick={() => setVaultModalOpen(false)}
+            ref={wsPopoverRef}
+            data-testid="workspace-switcher-popover"
+            style={{
+              left: Math.min(wsPopoverPos.left, window.innerWidth - 300),
+              bottom: wsPopoverPos.bottom,
+              width: Math.min(308, Math.max(264, wsPopoverPos.width)),
+            }}
+            className="mote-glass-popover mote-pop-up fixed z-[75] overflow-hidden rounded-[20px] p-2 text-[12.5px]"
           >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="mote-glass-sheet mote-pop-in w-full max-w-[468px] overflow-hidden rounded-[26px] p-5"
-            >
-              <div className="mb-3 flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="text-[16px] font-semibold text-[var(--mote-fg)]">Switch vault</h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--mote-muted)]">
-                    Each vault stores its own local SQLite database, notes, and attachments.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setVaultModalOpen(false)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+            <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
+              <span className="text-[11px] font-semibold tracking-wide text-[var(--mote-muted)] uppercase">
+                Workspaces
+              </span>
+              <span className="text-[10.5px] text-[var(--mote-muted)]">{allWorkspaces.length} local</span>
+            </div>
 
-              <div className="mb-3 flex items-center gap-2 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-3 py-1.5 text-[13px]">
-                <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+            {allWorkspaces.length >= 5 && (
+              <div className="mote-field mx-1.5 mb-2 flex items-center gap-1.5 px-2.5 py-1 text-[12px]">
+                <Search className="h-3 w-3 text-[var(--mote-muted)]" />
                 <input
                   autoFocus
                   value={vaultQuery}
                   onChange={(e) => setVaultQuery(e.target.value)}
-                  placeholder="Filter vaults…"
+                  placeholder="Filter workspaces…"
                   className="flex-1 bg-transparent outline-none"
                 />
                 {vaultQuery && (
-                  <button type="button" onClick={() => setVaultQuery('')} className="text-[var(--mote-muted)] cursor-pointer">
-                    <X className="h-3.5 w-3.5" />
+                  <button
+                    type="button"
+                    title="Clear filter"
+                    onClick={() => setVaultQuery('')}
+                    className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
                   </button>
                 )}
               </div>
+            )}
 
-              <div className="max-h-60 space-y-1 overflow-y-auto">
-                {filteredVaults.map((v) => {
-                  const isCurrent = v.path === dataDir;
-                  return (
+            <div className="max-h-[240px] space-y-0.5 overflow-y-auto px-0.5">
+              {filteredVaults.length === 0 ? (
+                <div className="px-2.5 py-4 text-center text-[11.5px] text-[var(--mote-muted)]">
+                  No workspaces matching “{vaultQuery.trim()}”
+                </div>
+              ) : (
+                filteredVaults.map((v) => (
+                  <div
+                    key={v.path}
+                    className={`group flex items-center gap-2 rounded-[12px] px-2 py-1.5 transition-colors ${
+                      v.isCurrent ? 'bg-[var(--mote-wash-active)]/70' : 'hover:bg-[var(--mote-wash-hover)]'
+                    }`}
+                  >
                     <button
-                      key={v.path}
                       type="button"
                       onClick={() => {
                         setVaultModalOpen(false);
-                        if (!isCurrent) void switchVault(v.path);
+                        if (!v.isCurrent) void switchVault(v.path);
                       }}
-                      className={`flex h-[46px] w-full items-center justify-between gap-3 rounded-[12px] px-3 text-left transition-colors cursor-pointer ${
-                        isCurrent ? 'bg-[var(--mote-wash-active)]' : 'hover:bg-[var(--mote-wash-hover)]'
-                      }`}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                     >
+                      <span
+                        className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] text-[12px] font-semibold ${
+                          v.isCurrent
+                            ? 'bg-[var(--mote-accent)] text-white'
+                            : 'bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]'
+                        }`}
+                      >
+                        {(v.name[0] || 'M').toUpperCase()}
+                      </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-medium text-[var(--mote-fg)]">{v.name}</span>
-                          {isCurrent && (
-                            <span className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--mote-accent)]">
-                              Active
-                            </span>
-                          )}
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-medium text-[var(--mote-fg)]">{v.name}</span>
                         </div>
-                        <div className="truncate font-mono text-[11px] text-[var(--mote-muted)]">{v.path}</div>
+                        <div className="truncate font-mono text-[10.5px] text-[var(--mote-muted)]">
+                          {compactHomePath(v.path)}
+                        </div>
                       </div>
                     </button>
-                  );
-                })}
-              </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-[var(--mote-border)] pt-3">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setVaultModalOpen(false);
-                    const chosen = await window.moteDesktop?.pickFolder('Open or Create Vault');
-                    if (chosen) await switchVault(chosen);
-                  }}
-                  className="inline-flex h-[32px] items-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] px-3 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" /> Open Folder…
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVaultModalOpen(false)}
-                  className="inline-flex h-[32px] items-center rounded-[10px] px-3 text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
+                    {v.isCurrent ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          title="Reveal workspace folder in Finder"
+                          aria-label="Reveal workspace folder in Finder"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void window.moteDesktop?.showItemInFolder(v.path);
+                          }}
+                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] opacity-0 transition-opacity hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                        </button>
+                        <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        title="Remove from recent workspaces"
+                        aria-label={`Remove ${v.name} from recent workspaces`}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          try {
+                            await api.removeRecentVault(v.path);
+                            setRemovedVaultPaths((prev) => new Set(prev).add(v.path));
+                          } catch (err) {
+                            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                          }
+                        }}
+                        className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] text-[var(--mote-muted)] opacity-0 transition-opacity hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="mt-1.5 border-t border-[var(--mote-border)] pt-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  setVaultModalOpen(false);
+                  const chosen = await window.moteDesktop?.pickFolder('Open or Create Workspace Folder', dataDir);
+                  if (chosen) await switchVault(chosen);
+                }}
+                className="flex h-[32px] w-full items-center gap-2 rounded-[10px] px-2.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <FolderPlus className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                <span>Open or Create Workspace…</span>
+              </button>
             </div>
           </div>,
           document.body,

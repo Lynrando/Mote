@@ -311,12 +311,53 @@ func (s *Server) handleUpdateInboxPolicy(w http.ResponseWriter, r *http.Request)
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	var pol model.InboxPolicy
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&pol); err != nil {
+	cur, err := s.noteOps.GetInboxPolicy(r.Context())
+	if err != nil {
+		writeNoteOpsError(w, err)
+		return
+	}
+	var patch struct {
+		Enabled             *bool   `json:"enabled"`
+		QuickNoteDefault    *bool   `json:"quick_note_default"`
+		StaleAfterDays      *int    `json:"stale_after_days"`
+		StaleTargetState    *string `json:"stale_target_state"`
+		AutoDeleteAfterDays *int    `json:"auto_delete_after_days"`
+		DeleteAfterDays     *int    `json:"delete_after_days"`
+		DeleteMode          *string `json:"delete_mode"`
+		ResetTimerOnEdit    *bool   `json:"reset_timer_on_edit"`
+		ExemptFavorites     *bool   `json:"exempt_favorites"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&patch); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	updated, err := s.noteOps.UpdateInboxPolicy(r.Context(), pol)
+	if patch.Enabled != nil {
+		cur.Enabled = *patch.Enabled
+	}
+	if patch.QuickNoteDefault != nil {
+		cur.QuickNoteDefault = *patch.QuickNoteDefault
+	}
+	if patch.StaleAfterDays != nil {
+		cur.StaleAfterDays = *patch.StaleAfterDays
+	}
+	if patch.StaleTargetState != nil {
+		cur.StaleTargetState = *patch.StaleTargetState
+	}
+	if patch.AutoDeleteAfterDays != nil {
+		cur.AutoDeleteAfterDays = *patch.AutoDeleteAfterDays
+	} else if patch.DeleteAfterDays != nil {
+		cur.AutoDeleteAfterDays = *patch.DeleteAfterDays
+	}
+	if patch.DeleteMode != nil {
+		cur.DeleteMode = *patch.DeleteMode
+	}
+	if patch.ResetTimerOnEdit != nil {
+		cur.ResetTimerOnEdit = *patch.ResetTimerOnEdit
+	}
+	if patch.ExemptFavorites != nil {
+		cur.ExemptFavorites = *patch.ExemptFavorites
+	}
+	updated, err := s.noteOps.UpdateInboxPolicy(r.Context(), cur)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

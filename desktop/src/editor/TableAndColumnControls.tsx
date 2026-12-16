@@ -110,7 +110,7 @@ export function TableAndColumnControls({ editor }: { editor: Editor | null }) {
   };
 
   return (
-    <div className="mote-no-print sticky top-2 z-20 mx-auto mb-2 flex w-fit flex-wrap items-center gap-1 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface)] px-2 py-1 text-[11px] shadow-sm">
+    <div className="mote-glass-pill mote-no-print sticky top-2 z-20 mx-auto mb-2 flex w-fit flex-wrap items-center gap-0.5 rounded-full px-2.5 py-1 text-[11px]">
       {inTable && (
         <>
           <span className="inline-flex items-center gap-1 px-1 font-semibold text-[var(--mote-muted)]">

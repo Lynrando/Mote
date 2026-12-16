@@ -75,6 +75,16 @@ func TestCLIInboxSkillsLintMemoryAndParityDirect(t *testing.T) {
 	if err != nil || !strings.Contains(polOut, `"stale_after_days": 5`) {
 		t.Fatalf("inbox policy set failed (%v): %s", err, polOut)
 	}
+	// Turning off auto-transitions must be rejected.
+	if _, err := runDirectCLI(t, dataDir, "inbox", "policy", "set", "--stale-days", "0"); err == nil {
+		t.Fatalf("expected error when setting --stale-days 0")
+	}
+	if _, err := runDirectCLI(t, dataDir, "inbox", "policy", "set", "--delete-days", "0"); err == nil {
+		t.Fatalf("expected error when setting --delete-days 0")
+	}
+	if _, err := runDirectCLI(t, dataDir, "inbox", "policy", "set", "--enabled=false"); err == nil {
+		t.Fatalf("expected error when setting --enabled=false")
+	}
 	if _, err := runDirectCLI(t, dataDir, "inbox", "snooze", capNote.ID, "--days", "7"); err != nil {
 		t.Fatalf("inbox snooze: %v", err)
 	}

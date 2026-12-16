@@ -5,13 +5,16 @@ import {
   ArrowUpNarrowWide,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
   Copy,
   EyeOff,
+  FilePlus,
   FileText,
   Folder,
   FolderInput,
   FolderOpen,
+  FolderPlus,
   Hash,
   Home,
   Layers,
@@ -31,8 +34,10 @@ import { useWorkspace } from '../state/useWorkspace';
 import { folderToneForID, formatHumanDate, formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
 import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
+import { QuickCreateMenu } from '../components/QuickCreateMenu';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { Checkbox } from '../components/Checkbox';
+import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { MiniNotePreview, useNotePreviews, type PreviewTarget } from '../components/MiniNotePreview';
 import { parsePropertyConfig, resolveOption, resolveOptionDotClass } from './collections/collectionQuery';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
@@ -77,6 +82,7 @@ export default function HomeView({
     refreshWorkspace,
     pushToast,
     createAndOpenNote,
+    createAndOpenCollection,
     createAndOpenWhiteboard,
     prefetchNote,
   } = useWorkspace();
@@ -86,6 +92,7 @@ export default function HomeView({
   const [selectedKeys, setSelectedKeys] = useState<Set<BatchItemKey>>(new Set());
   const [batchMode, setBatchMode] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [tagFilterQuery, setTagFilterQuery] = useState('');
   const [renamingTag, setRenamingTag] = useState<{ from: string; draft: string } | null>(null);
@@ -94,6 +101,7 @@ export default function HomeView({
   const [moveModal, setMoveModal] = useState<{ items: Array<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string }>; title: string } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const sortRef = useRef<HTMLDivElement | null>(null);
+  const createRef = useRef<HTMLDivElement | null>(null);
 
   const viewMode = prefs.home_view_mode || 'grid';
   const rawSort = prefs.home_sort_mode || 'updated';
@@ -109,10 +117,12 @@ export default function HomeView({
     const onDown = (e: MouseEvent) => {
       if (cardMenu && menuRef.current && !menuRef.current.contains(e.target as Node)) setCardMenu(null);
       if (sortOpen && sortRef.current && !sortRef.current.contains(e.target as Node)) setSortOpen(false);
+      if (createMenuOpen && createRef.current && !createRef.current.contains(e.target as Node)) setCreateMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (cardMenu) setCardMenu(null);
+        if (createMenuOpen) setCreateMenuOpen(false);
+        else if (cardMenu) setCardMenu(null);
         else if (sortOpen) setSortOpen(false);
         else if (renamingTag) setRenamingTag(null);
         else if (renamingItem) setRenamingItem(null);
@@ -128,7 +138,7 @@ export default function HomeView({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [batchMode, cardMenu, renamingItem, renamingTag, sortOpen]);
+  }, [batchMode, cardMenu, createMenuOpen, renamingItem, renamingTag, sortOpen]);
 
   const currentFolder = useMemo(
     () => (folderId ? workspace?.folders.find((f) => f.id === folderId && !f.deleted_at) ?? null : null),
@@ -548,65 +558,150 @@ export default function HomeView({
   const handleBatchDelete = async () => {
     const items = parseBatchKeys();
     if (items.length === 0) return;
+    const succeeded: typeof items = [];
+    let failed = 0;
     for (const it of items) {
-      if (it.kind === 'note') await api.deleteNote(it.id).catch(() => {});
-      else if (it.kind === 'board') await api.deleteWhiteboard(it.id).catch(() => {});
-      else if (it.kind === 'col') await api.deleteCollection(it.id).catch(() => {});
-      else await api.deleteFolder(it.id).catch(() => {});
+      try {
+        if (it.kind === 'note') await api.deleteNote(it.id);
+        else if (it.kind === 'board') await api.deleteWhiteboard(it.id);
+        else if (it.kind === 'col') await api.deleteCollection(it.id);
+        else await api.deleteFolder(it.id);
+        succeeded.push(it);
+      } catch {
+        failed++;
+      }
     }
     setSelectedKeys(new Set());
     setBatchMode(false);
     await refreshWorkspace();
+    if (succeeded.length === 0) {
+      pushToast({ kind: 'error', message: `Failed to move ${failed} item${failed === 1 ? '' : 's'} to Trash` });
+      return;
+    }
     pushToast({
       kind: 'undo',
-      message: `Moved ${items.length} item(s) to Trash`,
+      message:
+        failed > 0
+          ? `Moved ${succeeded.length} item${succeeded.length === 1 ? '' : 's'} to Trash (${failed} failed)`
+          : `Moved ${succeeded.length} item${succeeded.length === 1 ? '' : 's'} to Trash`,
       onUndo: async () => {
-        for (const it of items) {
-          if (it.kind === 'note') await api.restoreNote(it.id).catch(() => {});
-          else if (it.kind === 'board') await api.restoreWhiteboard(it.id).catch(() => {});
-          else if (it.kind === 'col') await api.restoreCollection(it.id).catch(() => {});
-          else await api.restoreFolder(it.id).catch(() => {});
+        let undoFailed = 0;
+        for (const it of succeeded) {
+          try {
+            if (it.kind === 'note') await api.restoreNote(it.id);
+            else if (it.kind === 'board') await api.restoreWhiteboard(it.id);
+            else if (it.kind === 'col') await api.restoreCollection(it.id);
+            else await api.restoreFolder(it.id);
+          } catch {
+            undoFailed++;
+          }
         }
         await refreshWorkspace();
+        if (undoFailed > 0) {
+          pushToast({ kind: 'error', message: `Could not restore ${undoFailed} item${undoFailed === 1 ? '' : 's'}` });
+        }
       },
     });
   };
 
   const handleBatchFavorite = async () => {
     const items = parseBatchKeys().filter((i) => i.kind === 'note' || i.kind === 'board');
+    if (items.length === 0) return;
+    let ok = 0;
+    let failed = 0;
     for (const it of items) {
-      if (it.kind === 'note') await api.updateNote(it.id, { pinned: true }).catch(() => {});
-      else await api.updateWhiteboard(it.id, { pinned: true }).catch(() => {});
+      try {
+        if (it.kind === 'note') await api.updateNote(it.id, { pinned: true });
+        else await api.updateWhiteboard(it.id, { pinned: true });
+        ok++;
+      } catch {
+        failed++;
+      }
     }
     await refreshWorkspace();
-    pushToast({ kind: 'success', message: `Added ${items.length} item(s) to Favorites` });
+    if (ok === 0) {
+      pushToast({ kind: 'error', message: `Failed to favorite ${failed} item${failed === 1 ? '' : 's'}` });
+    } else if (failed > 0) {
+      pushToast({ kind: 'info', message: `Added ${ok} item${ok === 1 ? '' : 's'} to Favorites (${failed} failed)` });
+    } else {
+      pushToast({ kind: 'success', message: `Added ${ok} item${ok === 1 ? '' : 's'} to Favorites` });
+    }
   };
 
   const handleBatchHide = async () => {
     const items = parseBatchKeys();
+    if (items.length === 0) return;
+    const succeeded: typeof items = [];
+    let failed = 0;
     for (const it of items) {
-      if (it.kind === 'note') await api.updateNote(it.id, { hidden: true }).catch(() => {});
-      else if (it.kind === 'board') await api.updateWhiteboard(it.id, { hidden: true }).catch(() => {});
-      else if (it.kind === 'col') await api.updateCollection(it.id, { hidden: true }).catch(() => {});
-      else await api.updateFolder(it.id, { hidden: true }).catch(() => {});
+      try {
+        if (it.kind === 'note') await api.updateNote(it.id, { hidden: true });
+        else if (it.kind === 'board') await api.updateWhiteboard(it.id, { hidden: true });
+        else if (it.kind === 'col') await api.updateCollection(it.id, { hidden: true });
+        else await api.updateFolder(it.id, { hidden: true });
+        succeeded.push(it);
+      } catch {
+        failed++;
+      }
     }
     setSelectedKeys(new Set());
     setBatchMode(false);
     await refreshWorkspace();
-    pushToast({ kind: 'info', message: `Moved ${items.length} item(s) to Hidden` });
+    if (succeeded.length === 0) {
+      pushToast({ kind: 'error', message: `Failed to hide ${failed} item${failed === 1 ? '' : 's'}` });
+      return;
+    }
+    pushToast({
+      kind: 'undo',
+      message:
+        failed > 0
+          ? `Moved ${succeeded.length} item${succeeded.length === 1 ? '' : 's'} to Hidden (${failed} failed)`
+          : `Moved ${succeeded.length} item${succeeded.length === 1 ? '' : 's'} to Hidden`,
+      onUndo: async () => {
+        let undoFailed = 0;
+        for (const it of succeeded) {
+          try {
+            if (it.kind === 'note') await api.updateNote(it.id, { hidden: false });
+            else if (it.kind === 'board') await api.updateWhiteboard(it.id, { hidden: false });
+            else if (it.kind === 'col') await api.updateCollection(it.id, { hidden: false });
+            else await api.updateFolder(it.id, { hidden: false });
+          } catch {
+            undoFailed++;
+          }
+        }
+        await refreshWorkspace();
+        if (undoFailed > 0) {
+          pushToast({ kind: 'error', message: `Could not unhide ${undoFailed} item${undoFailed === 1 ? '' : 's'}` });
+        }
+      },
+    });
   };
 
   const handleMoveItems = async (items: Array<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string }>, targetFolderId: string | null) => {
+    let ok = 0;
+    let failed = 0;
     for (const it of items) {
-      if (it.kind === 'note') await api.updateNote(it.id, targetFolderId ? { folder_id: targetFolderId } : { clear_folder: true }).catch(() => {});
-      else if (it.kind === 'board') await api.updateWhiteboard(it.id, { folder_id: targetFolderId }).catch(() => {});
-      else if (it.kind === 'col') await api.updateCollection(it.id, { folder_id: targetFolderId }).catch(() => {});
-      else if (it.id !== targetFolderId) await api.updateFolder(it.id, targetFolderId ? { parent_id: targetFolderId } : { clear_parent: true }).catch(() => {});
+      if (it.kind === 'folder' && it.id === targetFolderId) continue;
+      try {
+        if (it.kind === 'note') await api.updateNote(it.id, targetFolderId ? { folder_id: targetFolderId } : { clear_folder: true });
+        else if (it.kind === 'board') await api.updateWhiteboard(it.id, { folder_id: targetFolderId });
+        else if (it.kind === 'col') await api.updateCollection(it.id, { folder_id: targetFolderId });
+        else await api.updateFolder(it.id, targetFolderId ? { parent_id: targetFolderId } : { clear_parent: true });
+        ok++;
+      } catch {
+        failed++;
+      }
     }
     setSelectedKeys(new Set());
     setBatchMode(false);
     await refreshWorkspace();
-    pushToast({ kind: 'success', message: `Moved ${items.length} item(s)` });
+    if (ok === 0 && failed > 0) {
+      pushToast({ kind: 'error', message: `Failed to move ${failed} item${failed === 1 ? '' : 's'}` });
+    } else if (failed > 0) {
+      pushToast({ kind: 'info', message: `Moved ${ok} item${ok === 1 ? '' : 's'} (${failed} failed)` });
+    } else if (ok > 0) {
+      pushToast({ kind: 'success', message: `Moved ${ok} item${ok === 1 ? '' : 's'}` });
+    }
   };
 
   const openCardMenuAt = (e: React.MouseEvent, item: Omit<CardMenuState, 'x' | 'y'>) => {
@@ -732,32 +827,42 @@ export default function HomeView({
         <CheckSquare className="h-[15px] w-[15px]" />
       </button>
 
-      {/* 3. Segmented Grid | List Glass Pill (28px-wide buttons inside 34px capsule, p=2.1px) */}
-      <div className="mote-glass-pill inline-flex h-[34px] items-center gap-[2px] rounded-full p-[2.1px]">
+      {/* 3. Segmented Grid | List Glass Pill with spring-gliding bubble */}
+      <SegmentedGlassPill
+        ariaLabel="View layout"
+        value={viewMode === 'list' ? 'list' : 'grid'}
+        onChange={(next) => void updatePrefs({ home_view_mode: next })}
+        defaultButtonClass="w-[28px]"
+        activeTextClass="text-[var(--mote-fg)]"
+        inactiveTextClass="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] dark:text-slate-200/78"
+        options={[
+          { id: 'grid', title: 'Grid view', ariaLabel: 'Grid view', label: <LayoutGrid className="h-[14px] w-[14px]" /> },
+          { id: 'list', title: 'List view', ariaLabel: 'List view', label: <List className="h-[14px] w-[14px]" /> },
+        ]}
+      />
+
+      {/* 4. First-class "+ New" Liquid Glass Capsule (Note / Canvas / Folder / Collection) */}
+      <div ref={createRef} className="relative">
         <button
           type="button"
-          title="Grid view"
-          onClick={() => void updatePrefs({ home_view_mode: 'grid' })}
-          className={`inline-flex h-full w-[28px] items-center justify-center rounded-full transition-all cursor-pointer ${
-            viewMode === 'grid'
-              ? 'mote-glass-bubble text-[var(--mote-fg)]'
-              : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)] dark:text-slate-200/78'
-          }`}
+          data-testid="home-new-btn"
+          title={currentFolder ? `Create in ${currentFolder.name}` : 'Create new item'}
+          aria-label={currentFolder ? `Create in ${currentFolder.name}` : 'Create new item'}
+          aria-expanded={createMenuOpen}
+          onClick={() => setCreateMenuOpen((v) => !v)}
+          className="mote-glass-accent mote-pressable inline-flex h-[34px] items-center gap-1 rounded-full pr-2.5 pl-3 text-[12px] font-medium hover:opacity-92 cursor-pointer"
         >
-          <LayoutGrid className="h-[14px] w-[14px]" />
+          <Plus className="h-[14px] w-[14px]" />
+          <span>New</span>
+          <ChevronDown className={`h-3 w-3 opacity-80 transition-transform duration-150 ${createMenuOpen ? 'rotate-180' : ''}`} />
         </button>
-        <button
-          type="button"
-          title="List view"
-          onClick={() => void updatePrefs({ home_view_mode: 'list' })}
-          className={`inline-flex h-full w-[28px] items-center justify-center rounded-full transition-all cursor-pointer ${
-            viewMode === 'list'
-              ? 'mote-glass-bubble text-[var(--mote-fg)]'
-              : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)] dark:text-slate-200/78'
-          }`}
-        >
-          <List className="h-[14px] w-[14px]" />
-        </button>
+        {createMenuOpen && (
+          <QuickCreateMenu
+            folderId={folderId}
+            folderName={currentFolder?.name ?? null}
+            onClose={() => setCreateMenuOpen(false)}
+          />
+        )}
       </div>
     </div>
   ) : null;
@@ -795,30 +900,16 @@ export default function HomeView({
       {/* Floating Liquid Glass Left Topbar Capsule (1:1 main/topbar.go renderBrowseTopBar) */}
       <TopbarLeft enabled={useGlobalTopbar}>
         {!currentFolder && !tag && !isTagsIndex ? (
-          <div className="mote-glass-pill inline-flex h-[34px] items-center gap-[2px] rounded-full p-[2.1px] text-[12px]">
-            <button
-              type="button"
-              onClick={() => navigate({ kind: 'home', filter: 'all' })}
-              className={`h-full rounded-full px-[15px] transition-all cursor-pointer ${
-                filter === 'all'
-                  ? 'mote-glass-bubble font-semibold text-[var(--mote-fg)]'
-                  : 'font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)] dark:text-slate-200/78'
-              }`}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
-              className={`h-full rounded-full px-[15px] transition-all cursor-pointer ${
-                filter === 'favorites'
-                  ? 'mote-glass-bubble font-semibold text-[var(--mote-fg)]'
-                  : 'font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)] dark:text-slate-200/78'
-              }`}
-            >
-              Favorites
-            </button>
-          </div>
+          <SegmentedGlassPill
+            ariaLabel="Browse filter"
+            value={filter === 'favorites' ? 'favorites' : 'all'}
+            onChange={(next) => navigate({ kind: 'home', filter: next })}
+            defaultButtonClass="px-[15px] text-[12px]"
+            options={[
+              { id: 'all', label: 'All' },
+              { id: 'favorites', label: 'Favorites' },
+            ]}
+          />
         ) : (
           <div className="flex min-w-0 items-center gap-2">
             <div className={`mote-glass-pill inline-flex h-[34px] min-w-0 items-center gap-1 rounded-full text-[12.5px] text-[var(--mote-muted)] ${currentFolder ? 'px-[10px]' : 'px-[14px]'}`}>
@@ -922,7 +1013,7 @@ export default function HomeView({
               </span>
             </div>
             {(workspace?.tags || []).length > 0 && (
-              <div className="flex h-[32px] w-[224px] items-center gap-2 rounded-[10px] border-[0.75px] border-[var(--mote-border)] bg-[var(--mote-card)] px-3 text-[12.5px] focus-within:border-[var(--mote-accent)]">
+              <div className="mote-field-pill flex h-[32px] w-[224px] items-center gap-2 px-3 text-[12.5px]">
                 <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
                 <input
                   value={tagFilterQuery}
@@ -975,7 +1066,7 @@ export default function HomeView({
               {allTags.map((t) => (
                 <div
                   key={t.id}
-                  className="mote-card group inline-flex h-[36px] items-center gap-1.5 rounded-full pr-[8px] pl-[12px] text-[13.5px] transition-all hover:-translate-y-[1px]"
+                  className="mote-card mote-pressable group inline-flex h-[36px] items-center gap-1.5 rounded-full pr-[8px] pl-[12px] text-[13.5px] hover:-translate-y-[1px]"
                 >
                   <button
                     type="button"
@@ -1028,49 +1119,73 @@ export default function HomeView({
             </div>
           )}
 
-          {/* Inline Tag Rename Prompt */}
-          {renamingTag && (
-            <div className="mote-card mb-4 flex items-center gap-2 rounded-[14px] px-3.5 py-2 text-[13px]">
-              <Hash className="h-4 w-4 text-[var(--mote-accent)]" />
-              <input
-                autoFocus
-                value={renamingTag.draft}
-                onChange={(e) => setRenamingTag({ ...renamingTag, draft: e.target.value })}
-                onKeyDown={async (e) => {
-                  if (e.key === 'Enter' && renamingTag.draft.trim()) {
-                    const nextTag = renamingTag.draft.trim();
-                    const fromTag = renamingTag.from;
-                    setRenamingTag(null);
-                    if (nextTag !== fromTag) {
-                      const affected = (workspace?.notes || []).filter(
-                        (n) => !n.deleted_at && (n.tags || []).includes(fromTag),
-                      );
-                      await Promise.all(
-                        affected.map((n) => {
-                          const nextTags = Array.from(
-                            new Set((n.tags || []).map((t) => (t === fromTag ? nextTag : t))),
-                          );
-                          return api.updateNote(n.id, { tags: nextTags });
-                        }),
-                      );
-                      await refreshWorkspace();
-                      navigate({ kind: 'home', tag: nextTag });
+          {/* Inline Tag Rename Prompt (single unified focused surface) */}
+          {renamingTag && (() => {
+            const commitTagRename = async () => {
+              const nextTag = renamingTag.draft.trim();
+              const fromTag = renamingTag.from;
+              if (!nextTag) return;
+              setRenamingTag(null);
+              if (nextTag !== fromTag) {
+                const affected = (workspace?.notes || []).filter(
+                  (n) => !n.deleted_at && (n.tags || []).includes(fromTag),
+                );
+                await Promise.all(
+                  affected.map((n) => {
+                    const nextTags = Array.from(
+                      new Set((n.tags || []).map((t) => (t === fromTag ? nextTag : t))),
+                    );
+                    return api.updateNote(n.id, { tags: nextTags });
+                  }),
+                );
+                await refreshWorkspace();
+                navigate({ kind: 'home', tag: nextTag });
+              }
+            };
+            return (
+              <div className="mote-card mb-4 flex items-center gap-2 rounded-[16px] !border-[var(--mote-accent)]/65 px-3.5 py-2 text-[13px] ring-2 ring-[var(--mote-accent)]/15">
+                <Hash className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
+                <input
+                  autoFocus
+                  value={renamingTag.draft}
+                  onChange={(e) => setRenamingTag({ ...renamingTag, draft: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && renamingTag.draft.trim()) {
+                      e.preventDefault();
+                      void commitTagRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenamingTag(null);
                     }
-                  } else if (e.key === 'Escape') {
-                    setRenamingTag(null);
-                  }
-                }}
-                className="flex-1 bg-transparent outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setRenamingTag(null)}
-                className="rounded-md px-2 py-0.5 text-xs text-[var(--mote-muted)] cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
+                  }}
+                  placeholder="Tag name…"
+                  className="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/60"
+                />
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    title="Cancel rename (Esc)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setRenamingTag(null)}
+                    className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    title="Rename tag (↵)"
+                    disabled={!renamingTag.draft.trim()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void commitTagRename()}
+                    className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+                  >
+                    Rename
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Pinned Home Note Card */}
           {homeNote && (
@@ -1091,25 +1206,53 @@ export default function HomeView({
             </div>
           )}
 
-          {/* Inline zero-persistence folder draft */}
+          {/* Inline zero-persistence folder draft (single unified focused surface) */}
           {creatingFolder && (
-            <div className="mote-card mb-4 flex items-center gap-2 rounded-[14px] px-3.5 py-2.5">
-              <Folder className="h-4 w-4 text-[var(--mote-accent)]" />
+            <div className="mote-card mb-4 flex items-center gap-2 rounded-[16px] !border-[var(--mote-accent)]/65 px-3.5 py-2 ring-2 ring-[var(--mote-accent)]/15">
+              <Folder className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
               <input
                 autoFocus
                 value={folderDraft}
                 onChange={(e) => setFolderDraft(e.target.value)}
                 onBlur={() => void commitFolder()}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void commitFolder();
-                  else if (e.key === 'Escape') {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitFolder();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setCreatingFolder(false);
                     setFolderDraft('');
                   }
                 }}
                 placeholder="Folder name…"
-                className="flex-1 bg-transparent text-[13.5px] outline-none"
+                className="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/60"
               />
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  title="Cancel (Esc)"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setCreatingFolder(false);
+                    setFolderDraft('');
+                  }}
+                  className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  title="Create folder (↵)"
+                  disabled={!folderDraft.trim()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void commitFolder()}
+                  className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+                >
+                  Create
+                </button>
+              </div>
             </div>
           )}
 
@@ -1167,23 +1310,41 @@ export default function HomeView({
                   </p>
                   <p className="mt-1.5 max-w-md text-[14px] text-[var(--mote-muted)]">
                     {currentFolder
-                      ? 'Create a note or canvas here, or drag existing documents into this folder.'
-                      : 'Create a note, canvas, or folder to start organizing your thoughts.'}
+                      ? 'Create a note, canvas, subfolder, or collection here, or drag existing items in.'
+                      : 'Create a note, canvas, folder, or collection to structure your workspace.'}
                   </p>
-                  <div className="mt-4 flex items-center gap-2.5">
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => void createAndOpenNote({ folderId })}
-                      className="inline-flex h-[32px] items-center gap-1.5 rounded-[10px] bg-[#171717] px-3.5 text-[13px] font-medium text-white hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#0a0a0a] cursor-pointer"
+                      className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
                     >
-                      New Note
+                      <FilePlus className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />
+                      <span>Note</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void createAndOpenWhiteboard({ folderId })}
-                      className="inline-flex h-[32px] items-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] bg-white/55 px-3.5 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15 cursor-pointer"
+                      className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
                     >
-                      New Canvas
+                      <Shapes className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400" />
+                      <span>Canvas</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatingFolder(true)}
+                      className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                      <span>Folder</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void createAndOpenCollection({ folderId })}
+                      className="mote-glass-pill mote-pressable inline-flex h-[34px] items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+                      <span>Collection</span>
                     </button>
                   </div>
                 </>
@@ -1252,7 +1413,28 @@ export default function HomeView({
                       <div className="flex min-w-0 flex-[3] items-center gap-2.5">
                         {batchMode && <Checkbox checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
                         <Folder className="h-[18px] w-[18px] shrink-0 text-[var(--mote-fg)] opacity-80" />
-                        <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{f.name}</span>
+                        {renamingItem?.kind === 'folder' && renamingItem.id === f.id ? (
+                          <input
+                            autoFocus
+                            value={renamingItem.draft}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
+                            onBlur={() => void commitRenameItem()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitRenameItem();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setRenamingItem(null);
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                          />
+                        ) : (
+                          <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{f.name}</span>
+                        )}
                         <span className="shrink-0 text-[12px] text-[var(--mote-muted)]">
                           {stats.total} {stats.total === 1 ? 'item' : 'items'}
                         </span>
@@ -1307,7 +1489,28 @@ export default function HomeView({
                         ) : (
                           <FileText className="h-[18px] w-[18px] shrink-0 text-[var(--mote-muted)]" />
                         )}
-                        <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{it.title}</span>
+                        {renamingItem?.kind === it.kind && renamingItem.id === it.id ? (
+                          <input
+                            autoFocus
+                            value={renamingItem.draft}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
+                            onBlur={() => void commitRenameItem()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitRenameItem();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setRenamingItem(null);
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                          />
+                        ) : (
+                          <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{it.title}</span>
+                        )}
                         {it.kind === 'col' && (
                           <span className="shrink-0 text-[12px] text-[var(--mote-muted)]">
                             {colRecCount} {colRecCount === 1 ? 'record' : 'records'}
@@ -1376,18 +1579,17 @@ export default function HomeView({
                 const tone = folderToneForID(f.id, isDark);
                 const bKey: BatchItemKey = `folder:${f.id}`;
                 const checked = selectedKeys.has(bKey);
-                const isOpaque = Boolean(prefs.opaque_window);
                 return (
                   <div
                     key={f.id}
                     onClick={() => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'home', folderId: f.id }))}
-                    className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[18px] transition-transform duration-200 ease-out ${
-                      checked ? '' : 'hover:-translate-y-[5px]'
+                    className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[var(--mote-dur-hover)] ease-[var(--mote-ease-snappy)] ${
+                      checked ? '' : 'hover:-translate-y-[3px] active:-translate-y-[1px] active:scale-[0.988] active:duration-[75ms]'
                     }`}
                   >
                     {cardCheckbox(bKey, checked, 'top-[28px] left-[12px]')}
 
-                    {/* Seamless 6-Tone Ear-Tab Back-Plate (NO shadow on back-plate; r=18, tabH=6%, 0.65px stroke) */}
+                    {/* Refined 6-Tone Ear-Tab Back-Plate (r=20, soft calibrated glass stroke) */}
                     <svg
                       aria-hidden
                       viewBox="0 0 250 300"
@@ -1400,164 +1602,168 @@ export default function HomeView({
                         </linearGradient>
                       </defs>
                       <path
-                        d="M 18 1 H 78 C 94 1 98 18 114 18 H 232 C 241.5 18 249 25.5 249 35 V 281 C 249 291 241.5 299 232 299 H 18 C 8.5 299 1 291 1 281 V 18 C 1 8.5 8.5 1 18 1 Z"
+                        d="M 20 1 H 80 C 95 1 99 17 114 17 H 230 C 240.5 17 249 25.5 249 36 V 280 C 249 290.5 240.5 299 230 299 H 20 C 9.5 299 1 290.5 1 280 V 20 C 1 9.5 9.5 1 20 1 Z"
                         fill={`url(#folder-bg-${f.id})`}
                         stroke={checked ? 'var(--mote-accent)' : tone.backStroke}
-                        strokeWidth={checked ? '1.5' : '0.65'}
+                        strokeWidth={checked ? '1.5' : '0.75'}
                       />
                     </svg>
 
-                    {/* Dynamic 0..3 Peeking Paper Sheets (identical 80%w × 64%h, extending 26% deep behind translucent pocket!) */}
-                    {stats.sheetCount > 0 && (
+                    {/* Dynamic 0..3 Peeking Paper Sheets (taller 72% height + soft bottom optical fade — never hard-chopped) */}
+                    {stats.sheetCount > 0 ? (
                       <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
                         {stats.sheetCount >= 3 && (
                           <div
-                            className="absolute left-[10%] top-[11.5%] h-[64%] w-[80%] -translate-x-[3.6%] -rotate-[3.1deg] overflow-hidden rounded-[10px] border-[0.75px] border-black/[0.08] bg-white/[0.92] p-[11px] transition-transform duration-300 ease-out group-hover:-translate-x-[6.6%] group-hover:-translate-y-[5%] group-hover:-rotate-[5.6deg] dark:border-white/[0.12] dark:bg-[#1e2638]/[0.86]"
+                            className="absolute left-[10%] top-[10.5%] h-[70%] w-[80%] -translate-x-[3%] -rotate-[2.6deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.84] p-[11px] transition-transform duration-[130ms] ease-[var(--mote-ease-snappy)] group-hover:-translate-x-[5.4%] group-hover:-translate-y-[4.5%] group-hover:-rotate-[4.6deg] dark:border-white/[0.08] dark:bg-[#1c263b]/[0.76]"
                           >
-                            <div className="h-[4px] w-[52%] rounded-full bg-black/[0.10] dark:bg-white/[0.16]" />
+                            <div className="h-[4px] w-[52%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
                             <div className="mt-[6px] space-y-[5px]">
-                              <div className="h-[3px] w-[84%] rounded-full bg-black/[0.06] dark:bg-white/[0.10]" />
-                              <div className="h-[3px] w-[72%] rounded-full bg-black/[0.06] dark:bg-white/[0.10]" />
-                              <div className="h-[3px] w-[60%] rounded-full bg-black/[0.05] dark:bg-white/[0.08]" />
+                              <div className="h-[3px] w-[84%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
+                              <div className="h-[3px] w-[72%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
                             </div>
                           </div>
                         )}
                         {stats.sheetCount >= 2 && (
                           <div
-                            className="absolute left-[10%] top-[13.5%] h-[64%] w-[80%] translate-x-[3.2%] rotate-[2.6deg] overflow-hidden rounded-[10px] border-[0.75px] border-black/[0.08] bg-white/[0.92] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.07)] transition-transform duration-250 ease-out group-hover:translate-x-[6.2%] group-hover:-translate-y-[5.6%] group-hover:rotate-[4.8deg] dark:border-white/[0.12] dark:bg-[#1e2638]/[0.86] dark:shadow-[0_3px_10px_rgba(0,0,0,0.36)]"
+                            className="absolute left-[10%] top-[12.5%] h-[70%] w-[80%] translate-x-[2.6%] rotate-[2.1deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.88] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.06)] transition-transform duration-[115ms] ease-[var(--mote-ease-snappy)] group-hover:translate-x-[5%] group-hover:-translate-y-[5%] group-hover:rotate-[3.9deg] dark:border-white/[0.09] dark:bg-[#1d273d]/[0.84] dark:shadow-[0_4px_12px_rgba(0,0,0,0.34)]"
                           >
-                            <div className="h-[4px] w-[58%] rounded-full bg-black/[0.10] dark:bg-white/[0.16]" />
+                            <div className="h-[4px] w-[58%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
                             <div className="mt-[6px] space-y-[5px]">
-                              <div className="h-[3px] w-[88%] rounded-full bg-black/[0.06] dark:bg-white/[0.10]" />
-                              <div className="h-[3px] w-[74%] rounded-full bg-black/[0.06] dark:bg-white/[0.10]" />
-                              <div className="h-[3px] w-[66%] rounded-full bg-black/[0.05] dark:bg-white/[0.08]" />
+                              <div className="h-[3px] w-[88%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
+                              <div className="h-[3px] w-[74%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
                             </div>
                           </div>
                         )}
 
-                        {/* Front Paper Sheet: 4 Live Recursive Preview Modes (Note / Collection / Whiteboard / Subfolders) */}
-                        <div className="absolute left-[10%] top-[16%] h-[64%] w-[80%] overflow-hidden rounded-[10px] border-[0.75px] border-black/[0.08] bg-white/[0.94] px-[11px] py-[10px] shadow-[0_3px_10px_rgba(0,0,0,0.07)] transition-transform duration-200 ease-out group-hover:-translate-y-[7%] dark:border-white/[0.12] dark:bg-[#1e2638]/[0.90] dark:shadow-[0_3px_10px_rgba(0,0,0,0.36)]">
-                          {stats.previewKind === 'note' && (
-                            <>
-                              <div className="truncate text-[11.5px] font-semibold leading-[15px] text-[var(--mote-fg)]">
-                                {stats.previewTitle}
-                              </div>
-                              {stats.previewNoteId && (notePreviews[stats.previewNoteId]?.blocks.length || 0) > 0 ? (
-                                <div className="mt-[3.5px] overflow-hidden">
-                                  <MiniNotePreview
-                                    blocks={notePreviews[stats.previewNoteId].blocks}
-                                    maxBlocks={4}
-                                    compact
-                                    isDark={isDark}
-                                    blobUrl={(sha) => api.blobUrl(sha, 240)}
-                                  />
-                                </div>
-                              ) : stats.previewExcerpt ? (
-                                <p className="mt-[3.5px] line-clamp-3 text-[8.5px] leading-[12px] text-[var(--mote-muted)]">
-                                  {stats.previewExcerpt}
-                                </p>
-                              ) : (
-                                <div className="mt-1.5 space-y-1 opacity-55">
-                                  <div className="h-1.5 w-4/5 rounded-full bg-[var(--mote-muted)]/35" />
-                                  <div className="h-1.5 w-3/5 rounded-full bg-[var(--mote-muted)]/25" />
-                                </div>
-                              )}
-                            </>
-                          )}
-
-                          {stats.previewKind === 'col' && (
-                            <div className="flex flex-col gap-[4px]">
-                              <div className="flex items-center gap-[4px]">
-                                <Layers className="h-[11px] w-[11px] shrink-0 text-[var(--mote-accent)]" />
-                                <span className="truncate text-[11px] font-semibold leading-[14px] text-[var(--mote-fg)]">
+                        {/* Front Paper Sheet: 4 Live Recursive Preview Modes with soft bottom fade into frosted pocket */}
+                        <div className="absolute left-[10%] top-[14.8%] h-[72%] w-[80%] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.07] bg-white/[0.95] px-[12px] py-[11px] shadow-[0_4px_12px_rgba(15,23,42,0.07)] transition-transform duration-[105ms] ease-[var(--mote-ease-snappy)] group-hover:-translate-y-[6%] dark:border-white/[0.10] dark:bg-[#192236]/[0.93] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38)]">
+                          <div className="mote-paper-fade h-full overflow-hidden">
+                            {stats.previewKind === 'note' && (
+                              <>
+                                <div className="truncate text-[11.5px] font-semibold leading-[15px] text-[var(--mote-fg)]">
                                   {stats.previewTitle}
-                                </span>
-                              </div>
-                              <div className="overflow-hidden rounded-[5px] border-[0.5px] border-[var(--mote-border)]">
-                                <div className="bg-[var(--mote-surface-subtle)] px-[5px] py-[2px] text-[7.5px] text-[var(--mote-placeholder)]">
-                                  Name
                                 </div>
-                                {stats.previewColRows.length > 0 ? (
-                                  stats.previewColRows.map((rowTitle, ri) => (
-                                    <div
-                                      key={ri}
-                                      className="truncate border-t-[0.5px] border-[var(--mote-border)] px-[5px] py-[2.5px] text-[8px] font-medium text-[var(--mote-fg)]"
-                                    >
-                                      {rowTitle}
-                                    </div>
-                                  ))
+                                {stats.previewNoteId && (notePreviews[stats.previewNoteId]?.blocks.length || 0) > 0 ? (
+                                  <div className="mt-[4px] overflow-hidden">
+                                    <MiniNotePreview
+                                      blocks={notePreviews[stats.previewNoteId].blocks}
+                                      maxBlocks={6}
+                                      compact
+                                      isDark={isDark}
+                                      blobUrl={(sha) => api.blobUrl(sha, 240)}
+                                    />
+                                  </div>
+                                ) : stats.previewExcerpt ? (
+                                  <p className="mt-[4px] line-clamp-5 text-[8.5px] leading-[12.5px] text-[var(--mote-muted)]">
+                                    {stats.previewExcerpt}
+                                  </p>
                                 ) : (
-                                  <div className="border-t-[0.5px] border-[var(--mote-border)] px-[5px] py-[3px] text-[8px] text-[var(--mote-placeholder)]">
-                                    Empty
+                                  <div className="mt-2 space-y-1.5 opacity-50">
+                                    <div className="h-1.5 w-4/5 rounded-full bg-[var(--mote-muted)]/35" />
+                                    <div className="h-1.5 w-3/5 rounded-full bg-[var(--mote-muted)]/25" />
                                   </div>
                                 )}
-                              </div>
-                            </div>
-                          )}
+                              </>
+                            )}
 
-                          {stats.previewKind === 'board' && (
-                            <div className="flex flex-col gap-[4px]">
-                              <div className="flex items-center gap-[4px]">
-                                <Shapes className="h-[11px] w-[11px] shrink-0 text-[var(--mote-muted)]" />
-                                <span className="truncate text-[11px] font-semibold leading-[14px] text-[var(--mote-fg)]">
-                                  {stats.previewTitle}
-                                </span>
-                              </div>
-                              <div className="flex h-[54px] w-full items-center justify-center overflow-hidden rounded-[6px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-[4px]">
-                                {stats.previewBoardSvg ? (
-                                  <div
-                                    className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
-                                    dangerouslySetInnerHTML={{ __html: adaptSvgForDarkMode(stats.previewBoardSvg, isDark) }}
-                                  />
-                                ) : (
-                                  <Shapes className="h-4 w-4 text-[var(--mote-muted)]/60" />
-                                )}
-                              </div>
-                            </div>
-                          )}
-
-                          {stats.previewKind === 'subfolders' && (
-                            <div className="space-y-[5px]">
-                              {stats.previewSubfolders.map((sf, sfi) => (
-                                <div key={sfi} className="flex items-center gap-[5px]">
-                                  <Folder className="h-[10px] w-[10px] shrink-0" style={{ color: tone.accent }} />
-                                  <span className="min-w-0 flex-1 truncate text-[9.5px] font-medium text-[var(--mote-fg)]">
-                                    {sf.name}
-                                  </span>
-                                  <span className="shrink-0 text-[8px] tabular-nums text-[var(--mote-muted)]">
-                                    {sf.count}
+                            {stats.previewKind === 'col' && (
+                              <div className="flex flex-col gap-[4px]">
+                                <div className="flex items-center gap-[4px]">
+                                  <Layers className="h-[11px] w-[11px] shrink-0 text-[var(--mote-accent)]" />
+                                  <span className="truncate text-[11px] font-semibold leading-[14px] text-[var(--mote-fg)]">
+                                    {stats.previewTitle}
                                   </span>
                                 </div>
-                              ))}
-                            </div>
-                          )}
+                                <div className="overflow-hidden rounded-[6px] border-[0.5px] border-[var(--mote-border)]">
+                                  <div className="bg-[var(--mote-surface-subtle)] px-[6px] py-[2.5px] text-[7.5px] text-[var(--mote-placeholder)]">
+                                    Name
+                                  </div>
+                                  {stats.previewColRows.length > 0 ? (
+                                    stats.previewColRows.map((rowTitle, ri) => (
+                                      <div
+                                        key={ri}
+                                        className="truncate border-t-[0.5px] border-[var(--mote-border)] px-[6px] py-[3px] text-[8px] font-medium text-[var(--mote-fg)]"
+                                      >
+                                        {rowTitle}
+                                      </div>
+                                    ))
+                                  ) : (
+                                    <div className="border-t-[0.5px] border-[var(--mote-border)] px-[6px] py-[3px] text-[8px] text-[var(--mote-placeholder)]">
+                                      Empty
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {stats.previewKind === 'board' && (
+                              <div className="flex flex-col gap-[5px]">
+                                <div className="flex items-center gap-[4px]">
+                                  <Shapes className="h-[11px] w-[11px] shrink-0 text-[var(--mote-muted)]" />
+                                  <span className="truncate text-[11px] font-semibold leading-[14px] text-[var(--mote-fg)]">
+                                    {stats.previewTitle}
+                                  </span>
+                                </div>
+                                <div className="flex h-[92px] w-full items-center justify-center overflow-hidden rounded-[8px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-[5px]">
+                                  {stats.previewBoardSvg ? (
+                                    <div
+                                      className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
+                                      dangerouslySetInnerHTML={{ __html: adaptSvgForDarkMode(stats.previewBoardSvg, isDark) }}
+                                    />
+                                  ) : (
+                                    <Shapes className="h-4 w-4 text-[var(--mote-muted)]/60" />
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {stats.previewKind === 'subfolders' && (
+                              <div className="space-y-[6px]">
+                                {stats.previewSubfolders.map((sf, sfi) => (
+                                  <div key={sfi} className="flex items-center gap-[5px]">
+                                    <Folder className="h-[10.5px] w-[10.5px] shrink-0" style={{ color: tone.accent }} />
+                                    <span className="min-w-0 flex-1 truncate text-[9.5px] font-medium text-[var(--mote-fg)]">
+                                      {sf.name}
+                                    </span>
+                                    <span className="shrink-0 text-[8px] tabular-nums text-[var(--mote-muted)]">
+                                      {sf.count}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="pointer-events-none absolute inset-0 z-10">
+                        <div className="absolute left-[13%] top-[20%] flex h-[44%] w-[74%] items-center justify-center rounded-[12px] border border-dashed border-black/[0.08] dark:border-white/[0.10]">
+                          <span className="text-[10px] font-medium text-[var(--mote-muted)]/65">Empty</span>
                         </div>
                       </div>
                     )}
 
-                    {/* Lower 46% Tinted Frosted Acrylic Pocket (richer at bottom, frosted backdrop blur, grounded downward shadow!) */}
+                    {/* Lower 32% Refined Frosted Acrylic Pocket (low silhouette, soft hairline specular, zero glaring white rim) */}
                     <div
-                      className="absolute right-0 bottom-0 left-0 z-20 flex h-[46%] flex-col justify-end overflow-hidden rounded-[18px] pt-3 pr-[12px] pb-[14px] pl-[16px] transition-all duration-200 ease-out group-hover:-right-[1.5px] group-hover:-left-[1.5px] group-hover:h-[43.5%]"
+                      className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[var(--mote-dur-hover)] ease-[var(--mote-ease-snappy)] group-hover:translate-y-[1.5px]"
                       style={{
-                        background: isOpaque
-                          ? `linear-gradient(174deg, ${tone.pocketTop} 0%, ${tone.pocketMid} 48%, ${tone.pocketBottom} 100%)`
-                          : `linear-gradient(174deg, ${tone.pocketRawTop} 0%, ${tone.pocketRawMid} 48%, ${tone.pocketRawBottom} 100%)`,
-                        backdropFilter: isOpaque ? 'none' : 'blur(6px) saturate(135%)',
-                        WebkitBackdropFilter: isOpaque ? 'none' : 'blur(6px) saturate(135%)',
-                        border: checked ? '1.75px solid var(--mote-accent)' : `1.05px solid ${tone.rim}`,
+                        background: `linear-gradient(180deg, ${tone.pocketRawTop} 0%, ${tone.pocketRawMid} 52%, ${tone.pocketRawBottom} 100%)`,
+                        WebkitBackdropFilter: 'blur(16px) saturate(165%)',
+                        backdropFilter: 'blur(16px) saturate(165%)',
+                        border: checked ? '1.6px solid var(--mote-accent)' : `0.75px solid ${tone.rim}`,
                         boxShadow: isDark
-                          ? `inset 0 1.4px 0 rgba(242,249,255,0.48), inset 0 2.8px 5px ${tone.accent}33, 0 10px 24px -2px rgba(0,0,0,0.38)`
-                          : 'inset 0 1.75px 0 rgba(255,255,255,0.96), inset 0 3.2px 6px rgba(255,255,255,0.48), 0 9px 22px -2px rgba(0,0,0,0.075)',
+                          ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 10px 24px -6px rgba(0,0,0,0.42)'
+                          : 'inset 0 1.25px 0 rgba(255,255,255,0.92), 0 8px 20px -6px rgba(15,23,42,0.09)',
                       }}
                     >
-                      {/* 4-stop 132° diagonal glass specular glare (1:1 folder_card.go) */}
+                      {/* Whisper-soft diagonal optical sheen */}
                       <div
                         aria-hidden
                         className="pointer-events-none absolute inset-0"
                         style={{
                           background: isDark
-                            ? 'linear-gradient(132deg, rgba(238,248,255,0.24) 0%, rgba(180,222,255,0.07) 34%, transparent 56%, rgba(214,204,255,0.11) 100%)'
-                            : 'linear-gradient(132deg, rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.20) 34%, rgba(255,255,255,0.03) 56%, rgba(255,255,255,0.34) 100%)',
+                            ? 'linear-gradient(135deg, rgba(255,255,255,0.07) 0%, transparent 48%, rgba(255,255,255,0.03) 100%)'
+                            : 'linear-gradient(135deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.18) 100%)',
                         }}
                       />
 
@@ -1571,17 +1777,23 @@ export default function HomeView({
                               onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
                               onBlur={() => void commitRenameItem()}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') void commitRenameItem();
-                                else if (e.key === 'Escape') setRenamingItem(null);
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void commitRenameItem();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setRenamingItem(null);
+                                }
                               }}
-                              className="w-full rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[15px] font-semibold outline-none"
+                              className="w-full rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                             />
                           ) : (
-                            <div className="truncate text-[15px] font-semibold leading-[20px] text-[var(--mote-fg)]">
+                            <div className="truncate text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)]">
                               {f.name}
                             </div>
                           )}
-                          <div className="mt-0.5 flex items-center gap-[6px] text-[12px] leading-[16px] text-[var(--mote-muted)]">
+                          <div className="mt-0.5 flex items-center gap-[6px] text-[11.5px] leading-[15px] text-[var(--mote-muted)]">
                             <span>{stats.countLabel}</span>
                             {(stats.hasFolders || stats.hasCols || stats.hasBoards) && (
                               <span className="inline-flex items-center gap-[3.5px] opacity-72">
@@ -1597,7 +1809,7 @@ export default function HomeView({
                           <button
                             type="button"
                             onClick={(e) => openCardMenuAt(e, { kind: 'folder', id: f.id, label: f.name })}
-                            className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[8px] text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/8 hover:text-[var(--mote-fg)] dark:hover:bg-white/12 cursor-pointer"
+                            className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/8 hover:text-[var(--mote-fg)] dark:hover:bg-white/12 cursor-pointer"
                           >
                             <MoreHorizontal className="h-[15px] w-[15px]" />
                           </button>
@@ -1633,10 +1845,10 @@ export default function HomeView({
                       {/* Signature Peeking Offset Lavender-Glass Ledger Back-Sheet (1:1 home_cards.go: 0.75px border, -1px hover) */}
                       <div
                         aria-hidden
-                        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-150 group-hover:-translate-y-[1px]"
+                        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-[var(--mote-dur-hover)] ease-[var(--mote-ease-snappy)] group-hover:-translate-y-[1px]"
                         style={{
-                          background: isDark ? 'rgba(114, 92, 184, 0.30)' : 'rgba(164, 146, 228, 0.28)',
-                          borderColor: isDark ? 'rgba(196, 181, 253, 0.22)' : 'rgba(124, 104, 198, 0.20)',
+                          background: isDark ? 'rgba(114, 92, 184, 0.24)' : 'rgba(164, 146, 228, 0.24)',
+                          borderColor: isDark ? 'rgba(196, 181, 253, 0.16)' : 'rgba(124, 104, 198, 0.16)',
                         }}
                       />
 
@@ -1663,10 +1875,16 @@ export default function HomeView({
                                 onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
                                 onBlur={() => void commitRenameItem()}
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter') void commitRenameItem();
-                                  else if (e.key === 'Escape') setRenamingItem(null);
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void commitRenameItem();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setRenamingItem(null);
+                                  }
                                 }}
-                                className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13.5px] font-semibold leading-[18px] outline-none"
+                                className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                               />
                             ) : (
                               <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
@@ -1715,7 +1933,7 @@ export default function HomeView({
                                   ? formatHumanDate(String(rawDate)).label
                                   : formatRelativeTime(rec.updated_at);
                                 return (
-                                  <div key={rec.id} className="flex items-center gap-[4px] border-b-[0.5px] border-[var(--mote-border)]/75 py-[3.5px]">
+                                  <div key={rec.id} className="flex items-center gap-[4px] border-b-[0.5px] border-[var(--mote-border)]/75 py-[3.5px] last:border-b-0">
                                     <span className="min-w-0 flex-1 truncate text-[8.5px] font-medium text-[var(--mote-fg)]">
                                       {rec.title || 'Untitled'}
                                     </span>
@@ -1770,8 +1988,8 @@ export default function HomeView({
                         </button>
                       )}
 
-                      {/* 1. Top Header Row: Title FIRST (left), Shapes icon ON RIGHT (1:1 home_cards.go) */}
-                      <div className={`flex items-center justify-between gap-1.5 ${batchMode ? 'pl-[24px]' : 'pr-[22px]'}`}>
+                      {/* 1. Top Header Row: Title (left), Shapes icon cross-fades cleanly with hover ⋯ button (0pt reflow) */}
+                      <div className={`flex items-center justify-between gap-1.5 ${batchMode ? 'pl-[24px]' : ''}`}>
                         {renamingItem?.kind === 'board' && renamingItem.id === w.id ? (
                           <input
                             autoFocus
@@ -1780,17 +1998,27 @@ export default function HomeView({
                             onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
                             onBlur={() => void commitRenameItem()}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') void commitRenameItem();
-                              else if (e.key === 'Escape') setRenamingItem(null);
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitRenameItem();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setRenamingItem(null);
+                              }
                             }}
-                            className="min-w-0 flex-1 rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13.5px] font-semibold outline-none"
+                            className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                           />
                         ) : (
                           <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
                             {w.title}
                           </span>
                         )}
-                        <Shapes className="h-[13px] w-[13px] shrink-0 text-[var(--mote-muted)]" />
+                        <Shapes
+                          className={`h-[13px] w-[13px] shrink-0 text-[var(--mote-muted)] transition-opacity ${
+                            batchMode ? '' : 'group-hover:opacity-0'
+                          }`}
+                        />
                       </div>
 
                       {/* 2. Inset Studio Artboard Frame (p=3px, 4px crop marks, transparent empty placeholder) */}
@@ -1873,10 +2101,16 @@ export default function HomeView({
                             onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
                             onBlur={() => void commitRenameItem()}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') void commitRenameItem();
-                              else if (e.key === 'Escape') setRenamingItem(null);
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void commitRenameItem();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setRenamingItem(null);
+                              }
                             }}
-                            className="w-full rounded border border-[var(--mote-accent)] bg-transparent px-1 text-[13.5px] font-semibold outline-none"
+                            className="w-full rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                           />
                         ) : (
                           <h3 className="line-clamp-2 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
@@ -1902,7 +2136,7 @@ export default function HomeView({
                                 className="h-[54px] w-full shrink-0 rounded-[6px] border-[0.5px] border-[var(--mote-border)] object-cover"
                               />
                             )}
-                            <div data-mote-card-preview className="min-h-0 flex-1 overflow-hidden">
+                            <div data-mote-card-preview className="mote-card-fade min-h-0 flex-1 overflow-hidden">
                               {previewBlocks.length > 0 ? (
                                 <MiniNotePreview
                                   blocks={previewBlocks}
@@ -1974,7 +2208,7 @@ export default function HomeView({
       {/* Floating Bottom-Center Batch Select Glass Bar (1:1 main/home_actions.go) */}
       {batchMode &&
         createPortal(
-          <div className="mote-glass-popover mote-fade-in fixed bottom-[20px] left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px]">
+          <div className="mote-glass-popover mote-pop-up fixed bottom-[20px] left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px]">
             <span className="font-semibold tabular-nums text-[var(--mote-fg)]">{selectedKeys.size} selected</span>
             <div className="h-3.5 w-px bg-[var(--mote-border)]" />
             <button

@@ -26,15 +26,19 @@ import {
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
+import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AlertDialog } from '../components/AlertDialog';
 import { KbdCap, ShortcutKeyGroups } from '../components/ShortcutKeycaps';
 import type { SyncStatus, UpdateStatus } from '../types/mote';
 import { formatRelativeTime, modKey } from '../utils/format';
 import {
   DEFAULT_QUICKNOTE_HOTKEY,
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_LABELS,
+  type ShortcutActionId,
   buildUnifiedShortcutGroups,
+  collectActiveShortcuts,
   compactHomePath,
-  formatAcceleratorTokens,
   friendlySyncError,
   parseRecordedShortcut,
 } from '../utils/shortcuts';
@@ -89,10 +93,8 @@ function PasswordField({
   const [visible, setVisible] = useState(false);
   return (
     <div
-      className={`relative flex h-[32px] w-full items-center rounded-[8px] border-[0.75px] bg-[rgba(15,25,45,0.028)] transition-colors dark:bg-white/[0.045] ${
-        invalid
-          ? 'border-[var(--mote-danger)]/70'
-          : 'border-[rgba(15,23,42,0.10)] focus-within:border-[var(--mote-accent)]/70 dark:border-white/[0.10]'
+      className={`mote-field relative flex h-[32px] w-full items-center rounded-[8px] ${
+        invalid ? '!shadow-[inset_0_0_0_0.75px_var(--mote-danger)]' : ''
       }`}
     >
       <input
@@ -210,7 +212,7 @@ function MiniWindowWidthPreview({ width }: { width: 'standard' | 'wide' | 'full'
       </div>
       <div className="relative flex flex-1 flex-col items-center justify-center px-2 py-2">
         <div
-          className={`flex h-full flex-col justify-center gap-[4.5px] transition-all ${colPct} ${
+          className={`flex h-full flex-col justify-center gap-[4.5px] transition-[width] duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-spring)] ${colPct} ${
             showGuides ? 'border-x border-dashed border-[var(--mote-border)]/80 px-[6px]' : 'px-[4px]'
           }`}
         >
@@ -300,8 +302,8 @@ export default function SettingsView({
     setTab(normalizeTab(initialTab));
   }, [initialTab]);
 
-  // Header scroll-fade (1:1 settings_view.go:407-413: opacity 1 -> 0 over scrollTop 2..26px)
-  const [headerOpacity, setHeaderOpacity] = useState(1);
+  // Header scroll-fade via direct DOM ref (zero React re-renders while scrolling Settings!)
+  const headerRowRef = useRef<HTMLDivElement | null>(null);
 
   // Sync folder state
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
@@ -335,10 +337,34 @@ export default function SettingsView({
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [restartingUpdate, setRestartingUpdate] = useState(false);
 
-  // Shortcuts recording state
-  const [recordingHotkey, setRecordingHotkey] = useState(false);
-  const [hotkeyError, setHotkeyError] = useState('');
-  const hotkeyBoxRef = useRef<HTMLDivElement | null>(null);
+  // Shortcuts recording state (supports editing Quick Note and all in-app shortcuts)
+  const [recordingShortcutId, setRecordingShortcutId] = useState<ShortcutActionId | null>(null);
+  const [hotkeyError, setHotkeyError] = useState<{ id: ShortcutActionId; message: string } | null>(null);
+  const hotkeyBoxRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const saveShortcutBinding = async (id: ShortcutActionId, nextAcc: string, verb: 'updated' | 'disabled' | 'reset') => {
+    const label = SHORTCUT_LABELS[id];
+    if (id === 'quick_note') {
+      await updateDesktopSettings({ quicknote_hotkey: nextAcc });
+    } else {
+      const nextMap: Record<string, string> = { ...(prefs.shortcuts || {}) };
+      if (nextAcc === DEFAULT_SHORTCUTS[id]) {
+        delete nextMap[id];
+      } else {
+        nextMap[id] = nextAcc;
+      }
+      await updatePrefs({ shortcuts: nextMap });
+    }
+    pushToast({
+      kind: verb === 'disabled' ? 'info' : 'success',
+      message:
+        verb === 'disabled'
+          ? `${label} shortcut disabled`
+          : verb === 'reset'
+            ? `${label} reset to default`
+            : `${label} shortcut updated`,
+    });
+  };
 
   // Trash confirmation AlertDialogs
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
@@ -379,65 +405,68 @@ export default function SettingsView({
     return () => window.clearInterval(timer);
   }, [api, updateStatus?.state]);
 
-  // Click-outside for Sync ⋯ menu and hotkey recording box
+  // Click-outside for Sync ⋯ menu and active shortcut recording box
   useEffect(() => {
-    if (!syncMenuOpen && !recordingHotkey) return;
+    if (!syncMenuOpen && !recordingShortcutId) return;
     const onDown = (e: MouseEvent) => {
       if (syncMenuOpen && syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
         setSyncMenuOpen(false);
       }
-      if (recordingHotkey && hotkeyBoxRef.current && !hotkeyBoxRef.current.contains(e.target as Node)) {
-        setRecordingHotkey(false);
-        setHotkeyError('');
+      if (recordingShortcutId) {
+        const box = hotkeyBoxRefs.current[recordingShortcutId];
+        if (!box || !box.contains(e.target as Node)) {
+          setRecordingShortcutId(null);
+          setHotkeyError(null);
+        }
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [recordingHotkey, syncMenuOpen]);
+  }, [recordingShortcutId, syncMenuOpen]);
 
-  // Unified click-to-record Global Quick Note hotkey handler
+  // Unified click-to-record handler for Quick Note and all in-app shortcuts
   useEffect(() => {
-    if (!recordingHotkey) return;
+    if (!recordingShortcutId) return;
+    const activeBindings = collectActiveShortcuts(prefs.shortcuts, desktopSettings.quicknote_hotkey);
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const res = parseRecordedShortcut(e);
+      const res = parseRecordedShortcut(e, { editingId: recordingShortcutId, activeBindings });
       if (res.action === 'ignore') return;
       if (res.action === 'cancel') {
-        setRecordingHotkey(false);
-        setHotkeyError('');
+        setRecordingShortcutId(null);
+        setHotkeyError(null);
         return;
       }
       if (res.action === 'clear') {
-        setRecordingHotkey(false);
-        setHotkeyError('');
-        void updateDesktopSettings({ quicknote_hotkey: '' }).then(() => {
-          pushToast({ kind: 'info', message: 'Quick Note shortcut disabled' });
-        });
+        const targetId = recordingShortcutId;
+        setRecordingShortcutId(null);
+        setHotkeyError(null);
+        void saveShortcutBinding(targetId, '', 'disabled');
         return;
       }
       if (res.action === 'error') {
-        setHotkeyError(res.error || 'Invalid shortcut');
+        setHotkeyError({ id: recordingShortcutId, message: res.error || 'Invalid shortcut' });
         return;
       }
       if (res.action === 'commit' && res.accelerator) {
-        setRecordingHotkey(false);
-        setHotkeyError('');
-        void updateDesktopSettings({ quicknote_hotkey: res.accelerator }).then(() => {
-          pushToast({ kind: 'success', message: 'Quick Note shortcut updated' });
-        });
+        const targetId = recordingShortcutId;
+        setRecordingShortcutId(null);
+        setHotkeyError(null);
+        void saveShortcutBinding(targetId, res.accelerator, 'updated');
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [pushToast, recordingHotkey, updateDesktopSettings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desktopSettings.quicknote_hotkey, prefs.shortcuts, recordingShortcutId]);
 
   // Layered Esc dismissal (1:1 settings_view.go:90-123)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (confirmDisconnectSync || confirmEmptyTrash || confirmPermanentItem) return;
-      if (recordingHotkey) return; // handled in capture listener above
+      if (recordingShortcutId) return; // handled in capture listener above
       if (syncMenuOpen) {
         e.preventDefault();
         setSyncMenuOpen(false);
@@ -457,7 +486,7 @@ export default function SettingsView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirmDisconnectSync, confirmEmptyTrash, confirmPermanentItem, goBack, recordingHotkey, syncAuthMode, syncMenuOpen]);
+  }, [confirmDisconnectSync, confirmEmptyTrash, confirmPermanentItem, goBack, recordingShortcutId, syncAuthMode, syncMenuOpen]);
 
   const pendingRecoveryKey = (syncStatus?.pending_recovery_key || syncStatus?.recovery_key || '').trim();
   const lastSyncedAt = syncStatus?.last_synced_at || syncStatus?.last_sync_at || 0;
@@ -682,8 +711,12 @@ export default function SettingsView({
   const trashTotal = trashedItems.length;
 
   const shortcutGroups = useMemo(
-    () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey),
-    [desktopSettings.quicknote_hotkey],
+    () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey, prefs.shortcuts),
+    [desktopSettings.quicknote_hotkey, prefs.shortcuts],
+  );
+  const hasAnyCustomShortcut = useMemo(
+    () => shortcutGroups.some((g) => g.rows.some((r) => r.isCustom)),
+    [shortcutGroups],
   );
 
   // Sync status pill & detail text
@@ -724,16 +757,17 @@ export default function SettingsView({
   ];
 
   const mcpHttpUrl = `${api.getBaseUrl()}/mcp`;
-  const curHotkey = (desktopSettings.quicknote_hotkey || '').trim();
-  const curHotkeyTokens = formatAcceleratorTokens(curHotkey);
-  const isCustomHotkey = Boolean(curHotkey) && curHotkey.toLowerCase() !== DEFAULT_QUICKNOTE_HOTKEY.toLowerCase();
 
   return (
     <div
       data-mote-scroll="primary"
       onScroll={(e) => {
+        const el = headerRowRef.current;
+        if (!el) return;
         const y = e.currentTarget.scrollTop;
-        setHeaderOpacity(Math.max(0, Math.min(1, 1 - (y - 2) / 24)));
+        const op = Math.max(0, Math.min(1, 1 - (y - 2) / 24));
+        el.style.opacity = String(op);
+        el.style.pointerEvents = op < 0.15 ? 'none' : 'auto';
       }}
       className={`h-full overflow-y-auto px-[32px] pb-[36px] ${useGlobalTopbar ? 'pt-[80px]' : 'pt-6'}`}
     >
@@ -755,39 +789,34 @@ export default function SettingsView({
       </TopbarLeft>
 
       <div className="mx-auto max-w-[780px]">
-        {/* Scroll-fading Header Row: Title Left + 4-Tab Segmented Pill Bar Right (1:1 settings_view.go:402-505) */}
+        {/* Scroll-fading Header Row: Title Left + 4-Tab Sliding Liquid Glass Pill Bar Right */}
         <div
-          style={{ opacity: headerOpacity, pointerEvents: headerOpacity < 0.15 ? 'none' : 'auto' }}
+          ref={headerRowRef}
           className="mb-[18px] flex flex-wrap items-center justify-between gap-[16px]"
         >
           <h1 className="text-[24px] font-bold leading-[30px] tracking-[-0.02em] text-[var(--mote-fg)]">Settings</h1>
 
-          <nav
-            aria-label="Settings sections"
-            className="mote-glass-pill inline-flex h-[36px] items-center gap-[2px] rounded-full p-[2.1px]"
-          >
-            {tabs.map((t) => {
-              const active = tab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTab(t.id)}
-                  className={`inline-flex h-full items-center gap-[5px] rounded-full px-[14px] text-[12px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'mote-glass-bubble text-[var(--mote-fg)]'
-                      : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
-                  }`}
-                >
+          <SegmentedGlassPill
+            ariaLabel="Settings sections"
+            value={tab}
+            onChange={(next) => setTab(next)}
+            heightClass="h-[36px]"
+            defaultButtonClass="gap-[5px] px-[14px] text-[12px]"
+            activeTextClass="font-medium text-[var(--mote-fg)]"
+            inactiveTextClass="font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+            options={tabs.map((t) => ({
+              id: t.id,
+              label: (
+                <>
                   <span>{t.label}</span>
                   {t.dotClass && <span className={`h-[6px] w-[6px] rounded-full ${t.dotClass}`} />}
                   {typeof t.count === 'number' && t.count > 0 && (
                     <span className="text-[10.5px] tabular-nums text-[var(--mote-muted)]">{t.count}</span>
                   )}
-                </button>
-              );
-            })}
-          </nav>
+                </>
+              ),
+            }))}
+          />
         </div>
 
         {/* ================================================================ */}
@@ -812,7 +841,7 @@ export default function SettingsView({
                       key={mode}
                       type="button"
                       onClick={() => void updatePrefs({ theme_mode: mode })}
-                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-all cursor-pointer ${
+                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[transform,border-color,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.98] cursor-pointer ${
                         selected
                           ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2px_rgba(0,122,255,0.18)]'
                           : 'border-white/70 bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
@@ -852,7 +881,7 @@ export default function SettingsView({
                       key={w}
                       type="button"
                       onClick={() => void updatePrefs({ page_width: w })}
-                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-all cursor-pointer ${
+                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[transform,border-color,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.98] cursor-pointer ${
                         selected
                           ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2px_rgba(0,122,255,0.18)]'
                           : 'border-white/70 bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
@@ -880,42 +909,19 @@ export default function SettingsView({
                   Adjust interface controls and sidebar scale.
                 </div>
               </div>
-              <div className="inline-flex h-[32px] items-center gap-[2px] rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-[2.5px]">
-                {(
-                  [
-                    ['small', 'Small'],
-                    ['default', 'Default'],
-                    ['large', 'Large'],
-                  ] as const
-                ).map(([sz, label]) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => void updatePrefs({ ui_font_scale: sz })}
-                    className={`h-full rounded-full px-[12px] text-[12px] transition-colors cursor-pointer ${
-                      prefs.ui_font_scale === sz
-                        ? 'mote-glass-bubble font-semibold text-[var(--mote-fg)]'
-                        : 'font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Section 4: Reduce transparency */}
-            <div className="flex items-center justify-between gap-[16px] px-[20px] py-[14px]">
-              <div className="space-y-[3px]">
-                <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Reduce transparency</div>
-                <div className="text-[11.5px] text-[var(--mote-muted)]">
-                  Use solid window backgrounds instead of translucent glass.
-                </div>
-              </div>
-              <PillSwitch
-                ariaLabel="Reduce transparency"
-                checked={Boolean(prefs.opaque_window)}
-                onChange={(v) => void updatePrefs({ opaque_window: v })}
+              <SegmentedGlassPill
+                ariaLabel="Text size"
+                surfaceClassName="border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)]"
+                heightClass="h-[32px]"
+                defaultButtonClass="px-[12px] text-[12px]"
+                inactiveTextClass="font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+                value={prefs.ui_font_scale || 'default'}
+                onChange={(sz) => void updatePrefs({ ui_font_scale: sz })}
+                options={[
+                  { id: 'small', label: 'Small' },
+                  { id: 'default', label: 'Default' },
+                  { id: 'large', label: 'Large' },
+                ]}
               />
             </div>
           </div>
@@ -1353,19 +1359,19 @@ export default function SettingsView({
               )}
             </div>
 
-            {/* Section 2: Recent Vaults (1:1 vault_switcher.go:595-733) */}
+            {/* Section 2: Workspaces */}
             <div className="space-y-[10px] px-[20px] py-[14px]">
               <div className="flex items-center justify-between gap-[16px]">
                 <div className="space-y-[3px]">
-                  <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Recent Vaults</div>
+                  <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Workspaces</div>
                   <div className="text-[11.5px] text-[var(--mote-muted)]">
-                    Switch between multiple local Mote workspace folders.
+                    Switch between or create separate local Mote workspace folders.
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={async () => {
-                    const chosen = await window.moteDesktop?.pickFolder('Open or Create Vault', dataDir);
+                    const chosen = await window.moteDesktop?.pickFolder('Open or Create Workspace Folder', dataDir);
                     if (chosen) await switchVault(chosen);
                   }}
                   className={BTN_OUTLINE_SM}
@@ -1563,7 +1569,7 @@ export default function SettingsView({
                       </span>
                       <div className="h-[4px] w-full overflow-hidden rounded-full bg-[var(--mote-border-strong)]">
                         <div
-                          className="h-full rounded-full bg-[var(--mote-accent)] transition-all"
+                          className="h-full rounded-full bg-[var(--mote-accent)] transition-[width] duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-spring)]"
                           style={{ width: `${Math.min(100, Math.max(4, updateStatus.percent || 0))}%` }}
                         />
                       </div>
@@ -1792,122 +1798,152 @@ export default function SettingsView({
         )}
 
         {/* ================================================================ */}
-        {/* TAB 3: SHORTCUTS — 3 unified grouped cards + inline recorder     */}
+        {/* TAB 3: SHORTCUTS — All global & in-app shortcuts editable        */}
         {/* ================================================================ */}
         {tab === 'shortcuts' && (
           <div className="space-y-[16px]">
+            {hasAnyCustomShortcut && (
+              <div className="flex items-center justify-between rounded-[16px] border border-[var(--mote-border)] bg-[var(--mote-card)] px-[16px] py-[9px] text-[12px]">
+                <span className="text-[var(--mote-muted)]">Custom keyboard shortcuts active</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setRecordingShortcutId(null);
+                    setHotkeyError(null);
+                    await updatePrefs({ shortcuts: {} });
+                    if (desktopSettings.quicknote_hotkey !== DEFAULT_QUICKNOTE_HOTKEY) {
+                      await updateDesktopSettings({ quicknote_hotkey: DEFAULT_QUICKNOTE_HOTKEY });
+                    }
+                    pushToast({ kind: 'success', message: 'All shortcuts reset to defaults' });
+                  }}
+                  className={BTN_GHOST_XS}
+                >
+                  Reset all to defaults
+                </button>
+              </div>
+            )}
             {shortcutGroups.map((group) => (
               <div key={group.title} className="mote-card overflow-hidden rounded-[22px]">
                 <div className="px-[18px] pt-[12px] pb-[6px] text-[12px] font-semibold text-[var(--mote-muted)]">
                   {group.title}
                 </div>
                 <div className="divide-y divide-[var(--mote-border)]">
-                  {group.rows.map((row) =>
-                    row.rebindable ? (
-                      <div key={row.label} className="space-y-[6px] px-[18px] py-[11px]">
-                        <div className="flex items-center justify-between gap-[16px]">
-                          <span className="text-[13px] font-medium text-[var(--mote-fg)]">{row.label}</span>
+                  {group.rows.map((row) => {
+                    if (row.rebindable && row.id) {
+                      const rowId = row.id;
+                      const isRecording = recordingShortcutId === rowId;
+                      const tokens = row.chords[0] || [];
+                      const rowError = hotkeyError?.id === rowId ? hotkeyError.message : '';
+                      const testId = rowId === 'quick_note' ? 'quicknote-hotkey-input' : `shortcut-input-${rowId}`;
+                      const clearTestId = rowId === 'quick_note' ? 'quicknote-hotkey-clear' : `shortcut-clear-${rowId}`;
+                      return (
+                        <div key={rowId} className="space-y-[6px] px-[18px] py-[11px]">
+                          <div className="flex items-center justify-between gap-[16px]">
+                            <span className="text-[13px] font-medium text-[var(--mote-fg)]">{row.label}</span>
 
-                          <div className="flex shrink-0 items-center gap-[6px]">
-                            {isCustomHotkey && !recordingHotkey && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setHotkeyError('');
-                                  void updateDesktopSettings({ quicknote_hotkey: DEFAULT_QUICKNOTE_HOTKEY }).then(() => {
-                                    pushToast({ kind: 'success', message: 'Reset to default shortcut' });
-                                  });
-                                }}
-                                className={BTN_GHOST_XS}
-                              >
-                                Reset
-                              </button>
-                            )}
-
-                            {/* Unified Click-to-Record Shortcut Field (empty placeholder when disabled; right × clear when set) */}
-                            <div
-                              ref={hotkeyBoxRef}
-                              role="button"
-                              tabIndex={0}
-                              data-testid="quicknote-hotkey-input"
-                              onClick={() => {
-                                setHotkeyError('');
-                                setRecordingHotkey(true);
-                              }}
-                              onKeyDown={(e) => {
-                                if (!recordingHotkey && (e.key === 'Enter' || e.key === ' ')) {
-                                  e.preventDefault();
-                                  setHotkeyError('');
-                                  setRecordingHotkey(true);
-                                }
-                              }}
-                              className={`relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
-                                recordingHotkey
-                                  ? 'min-w-[122px] border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
-                                  : curHotkeyTokens.length > 0
-                                    ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
-                                    : 'min-w-[116px] border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
-                              }`}
-                            >
-                              {recordingHotkey ? (
-                                <span className="px-[10px] text-[12px] font-medium text-[var(--mote-accent)]">
-                                  Press shortcut…
-                                </span>
-                              ) : curHotkeyTokens.length > 0 ? (
-                                <>
-                                  <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[6px]">
-                                    {curHotkeyTokens.map((tok, i) => (
-                                      <KbdCap key={i}>{tok}</KbdCap>
-                                    ))}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    title="Disable shortcut"
-                                    aria-label="Clear shortcut"
-                                    data-testid="quicknote-hotkey-clear"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setHotkeyError('');
-                                      void updateDesktopSettings({ quicknote_hotkey: '' }).then(() => {
-                                        pushToast({ kind: 'info', message: 'Quick Note shortcut disabled' });
-                                      });
-                                    }}
-                                    className="absolute top-1/2 right-[4px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                                  >
-                                    <X className="h-[11px] w-[11px]" />
-                                  </button>
-                                </>
-                              ) : (
-                                <span className="px-[10px] text-[12px] text-[var(--mote-placeholder)]">
-                                  Click to set…
-                                </span>
+                            <div className="flex shrink-0 items-center gap-[6px]">
+                              {row.isCustom && !isRecording && (
+                                <button
+                                  type="button"
+                                  title="Reset to default shortcut"
+                                  onClick={() => {
+                                    setHotkeyError(null);
+                                    void saveShortcutBinding(rowId, DEFAULT_SHORTCUTS[rowId], 'reset');
+                                  }}
+                                  className={BTN_GHOST_XS}
+                                >
+                                  Reset
+                                </button>
                               )}
+
+                              {/* Unified Click-to-Record Shortcut Field (click to record; right × clear to disable) */}
+                              <div
+                                ref={(el) => {
+                                  hotkeyBoxRefs.current[rowId] = el;
+                                }}
+                                role="button"
+                                tabIndex={0}
+                                title={isRecording ? 'Press a shortcut combination' : 'Click to record shortcut'}
+                                data-testid={testId}
+                                onClick={() => {
+                                  setHotkeyError(null);
+                                  setRecordingShortcutId(rowId);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (!isRecording && (e.key === 'Enter' || e.key === ' ')) {
+                                    e.preventDefault();
+                                    setHotkeyError(null);
+                                    setRecordingShortcutId(rowId);
+                                  }
+                                }}
+                                className={`relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
+                                  isRecording
+                                    ? 'min-w-[122px] border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
+                                    : tokens.length > 0
+                                      ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
+                                      : 'min-w-[116px] border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
+                                }`}
+                              >
+                                {isRecording ? (
+                                  <span className="px-[10px] text-[12px] font-medium text-[var(--mote-accent)]">
+                                    Press shortcut…
+                                  </span>
+                                ) : tokens.length > 0 ? (
+                                  <>
+                                    <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[6px]">
+                                      {tokens.map((tok, i) => (
+                                        <KbdCap key={i}>{tok}</KbdCap>
+                                      ))}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Disable shortcut"
+                                      aria-label={`Clear ${row.label} shortcut`}
+                                      data-testid={clearTestId}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setHotkeyError(null);
+                                        if (recordingShortcutId === rowId) setRecordingShortcutId(null);
+                                        void saveShortcutBinding(rowId, '', 'disabled');
+                                      }}
+                                      className="absolute top-1/2 right-[4px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                                    >
+                                      <X className="h-[11px] w-[11px]" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="px-[10px] text-[12px] text-[var(--mote-placeholder)]">
+                                    Click to set…
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        {hotkeyError ? (
-                          <div className="flex items-center gap-[6px] text-[12px] text-[var(--mote-danger)]">
-                            <AlertTriangle className="h-[12px] w-[12px] shrink-0" />
-                            <span>{hotkeyError}</span>
-                          </div>
-                        ) : recordingHotkey ? (
-                          <div className="flex flex-wrap items-center gap-[5px] text-[12px] text-[var(--mote-muted)]">
-                            <span>Press a shortcut combination,</span>
-                            <KbdCap>⌫</KbdCap>
-                            <span>to clear, or</span>
-                            <KbdCap>Esc</KbdCap>
-                            <span>to cancel</span>
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : (
+                          {rowError ? (
+                            <div className="flex items-center gap-[6px] text-[12px] text-[var(--mote-danger)]">
+                              <AlertTriangle className="h-[12px] w-[12px] shrink-0" />
+                              <span>{rowError}</span>
+                            </div>
+                          ) : isRecording ? (
+                            <div className="flex flex-wrap items-center gap-[5px] text-[12px] text-[var(--mote-muted)]">
+                              <span>Press a shortcut combination,</span>
+                              <KbdCap>⌫</KbdCap>
+                              <span>to clear, or</span>
+                              <KbdCap>Esc</KbdCap>
+                              <span>to cancel</span>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    }
+                    return (
                       <div key={row.label} className="flex items-center justify-between gap-[16px] px-[18px] py-[11px]">
                         <span className="text-[13px] font-normal text-[var(--mote-fg)]">{row.label}</span>
                         <ShortcutKeyGroups chords={row.chords} />
                       </div>
-                    ),
-                  )}
+                    );
+                  })}
                 </div>
               </div>
             ))}

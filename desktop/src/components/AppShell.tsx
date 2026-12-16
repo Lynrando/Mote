@@ -4,7 +4,6 @@ import {
   Maximize2,
   Minimize2,
   PanelLeft,
-  Plus,
   Search,
   X,
 } from 'lucide-react';
@@ -13,24 +12,30 @@ import type { AppRoute } from '../types/mote';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
 import { TopbarProvider, useTopbarTargets } from './TopbarSlot';
-import { QuickCreateMenu } from './QuickCreateMenu';
-import { IS_MAC, modKey } from '../utils/format';
+import { IS_MAC } from '../utils/format';
+import { formatShortcutDisplay, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';
 
 // Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
 // Editor/Canvas/Mermaid/KaTeX/CommandPalette/Onboarding JS!
+const loadInboxView = () => import('../views/InboxView');
+const loadSkillsView = () => import('../views/SkillsView');
+const loadGraphView = () => import('../views/GraphView');
+const loadSettingsView = () => import('../views/SettingsView');
 const HomeView = lazy(() => import('../views/HomeView'));
-const InboxView = lazy(() => import('../views/InboxView'));
-const SkillsView = lazy(() => import('../views/SkillsView'));
+const InboxView = lazy(loadInboxView);
+const SkillsView = lazy(loadSkillsView);
 const NoteEditor = lazy(() => import('../editor/NoteEditor'));
 const CollectionView = lazy(() => import('../views/CollectionView'));
 const WhiteboardView = lazy(() => import('../views/WhiteboardView'));
-const GraphView = lazy(() => import('../views/GraphView'));
+const GraphView = lazy(loadGraphView);
 const HiddenSpaceView = lazy(() => import('../views/HiddenSpaceView'));
-const SettingsView = lazy(() => import('../views/SettingsView'));
-const CommandPalette = lazy(() => import('../views/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const SettingsView = lazy(loadSettingsView);
+const loadCommandPalette = () => import('../views/CommandPalette').then((m) => ({ default: m.CommandPalette }));
+const loadLintModal = () => import('./LintModal').then((m) => ({ default: m.LintModal }));
+const CommandPalette = lazy(loadCommandPalette);
 const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
-const LintModal = lazy(() => import('./LintModal').then((m) => ({ default: m.LintModal })));
+const LintModal = lazy(loadLintModal);
 
 function RouteSurface({
   r,
@@ -42,7 +47,7 @@ function RouteSurface({
   useGlobalTopbar?: boolean;
 }) {
   return (
-    <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-[var(--mote-muted)]">Loading…</div>}>
+    <Suspense fallback={null}>
       {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} useGlobalTopbar={useGlobalTopbar} />}
       {r.kind === 'inbox' && <InboxView useGlobalTopbar={useGlobalTopbar} />}
       {r.kind === 'skills' && <SkillsView useGlobalTopbar={useGlobalTopbar} />}
@@ -100,18 +105,19 @@ function AppShellInner() {
   } = useWorkspace();
 
   const [hoverSidebar, setHoverSidebar] = useState(false);
+  const [hoverSidebarMounted, setHoverSidebarMounted] = useState(false);
+  const [hoverSidebarVisible, setHoverSidebarVisible] = useState(false);
   const [sidebarBusy, setSidebarBusy] = useState(false);
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [replayOnboarding, setReplayOnboarding] = useState(false);
   const [focusModeActive, setFocusModeActive] = useState(false);
   const [contentScrolled, setContentScrolled] = useState(false);
   const [splitRatio, setSplitRatio] = useState(50); // 32% - 68%
   const [activePane, setActivePane] = useState<'primary' | 'secondary'>('primary');
   const mainContainerRef = useRef<HTMLElement | null>(null);
+  const primaryPaneRef = useRef<HTMLDivElement | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const suppressHoverUntilLeaveRef = useRef(false);
   const sidebarBusyRef = useRef(false);
-  const createMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     sidebarBusyRef.current = sidebarBusy;
@@ -122,6 +128,18 @@ function AppShellInner() {
       setHoverSidebar(false);
     }
   }, [commandPaletteOpen, shortcutsOpen, lintModalOpen]);
+
+  // Smooth GPU enter + exit lifecycle for the hover-revealed Floating Sidebar Lens
+  useEffect(() => {
+    if (hoverSidebar) {
+      setHoverSidebarMounted(true);
+      const raf = requestAnimationFrame(() => setHoverSidebarVisible(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setHoverSidebarVisible(false);
+    const timer = window.setTimeout(() => setHoverSidebarMounted(false), 230);
+    return () => window.clearTimeout(timer);
+  }, [hoverSidebar]);
 
   const openHoverSidebar = () => {
     if (suppressHoverUntilLeaveRef.current) return;
@@ -168,26 +186,10 @@ function AppShellInner() {
     return () => document.removeEventListener('scroll', onScroll, true);
   }, [route]);
 
-  useEffect(() => {
-    if (!createMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
-        setCreateMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [createMenuOpen]);
-
   // Global keyboard shortcuts & Electron native menu commands
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (createMenuOpen) {
-          e.preventDefault();
-          setCreateMenuOpen(false);
-          return;
-        }
         if (hoverSidebar) {
           e.preventDefault();
           suppressHoverUntilLeaveRef.current = true;
@@ -195,39 +197,37 @@ function AppShellInner() {
           return;
         }
       }
-      const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
-      const k = e.key.toLowerCase();
-      if (k === 'k') {
+      const sc = prefs.shortcuts;
+      if (matchesShortcutEvent(e, resolveShortcut('command_palette', sc))) {
         // Don't hijack Cmd+K when text is actively selected inside editor (Link popover!)
         const sel = window.getSelection();
         const inProse = document.activeElement?.closest('.ProseMirror');
-        if (inProse && sel && !sel.isCollapsed) return;
+        if (inProse && sel && !sel.isCollapsed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') return;
         e.preventDefault();
         setCommandPaletteOpen(!commandPaletteOpen);
-      } else if (k === '\\' && e.altKey) {
+      } else if (matchesShortcutEvent(e, resolveShortcut('toggle_split', sc))) {
         e.preventDefault();
         toggleSplit();
-      } else if (k === '\\') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('toggle_sidebar', sc))) {
         e.preventDefault();
         void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed });
-      } else if (k === 'n' && !e.shiftKey) {
+      } else if (matchesShortcutEvent(e, resolveShortcut('new_note', sc))) {
         e.preventDefault();
         void createAndOpenNote({ folderId: route.kind === 'home' ? route.folderId ?? null : null });
-      } else if (k === 'h' && e.shiftKey) {
+      } else if (matchesShortcutEvent(e, resolveShortcut('hidden_space', sc))) {
         e.preventDefault();
         navigate(route.kind === 'hidden' ? { kind: 'home' } : { kind: 'hidden' });
-      } else if (k === ',') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('open_settings', sc))) {
         e.preventDefault();
         navigate(route.kind === 'settings' ? { kind: 'home' } : { kind: 'settings' });
-      } else if (k === '/') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('open_shortcuts', sc))) {
         e.preventDefault();
         setShortcutsOpen(!shortcutsOpen);
-      } else if (k === '[') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('nav_back', sc))) {
         if (route.kind === 'whiteboard') return;
         e.preventDefault();
         goBack();
-      } else if (k === ']') {
+      } else if (matchesShortcutEvent(e, resolveShortcut('nav_forward', sc))) {
         if (route.kind === 'whiteboard') return;
         e.preventDefault();
         goForward();
@@ -238,11 +238,11 @@ function AppShellInner() {
   }, [
     commandPaletteOpen,
     createAndOpenNote,
-    createMenuOpen,
     goBack,
     goForward,
     hoverSidebar,
     navigate,
+    prefs.shortcuts,
     prefs.sidebar_collapsed,
     route,
     setCommandPaletteOpen,
@@ -251,6 +251,24 @@ function AppShellInner() {
     toggleSplit,
     updatePrefs,
   ]);
+
+  // Warm-preload core routes & overlays on idle so Inbox, Graph, Skills, Settings & Cmd+K open instantaneously with zero flash.
+  useEffect(() => {
+    const warm = () => {
+      void loadCommandPalette();
+      void loadLintModal();
+      void loadInboxView();
+      void loadGraphView();
+      void loadSkillsView();
+      void loadSettingsView();
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm, { timeout: 350 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(warm, 180);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     return window.moteDesktop?.onWindowCommand((cmd) => {
@@ -329,15 +347,33 @@ function AppShellInner() {
   const startSplitResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const container = mainContainerRef.current;
+    const primaryEl = primaryPaneRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
+    let finalPct = splitRatio;
+    let rafId: number | null = null;
+    document.body.classList.add('mote-resizing-col');
+
     const onMove = (ev: MouseEvent) => {
       const pct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
-      setSplitRatio(Math.max(32, Math.min(68, Math.round(pct * 10) / 10)));
+      finalPct = Math.max(32, Math.min(68, Math.round(pct * 10) / 10));
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (primaryEl) {
+          primaryEl.style.width = `${finalPct}%`;
+        }
+      });
     };
     const onUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.classList.remove('mote-resizing-col');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      setSplitRatio(finalPct);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -364,43 +400,51 @@ function AppShellInner() {
         ? 'mote-stage-veil-canvas'
         : 'bg-transparent';
   const showCenterSearchPill = !dockedSidebar && !focusModeActive && route.kind === 'home' && !splitRoute;
-  const showHomeCollapsedPlus = !dockedSidebar && !focusModeActive && route.kind === 'home' && !splitRoute;
 
   return (
     <div className="mote-app-bg relative flex h-full w-full overflow-hidden">
       {/* Continuous Edge-to-Edge Stage Veil underneath floating 24px sidebar island & pills */}
       <div aria-hidden className={`pointer-events-none absolute inset-0 z-0 transition-colors duration-200 ${stageVeilClass}`} />
 
-      {/* Full-Bleed Scroll-Edge Topbar Veil (spans x=0..winW underneath docked z-20 sidebar so ZERO vertical seam!) */}
-      {contentScrolled && route.kind !== 'whiteboard' && !focusModeActive && (
-        <div aria-hidden className="mote-topbar-scroll-edge pointer-events-none absolute top-0 right-0 left-0 z-[15] h-[82px]" />
+      {/* Full-Bleed Scroll-Edge Topbar Veil (silky opacity fade, spans x=0..winW underneath docked z-20 sidebar) */}
+      {route.kind !== 'whiteboard' && !focusModeActive && (
+        <div
+          aria-hidden
+          className={`mote-topbar-scroll-edge pointer-events-none absolute top-0 right-0 left-0 z-[15] h-[82px] transition-opacity duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-fade)] ${
+            contentScrolled ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
       )}
 
       {/* Freestanding Floating 24px Rounded Liquid Glass Sidebar Island (inset 10px) */}
       {dockedSidebar && (
-        <div className="relative z-20 flex h-full shrink-0 py-[10px] pl-[10px]">
+        <div className="mote-sidebar-dock-in relative z-20 flex h-full shrink-0 py-[10px] pl-[10px]">
           <Sidebar
             floating={false}
             onCollapse={() => {
               suppressHoverUntilLeaveRef.current = true;
               setHoverSidebar(false);
+              setHoverSidebarMounted(false);
             }}
           />
         </div>
       )}
 
-      {/* Hover-revealed Floating Sidebar Lens with full-width hover bridge & 220ms calm close delay (1:1 mygo-0.1.1) */}
-      {!dockedSidebar && !focusModeActive && hoverSidebar && (
+      {/* Hover-revealed Floating Sidebar Lens with full-width hover bridge & smooth GPU enter/exit */}
+      {!dockedSidebar && !focusModeActive && hoverSidebarMounted && (
         <>
-          <div
-            aria-hidden
-            onMouseEnter={openHoverSidebar}
-            onMouseLeave={scheduleCloseHoverSidebar}
-            style={{ width: Math.max(180, (prefs.sidebar_width || 220) + 16) }}
-            className="fixed top-[54px] left-[14px] z-30 h-[18px]"
-          />
+          {hoverSidebar && (
+            <div
+              aria-hidden
+              onMouseEnter={openHoverSidebar}
+              onMouseLeave={scheduleCloseHoverSidebar}
+              style={{ width: Math.max(180, (prefs.sidebar_width || 220) + 16) }}
+              className="fixed top-[54px] left-[14px] z-30 h-[18px]"
+            />
+          )}
           <Sidebar
             floating
+            open={hoverSidebarVisible}
             onMouseEnter={openHoverSidebar}
             onMouseLeave={scheduleCloseHoverSidebar}
             onInteractionChange={setSidebarBusy}
@@ -434,7 +478,7 @@ function AppShellInner() {
                 {!dockedSidebar && (
                   <button
                     type="button"
-                    title={`Sidebar (${modKey('CmdOrCtrl+\\')})`}
+                    title={`Sidebar${formatShortcutDisplay('toggle_sidebar', prefs.shortcuts) ? ` (${formatShortcutDisplay('toggle_sidebar', prefs.shortcuts)})` : ''}`}
                     onMouseEnter={openHoverSidebar}
                     onMouseLeave={scheduleCloseHoverSidebar}
                     onClick={() => {
@@ -458,9 +502,9 @@ function AppShellInner() {
               {showCenterSearchPill && (
                 <button
                   type="button"
-                  title={`Search (${modKey('CmdOrCtrl+K')})`}
+                  title={`Search${formatShortcutDisplay('command_palette', prefs.shortcuts) ? ` (${formatShortcutDisplay('command_palette', prefs.shortcuts)})` : ''}`}
                   onClick={() => setCommandPaletteOpen(true)}
-                  className={`mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-[260px] min-w-[160px] max-w-[320px] shrink-0 items-center justify-between gap-[7px] rounded-full pr-[12px] pl-[14px] text-[12px] text-[var(--mote-muted)] transition-all duration-150 hover:bg-white/80 hover:text-[var(--mote-fg)] dark:hover:bg-white/15 cursor-pointer ${
+                  className={`mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-[260px] min-w-[160px] max-w-[320px] shrink-0 items-center justify-between gap-[7px] rounded-full pr-[12px] pl-[14px] text-[12px] text-[var(--mote-muted)] hover:bg-white/80 hover:text-[var(--mote-fg)] dark:hover:bg-white/15 cursor-pointer ${
                     hoverSidebar ? 'pointer-events-none opacity-0' : 'opacity-100'
                   }`}
                 >
@@ -468,7 +512,9 @@ function AppShellInner() {
                     <Search className="h-[13.5px] w-[13.5px]" />
                     <span>Search…</span>
                   </span>
-                  <span className="text-[11px] font-medium text-[var(--mote-placeholder)]">{modKey('CmdOrCtrl+K')}</span>
+                  <span className="text-[11px] font-medium text-[var(--mote-placeholder)]">
+                    {formatShortcutDisplay('command_palette', prefs.shortcuts)}
+                  </span>
                 </button>
               )}
 
@@ -479,27 +525,6 @@ function AppShellInner() {
                 }`}
               >
                 <div ref={setRightEl} className="flex items-center gap-[4px]" />
-
-                {/* Neutral 34x34 Glass Pill "+" ONLY on Home/Browse when sidebar is collapsed (1:1 main) */}
-                {showHomeCollapsedPlus && (
-                  <div
-                    ref={createMenuRef}
-                    className={`relative transition-opacity duration-150 ${
-                      hoverSidebar ? 'pointer-events-none opacity-0' : 'opacity-100'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      title="Create"
-                      aria-label="Create new item"
-                      onClick={() => setCreateMenuOpen((v) => !v)}
-                      className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-fg)] transition-colors hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
-                    >
-                      <Plus className="h-[16px] w-[16px]" />
-                    </button>
-                    {createMenuOpen && <QuickCreateMenu onClose={() => setCreateMenuOpen(false)} />}
-                  </div>
-                )}
               </div>
             </>
           )}
@@ -513,6 +538,7 @@ function AppShellInner() {
         ) : (
           <main ref={mainContainerRef} className="relative z-10 flex h-full min-h-0 flex-1 overflow-hidden">
             <div
+              ref={primaryPaneRef}
               onMouseDown={() => setActivePane('primary')}
               style={splitRoute ? { width: `${splitRatio}%` } : undefined}
               className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'}`}
@@ -528,7 +554,7 @@ function AppShellInner() {
                   title="Drag to resize split view"
                   className="mote-no-print group mt-[65px] flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
                 >
-                  <div className="h-full w-[1px] bg-[var(--mote-border)] transition-all group-hover:w-[2px] group-hover:bg-[var(--mote-accent)]/70" />
+                  <div className="h-full w-[1px] bg-[var(--mote-border)] transition-[width,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] group-hover:w-[2px] group-hover:bg-[var(--mote-accent)]/70" />
                 </div>
 
                 <div

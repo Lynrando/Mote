@@ -39,7 +39,7 @@ export function FloatingPopover({
   children: React.ReactNode;
   className?: string;
 }) {
-  const { refs, floatingStyles, context } = useFloating({
+  const { refs, floatingStyles, context, placement: resolvedPlacement } = useFloating({
     open,
     onOpenChange,
     placement,
@@ -59,6 +59,7 @@ export function FloatingPopover({
   });
 
   const { getReferenceProps, getFloatingProps } = useInteractions([dismiss]);
+  const motionCls = resolvedPlacement.startsWith('top') ? 'mote-pop-up' : 'mote-pop-in';
 
   return (
     <>
@@ -76,7 +77,7 @@ export function FloatingPopover({
             {...getFloatingProps()}
             className="z-[70] outline-none"
           >
-            <div className={`mote-pop-in ${className}`}>{children}</div>
+            <div className={`${motionCls} ${className}`}>{children}</div>
           </div>
         </FloatingPortal>
       )}

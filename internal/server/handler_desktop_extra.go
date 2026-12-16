@@ -141,6 +141,21 @@ func (s *Server) handleGetVaults(w http.ResponseWriter, _ *http.Request) {
 	if recent == nil {
 		recent = []config.RecentVault{}
 	}
+	if current != "" {
+		hasCurrent := false
+		for _, rv := range recent {
+			if config.NormalizeDataDirPath(rv.Path) == current {
+				hasCurrent = true
+				break
+			}
+		}
+		if !hasCurrent {
+			recent = append([]config.RecentVault{{
+				Path: current,
+				Name: config.VaultDisplayName(current),
+			}}, recent...)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current":      current,
 		"current_name": config.VaultDisplayName(current),

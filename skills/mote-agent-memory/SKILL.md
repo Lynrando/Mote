@@ -1,11 +1,11 @@
 ---
 name: mote-agent-memory
-description: Recall, record, verify, deduplicate, supersede, and sync cross-agent long-term memories stored in Mote's unified Memory Collection. Use at the start of non-trivial tasks to recall user preferences/project facts, whenever the user corrects you or states a durable preference/decision, or when unifying memories from Claude Code, Cursor, Codex, and Antigravity.
+description: Recall, record, verify, deduplicate, and supersede cross-agent long-term memories stored in Mote's single unified Memory Collection. Use at the start of non-trivial tasks to recall user preferences/project facts, or whenever the user corrects you or states a durable preference/decision.
 ---
 
 # Mote Unified Agent Memory Skill
 
-Mote's **Memory** System Collection is the single local-first, E2EE-synced memory hub shared across all AI coding agents (Claude Code, Cursor, Codex, Antigravity, OpenCode, and manual notes).
+Mote's **Memory** Collection is the single local-first, E2EE-synced memory source of truth shared across all AI coding agents (Claude Code, Cursor, Codex, Antigravity, OpenCode, and manual notes). Agents read from and write directly to Mote via MCP or CLI rather than fragmenting memory across per-app files.
 
 ## 1. Recall Before Acting
 
@@ -34,27 +34,23 @@ Save a memory ONLY when it has durable cross-session value:
 ## 3. Deduplicate & Supersede (Never Accumulate Contradictions)
 
 Before creating a new memory, **always recall first** (`mote memory recall` / `recall_memories`):
-1. If an identical memory already exists and is still accurate → call `mote memory verify <id>` (`verify_memory`) to refresh `Last Verified` rather than duplicating it.
+1. If an identical memory already exists and is still accurate → call `mote memory verify <id>` (`verify_memory`) to refresh its active timestamp rather than duplicating it.
 2. If an older memory is now outdated or contradicted by a new user correction → call:
    ```bash
-   mote memory supersede <old-id> --title "<new concise takeaway>" --kind Rule --scope Project --project "<repo>" --agent "<your-agent>" --file - --json <<'EOF'
+   mote memory supersede <old-id> --title "<new concise takeaway>" --kind Rule --project "<repo>" --agent "<your-agent>" --file - --json <<'EOF'
    Context, rationale, and [[related note]] links.
    EOF
    ```
    (Or MCP `supersede_memory`.) This marks the old entry `Superseded` and cross-links the replacement cleanly.
 3. Otherwise save via:
    ```bash
-   mote memory add "<concise one-line memory>" --kind Preference --scope Global --agent claude --pin --json
+   mote memory add "<concise one-line memory>" --kind Preference --agent claude --pin --json
    ```
    (Or MCP `remember`.) Matching active memories across agents are automatically deduplicated and refreshed in place (`deduplicated: true`, preserving wikilinks, pinned status, and merged tags); pass `--force-new` / `force_new: true` only when you intentionally want a distinct entry. Reserve `--pin` for high-signal core preferences/rules that should always load at session start.
 
-## 4. Unifying External Agent Memories
+## 4. Optional One-Time Migration from Legacy Agent Files
 
-- **Pull scattered memories from disk into Mote** (idempotent, deduplicated by `External Ref`):
-  ```bash
-  mote memory import --from all --json    # supports: claude, cursor, codex, agy, all
-  ```
-- **Sync pinned core memories out to static agent instruction files** (writes strictly inside `<!-- mote:memory:start --> ... <!-- mote:memory:end -->` without touching user rules outside the fence):
-  ```bash
-  mote memory sync --target claude,codex,cursor,agy --json
-  ```
+If migrating existing legacy notes from disk into Mote:
+```bash
+mote memory import --from all --json    # supports: claude, cursor, codex, agy, all
+```

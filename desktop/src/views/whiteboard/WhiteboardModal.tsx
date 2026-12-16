@@ -1,4 +1,5 @@
-import React, { lazy, Suspense, useEffect } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useWorkspace } from '../../state/useWorkspace';
 
 const LazyWhiteboardView = lazy(() => import('../WhiteboardView'));
@@ -6,6 +7,8 @@ const LazyWhiteboardView = lazy(() => import('../WhiteboardView'));
 /**
  * In-place 1320×840 Canvas Modal Editor opened directly over a Note when clicking
  * an embedded Canvas block (never ejects the user from their Note!).
+ * Portaled to document.body so it floats cleanly above Sidebar & Topbar, and always
+ * flushes pending edits before closing & refreshing thumbnails.
  */
 export function WhiteboardModal({
   whiteboardId,
@@ -15,33 +18,47 @@ export function WhiteboardModal({
   onClose: () => void;
 }) {
   const { refreshWorkspace } = useWorkspace();
+  const flushRef = useRef<(() => Promise<void>) | null>(null);
+  const closingRef = useRef(false);
 
-  const handleClose = () => {
-    void refreshWorkspace();
-    onClose();
-  };
+  const handleClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const finish = async () => {
+      try {
+        await flushRef.current?.();
+      } finally {
+        await refreshWorkspace().catch(() => {});
+        onClose();
+      }
+    };
+    void finish();
+  }, [onClose, refreshWorkspace]);
 
-  // Layered Esc: only closes modal when no inner canvas tool/selection/input consumed Esc first
+  // Fallback Esc while LazyWhiteboardView is still loading; once mounted,
+  // WhiteboardView owns the layered Esc stack (popover -> editing -> selection -> tool -> close modal).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !flushRef.current) {
         e.preventDefault();
         handleClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [handleClose]);
 
-  return (
+  const modal = (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-black/55 p-4"
+      className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4"
       onClick={handleClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Canvas Editor"
         onClick={(e) => e.stopPropagation()}
-        className="relative h-[min(840px,90vh)] w-[min(1320px,94vw)] overflow-hidden rounded-2xl border border-[var(--mote-border-strong)] bg-[var(--mote-bg)] shadow-2xl"
+        className="mote-sheet-in relative h-[min(840px,90vh)] w-[min(1320px,94vw)] overflow-hidden rounded-[26px] border border-[var(--mote-border-strong)] bg-[var(--mote-bg)] shadow-2xl"
       >
         <Suspense
           fallback={
@@ -50,9 +67,11 @@ export function WhiteboardModal({
             </div>
           }
         >
-          <LazyWhiteboardView whiteboardId={whiteboardId} inModal onCloseModal={handleClose} />
+          <LazyWhiteboardView whiteboardId={whiteboardId} inModal onCloseModal={handleClose} flushRef={flushRef} />
         </Suspense>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }

@@ -71,6 +71,7 @@ export default function QuickNoteView() {
   const [dest, setDest] = useState<string>(initial.dest); // "" | "folder:<id>" | "col:<id>"
   const [destOpen, setDestOpen] = useState(false);
   const [destQuery, setDestQuery] = useState('');
+  const [destSel, setDestSel] = useState(0);
   const [favorite, setFavorite] = useState(initial.favorite);
   const [pinOnSave, setPinOnSave] = useState(initial.pinOnSave);
   const [folders, setFolders] = useState<FolderInfo[]>([]);
@@ -203,6 +204,20 @@ export default function QuickNoteView() {
     const q = destQuery.trim().toLowerCase();
     return collections.filter((c) => !q || c.name.toLowerCase().includes(q));
   }, [collections, destQuery]);
+
+  const destFlatOptions = useMemo(() => {
+    const q = destQuery.trim().toLowerCase();
+    const list: Array<{ value: string; label: string }> = [];
+    if (!q || 'inbox'.includes(q)) list.push({ value: DEFAULT_INBOX_DEST, label: 'Inbox' });
+    if (!q || 'workspace'.includes(q)) list.push({ value: '', label: 'Workspace' });
+    for (const f of filteredFolders) list.push({ value: `folder:${f.id}`, label: f.name });
+    for (const c of filteredCols) list.push({ value: `col:${c.id}`, label: c.name });
+    return list;
+  }, [destQuery, filteredCols, filteredFolders]);
+
+  useEffect(() => {
+    setDestSel(0);
+  }, [destQuery, destOpen]);
 
   const save = useCallback(
     async (keepOpen = false) => {
@@ -358,6 +373,21 @@ export default function QuickNoteView() {
                   autoFocus
                   value={destQuery}
                   onChange={(e) => setDestQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' && destFlatOptions.length > 0) {
+                      e.preventDefault();
+                      setDestSel((i) => (i + 1) % destFlatOptions.length);
+                    } else if (e.key === 'ArrowUp' && destFlatOptions.length > 0) {
+                      e.preventDefault();
+                      setDestSel((i) => (i - 1 + destFlatOptions.length) % destFlatOptions.length);
+                    } else if (e.key === 'Enter' && destFlatOptions[destSel]) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDest(destFlatOptions[destSel].value);
+                      setDestOpen(false);
+                      setDestQuery('');
+                    }
+                  }}
                   placeholder="Filter destination…"
                   className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none"
                 />
@@ -366,12 +396,17 @@ export default function QuickNoteView() {
                 {(!destQuery.trim() || 'inbox'.includes(destQuery.trim().toLowerCase())) && (
                   <button
                     type="button"
+                    onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === DEFAULT_INBOX_DEST))}
                     onClick={() => {
                       setDest(DEFAULT_INBOX_DEST);
                       setDestOpen(false);
                       setDestQuery('');
                     }}
-                    className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                    className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                      destFlatOptions[destSel]?.value === DEFAULT_INBOX_DEST
+                        ? 'bg-[var(--mote-accent-soft)]'
+                        : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
                   >
                     <span className="inline-flex items-center gap-2">
                       <Inbox className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
@@ -383,12 +418,17 @@ export default function QuickNoteView() {
                 {(!destQuery.trim() || 'workspace'.includes(destQuery.trim().toLowerCase())) && (
                   <button
                     type="button"
+                    onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === ''))}
                     onClick={() => {
                       setDest('');
                       setDestOpen(false);
                       setDestQuery('');
                     }}
-                    className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                    className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                      destFlatOptions[destSel]?.value === ''
+                        ? 'bg-[var(--mote-accent-soft)]'
+                        : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
                   >
                     <span className="inline-flex items-center gap-2">
                       <Home className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -407,12 +447,17 @@ export default function QuickNoteView() {
                         <button
                           key={f.id}
                           type="button"
+                          onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === val))}
                           onClick={() => {
                             setDest(val);
                             setDestOpen(false);
                             setDestQuery('');
                           }}
-                          className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                          className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                            destFlatOptions[destSel]?.value === val
+                              ? 'bg-[var(--mote-accent-soft)]'
+                              : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                          }`}
                         >
                           <span className="inline-flex min-w-0 items-center gap-2">
                             <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
@@ -434,12 +479,17 @@ export default function QuickNoteView() {
                         <button
                           key={c.id}
                           type="button"
+                          onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === val))}
                           onClick={() => {
                             setDest(val);
                             setDestOpen(false);
                             setDestQuery('');
                           }}
-                          className="flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+                          className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                            destFlatOptions[destSel]?.value === val
+                              ? 'bg-[var(--mote-accent-soft)]'
+                              : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                          }`}
                         >
                           <span className="inline-flex min-w-0 items-center gap-2">
                             <Layers className="h-3.5 w-3.5 shrink-0 text-purple-500" />
@@ -450,6 +500,11 @@ export default function QuickNoteView() {
                       );
                     })}
                   </>
+                )}
+                {destFlatOptions.length === 0 && (
+                  <div className="px-2 py-4 text-center text-[11.5px] text-[var(--mote-muted)]">
+                    No matching destinations
+                  </div>
                 )}
               </div>
             </div>
@@ -549,7 +604,7 @@ export default function QuickNoteView() {
           ))}
 
           {addingTag ? (
-            <div className="inline-flex h-[24px] items-center gap-1 rounded-full border border-[var(--mote-accent)]/50 bg-[var(--mote-surface-solid)]/80 px-2.5 text-[11.5px]">
+            <div className="mote-field-pill inline-flex h-[24px] items-center gap-1 px-2.5 text-[11.5px]">
               <Hash className="h-3 w-3 text-[var(--mote-muted)]" />
               <input
                 ref={tagInputRef}
@@ -592,7 +647,7 @@ export default function QuickNoteView() {
           )}
 
           {addingTag && tagMenuOpen && tagSuggestions.length > 0 && (
-            <div className="mote-glass-popover absolute bottom-full left-0 z-30 mb-1.5 max-h-40 w-52 overflow-y-auto rounded-[14px] p-1">
+            <div className="mote-glass-popover mote-pop-up absolute bottom-full left-0 z-30 mb-1.5 max-h-40 w-52 overflow-y-auto rounded-[14px] p-1">
               {tagSuggestions.map((t) => (
                 <button
                   key={t.id}
@@ -614,8 +669,8 @@ export default function QuickNoteView() {
 
       {/* Dedicated 44px Frosted Footer */}
       <footer className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-t border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/55 px-4 text-[12px] backdrop-blur-md">
-        <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--mote-muted)]">
-          <span className="tabular-nums">
+        <div className="flex min-w-0 items-center gap-2.5 text-[11.5px] text-[var(--mote-muted)]">
+          <span className={`truncate tabular-nums ${status.startsWith('Error:') ? 'font-medium text-[var(--mote-danger)]' : ''}`}>
             {status || `${counts.words} ${counts.words === 1 ? 'word' : 'words'} · ${counts.chars} ${counts.chars === 1 ? 'char' : 'chars'}`}
           </span>
           {hasContent && (

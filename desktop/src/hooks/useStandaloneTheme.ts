@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import type { MoteApiClient } from '../api/client';
 
 /**
- * Applies user's Theme (system/light/dark), Reduce Transparency, and Text Size
+ * Applies user's Theme (system/light/dark) and Text Size
  * on <html> for lightweight standalone Electron windows (Quick Note, External .md).
  */
 export function useStandaloneTheme(api: MoteApiClient, ready: boolean): void {
@@ -23,7 +23,6 @@ export function useStandaloneTheme(api: MoteApiClient, ready: boolean): void {
         if (prefs.theme_mode === 'light' || prefs.theme_mode === 'dark' || prefs.theme_mode === 'system') {
           mode = prefs.theme_mode;
         }
-        document.documentElement.dataset.opaque = prefs.opaque_window ? 'true' : 'false';
         document.documentElement.dataset.fontScale = prefs.ui_font_scale || 'default';
         applyDark();
       })

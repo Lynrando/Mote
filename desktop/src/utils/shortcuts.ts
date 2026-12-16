@@ -1,10 +1,31 @@
 import { IS_MAC } from './format';
 
+export type ShortcutActionId =
+  | 'quick_note'
+  | 'hidden_space'
+  | 'command_palette'
+  | 'new_note'
+  | 'toggle_sidebar'
+  | 'toggle_split'
+  | 'focus_mode'
+  | 'save_now'
+  | 'nav_back'
+  | 'nav_forward'
+  | 'open_settings'
+  | 'open_shortcuts'
+  | 'find_in_page'
+  | 'find_replace'
+  | 'add_comment';
+
 export interface ShortcutRow {
+  id?: ShortcutActionId;
   label: string;
   /** Each inner string[] is one chord of individual keycap tokens; outer array separates alternatives with '/'. */
   chords: string[][];
   rebindable?: boolean;
+  accelerator?: string;
+  defaultAccelerator?: string;
+  isCustom?: boolean;
 }
 
 export interface ShortcutGroup {
@@ -14,24 +35,167 @@ export interface ShortcutGroup {
 
 export const DEFAULT_QUICKNOTE_HOTKEY = 'Alt+Space';
 
-const IN_APP_CONFLICTS = new Set([
-  'CmdOrCtrl+K',
-  'CmdOrCtrl+N',
-  'CmdOrCtrl+\\',
-  'CmdOrCtrl+Alt+\\',
-  'CmdOrCtrl+.',
-  'CmdOrCtrl+S',
-  'CmdOrCtrl+[',
-  'CmdOrCtrl+]',
-  'CmdOrCtrl+,',
-  'CmdOrCtrl+/',
-  'CmdOrCtrl+F',
-  'CmdOrCtrl+Alt+F',
-  'CmdOrCtrl+Z',
-  'CmdOrCtrl+Shift+Z',
-  'CmdOrCtrl+Shift+H',
-  'CmdOrCtrl+Shift+M',
-]);
+export const DEFAULT_SHORTCUTS: Record<ShortcutActionId, string> = {
+  quick_note: DEFAULT_QUICKNOTE_HOTKEY,
+  hidden_space: 'CmdOrCtrl+Shift+H',
+  command_palette: 'CmdOrCtrl+K',
+  new_note: 'CmdOrCtrl+N',
+  toggle_sidebar: 'CmdOrCtrl+\\',
+  toggle_split: 'CmdOrCtrl+Alt+\\',
+  focus_mode: 'CmdOrCtrl+.',
+  save_now: 'CmdOrCtrl+S',
+  nav_back: 'CmdOrCtrl+[',
+  nav_forward: 'CmdOrCtrl+]',
+  open_settings: 'CmdOrCtrl+,',
+  open_shortcuts: 'CmdOrCtrl+/',
+  find_in_page: 'CmdOrCtrl+F',
+  find_replace: 'CmdOrCtrl+Alt+F',
+  add_comment: 'CmdOrCtrl+Shift+M',
+};
+
+export const SHORTCUT_LABELS: Record<ShortcutActionId, string> = {
+  quick_note: 'Global Quick Note',
+  hidden_space: 'Open Hidden Space',
+  command_palette: 'Command Palette',
+  new_note: 'New Note',
+  toggle_sidebar: 'Toggle Sidebar',
+  toggle_split: 'Toggle Split View',
+  focus_mode: 'Focus Mode',
+  save_now: 'Save Now',
+  nav_back: 'Navigate Back',
+  nav_forward: 'Navigate Forward',
+  open_settings: 'Settings',
+  open_shortcuts: 'Shortcuts',
+  find_in_page: 'Find in Page',
+  find_replace: 'Find & Replace',
+  add_comment: 'Add Comment',
+};
+
+const CODE_TO_KEY: Record<string, string> = {
+  Space: 'Space',
+  Backslash: '\\',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Period: '.',
+  Comma: ',',
+  Slash: '/',
+  Minus: '-',
+  Equal: '=',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+  Enter: 'Enter',
+};
+
+function normalizeKeyFromEvent(e: KeyboardEvent): string {
+  if (CODE_TO_KEY[e.code]) return CODE_TO_KEY[e.code];
+  if (e.code.startsWith('Key') && e.code.length === 4) return e.code.slice(3).toUpperCase();
+  if (e.code.startsWith('Digit') && e.code.length === 6) return e.code.slice(5);
+  if (e.key === ' ') return 'Space';
+  return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+}
+
+/** Canonicalize an accelerator string so equivalent modifier orders compare equal. */
+export function canonicalizeAccelerator(accelerator?: string | null): string {
+  const raw = (accelerator || '').trim();
+  if (!raw) return '';
+  const parts = raw
+    .split('+')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let hasCtrl = false;
+  let hasAlt = false;
+  let hasShift = false;
+  let hasCmdOrCtrl = false;
+  let key = '';
+  for (const p of parts) {
+    const lower = p.toLowerCase();
+    if (lower === 'cmdorctrl' || lower === 'commandorcontrol' || lower === 'meta' || lower === 'cmd' || lower === 'command' || lower === 'super') {
+      hasCmdOrCtrl = true;
+    } else if (lower === 'ctrl' || lower === 'control') {
+      if (IS_MAC) hasCtrl = true;
+      else hasCmdOrCtrl = true;
+    } else if (lower === 'alt' || lower === 'option') {
+      hasAlt = true;
+    } else if (lower === 'shift') {
+      hasShift = true;
+    } else if (lower === 'space' || p === ' ') {
+      key = 'Space';
+    } else {
+      key = p.length === 1 ? p.toUpperCase() : p;
+    }
+  }
+  if (!key) return '';
+  const out: string[] = [];
+  if (hasCtrl) out.push('Ctrl');
+  if (hasAlt) out.push('Alt');
+  if (hasShift) out.push('Shift');
+  if (hasCmdOrCtrl) out.push('CmdOrCtrl');
+  out.push(key);
+  return out.join('+');
+}
+
+/** Resolve the effective accelerator string for an action (empty string = explicitly disabled). */
+export function resolveShortcut(
+  id: ShortcutActionId,
+  customShortcuts?: Record<string, string> | null,
+  quickNoteHotkey?: string,
+): string {
+  if (id === 'quick_note') {
+    return typeof quickNoteHotkey === 'string' ? quickNoteHotkey.trim() : DEFAULT_QUICKNOTE_HOTKEY;
+  }
+  if (customShortcuts && Object.prototype.hasOwnProperty.call(customShortcuts, id)) {
+    return (customShortcuts[id] || '').trim();
+  }
+  return DEFAULT_SHORTCUTS[id];
+}
+
+/** Format an action's effective shortcut for display in tooltips / badges (e.g. "⌘K" or ""). */
+export function formatShortcutDisplay(
+  id: ShortcutActionId,
+  customShortcuts?: Record<string, string> | null,
+  quickNoteHotkey?: string,
+): string {
+  return formatAcceleratorDisplay(resolveShortcut(id, customShortcuts, quickNoteHotkey));
+}
+
+/** Build a map of all currently active canonical shortcut bindings (actionId -> canonical accelerator). */
+export function collectActiveShortcuts(
+  customShortcuts?: Record<string, string> | null,
+  quickNoteHotkey?: string,
+): Record<ShortcutActionId, string> {
+  const out = {} as Record<ShortcutActionId, string>;
+  (Object.keys(DEFAULT_SHORTCUTS) as ShortcutActionId[]).forEach((id) => {
+    out[id] = canonicalizeAccelerator(resolveShortcut(id, customShortcuts, quickNoteHotkey));
+  });
+  return out;
+}
+
+/** Test whether a live KeyboardEvent matches an accelerator string (handles Option/Shift punctuation cleanly). */
+export function matchesShortcutEvent(e: KeyboardEvent, accelerator?: string | null): boolean {
+  const canon = canonicalizeAccelerator(accelerator);
+  if (!canon) return false;
+  const parts = canon.split('+');
+  const expectedKey = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1));
+
+  const expectCmdOrCtrl = mods.has('CmdOrCtrl');
+  const expectCtrl = mods.has('Ctrl');
+  const expectAlt = mods.has('Alt');
+  const expectShift = mods.has('Shift');
+
+  if (IS_MAC) {
+    if (e.metaKey !== expectCmdOrCtrl) return false;
+    if (e.ctrlKey !== expectCtrl) return false;
+  } else {
+    if ((e.ctrlKey || e.metaKey) !== expectCmdOrCtrl) return false;
+  }
+  if (e.altKey !== expectAlt) return false;
+  if (e.shiftKey !== expectShift) return false;
+
+  const actualKey = normalizeKeyFromEvent(e);
+  return actualKey.toUpperCase() === expectedKey.toUpperCase();
+}
 
 /** Convert an Electron/Mote accelerator string into ordered OS-appropriate individual keycap tokens. */
 export function formatAcceleratorTokens(accelerator?: string | null): string[] {
@@ -69,8 +233,14 @@ export function formatAcceleratorDisplay(accelerator?: string | null): string {
   return IS_MAC ? tokens.join('') : tokens.join('+');
 }
 
-/** Normalize a live KeyboardEvent into a canonical accelerator string + validate against in-app conflicts. */
-export function parseRecordedShortcut(e: KeyboardEvent): {
+/** Normalize a live KeyboardEvent into a canonical accelerator string + validate against active conflicts. */
+export function parseRecordedShortcut(
+  e: KeyboardEvent,
+  opts?: {
+    editingId?: ShortcutActionId;
+    activeBindings?: Partial<Record<ShortcutActionId, string>>;
+  },
+): {
   action: 'cancel' | 'clear' | 'ignore' | 'error' | 'commit';
   accelerator?: string;
   error?: string;
@@ -109,53 +279,72 @@ export function parseRecordedShortcut(e: KeyboardEvent): {
     if (e.shiftKey) mods.push('Shift');
   }
 
-  let key = e.key;
-  if (e.code === 'Space' || key === ' ') key = 'Space';
-  else if (e.code.startsWith('Key') && e.code.length === 4) key = e.code.slice(3).toUpperCase();
-  else if (e.code.startsWith('Digit') && e.code.length === 6) key = e.code.slice(5);
-  else if (key.length === 1) key = key.toUpperCase();
-
+  const key = normalizeKeyFromEvent(e);
   const acc = [...mods, key].join('+');
-  if (IN_APP_CONFLICTS.has(acc)) {
-    return {
-      action: 'error',
-      error: `Shortcut ${formatAcceleratorDisplay(acc)} conflicts with an in-app shortcut`,
-    };
+  const canon = canonicalizeAccelerator(acc);
+
+  const bindings = opts?.activeBindings ?? collectActiveShortcuts();
+  const editingId = opts?.editingId ?? 'quick_note';
+  for (const [id, existing] of Object.entries(bindings) as Array<[ShortcutActionId, string]>) {
+    if (id === editingId) continue;
+    if (existing && canonicalizeAccelerator(existing) === canon) {
+      return {
+        action: 'error',
+        error: `${formatAcceleratorDisplay(acc)} is already assigned to ${SHORTCUT_LABELS[id]}`,
+      };
+    }
   }
   return { action: 'commit', accelerator: acc };
 }
 
-/** Single shared source of truth for both Settings → Shortcuts and ⌘/ Shortcuts Modal (1:1 backup/mygo-0.1.1). */
-export function buildUnifiedShortcutGroups(quickNoteHotkey?: string): ShortcutGroup[] {
+/** Single shared source of truth for both Settings → Shortcuts and Shortcuts Modal. */
+export function buildUnifiedShortcutGroups(
+  quickNoteHotkey?: string,
+  customShortcuts?: Record<string, string> | null,
+): ShortcutGroup[] {
   const mod = IS_MAC ? '⌘' : 'Ctrl';
-  const alt = IS_MAC ? '⌥' : 'Alt';
   const shift = IS_MAC ? '⇧' : 'Shift';
-  const qnTokens = formatAcceleratorTokens(quickNoteHotkey);
+
+  const makeRow = (id: ShortcutActionId): ShortcutRow => {
+    const acc = resolveShortcut(id, customShortcuts, quickNoteHotkey);
+    const def = DEFAULT_SHORTCUTS[id];
+    const tokens = formatAcceleratorTokens(acc);
+    return {
+      id,
+      label: SHORTCUT_LABELS[id],
+      chords: tokens.length > 0 ? [tokens] : [],
+      rebindable: true,
+      accelerator: acc,
+      defaultAccelerator: def,
+      isCustom: canonicalizeAccelerator(acc) !== canonicalizeAccelerator(def),
+    };
+  };
 
   return [
     {
       title: 'Global & Navigation',
       rows: [
-        { label: 'Global Quick Note', chords: qnTokens.length > 0 ? [qnTokens] : [], rebindable: true },
-        { label: 'Open Hidden Space', chords: [[mod, shift, 'H']] },
-        { label: 'Command Palette', chords: [[mod, 'K']] },
-        { label: 'New Note', chords: [[mod, 'N']] },
-        { label: 'Toggle Sidebar', chords: [[mod, '\\']] },
-        { label: 'Toggle Split View', chords: [[mod, alt, '\\']] },
-        { label: 'Focus Mode', chords: [[mod, '.']] },
-        { label: 'Save Now', chords: [[mod, 'S']] },
-        { label: 'Navigate Back / Forward', chords: [[mod, '['], [mod, ']']] },
-        { label: 'Settings', chords: [[mod, ',']] },
-        { label: 'Shortcuts', chords: [[mod, '/']] },
+        makeRow('quick_note'),
+        makeRow('command_palette'),
+        makeRow('new_note'),
+        makeRow('toggle_sidebar'),
+        makeRow('toggle_split'),
+        makeRow('hidden_space'),
+        makeRow('focus_mode'),
+        makeRow('save_now'),
+        makeRow('nav_back'),
+        makeRow('nav_forward'),
+        makeRow('open_settings'),
+        makeRow('open_shortcuts'),
       ],
     },
     {
       title: 'Editing',
       rows: [
-        { label: 'Find in Page', chords: [[mod, 'F']] },
-        { label: 'Find & Replace', chords: [[mod, alt, 'F']] },
+        makeRow('find_in_page'),
+        makeRow('find_replace'),
+        makeRow('add_comment'),
         { label: 'Undo / Redo', chords: [[mod, 'Z'], [mod, shift, 'Z']] },
-        { label: 'Add Comment', chords: [[mod, shift, 'M']] },
         { label: 'Slash Commands', chords: [['/']] },
         { label: 'Note Link', chords: [['[[']] },
       ],

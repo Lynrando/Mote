@@ -557,3 +557,76 @@ func TestWhiteboardOrthogonalRoutingPreservationAndRESTAPI(t *testing.T) {
 		t.Fatalf("expected orthogonal <path> and label in SVG:\n%s", svgOut)
 	}
 }
+
+func TestWhiteboardMermaidSequenceAndTintStrokesAndDarkSVG(t *testing.T) {
+	ops, _ := setupWhiteboardOpsTest(t)
+	ctx := context.Background()
+
+	// 1. Sequence diagram must produce distinct staggered Y arrows, lifelines, notes, and frames
+	seqSrc := `sequenceDiagram
+  participant Client
+  participant API
+  loop Auth Check
+    Client->>API: POST /login
+    API-->>Client: 200 OK
+  end
+  Note over Client,API: Session active`
+
+	rawScene, thumbSVG, count, err := noteops.MermaidToWhiteboardScene(seqSrc)
+	if err != nil {
+		t.Fatalf("MermaidToWhiteboardScene(sequence): %v", err)
+	}
+	if count < 7 {
+		t.Fatalf("expected >= 7 elements (frame, lifelines, headers, arrows, note), got %d", count)
+	}
+	if !strings.Contains(thumbSVG, "#336df4") {
+		t.Fatalf("expected tint-blue participant stroke (#336df4) in thumbnail SVG, got:\n%s", thumbSVG)
+	}
+
+	var parsed struct {
+		Elements []noteops.WhiteboardElement `json:"elements"`
+	}
+	if err := json.Unmarshal(rawScene, &parsed); err != nil {
+		t.Fatalf("unmarshal sequence scene: %v", err)
+	}
+	var arrowYs []float64
+	hasFrame, hasSticky, hasLifeline := false, false, false
+	for _, el := range parsed.Elements {
+		switch el.Type {
+		case "frame":
+			hasFrame = true
+		case "sticky":
+			hasSticky = true
+		case "line":
+			if el.StrokeStyle == "dashed" {
+				hasLifeline = true
+			}
+		case "arrow":
+			if el.StartPoint != nil {
+				arrowYs = append(arrowYs, el.StartPoint.Y)
+			}
+		}
+	}
+	if !hasFrame || !hasSticky || !hasLifeline {
+		t.Fatalf("expected frame=%v sticky=%v lifeline=%v all true", hasFrame, hasSticky, hasLifeline)
+	}
+	if len(arrowYs) != 2 || arrowYs[0] == arrowYs[1] {
+		t.Fatalf("expected 2 distinct staggered Y message arrows, got %v", arrowYs)
+	}
+
+	// 2. Dark SVG export must emit dark background and light ink
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:     "Sequence Test",
+		SceneJSON: rawScene,
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard: %v", err)
+	}
+	darkSVG, err := ops.ExportWhiteboardSVGWithTheme(ctx, wb.ID, true)
+	if err != nil {
+		t.Fatalf("ExportWhiteboardSVGWithTheme(dark): %v", err)
+	}
+	if !strings.Contains(darkSVG, "#19191b") || !strings.Contains(darkSVG, "#60a5fa") {
+		t.Fatalf("expected dark bg (#19191b) and lifted dark blue stroke (#60a5fa), got:\n%s", darkSVG)
+	}
+}

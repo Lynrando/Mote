@@ -488,6 +488,8 @@ export interface UIPrefs {
   expanded_folder_ids?: string[];
   collection_details_open?: boolean;
   home_note_id?: string;
+  /** Custom user-rebound in-app keyboard shortcuts (empty string = disabled; omitted = default). */
+  shortcuts?: Record<string, string>;
 }
 
 export interface VaultsInfo {

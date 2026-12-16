@@ -180,13 +180,14 @@ type Note struct {
 	DeletedAt           *int64          `json:"deleted_at"`
 }
 
-// InboxPolicy configures the two-stage automatic lifecycle for items inside the Inbox system folder.
+// InboxPolicy configures the mandatory two-stage automatic lifecycle for items inside the Inbox system folder.
+// Automatic transitions (Active -> Stale -> Trash) are always enabled and cannot be turned off.
 type InboxPolicy struct {
-	Enabled             bool   `json:"enabled"`
+	Enabled             bool   `json:"enabled"`                // Always true (retained for JSON/sync compatibility; cannot be disabled)
 	QuickNoteDefault    bool   `json:"quick_note_default"`
-	StaleAfterDays      int    `json:"stale_after_days"`       // Stage 1 -> Stage 2 (0 disables auto-stale)
+	StaleAfterDays      int    `json:"stale_after_days"`       // Stage 1 -> Stage 2 (minimum 1 day; cannot be disabled)
 	StaleTargetState    string `json:"stale_target_state"`     // "stale" (displayed as Stale / Pending Archive)
-	AutoDeleteAfterDays int    `json:"auto_delete_after_days"` // Stage 2 -> Trash (0 disables auto-delete)
+	AutoDeleteAfterDays int    `json:"auto_delete_after_days"` // Stage 2 -> Trash (minimum 1 day; cannot be disabled)
 	DeleteMode          string `json:"delete_mode"`            // "trash" (default, reversible) | "permanent"
 	ResetTimerOnEdit    bool   `json:"reset_timer_on_edit"`    // Editing an inbox memo resets its age timer
 	ExemptFavorites     bool   `json:"exempt_favorites"`       // Starred/pinned inbox memos do not auto-expire

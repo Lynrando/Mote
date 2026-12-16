@@ -9,6 +9,7 @@ import {
   Hash,
   ImagePlus,
   Inbox,
+  Pencil,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -19,9 +20,11 @@ import {
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
+import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { Checkbox } from '../components/Checkbox';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { formatRelativeTime, modKey, tagColorClass } from '../utils/format';
+import { formatAcceleratorDisplay } from '../utils/shortcuts';
 import type { InboxItem, InboxPolicy } from '../types/mote';
 import { SYS_FOLDER_INBOX_ID } from '../types/mote';
 
@@ -32,7 +35,6 @@ const STAGE1_PRESETS = [
   { label: '7d', value: 7 },
   { label: '14d', value: 14 },
   { label: '30d', value: 30 },
-  { label: 'Off', value: 0 },
 ];
 
 const STAGE2_PRESETS = [
@@ -40,21 +42,60 @@ const STAGE2_PRESETS = [
   { label: '30d', value: 30 },
   { label: '60d', value: 60 },
   { label: '90d', value: 90 },
-  { label: 'Off', value: 0 },
 ];
 
+interface InboxCacheEntry {
+  items: InboxItem[];
+  activeCount: number;
+  staleCount: number;
+  policy: InboxPolicy | null;
+}
+
+// Module-level SWR cache so navigating to Inbox renders immediately on Frame 0 with zero loading stutter.
+const warmInboxCache = new Map<string, InboxCacheEntry>();
+
 export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
-  const { api, sseTick, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
+  const { api, workspace, desktopSettings, sseTick, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
+  const apiBase = api.getBaseUrl();
 
   const [tab, setTab] = useState<InboxFilterTab>('active');
   const [tagFilter, setTagFilter] = useState<string>('');
-  const [items, setItems] = useState<InboxItem[]>([]);
-  const [activeCount, setActiveCount] = useState(0);
-  const [staleCount, setStaleCount] = useState(0);
-  const [policy, setPolicy] = useState<InboxPolicy | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = `${apiBase}::${tab}::${tagFilter}`;
 
-  // Inline Memos composer state
+  const hydrateFromWorkspace = (): InboxCacheEntry | null => {
+    const notes = (workspace?.notes || []).filter(
+      (n) => !n.deleted_at && !n.effective_hidden && !n.database_id && n.folder_id === SYS_FOLDER_INBOX_ID,
+    );
+    let act = 0;
+    let stl = 0;
+    const mapped: InboxItem[] = [];
+    for (const n of notes) {
+      const st = n.inbox_state === 'stale' ? 'stale' : 'active';
+      if (st === 'stale') stl++;
+      else act++;
+      if (tab !== 'all' && st !== tab) continue;
+      if (tagFilter && !(n.tags || []).includes(tagFilter)) continue;
+      mapped.push({
+        ...n,
+        inbox_state: st,
+        markdown: n.excerpt || '',
+        age_days: Math.max(0, Math.floor((Date.now() - (n.updated_at || n.created_at || Date.now())) / 86400000)),
+        exempt: Boolean(n.pinned),
+      });
+    }
+    mapped.sort((a, b) => (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0));
+    return { items: mapped, activeCount: act, staleCount: stl, policy: null };
+  };
+
+  const initialEntry = warmInboxCache.get(cacheKey) ?? hydrateFromWorkspace();
+  const [items, setItems] = useState<InboxItem[]>(() => initialEntry?.items ?? []);
+  const [activeCount, setActiveCount] = useState(() => initialEntry?.activeCount ?? 0);
+  const [staleCount, setStaleCount] = useState(() => initialEntry?.staleCount ?? 0);
+  const [policy, setPolicy] = useState<InboxPolicy | null>(() => initialEntry?.policy ?? null);
+  const [loading, setLoading] = useState(() => !initialEntry);
+
+  // Inline Memos composer state (supports optional document title + body)
+  const [draftTitle, setDraftTitle] = useState('');
   const [draft, setDraft] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [draftTagInput, setDraftTagInput] = useState('');
@@ -65,6 +106,12 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Inline card editing state (edit both title and body directly inside Inbox)
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editBody, setEditBody] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   // Policy popover & Move modal state
   const [policyOpen, setPolicyOpen] = useState(false);
   const [sweeping, setSweeping] = useState(false);
@@ -74,20 +121,35 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   const loadInbox = useCallback(async () => {
     try {
       const res = await api.listInbox({ state: tab, tag: tagFilter || undefined, limit: 200 });
-      setItems(res.items || []);
-      setActiveCount(res.active_count || 0);
-      setStaleCount(res.stale_count || 0);
-      setPolicy(res.policy);
+      const nextEntry: InboxCacheEntry = {
+        items: res.items || [],
+        activeCount: res.active_count || 0,
+        staleCount: res.stale_count || 0,
+        policy: res.policy,
+      };
+      warmInboxCache.set(`${apiBase}::${tab}::${tagFilter}`, nextEntry);
+      setItems(nextEntry.items);
+      setActiveCount(nextEntry.activeCount);
+      setStaleCount(nextEntry.staleCount);
+      setPolicy(nextEntry.policy);
     } catch (err) {
       pushToast({ kind: 'error', message: `Failed to load Inbox: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
       setLoading(false);
     }
-  }, [api, pushToast, tab, tagFilter]);
+  }, [api, apiBase, pushToast, tab, tagFilter]);
 
   useEffect(() => {
+    const cached = warmInboxCache.get(`${apiBase}::${tab}::${tagFilter}`);
+    if (cached) {
+      setItems(cached.items);
+      setActiveCount(cached.activeCount);
+      setStaleCount(cached.staleCount);
+      if (cached.policy) setPolicy(cached.policy);
+      setLoading(false);
+    }
     void loadInbox();
-  }, [loadInbox, sseTick]);
+  }, [apiBase, loadInbox, sseTick, tab, tagFilter]);
 
   // Close policy popover on outside click / Escape
   useEffect(() => {
@@ -98,13 +160,17 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPolicyOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPolicyOpen(false);
+      }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [policyOpen]);
 
@@ -157,18 +223,20 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   };
 
   const handleCapture = async () => {
+    const title = draftTitle.trim();
     const content = draft.trim();
-    if (!content || capturing) return;
+    if ((!content && !title) || capturing) return;
     setCapturing(true);
     try {
       const pendingTag = draftTagInput.replace(/^#/, '').trim();
       const tags = pendingTag && !draftTags.includes(pendingTag) ? [...draftTags, pendingTag] : draftTags;
-      await api.captureInbox({ content, tags, pinned: draftPinned });
+      await api.captureInbox({ title: title || undefined, content: content || title, tags, pinned: draftPinned });
+      setDraftTitle('');
       setDraft('');
       setDraftTags([]);
       setDraftTagInput('');
       setDraftPinned(false);
-      if (composerRef.current) composerRef.current.style.height = '68px';
+      if (composerRef.current) composerRef.current.style.height = '64px';
       if (tab === 'stale') setTab('active');
       await Promise.all([loadInbox(), refreshWorkspace()]);
     } catch (err) {
@@ -178,15 +246,48 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     }
   };
 
+  const beginInlineEdit = (item: InboxItem) => {
+    setEditingId(item.id);
+    setEditTitle(item.title || '');
+    setEditBody((item.markdown || item.excerpt || '').replace(/\r\n/g, '\n'));
+  };
+
+  const cancelInlineEdit = () => {
+    setEditingId(null);
+    setEditTitle('');
+    setEditBody('');
+  };
+
+  const saveInlineEdit = async (item: InboxItem) => {
+    if (savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const nextTitle = editTitle.trim();
+      const nextBody = editBody;
+      await api.updateNote(item.id, { title: nextTitle, markdown: nextBody });
+      setItems((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, title: nextTitle, markdown: nextBody, excerpt: nextBody } : it)),
+      );
+      setEditingId(null);
+      await Promise.all([loadInbox(), refreshWorkspace()]);
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Save failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const patchPolicy = async (patch: Partial<InboxPolicy>) => {
     if (!policy) return;
-    const next: InboxPolicy = { ...policy, ...patch };
+    const prev = policy;
+    const next: InboxPolicy = { ...policy, ...patch, enabled: true };
     setPolicy(next);
     try {
       const saved = await api.updateInboxPolicy(next);
       setPolicy(saved);
       await loadInbox();
     } catch (err) {
+      setPolicy(prev);
       pushToast({ kind: 'error', message: `Failed to update policy: ${err instanceof Error ? err.message : String(err)}` });
     }
   };
@@ -268,11 +369,15 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     setMoveTarget(null);
     try {
       if (folderId === SYS_FOLDER_INBOX_ID) return;
-      await api.updateNote(item.id, { folder_id: folderId });
+      await api.updateNote(item.id, folderId ? { folder_id: folderId } : { clear_folder: true });
       await Promise.all([loadInbox(), refreshWorkspace()]);
       pushToast({
-        kind: 'success',
+        kind: 'undo',
         message: 'Filed note out of Inbox — auto-expiration cleared',
+        onUndo: async () => {
+          await api.updateNote(item.id, { folder_id: SYS_FOLDER_INBOX_ID });
+          await Promise.all([loadInbox(), refreshWorkspace()]);
+        },
       });
     } catch (err) {
       pushToast({ kind: 'error', message: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
@@ -296,6 +401,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full px-[12px] text-[12.5px]">
         <button
           type="button"
+          title="Back to Workspace Home"
           onClick={() => navigate({ kind: 'home' })}
           className="rounded-full px-1.5 py-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
@@ -306,46 +412,42 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
         <h1 className="m-0 text-[12.5px] font-semibold text-[var(--mote-fg)]">Inbox</h1>
       </div>
       {staleCount > 0 && (
-        <span className="mote-glass-pill inline-flex h-[26px] items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+        <button
+          type="button"
+          onClick={() => setTab('stale')}
+          title="View stale memos"
+          className="mote-glass-pill inline-flex h-[26px] items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium text-amber-600 hover:brightness-98 dark:text-amber-400 cursor-pointer"
+        >
           <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
           {staleCount} stale
-        </span>
+        </button>
       )}
     </div>
   );
 
   const topbarRightNode = (
     <div className="flex items-center gap-[4px]">
-      {/* Segmented filter pill */}
-      <div className="mote-glass-pill inline-flex h-[34px] items-center gap-[2px] rounded-full p-[2.1px] text-[12px]">
-        {(
-          [
-            { id: 'active', label: `Active${activeCount > 0 ? ` (${activeCount})` : ''}` },
-            { id: 'stale', label: `Stale${staleCount > 0 ? ` (${staleCount})` : ''}` },
-            { id: 'all', label: 'All' },
-          ] as const
-        ).map((seg) => (
-          <button
-            key={seg.id}
-            type="button"
-            data-testid={`inbox-tab-${seg.id}`}
-            onClick={() => setTab(seg.id)}
-            className={`h-full rounded-full px-3 font-medium transition-colors cursor-pointer ${
-              tab === seg.id
-                ? 'mote-glass-bubble text-[var(--mote-fg)]'
-                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
-            }`}
-          >
-            {seg.label}
-          </button>
-        ))}
-      </div>
+      {/* Segmented filter pill with spring-gliding bubble */}
+      <SegmentedGlassPill
+        ariaLabel="Inbox filter"
+        value={tab}
+        onChange={(next) => setTab(next)}
+        defaultButtonClass="px-3 text-[12px]"
+        activeTextClass="font-medium text-[var(--mote-fg)]"
+        inactiveTextClass="font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
+        options={[
+          { id: 'active', testId: 'inbox-tab-active', label: `Active${activeCount > 0 ? ` (${activeCount})` : ''}` },
+          { id: 'stale', testId: 'inbox-tab-stale', label: `Stale${staleCount > 0 ? ` (${staleCount})` : ''}` },
+          { id: 'all', testId: 'inbox-tab-all', label: 'All' },
+        ]}
+      />
 
       {/* Policy Popover Trigger */}
       <div ref={policyRef} className="relative">
         <button
           type="button"
           data-testid="inbox-policy-trigger"
+          title="Configure Inbox auto-expiration policy"
           onClick={() => setPolicyOpen((v) => !v)}
           className={`mote-glass-pill inline-flex h-[34px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors cursor-pointer ${
             policyOpen ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15'
@@ -362,22 +464,18 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[13px] font-semibold text-[var(--mote-fg)]">Inbox Lifecycle</span>
-              <PillSwitch
-                checked={policy.enabled}
-                ariaLabel="Enable Inbox auto-lifecycle"
-                onChange={(enabled) => void patchPolicy({ enabled })}
-              />
+              <span className="text-[11px] font-medium text-[var(--mote-muted)]">Always on</span>
             </div>
 
             {/* Visual 3-Step Timeline Diagram (Principle 1: visual over prose) */}
-            <div className="mb-4 flex items-center justify-between gap-1.5 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2.5 text-[11px]">
+            <div className="mb-4 flex items-center justify-between gap-1.5 rounded-[12px] bg-[var(--mote-wash-subtle)] px-3 py-2.5 text-[11px]">
               <div className="flex flex-col items-center">
                 <span className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 font-semibold text-[var(--mote-accent)]">
                   Active
                 </span>
               </div>
               <div className="flex flex-1 flex-col items-center text-[10px] text-[var(--mote-muted)]">
-                <span>{policy.enabled && policy.stale_after_days > 0 ? `${policy.stale_after_days}d →` : 'manual'}</span>
+                <span>{`${policy.stale_after_days}d →`}</span>
                 <div className="mt-0.5 h-[1px] w-full bg-[var(--mote-border)]" />
               </div>
               <div className="flex flex-col items-center">
@@ -386,9 +484,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                 </span>
               </div>
               <div className="flex flex-1 flex-col items-center text-[10px] text-[var(--mote-muted)]">
-                <span>
-                  {policy.enabled && policy.auto_delete_after_days > 0 ? `${policy.auto_delete_after_days}d →` : 'keep'}
-                </span>
+                <span>{`${policy.auto_delete_after_days}d →`}</span>
                 <div className="mt-0.5 h-[1px] w-full bg-[var(--mote-border)]" />
               </div>
               <div className="flex flex-col items-center">
@@ -409,10 +505,10 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       key={p.label}
                       type="button"
                       onClick={() => void patchPolicy({ stale_after_days: p.value })}
-                      className={`flex-1 rounded-[8px] py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                      className={`flex-1 rounded-[9px] py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
                         policy.stale_after_days === p.value
                           ? 'bg-[var(--mote-accent)] text-white'
-                          : 'bg-[var(--mote-wash-hover)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)]'
+                          : 'bg-[var(--mote-wash-subtle)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
                       }`}
                     >
                       {p.label}
@@ -431,10 +527,10 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       key={p.label}
                       type="button"
                       onClick={() => void patchPolicy({ auto_delete_after_days: p.value })}
-                      className={`flex-1 rounded-[8px] py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                      className={`flex-1 rounded-[9px] py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
                         policy.auto_delete_after_days === p.value
                           ? 'bg-[var(--mote-accent)] text-white'
-                          : 'bg-[var(--mote-wash-hover)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)]'
+                          : 'bg-[var(--mote-wash-subtle)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
                       }`}
                     >
                       {p.label}
@@ -475,8 +571,9 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                 <button
                   type="button"
                   disabled={sweeping}
+                  title="Run auto-expiration check right now"
                   onClick={() => void handleRunSweep()}
-                  className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--mote-wash-hover)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3 w-3 ${sweeping ? 'animate-spin' : ''}`} />
                   <span>Sweep now</span>
@@ -508,8 +605,25 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
         className={`flex-1 overflow-y-auto px-6 pb-16 ${useGlobalTopbar ? 'pt-[74px]' : 'pt-6'}`}
       >
         <div className="mx-auto w-full max-w-[740px] space-y-4">
-          {/* Memos-style Inline Frosted Capture Composer */}
-          <div className="rounded-[18px] border border-[var(--mote-border)] bg-[var(--mote-card)] p-3.5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-shadow focus-within:border-[var(--mote-accent)]/60 focus-within:shadow-[0_4px_20px_rgba(0,122,255,0.08)]">
+          {/* Memos-style Inline Frosted Capture Composer (with optional Title + Body) */}
+          <div className="mote-card rounded-[20px] p-3.5 transition-shadow focus-within:ring-2 focus-within:ring-[var(--mote-accent)]/12">
+            <input
+              type="text"
+              data-testid="inbox-title-input"
+              value={draftTitle}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) {
+                  e.preventDefault();
+                  void handleCapture();
+                } else if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  composerRef.current?.focus();
+                }
+              }}
+              placeholder="Title (optional)"
+              className="mb-1.5 w-full bg-transparent text-[14.5px] font-semibold leading-snug text-[var(--mote-fg)] placeholder:font-normal placeholder:text-[var(--mote-muted)]/55 outline-none"
+            />
             <textarea
               ref={composerRef}
               data-testid="inbox-composer"
@@ -524,13 +638,13 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                 }
               }}
               onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) {
                   e.preventDefault();
                   void handleCapture();
                 }
               }}
-              placeholder="Write a quick thought… (#tags supported, filed notes never expire)"
-              className="min-h-[68px] w-full resize-none bg-transparent text-[14px] leading-[1.6] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/70 outline-none"
+              placeholder="Write a quick thought… (#tags supported)"
+              className="min-h-[64px] w-full resize-none bg-transparent text-[14px] leading-[1.6] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/70 outline-none"
             />
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--mote-border)]/70 pt-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -542,6 +656,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                     #{t}
                     <button
                       type="button"
+                      title={`Remove #${t}`}
                       onClick={() => setDraftTags((prev) => prev.filter((x) => x !== t))}
                       className="opacity-60 hover:opacity-100 cursor-pointer"
                     >
@@ -565,11 +680,12 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       }
                     }}
                     placeholder="tag…"
-                    className="w-24 rounded-full border border-[var(--mote-accent)] bg-transparent px-2 py-0.5 text-[11.5px] text-[var(--mote-fg)] outline-none"
+                    className="mote-field-pill w-24 px-2.5 py-0.5 text-[11.5px]"
                   />
                 ) : (
                   <button
                     type="button"
+                    title="Add tag to memo"
                     onClick={() => setAddingTag(true)}
                     className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                   >
@@ -591,7 +707,8 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                 <button
                   type="button"
                   disabled={uploadingImg}
-                  title="Attach image (or paste with ⌘V)"
+                  title={`Attach image (or paste with ${modKey('CmdOrCtrl+V')})`}
+                  aria-label="Attach image"
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer disabled:opacity-45"
                 >
@@ -600,6 +717,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                 <button
                   type="button"
                   title={draftPinned ? 'Starred (exempt from expiration)' : 'Star to exempt from expiration'}
+                  aria-label={draftPinned ? 'Remove star' : 'Star memo'}
                   onClick={() => setDraftPinned((v) => !v)}
                   className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-full transition-colors cursor-pointer ${
                     draftPinned
@@ -614,7 +732,8 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
               <button
                 type="button"
                 data-testid="inbox-capture-btn"
-                disabled={!draft.trim() || capturing}
+                title={`Capture memo (${modKey('CmdOrCtrl+↵')})`}
+                disabled={(!draft.trim() && !draftTitle.trim()) || capturing}
                 onClick={() => void handleCapture()}
                 className="inline-flex items-center gap-1.5 rounded-full bg-[var(--mote-accent)] px-3.5 py-1.5 text-[12px] font-medium text-white shadow-sm transition-opacity hover:opacity-92 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
               >
@@ -658,18 +777,56 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
           {loading ? (
             <div className="py-12 text-center text-[13px] text-[var(--mote-muted)]">Loading Inbox…</div>
           ) : items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-[20px] border border-dashed border-[var(--mote-border)] py-16 text-center">
+            <div className="flex flex-col items-center justify-center py-16 text-center">
               <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--mote-wash-hover)] text-[var(--mote-muted)]">
                 <Inbox className="h-5 w-5" />
               </div>
               <div className="text-[14px] font-semibold text-[var(--mote-fg)]">
-                {tab === 'stale' ? 'No Stale Memos' : 'Inbox Zero'}
+                {tagFilter
+                  ? `No memos tagged #${tagFilter}`
+                  : tab === 'stale'
+                    ? 'No Stale Memos'
+                    : 'Inbox Zero'}
               </div>
-              <p className="mt-1 max-w-[320px] text-[12.5px] text-[var(--mote-muted)]">
-                {tab === 'stale'
-                  ? 'Everything you captured has been filed or is still fresh.'
-                  : 'Capture quick thoughts above or press Option+Space anywhere. Move keepers to a folder to archive permanently.'}
+              <p className="mt-1 max-w-[340px] text-[12.5px] text-[var(--mote-muted)]">
+                {tagFilter
+                  ? 'Clear the tag filter to view other memos in Inbox.'
+                  : tab === 'stale'
+                    ? 'Everything you captured has been filed or is still fresh.'
+                    : (() => {
+                        const hk = formatAcceleratorDisplay(desktopSettings.quicknote_hotkey);
+                        return hk
+                          ? `Capture quick thoughts above or press ${hk} anywhere. Move keepers to a folder to keep permanently.`
+                          : 'Capture quick thoughts above. Move keepers to a folder to keep permanently.';
+                      })()}
               </p>
+              <div className="mt-4 flex items-center gap-2">
+                {tagFilter ? (
+                  <button
+                    type="button"
+                    onClick={() => setTagFilter('')}
+                    className="mote-glass-pill rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    Clear filter
+                  </button>
+                ) : tab === 'stale' && activeCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setTab('active')}
+                    className="mote-glass-pill rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    View Active ({activeCount})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => composerRef.current?.focus()}
+                    className="mote-glass-pill rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    Write a memo
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -685,18 +842,21 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       ? `Stale in ${item.days_until_stale}d`
                       : null;
 
+                const isEditing = editingId === item.id;
                 return (
                   <article
                     key={item.id}
                     data-testid="inbox-card"
                     onMouseEnter={() => void prefetchNote(item.id)}
-                    className={`group rounded-[16px] border bg-[var(--mote-card)] px-4 py-3.5 transition-colors ${
-                      isStale
-                        ? 'border-amber-500/40 hover:border-amber-500/65 dark:border-amber-400/35 dark:hover:border-amber-400/55'
-                        : 'border-[var(--mote-border)] hover:border-[var(--mote-fg)]/18'
+                    className={`mote-card group rounded-[18px] px-4 py-3.5 ${
+                      isEditing
+                        ? '!border-[var(--mote-accent)]/65 ring-2 ring-[var(--mote-accent)]/15'
+                        : isStale
+                          ? 'border-amber-500/45 hover:border-amber-500/70 dark:border-amber-400/38 dark:hover:border-amber-400/60'
+                          : ''
                     }`}
                   >
-                    {/* Card Header: timestamp + stage badge + 0pt-jitter hover action rail */}
+                    {/* Card Header: timestamp + stage badge + unified action rail (morphs seamlessly in place when editing) */}
                     <div className="mb-1.5 flex h-[24px] items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2 text-[11.5px] text-[var(--mote-muted)]">
                         <span>{formatRelativeTime(item.updated_at || item.created_at)}</span>
@@ -717,63 +877,150 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                         )}
                       </div>
 
-                      {/* Fixed-height 0pt-jitter hover action rail */}
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                        <button
-                          type="button"
-                          title="Move to Folder (clears expiry)"
-                          onClick={() => setMoveTarget(item)}
-                          className="inline-flex h-[24px] items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                        >
-                          <FolderInput className="h-3 w-3" />
-                          <span>Move</span>
-                        </button>
-                        <button
-                          type="button"
-                          title="Promote to Agent Memory"
-                          onClick={() => void handlePromoteMemory(item)}
-                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                        >
-                          <Brain className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title={isStale ? 'Restore to Active & snooze' : 'Snooze timer'}
-                          onClick={() => void handleSnooze(item)}
-                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                        >
-                          <Clock className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title={item.pinned ? 'Unstar' : 'Star (exempt from expiration)'}
-                          onClick={() => void handleToggleStar(item)}
-                          className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
-                            item.pinned ? 'text-amber-500' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
-                          }`}
-                        >
-                          <Star className="h-3.5 w-3.5" fill={item.pinned ? 'currentColor' : 'none'} />
-                        </button>
-                        <button
-                          type="button"
-                          title="Open in full editor"
-                          onClick={() => navigate({ kind: 'note', noteId: item.id })}
-                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Move to Trash"
-                          onClick={() => void handleTrash(item)}
-                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-rose-500/12 hover:text-rose-500 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {isEditing ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            title="Open in full editor"
+                            aria-label="Open in full editor"
+                            onClick={() => navigate({ kind: 'note', noteId: item.id })}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Cancel editing (Esc)"
+                            onClick={cancelInlineEdit}
+                            className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="inbox-inline-save"
+                            title={`Save changes (${modKey('CmdOrCtrl+↵')})`}
+                            disabled={savingEdit}
+                            onClick={() => void saveInlineEdit(item)}
+                            className="inline-flex h-[24px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-50 cursor-pointer"
+                          >
+                            <span>{savingEdit ? 'Saving…' : 'Save'}</span>
+                            <span className="text-[10px] opacity-80">{modKey('CmdOrCtrl+↵')}</span>
+                          </button>
+                        </div>
+                      ) : (
+                        /* Fixed-height 0pt-jitter hover action rail (every button has explicit title tooltip) */
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-[var(--mote-dur-hover)] group-hover:opacity-100 focus-within:opacity-100">
+                          <button
+                            type="button"
+                            title="Move to Folder (clears expiry)"
+                            onClick={() => setMoveTarget(item)}
+                            className="inline-flex h-[24px] items-center gap-1 rounded-[7px] px-2 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                          >
+                            <FolderInput className="h-3 w-3" />
+                            <span>Move</span>
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit title and content inline"
+                            aria-label="Edit memo"
+                            onClick={() => beginInlineEdit(item)}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Promote to Agent Memory"
+                            aria-label="Promote to Agent Memory"
+                            onClick={() => void handlePromoteMemory(item)}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <Brain className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={isStale ? 'Restore to Active & snooze timer' : 'Snooze expiration timer'}
+                            aria-label={isStale ? 'Restore to Active & snooze' : 'Snooze timer'}
+                            onClick={() => void handleSnooze(item)}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <Clock className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={item.pinned ? 'Unstar (allow auto-expiration)' : 'Star (exempt from expiration)'}
+                            aria-label={item.pinned ? 'Unstar' : 'Star (exempt from expiration)'}
+                            onClick={() => void handleToggleStar(item)}
+                            className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
+                              item.pinned ? 'text-amber-500' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                            }`}
+                          >
+                            <Star className="h-3.5 w-3.5" fill={item.pinned ? 'currentColor' : 'none'} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Open in full editor"
+                            aria-label="Open in full editor"
+                            onClick={() => navigate({ kind: 'note', noteId: item.id })}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Move to Trash"
+                            aria-label="Move to Trash"
+                            onClick={() => void handleTrash(item)}
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-rose-500/12 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
-                    {/* Memo Content Body (supports inline interactive todos & local blob image thumbnails) */}
+                    {/* Seamless Inline Title + Body Editor (same card surface, zero nested inner box) */}
+                    {isEditing ? (
+                      <div
+                        className="space-y-1.5"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelInlineEdit();
+                          } else if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) {
+                            e.preventDefault();
+                            void saveInlineEdit(item);
+                          }
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          data-testid="inbox-inline-title"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+                              e.preventDefault();
+                              const ta = e.currentTarget.parentElement?.querySelector('textarea');
+                              ta?.focus();
+                            }
+                          }}
+                          placeholder="Title (optional)"
+                          className="w-full bg-transparent text-[14px] font-semibold leading-snug text-[var(--mote-fg)] placeholder:font-normal placeholder:text-[var(--mote-muted)]/55 outline-none"
+                        />
+                        <textarea
+                          data-testid="inbox-inline-body"
+                          rows={Math.max(2, Math.min(10, editBody.split('\n').length))}
+                          value={editBody}
+                          onChange={(e) => setEditBody(e.target.value)}
+                          placeholder="Write your memo…"
+                          className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--mote-fg)]/92 placeholder:text-[var(--mote-muted)]/55 outline-none"
+                        />
+                      </div>
+                    ) : (
                     <div
                       onClick={() => navigate({ kind: 'note', noteId: item.id })}
                       className="cursor-pointer space-y-1.5"
@@ -840,6 +1087,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                         );
                       })()}
                     </div>
+                    )}
 
                     {/* Tags row */}
                     {item.tags && item.tags.length > 0 && (

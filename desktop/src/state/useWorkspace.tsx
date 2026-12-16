@@ -165,13 +165,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return systemDark;
   }, [prefs.theme_mode, systemDark]);
 
-  // Apply theme, opaque, and font scale attributes to <html>
+  // Apply theme and font scale attributes to <html> (single unified Liquid Glass style)
   useEffect(() => {
     const el = document.documentElement;
     el.classList.toggle('dark', isDark);
-    el.dataset.opaque = prefs.opaque_window ? 'true' : 'false';
+    delete el.dataset.opaque;
     el.dataset.fontScale = prefs.ui_font_scale || 'default';
-  }, [isDark, prefs.opaque_window, prefs.ui_font_scale]);
+  }, [isDark, prefs.ui_font_scale]);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -258,9 +258,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setPrefs((prev) => ({ ...prev, ...patch }));
       if (patch.theme_mode) {
         void window.moteDesktop?.setNativeTheme(patch.theme_mode);
-      }
-      if (typeof patch.opaque_window === 'boolean') {
-        void window.moteDesktop?.setOpaqueWindow(patch.opaque_window);
       }
       try {
         const next = await apiRef.current.patchUIPrefs(patch);

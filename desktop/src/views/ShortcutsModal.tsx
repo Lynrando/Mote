@@ -1,20 +1,20 @@
 import React, { useEffect, useMemo } from 'react';
 import { X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import { buildUnifiedShortcutGroups } from '../utils/shortcuts';
+import { buildUnifiedShortcutGroups, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';
 import { ShortcutKeyGroups } from '../components/ShortcutKeycaps';
 
 export function ShortcutsModal() {
-  const { shortcutsOpen, setShortcutsOpen, desktopSettings } = useWorkspace();
+  const { shortcutsOpen, setShortcutsOpen, desktopSettings, prefs } = useWorkspace();
   const groups = useMemo(
-    () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey),
-    [desktopSettings.quicknote_hotkey],
+    () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey, prefs.shortcuts),
+    [desktopSettings.quicknote_hotkey, prefs.shortcuts],
   );
 
   useEffect(() => {
     if (!shortcutsOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === '/')) {
+      if (e.key === 'Escape' || matchesShortcutEvent(e, resolveShortcut('open_shortcuts', prefs.shortcuts))) {
         e.preventDefault();
         e.stopPropagation();
         setShortcutsOpen(false);
@@ -22,7 +22,7 @@ export function ShortcutsModal() {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [shortcutsOpen, setShortcutsOpen]);
+  }, [prefs.shortcuts, shortcutsOpen, setShortcutsOpen]);
 
   if (!shortcutsOpen) return null;
 
@@ -35,7 +35,7 @@ export function ShortcutsModal() {
         role="dialog"
         aria-modal="true"
         aria-label="Shortcuts"
-        className="mote-glass-sheet mote-pop-in relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[26px] p-[24px]"
+        className="mote-glass-sheet mote-sheet-in relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[26px] p-[24px]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

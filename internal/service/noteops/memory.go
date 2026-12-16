@@ -33,11 +33,11 @@ type MemoryItem struct {
 	Content      string   `json:"content,omitempty"`
 	Excerpt      string   `json:"excerpt"`
 	Kind         string   `json:"kind"`
-	Scope        string   `json:"scope"`
+	Scope        string   `json:"scope,omitempty"`
 	Project      string   `json:"project,omitempty"`
 	SourceAgent  string   `json:"source_agent"`
 	Status       string   `json:"status"`
-	Confidence   string   `json:"confidence"`
+	Confidence   string   `json:"confidence,omitempty"`
 	Pinned       bool     `json:"pinned"`
 	LastVerified string   `json:"last_verified,omitempty"`
 	ExternalRef  string   `json:"external_ref,omitempty"`
@@ -189,9 +189,10 @@ func buildMemoryItemFromWS(ws *workspaceSnapshot, n model.Note, includeBody bool
 	if kind == "" {
 		kind = "fact"
 	}
-	scope := memoryPropString(ws, n.ID, model.SysMemoryPropScopeID)
-	if scope == "" {
-		scope = "global"
+	project := memoryPropString(ws, n.ID, model.SysMemoryPropProjectID)
+	scope := "global"
+	if project != "" {
+		scope = "project"
 	}
 	agent := memoryPropString(ws, n.ID, model.SysMemoryPropSourceAgentID)
 	if agent == "" {
@@ -201,9 +202,9 @@ func buildMemoryItemFromWS(ws *workspaceSnapshot, n model.Note, includeBody bool
 	if status == "" {
 		status = "active"
 	}
-	conf := memoryPropString(ws, n.ID, model.SysMemoryPropConfidenceID)
-	if conf == "" {
-		conf = "high"
+	lastVerified := ""
+	if status == "active" && n.UpdatedAt > 0 {
+		lastVerified = time.UnixMilli(n.UpdatedAt).UTC().Format("2006-01-02")
 	}
 	item := MemoryItem{
 		ID:           n.ID,
@@ -212,13 +213,11 @@ func buildMemoryItemFromWS(ws *workspaceSnapshot, n model.Note, includeBody bool
 		Excerpt:      n.Excerpt,
 		Kind:         kind,
 		Scope:        scope,
-		Project:      memoryPropString(ws, n.ID, model.SysMemoryPropProjectID),
+		Project:      project,
 		SourceAgent:  agent,
 		Status:       status,
-		Confidence:   conf,
 		Pinned:       memoryPropBool(ws, n.ID, model.SysMemoryPropPinnedID) || bool(n.Pinned),
-		LastVerified: memoryPropString(ws, n.ID, model.SysMemoryPropLastVerifiedID),
-		ExternalRef:  memoryPropString(ws, n.ID, model.SysMemoryPropExternalRefID),
+		LastVerified: lastVerified,
 		Tags:         ws.noteTagLabels(n.ID),
 		CreatedAt:    n.CreatedAt,
 		UpdatedAt:    n.UpdatedAt,
@@ -671,19 +670,6 @@ func runeBigramDice(a, b string) float64 {
 	return (2.0 * float64(overlap)) / float64((len(ra)-1)+(len(rb)-1))
 }
 
-func confidenceRank(c string) int {
-	switch strings.ToLower(strings.TrimSpace(c)) {
-	case "high":
-		return 3
-	case "medium":
-		return 2
-	case "low":
-		return 1
-	default:
-		return 0
-	}
-}
-
 func mergeTagsCaseInsensitive(existing, incoming []string) ([]string, bool) {
 	seen := make(map[string]struct{}, len(existing)+len(incoming))
 	out := make([]string, 0, len(existing)+len(incoming))
@@ -799,23 +785,15 @@ func (s *Service) Remember(ctx context.Context, in RememberInput) (*MemoryItem, 
 	}
 
 	kind := normalizeMemoryOption(in.Kind, "fact", []string{"preference", "fact", "decision", "project", "workflow", "person", "rule"})
-	scope := normalizeMemoryOption(in.Scope, "global", []string{"global", "project", "temporary"})
-	if strings.TrimSpace(in.Project) != "" && strings.TrimSpace(in.Scope) == "" {
-		scope = "project"
-	}
 	agent := normalizeMemoryOption(in.SourceAgent, "manual", []string{"manual", "claude", "cursor", "codex", "agy", "opencode", "other"})
 	status := normalizeMemoryOption(in.Status, "active", []string{"active", "needs_review", "superseded", "archived"})
-	conf := normalizeMemoryOption(in.Confidence, "high", []string{"high", "medium", "low"})
-	verified := strings.TrimSpace(in.LastVerified)
-	if verified == "" {
-		verified = s.nowFn().Format("2006-01-02")
-	}
 
 	if !in.ForceNew {
 		if existing, lErr := s.ListMemories(ctx, ListMemoriesInput{Status: "all", Limit: 1000}); lErr == nil {
 			if dup := findDuplicateMemory(existing.Items, title, kind, in.Project, in.ExternalRef); dup != nil {
+				curStatus := dup.Status
 				upd := UpdateMemoryInput{
-					LastVerified: &verified,
+					Status: &curStatus,
 				}
 				inContent := strings.TrimSpace(in.Content)
 				curContent := strings.TrimSpace(dup.Content)
@@ -833,17 +811,10 @@ func (s *Service) Remember(ctx context.Context, in RememberInput) (*MemoryItem, 
 				if dup.Project == "" && strings.TrimSpace(in.Project) != "" {
 					p := strings.TrimSpace(in.Project)
 					upd.Project = &p
-					if dup.Scope == "global" && strings.TrimSpace(in.Scope) == "" {
-						sc := "project"
-						upd.Scope = &sc
-					}
 				}
 				if in.Pinned && !dup.Pinned {
 					pt := true
 					upd.Pinned = &pt
-				}
-				if strings.TrimSpace(in.Confidence) != "" && confidenceRank(conf) > confidenceRank(dup.Confidence) {
-					upd.Confidence = &conf
 				}
 				if strings.TrimSpace(in.Status) != "" && !strings.EqualFold(dup.Status, status) {
 					upd.Status = &status
@@ -856,16 +827,6 @@ func (s *Service) Remember(ctx context.Context, in RememberInput) (*MemoryItem, 
 				if uErr != nil {
 					return nil, uErr
 				}
-				if dup.ExternalRef == "" && strings.TrimSpace(in.ExternalRef) != "" {
-					_, _ = s.UpdateCollectionRecord(ctx, model.SysCollectionMemoryID, dup.ID, UpdateCollectionRecordInput{
-						Properties: map[string]any{
-							model.SysMemoryPropExternalRefID: strings.TrimSpace(in.ExternalRef),
-						},
-					})
-					if refreshed, gErr := s.GetMemory(ctx, dup.ID); gErr == nil {
-						updated = refreshed
-					}
-				}
 				updated.Deduplicated = true
 				return updated, nil
 			}
@@ -873,19 +834,13 @@ func (s *Service) Remember(ctx context.Context, in RememberInput) (*MemoryItem, 
 	}
 
 	props := map[string]any{
-		model.SysMemoryPropKindID:         kind,
-		model.SysMemoryPropScopeID:        scope,
-		model.SysMemoryPropSourceAgentID:  agent,
-		model.SysMemoryPropStatusID:       status,
-		model.SysMemoryPropConfidenceID:   conf,
-		model.SysMemoryPropPinnedID:       in.Pinned,
-		model.SysMemoryPropLastVerifiedID: verified,
+		model.SysMemoryPropKindID:        kind,
+		model.SysMemoryPropSourceAgentID: agent,
+		model.SysMemoryPropStatusID:      status,
+		model.SysMemoryPropPinnedID:      in.Pinned,
 	}
 	if p := strings.TrimSpace(in.Project); p != "" {
 		props[model.SysMemoryPropProjectID] = p
-	}
-	if ref := strings.TrimSpace(in.ExternalRef); ref != "" {
-		props[model.SysMemoryPropExternalRefID] = ref
 	}
 
 	rec, err := s.CreateCollectionRecord(ctx, model.SysCollectionMemoryID, CreateCollectionRecordInput{
@@ -927,9 +882,6 @@ func (s *Service) UpdateMemory(ctx context.Context, ref string, in UpdateMemoryI
 	if in.Kind != nil {
 		props[model.SysMemoryPropKindID] = normalizeMemoryOption(*in.Kind, cur.Kind, []string{"preference", "fact", "decision", "project", "workflow", "person", "rule"})
 	}
-	if in.Scope != nil {
-		props[model.SysMemoryPropScopeID] = normalizeMemoryOption(*in.Scope, cur.Scope, []string{"global", "project", "temporary"})
-	}
 	if in.Project != nil {
 		props[model.SysMemoryPropProjectID] = strings.TrimSpace(*in.Project)
 	}
@@ -939,14 +891,8 @@ func (s *Service) UpdateMemory(ctx context.Context, ref string, in UpdateMemoryI
 	if in.Status != nil {
 		props[model.SysMemoryPropStatusID] = normalizeMemoryOption(*in.Status, cur.Status, []string{"active", "needs_review", "superseded", "archived"})
 	}
-	if in.Confidence != nil {
-		props[model.SysMemoryPropConfidenceID] = normalizeMemoryOption(*in.Confidence, cur.Confidence, []string{"high", "medium", "low"})
-	}
 	if in.Pinned != nil {
 		props[model.SysMemoryPropPinnedID] = *in.Pinned
-	}
-	if in.LastVerified != nil {
-		props[model.SysMemoryPropLastVerifiedID] = strings.TrimSpace(*in.LastVerified)
 	}
 
 	upd := UpdateCollectionRecordInput{
@@ -968,13 +914,11 @@ func (s *Service) UpdateMemory(ctx context.Context, ref string, in UpdateMemoryI
 	return s.GetMemory(ctx, cur.ID)
 }
 
-// VerifyMemory refreshes Last Verified to today and sets Status to Active.
+// VerifyMemory marks a Memory entry Active and bumps its verification timestamp.
 func (s *Service) VerifyMemory(ctx context.Context, ref string) (*MemoryItem, error) {
-	today := s.nowFn().Format("2006-01-02")
 	active := "active"
 	return s.UpdateMemory(ctx, ref, UpdateMemoryInput{
-		Status:       &active,
-		LastVerified: &today,
+		Status: &active,
 	})
 }
 
@@ -1120,10 +1064,16 @@ func (s *Service) ImportExternalMemories(ctx context.Context, in ImportExternalM
 	if err != nil {
 		return nil, err
 	}
-	existingByRef := make(map[string]MemoryItem, len(existingList.Items))
+	existingByID := make(map[string]MemoryItem, len(existingList.Items))
 	for _, it := range existingList.Items {
-		if it.ExternalRef != "" {
-			existingByRef[it.ExternalRef] = it
+		existingByID[it.ID] = it
+	}
+	importRefs := s.loadMemoryImportRefs(ctx, existingByID)
+	refsDirty := false
+	existingByRef := make(map[string]MemoryItem, len(importRefs))
+	for noteID, refStr := range importRefs {
+		if it, ok := existingByID[noteID]; ok && refStr != "" {
+			existingByRef[refStr] = it
 		}
 	}
 
@@ -1167,10 +1117,12 @@ func (s *Service) ImportExternalMemories(ctx context.Context, in ImportExternalM
 
 			// Check if same file+section existed with older hash -> update cleanly.
 			var prior *MemoryItem
+			var priorRef string
 			for k, v := range existingByRef {
 				if strings.HasPrefix(k, stablePrefix) {
 					cp := v
 					prior = &cp
+					priorRef = k
 					break
 				}
 			}
@@ -1190,13 +1142,14 @@ func (s *Service) ImportExternalMemories(ctx context.Context, in ImportExternalM
 				_, uErr := s.UpdateCollectionRecord(ctx, model.SysCollectionMemoryID, prior.ID, UpdateCollectionRecordInput{
 					Title:   &t,
 					Content: &b,
-					Properties: map[string]any{
-						model.SysMemoryPropExternalRefID: extRef,
-					},
 				})
 				if uErr != nil {
 					res.Errors = append(res.Errors, uErr.Error())
 				} else {
+					delete(existingByRef, priorRef)
+					existingByRef[extRef] = *prior
+					importRefs[prior.ID] = extRef
+					refsDirty = true
 					res.Updated++
 				}
 				continue
@@ -1210,24 +1163,66 @@ func (s *Service) ImportExternalMemories(ctx context.Context, in ImportExternalM
 				Title:       sec.title,
 				Content:     sec.body,
 				Kind:        sec.kind,
-				Scope:       "global",
 				SourceAgent: f.agent,
 				Status:      status,
-				Confidence:  "medium",
-				ExternalRef: extRef,
 			})
 			if cErr != nil {
 				res.Errors = append(res.Errors, cErr.Error())
-			} else if createdMem != nil && createdMem.Deduplicated {
-				res.Updated++
-			} else {
-				res.Imported++
+			} else if createdMem != nil {
+				importRefs[createdMem.ID] = extRef
+				existingByRef[extRef] = *createdMem
+				refsDirty = true
+				if createdMem.Deduplicated {
+					res.Updated++
+				} else {
+					res.Imported++
+				}
 			}
 		}
 	}
 
+	if refsDirty && !in.DryRun {
+		s.saveMemoryImportRefs(ctx, importRefs)
+	}
+
 	sort.Strings(res.Sources)
 	return res, nil
+}
+
+func (s *Service) loadMemoryImportRefs(ctx context.Context, alive map[string]MemoryItem) map[string]string {
+	out := make(map[string]string)
+	prefs, err := s.ListWorkspacePrefs(ctx)
+	if err != nil {
+		return out
+	}
+	row, ok := prefs[prefKeyMemoryImportRefs]
+	if !ok || strings.TrimSpace(row.ValueJSON) == "" {
+		return out
+	}
+	var raw map[string]string
+	if json.Unmarshal([]byte(row.ValueJSON), &raw) != nil {
+		return out
+	}
+	for id, ref := range raw {
+		if _, ok := alive[id]; ok && ref != "" {
+			out[id] = ref
+		}
+	}
+	return out
+}
+
+func (s *Service) saveMemoryImportRefs(ctx context.Context, refs map[string]string) {
+	raw, err := json.Marshal(refs)
+	if err != nil {
+		return
+	}
+	_, _ = s.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{
+			Key:       prefKeyMemoryImportRefs,
+			ValueJSON: string(raw),
+			UpdatedAt: s.nowMs(),
+		},
+	}, nil)
 }
 
 type parsedMemorySection struct {

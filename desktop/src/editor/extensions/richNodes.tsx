@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Mark,
   Node,
@@ -480,8 +481,13 @@ function ColumnListView({ node, editor, getPos }: NodeViewProps) {
       editor.view.dispatch(tr);
     };
 
+    let latest = [...base];
+    let rafId: number | null = null;
+    const el = wrapRef.current;
+    document.body.classList.add('mote-resizing-col');
+
     const onMove = (ev: MouseEvent) => {
-      const deltaPct = ((ev.clientX - startX) / rect.width) * 100;
+      const deltaPct = ((ev.clientX - startX) / Math.max(1, rect.width)) * 100;
       const pairSum = base[dividerIdx] + base[dividerIdx + 1];
       const minCol = 15;
       const leftNext = Math.max(minCol, Math.min(pairSum - minCol, base[dividerIdx] + deltaPct));
@@ -489,13 +495,32 @@ function ColumnListView({ node, editor, getPos }: NodeViewProps) {
       const next = [...base];
       next[dividerIdx] = leftNext;
       next[dividerIdx + 1] = rightNext;
-      applyWidths(next);
+      latest = next;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (el) {
+          el.style.setProperty('--mote-col-template', latest.map((w) => `${w.toFixed(2)}fr`).join(' '));
+          const handles = el.querySelectorAll<HTMLElement>('[data-mote-col-divider]');
+          let acc = 0;
+          for (let i = 0; i < latest.length - 1; i++) {
+            acc += latest[i];
+            if (handles[i]) handles[i].style.left = `calc(${acc.toFixed(2)}% - 4px)`;
+          }
+        }
+      });
     };
 
     const onUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.classList.remove('mote-resizing-col');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       setDraggingDivider(null);
+      applyWidths(latest);
     };
 
     window.addEventListener('mousemove', onMove);
@@ -514,6 +539,7 @@ function ColumnListView({ node, editor, getPos }: NodeViewProps) {
         dividerLefts.map((leftPct, idx) => (
           <div
             key={idx}
+            data-mote-col-divider={idx}
             contentEditable={false}
             title="Drag to resize columns"
             onMouseDown={(e) => startResize(e, idx)}
@@ -837,7 +863,7 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
 
       {lightbox && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
+          className="mote-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
           onClick={() => setLightbox(false)}
         >
           <button
@@ -852,7 +878,7 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
             src={src}
             alt={caption}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] max-w-[92vw] rounded-xl object-contain"
+            className="mote-sheet-in max-h-[90vh] max-w-[92vw] rounded-xl object-contain"
           />
         </div>
       )}
@@ -1051,12 +1077,12 @@ function MoteAttachmentView({ node, updateAttributes, editor }: NodeViewProps) {
       {/* In-app PDF Preview Lightbox */}
       {pdfPreviewOpen && url && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
+          className="mote-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
           onClick={() => setPdfPreviewOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex h-[88vh] w-[min(960px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] shadow-2xl"
+            className="mote-sheet-in flex h-[88vh] w-[min(960px,92vw)] flex-col overflow-hidden rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-4 py-2.5">
               <div className="truncate text-sm font-semibold">{filename}</div>
@@ -1385,61 +1411,67 @@ function MoteWhiteboardEmbedView({ node, deleteNode, editor }: NodeViewProps) {
 
   return (
     <NodeViewWrapper className="group relative my-3" contentEditable={false}>
-      <div className="mote-card relative overflow-hidden rounded-xl">
-        {/* Calm hover-revealed corner pill */}
-        <div className="mote-no-print absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface)] px-1.5 py-1 text-[11px] opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            className="rounded px-2 py-0.5 font-medium text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-          >
-            Edit Canvas
-          </button>
-          {adaptedSvg && (
-            <button
-              type="button"
-              title="Preview Canvas"
-              onClick={() => setPreviewOpen(true)}
-              className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <Eye className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <button
-            type="button"
-            title="Open full page"
-            onClick={() => navigate({ kind: 'whiteboard', whiteboardId: wb.id })}
-            className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-          </button>
-          {editor.isEditable && (
-            <button
-              type="button"
-              title="Remove block"
-              onClick={() => deleteNode()}
-              className="rounded p-1 text-red-500 hover:bg-red-500/10 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+      <div className="mote-card relative overflow-hidden rounded-[18px] transition-colors hover:border-[var(--mote-accent)]/45">
+        {/* Unified 38px Header Bar: Title + count left, inline hover actions right (zero border-straddling overlay!) */}
+        <div className="flex h-[38px] items-center justify-between gap-2 border-b-[0.5px] border-[var(--mote-border)] px-3.5 text-xs">
+          <div className="flex min-w-0 items-center gap-2 font-semibold">
+            <Shapes className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+            <span className="truncate text-[var(--mote-fg)]">{wb.title || String(node.attrs.title || 'Canvas')}</span>
+            <span className="shrink-0 text-[11px] font-normal text-[var(--mote-muted)]">
+              · {wb.element_count} element{wb.element_count === 1 ? '' : 's'}
+            </span>
+          </div>
 
-        <div className="flex items-center gap-2 border-b border-[var(--mote-border)] px-3.5 py-2 text-xs font-semibold">
-          <Shapes className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
-          <span className="truncate">{wb.title || String(node.attrs.title || 'Canvas')}</span>
-          <span className="text-[11px] font-normal text-[var(--mote-muted)]">
-            · {wb.element_count} element{wb.element_count === 1 ? '' : 's'}
-          </span>
+          <div className="mote-no-print flex shrink-0 items-center gap-0.5 text-[11px] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              title="Edit Canvas in modal"
+              onClick={() => setModalOpen(true)}
+              className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent-soft)] px-2.5 font-medium text-[var(--mote-accent)] hover:opacity-90 cursor-pointer"
+            >
+              Edit Canvas
+            </button>
+            {adaptedSvg && (
+              <button
+                type="button"
+                title="Preview Canvas fullscreen"
+                onClick={() => setPreviewOpen(true)}
+                className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title="Open full page"
+              onClick={() => navigate({ kind: 'whiteboard', whiteboardId: wb.id })}
+              className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </button>
+            {editor.isEditable && (
+              <button
+                type="button"
+                title="Remove block"
+                onClick={() => deleteNode()}
+                className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-red-500 hover:bg-red-500/10 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div
           onClick={() => setModalOpen(true)}
-          title="Click to edit Canvas in modal"
-          className="flex h-52 cursor-pointer items-center justify-center p-3 transition-opacity hover:opacity-90"
+          title="Click to edit Canvas"
+          className="flex h-[232px] cursor-pointer items-center justify-center bg-[var(--mote-surface-subtle)]/40 p-4 transition-colors hover:bg-[var(--mote-surface-subtle)]/70"
         >
           {adaptedSvg ? (
-            <div className="h-full w-full [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: adaptedSvg }} />
+            <div
+              className="flex h-full w-full items-center justify-center [&>svg]:max-h-full [&>svg]:max-w-full [&>svg]:h-full [&>svg]:w-full"
+              dangerouslySetInnerHTML={{ __html: adaptedSvg }}
+            />
           ) : (
             <span className="text-xs text-[var(--mote-muted)]">Click to draw on Canvas</span>
           )}
@@ -1450,26 +1482,29 @@ function MoteWhiteboardEmbedView({ node, deleteNode, editor }: NodeViewProps) {
       {modalOpen && <WhiteboardModal whiteboardId={wb.id} onClose={() => setModalOpen(false)} />}
 
       {/* SVG Preview Lightbox */}
-      {previewOpen && adaptedSvg && (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
-          onClick={() => setPreviewOpen(false)}
-        >
-          <button
-            type="button"
-            aria-label="Close canvas preview"
-            onClick={() => setPreviewOpen(false)}
-            className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
+      {previewOpen &&
+        adaptedSvg &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] max-w-[92vw] overflow-auto rounded-2xl bg-[var(--mote-surface-solid)] p-6 shadow-2xl [&>svg]:max-h-[82vh] [&>svg]:w-auto"
-            dangerouslySetInnerHTML={{ __html: adaptedSvg }}
-          />
-        </div>
-      )}
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
+            onClick={() => setPreviewOpen(false)}
+          >
+            <button
+              type="button"
+              aria-label="Close canvas preview"
+              onClick={() => setPreviewOpen(false)}
+              className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[90vh] max-w-[92vw] overflow-auto rounded-2xl bg-[var(--mote-surface-solid)] p-6 shadow-2xl [&>svg]:max-h-[82vh] [&>svg]:w-auto"
+              dangerouslySetInnerHTML={{ __html: adaptedSvg }}
+            />
+          </div>,
+          document.body,
+        )}
     </NodeViewWrapper>
   );
 }

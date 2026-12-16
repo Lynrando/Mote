@@ -95,7 +95,7 @@ func (s *Service) LintWorkspace(ctx context.Context, scope string) (*LintReport,
 	skillSubtree := ws.folderSubtreeSet(model.SysFolderSkillsID)
 
 	for _, n := range ws.notes {
-		if n.DeletedAt != nil {
+		if n.DeletedAt != nil || ws.isNoteEffectiveHidden(n) {
 			continue
 		}
 		activeNotes = append(activeNotes, n)

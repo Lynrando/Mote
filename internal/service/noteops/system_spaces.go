@@ -17,12 +17,13 @@ const (
 	prefKeyInboxPolicy              = "inbox.policy"
 	prefKeySkillsSyncConfig         = "skills.sync_config"
 	prefKeySkillMetaPrefix          = "skill.meta."
+	prefKeyMemoryImportRefs         = "memory.import_refs"
 )
 
 // EnsureSystemSpaces idempotently initializes Mote's built-in system containers:
 //   - Inbox system folder (SysFolderInboxID)
 //   - Skills system folder (SysFolderSkillsID) + 4 canonical built-in skills on first bootstrap
-//   - Memory system Collection (SysCollectionMemoryID) with 9 structured properties and 4 saved views
+//   - Memory system Collection (SysCollectionMemoryID) with 5 lean properties (4 visible + optional Project) and 3 saved views
 //
 // Safe to call repeatedly at startup or before Inbox/Skills/Memory operations; never overwrites
 // user edits and respects user deletions of individual built-in skills after initial seeding.
@@ -162,6 +163,8 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 	}
 
 	dbID := model.SysCollectionMemoryID
+	// Lean Memory schema: 4 core visible properties + optional Project (hidden when empty).
+	// Users can freely add any custom properties just like an ordinary Collection.
 	propSpecs := []model.PropertyDefinition{
 		{
 			ID:         model.SysMemoryPropKindID,
@@ -178,26 +181,6 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 				{ID: "rule", Label: "Rule", Color: "orange", Order: "a6"},
 			}),
 			SortOrder: "a0",
-		},
-		{
-			ID:         model.SysMemoryPropScopeID,
-			DatabaseID: &dbID,
-			Name:       "Scope",
-			Type:       model.PropTypeSelect,
-			ConfigJSON: memoryOptionJSONWithVisibility([]PropertyOption{
-				{ID: "global", Label: "Global", Color: "indigo", Order: "a0"},
-				{ID: "project", Label: "Project", Color: "blue", Order: "a1"},
-				{ID: "temporary", Label: "Temporary", Color: "amber", Order: "a2"},
-			}, model.PropVisibilityAlwaysHide),
-			SortOrder: "a5",
-		},
-		{
-			ID:         model.SysMemoryPropProjectID,
-			DatabaseID: &dbID,
-			Name:       "Project",
-			Type:       model.PropTypeText,
-			ConfigJSON: `{"visibility":"hide_when_empty"}`,
-			SortOrder:  "a4",
 		},
 		{
 			ID:         model.SysMemoryPropSourceAgentID,
@@ -229,18 +212,6 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			SortOrder: "a2",
 		},
 		{
-			ID:         model.SysMemoryPropConfidenceID,
-			DatabaseID: &dbID,
-			Name:       "Confidence",
-			Type:       model.PropTypeSelect,
-			ConfigJSON: memoryOptionJSONWithVisibility([]PropertyOption{
-				{ID: "high", Label: "High", Color: "emerald", Order: "a0"},
-				{ID: "medium", Label: "Medium", Color: "amber", Order: "a1"},
-				{ID: "low", Label: "Low", Color: "rose", Order: "a2"},
-			}, model.PropVisibilityAlwaysHide),
-			SortOrder: "a6",
-		},
-		{
 			ID:         model.SysMemoryPropPinnedID,
 			DatabaseID: &dbID,
 			Name:       "Pinned",
@@ -249,20 +220,12 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			SortOrder:  "a3",
 		},
 		{
-			ID:         model.SysMemoryPropLastVerifiedID,
+			ID:         model.SysMemoryPropProjectID,
 			DatabaseID: &dbID,
-			Name:       "Last Verified",
-			Type:       model.PropTypeDate,
-			ConfigJSON: `{"visibility":"always_hide"}`,
-			SortOrder:  "a7",
-		},
-		{
-			ID:         model.SysMemoryPropExternalRefID,
-			DatabaseID: &dbID,
-			Name:       "External Ref",
+			Name:       "Project",
 			Type:       model.PropTypeText,
-			ConfigJSON: `{"visibility":"always_hide"}`,
-			SortOrder:  "a8",
+			ConfigJSON: `{"visibility":"hide_when_empty"}`,
+			SortOrder:  "a4",
 		},
 	}
 
@@ -282,17 +245,41 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 		}
 	}
 
+	// Auto-retire legacy hidden system properties (Scope, Confidence, Last Verified, External Ref)
+	// so existing vaults immediately shed hidden-property clutter without touching user-added properties.
+	for _, retiredID := range []string{
+		model.SysMemoryPropScopeID,
+		model.SysMemoryPropConfidenceID,
+		model.SysMemoryPropLastVerifiedID,
+		model.SysMemoryPropExternalRefID,
+	} {
+		cur, gErr := tx.GetPropertyDef(ctx, retiredID)
+		if gErr != nil {
+			return gErr
+		}
+		if cur != nil && cur.DeletedAt == nil {
+			if err := tx.DeleteNotePropertyValuesByProp(ctx, retiredID); err != nil {
+				return err
+			}
+			cur.DeletedAt = &nowMs
+			cur.UpdatedAt = nowMs
+			*mutated = true
+			if err := tx.UpsertPropertyDef(ctx, *cur); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Lean default visible columns: 4 core fields upfront (no horizontal scrolling clutter).
-	// Secondary metadata (Scope, Confidence, Last Verified, External Ref) remains available under hidden properties & CLI/MCP.
 	defaultVisible := `["` + model.SysMemoryPropKindID + `","` + model.SysMemoryPropSourceAgentID + `","` + model.SysMemoryPropStatusID + `","` + model.SysMemoryPropPinnedID + `"]`
 	viewSpecs := []model.View{
 		{
 			ID:               model.SysMemoryViewActiveID,
 			DatabaseID:       &dbID,
-			Name:             "Active",
+			Name:             "All",
 			ViewType:         "table",
-			FilterJSON:       `{"conjunction":"and","rules":[{"prop":"` + model.SysMemoryPropStatusID + `","op":"neq","value":"archived"},{"prop":"` + model.SysMemoryPropStatusID + `","op":"neq","value":"superseded"}]}`,
-			SortJSON:         `[{"prop":"` + model.SysMemoryPropPinnedID + `","dir":"desc"},{"prop":"__sys_edited","dir":"desc"}]`,
+			FilterJSON:       `{}`,
+			SortJSON:         `[]`,
 			VisiblePropsJSON: defaultVisible,
 			SortOrder:        "a0",
 		},
@@ -301,30 +288,20 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			DatabaseID:       &dbID,
 			Name:             "By Kind",
 			ViewType:         "board",
-			FilterJSON:       `{"groupBy":"` + model.SysMemoryPropKindID + `","conjunction":"and","rules":[{"prop":"` + model.SysMemoryPropStatusID + `","op":"neq","value":"archived"}]}`,
-			SortJSON:         `[{"prop":"__sys_edited","dir":"desc"}]`,
+			FilterJSON:       `{"groupBy":"` + model.SysMemoryPropKindID + `"}`,
+			SortJSON:         `[]`,
 			VisiblePropsJSON: defaultVisible,
 			SortOrder:        "a1",
-		},
-		{
-			ID:               model.SysMemoryViewByAgentID,
-			DatabaseID:       &dbID,
-			Name:             "By Agent",
-			ViewType:         "board",
-			FilterJSON:       `{"groupBy":"` + model.SysMemoryPropSourceAgentID + `","conjunction":"and","rules":[{"prop":"` + model.SysMemoryPropStatusID + `","op":"neq","value":"archived"}]}`,
-			SortJSON:         `[{"prop":"__sys_edited","dir":"desc"}]`,
-			VisiblePropsJSON: defaultVisible,
-			SortOrder:        "a2",
 		},
 		{
 			ID:               model.SysMemoryViewNeedsReviewID,
 			DatabaseID:       &dbID,
 			Name:             "Needs Review",
 			ViewType:         "list",
-			FilterJSON:       `{"conjunction":"and","rules":[{"prop":"` + model.SysMemoryPropStatusID + `","op":"eq","value":"needs_review"}]}`,
-			SortJSON:         `[{"prop":"__sys_edited","dir":"desc"}]`,
+			FilterJSON:       `{"match":"all","rules":[{"prop":"` + model.SysMemoryPropStatusID + `","op":"is","value":"needs_review"}]}`,
+			SortJSON:         `[]`,
 			VisiblePropsJSON: defaultVisible,
-			SortOrder:        "a3",
+			SortOrder:        "a2",
 		},
 	}
 
@@ -334,6 +311,15 @@ func ensureMemoryCollectionTx(ctx context.Context, tx db.Tx, nowMs int64, mutate
 			return gErr
 		}
 		if cur != nil && cur.DeletedAt == nil {
+			// Auto-migrate untouched legacy seeded Memory views that carried noisy system-field sorts/filters (__sys_edited / neq).
+			if strings.Contains(cur.SortJSON, "__sys_edited") {
+				v.CreatedAt = cur.CreatedAt
+				v.UpdatedAt = nowMs
+				*mutated = true
+				if err := tx.UpsertView(ctx, v); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		v.CreatedAt = nowMs

@@ -324,7 +324,13 @@ var wbKnownElementKeys = map[string]struct{}{
 }
 
 // ExportWhiteboardSVG renders a clean standalone vector SVG of the whiteboard's SceneJSON v1 elements.
+// ExportWhiteboardSVG renders a standalone SVG document (light theme) for the given whiteboard.
 func (s *Service) ExportWhiteboardSVG(ctx context.Context, boardRef string) (string, error) {
+	return s.ExportWhiteboardSVGWithTheme(ctx, boardRef, false)
+}
+
+// ExportWhiteboardSVGWithTheme renders a standalone SVG document in light or dark theme for the given whiteboard.
+func (s *Service) ExportWhiteboardSVGWithTheme(ctx context.Context, boardRef string, dark bool) (string, error) {
 	wb, err := s.resolveWhiteboardRef(ctx, boardRef)
 	if err != nil {
 		return "", err
@@ -334,7 +340,7 @@ func (s *Service) ExportWhiteboardSVG(ctx context.Context, boardRef string) (str
 		return "", err
 	}
 	notesByID := s.loadNotesSummaryMap(ctx)
-	return renderWhiteboardSceneSVG(doc, false, 32, true, notesByID), nil
+	return renderWhiteboardSceneSVG(doc, dark, 32, true, notesByID), nil
 }
 
 // ListWhiteboardElements returns the parsed structured elements, viewport, and summary counts of a whiteboard.
@@ -1787,17 +1793,17 @@ func normalizeStrokeColorToken(raw string) string {
 	switch strings.ToLower(t) {
 	case "", "ink", "default":
 		return "ink"
-	case "slate", "gray", "grey":
+	case "slate", "gray", "grey", "tint-gray":
 		return "#64748b"
-	case "blue":
+	case "blue", "tint-blue":
 		return "#336df4"
-	case "emerald", "green":
+	case "emerald", "green", "tint-green":
 		return "#10b981"
-	case "amber", "orange", "yellow":
+	case "amber", "orange", "yellow", "tint-amber":
 		return "#d97706"
-	case "rose", "red", "pink":
+	case "rose", "red", "pink", "tint-rose":
 		return "#e11d48"
-	case "violet", "purple":
+	case "violet", "purple", "tint-violet":
 		return "#7c3aed"
 	default:
 		return t
@@ -3107,21 +3113,44 @@ func resolveWBStrokeHex(dark bool, raw string) string {
 		}
 		return "#1f2329"
 	}
-	if dark {
-		switch c {
-		case "#64748b":
+	if c == "paper" {
+		if dark {
+			return "#23262e"
+		}
+		return "#ffffff"
+	}
+	// Resolve semantic stroke tokens consistently with the desktop Canvas palette
+	switch c {
+	case "tint-gray", "gray", "grey", "slate", "#64748b":
+		if dark {
 			return "#94a3b8"
-		case "#336df4":
+		}
+		return "#64748b"
+	case "tint-blue", "blue", "#336df4":
+		if dark {
 			return "#60a5fa"
-		case "#10b981":
+		}
+		return "#336df4"
+	case "tint-green", "green", "emerald", "#10b981":
+		if dark {
 			return "#34d399"
-		case "#d97706":
+		}
+		return "#10b981"
+	case "tint-amber", "amber", "orange", "yellow", "#d97706":
+		if dark {
 			return "#fbbf24"
-		case "#e11d48":
+		}
+		return "#d97706"
+	case "tint-rose", "rose", "red", "pink", "#e11d48":
+		if dark {
 			return "#fb7185"
-		case "#7c3aed":
+		}
+		return "#e11d48"
+	case "tint-violet", "violet", "purple", "#7c3aed":
+		if dark {
 			return "#a78bfa"
 		}
+		return "#7c3aed"
 	}
 	if hex, ok := sanitizeHexColor(c); ok {
 		return hex

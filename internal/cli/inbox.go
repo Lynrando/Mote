@@ -294,10 +294,10 @@ func (r *Runner) runInboxPolicy(ctx context.Context, opts GlobalOptions, args []
 		exemptFavorites  bool
 		resetOnEdit      bool
 	)
-	fs.IntVar(&staleDays, "stale-days", 0, "Days in Active before moving to Stale")
-	fs.IntVar(&deleteDays, "delete-days", 0, "Days in Stale before moving to Trash")
+	fs.IntVar(&staleDays, "stale-days", 0, "Days in Active before moving to Stale (>= 1; cannot be turned off)")
+	fs.IntVar(&deleteDays, "delete-days", 0, "Days in Stale before moving to Trash (>= 1; cannot be turned off)")
 	fs.StringVar(&deleteMode, "delete-mode", "", "Delete mode: trash | permanent")
-	fs.BoolVar(&enabled, "enabled", true, "Enable automatic lifecycle transitions")
+	fs.BoolVar(&enabled, "enabled", true, "Automatic lifecycle is always enabled (cannot be disabled)")
 	fs.BoolVar(&quickNoteDefault, "quick-note-default", true, "Route Quick Note to Inbox by default")
 	fs.BoolVar(&exemptFavorites, "exempt-favorites", true, "Exempt starred/pinned items from auto-expiration")
 	fs.BoolVar(&resetOnEdit, "reset-on-edit", true, "Reset lifecycle timer when editing an Inbox item")

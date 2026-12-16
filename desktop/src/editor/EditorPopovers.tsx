@@ -36,6 +36,7 @@ import {
 import type { FolderInfo, NoteDetail } from '../types/mote';
 import type { FindOptions } from './extensions/findReplace';
 import { FloatingPopover } from '../components/FloatingPopover';
+import { modKey } from '../utils/format';
 
 /* -------------------------------------------------------------------------- */
 /* Find & Replace Floating Bar (backed by ProseMirror FindReplaceExtension)   */
@@ -78,6 +79,18 @@ export function FindReplaceBar({
     inputRef.current?.select();
   }, []);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   const counterText = !options.query
     ? ''
     : regexError
@@ -87,7 +100,7 @@ export function FindReplaceBar({
         : `${options.activeIndex + 1} / ${matchCount}`;
 
   return (
-    <div className={`mote-glass mote-no-print sticky z-30 mx-auto mb-3 max-w-xl rounded-[18px] px-3 py-2 ${topOffset ? 'top-[62px]' : 'top-2'}`}>
+    <div className={`mote-glass mote-pop-in mote-no-print sticky z-30 mx-auto mb-3 max-w-xl rounded-[18px] px-3 py-2 ${topOffset ? 'top-[62px]' : 'top-2'}`}>
       <div className="flex flex-wrap items-center gap-1.5">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
         <input
@@ -179,16 +192,18 @@ export function FindReplaceBar({
 
         <button
           type="button"
+          title={showReplace ? 'Hide replace row' : 'Show replace row'}
           onClick={onToggleReplace}
-          className="rounded px-1.5 py-0.5 text-[11px] text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] cursor-pointer"
+          className="rounded-full px-2 py-0.5 text-[11px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
           {showReplace ? 'Hide' : 'Replace'}
         </button>
         <button
           type="button"
           aria-label="Close find bar"
+          title="Close (Esc)"
           onClick={onClose}
-          className="rounded p-0.5 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+          className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -199,7 +214,10 @@ export function FindReplaceBar({
       )}
 
       {showReplace && (
-        <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--mote-border)] pt-2">
+        <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--mote-border)]/70 pt-2">
+          <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] text-[var(--mote-muted)]">
+            →
+          </span>
           <input
             value={replaceQuery}
             onChange={(e) => onChangeReplace(e.target.value)}
@@ -213,21 +231,23 @@ export function FindReplaceBar({
               }
             }}
             placeholder="Replace with…"
-            className="min-w-[140px] flex-1 rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+            className="min-w-[140px] flex-1 bg-transparent py-0.5 text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
           />
           <button
             type="button"
+            title="Replace current match (↵)"
             disabled={matchCount === 0}
             onClick={onReplaceOne}
-            className="rounded-md border border-[var(--mote-border)] px-2 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)] disabled:opacity-35 cursor-pointer"
+            className="rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
           >
             Replace
           </button>
           <button
             type="button"
+            title="Replace all matches"
             disabled={matchCount === 0}
             onClick={onReplaceAll}
-            className="rounded-md bg-[var(--mote-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-35 cursor-pointer"
+            className="rounded-full bg-[var(--mote-accent)] px-2.5 py-1 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-35 cursor-pointer"
           >
             Replace all
           </button>
@@ -246,6 +266,7 @@ export function NoteDocumentMenu({
   isHomeNote,
   focusMode,
   tocOpen,
+  hasHeadings = true,
   folders,
   onSetPageWidth,
   onToggleFocusMode,
@@ -270,6 +291,7 @@ export function NoteDocumentMenu({
   isHomeNote: boolean;
   focusMode: boolean;
   tocOpen: boolean;
+  hasHeadings?: boolean;
   folders: FolderInfo[];
   onSetPageWidth: (w: 'standard' | 'wide' | 'full') => void;
   onToggleFocusMode: () => void;
@@ -343,13 +365,13 @@ export function NoteDocumentMenu({
                   key={opt.id}
                   type="button"
                   onClick={() => onSetPageWidth(opt.id)}
-                  className={`flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 cursor-pointer transition-colors ${
+                  className={`flex flex-col items-center gap-1 rounded-[10px] border px-1.5 py-2 cursor-pointer transition-colors ${
                     noteWidth === opt.id
-                      ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                      : 'border-[var(--mote-border)] hover:bg-zinc-500/8'
+                      ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                      : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
                   }`}
                 >
-                  <span className="flex h-5 w-12 flex-col items-center justify-center gap-0.5 rounded border border-current/25 bg-[var(--mote-surface-solid)]/60">
+                  <span className="flex h-5 w-12 flex-col items-center justify-center gap-0.5 rounded border border-current/20 bg-white/40 dark:bg-white/[0.06]">
                     <span className={`h-0.5 rounded-full bg-current ${opt.barW}`} />
                     <span className={`h-0.5 rounded-full bg-current opacity-65 ${opt.barW}`} />
                   </span>
@@ -370,18 +392,20 @@ export function NoteDocumentMenu({
               <Focus className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
               {focusMode ? 'Exit Focus Mode' : 'Focus Mode'}
             </span>
-            <span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘.</span>
+            <span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+.')}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => runAndClose(onToggleToc)}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2">
-              <List className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-              {tocOpen ? 'Hide Outline' : 'Show Outline'}
-            </span>
-          </button>
+          {hasHeadings && (
+            <button
+              type="button"
+              onClick={() => runAndClose(onToggleToc)}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <List className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                {tocOpen ? 'Hide Outline' : 'Show Outline'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => runAndClose(onOpenFind)}
@@ -391,7 +415,7 @@ export function NoteDocumentMenu({
               <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
               Find & Replace
             </span>
-            <span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘F</span>
+            <span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+F')}</span>
           </button>
           <button
             type="button"
@@ -588,7 +612,7 @@ export function DocumentInfoModal({
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-pop-in w-full max-w-[520px] rounded-[26px] p-6"
+        className="mote-glass-sheet mote-sheet-in w-full max-w-[520px] rounded-[26px] p-6"
       >
         <div className="mb-5 flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -731,243 +755,256 @@ export function BubbleFormattingToolbar({
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
       }}
-      className="mote-glass mote-no-print fixed z-40 flex h-[40px] items-center gap-0.5 rounded-[18px] px-1.5"
+      className="mote-glass mote-pop-in mote-no-print fixed z-40 flex h-[40px] items-center gap-0.5 rounded-[18px] px-1.5"
     >
-      {/* Turn into dropdown */}
-      <div className="relative">
-        <button
-          type="button"
-          onClick={() => {
-            setTurnOpen((v) => !v);
-            setColorOpen(false);
-            onSetLinkOpen(false);
-          }}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:bg-zinc-500/10 cursor-pointer"
-        >
-          {currentBlockLabel}
-          <ChevronDown className="h-3 w-3 opacity-70" />
-        </button>
-        {turnOpen && (
-          <div className="mote-glass absolute left-0 top-full z-50 mt-1.5 w-36 rounded-xl p-1 text-xs shadow-xl">
-            {(
-              [
-                ['Text', () => editor.chain().focus().setParagraph().run()],
-                ['Heading 1', () => editor.chain().focus().setHeading({ level: 1 }).run()],
-                ['Heading 2', () => editor.chain().focus().setHeading({ level: 2 }).run()],
-                ['Heading 3', () => editor.chain().focus().setHeading({ level: 3 }).run()],
-                ['Bullet List', () => editor.chain().focus().toggleBulletList().run()],
-                ['Numbered List', () => editor.chain().focus().toggleOrderedList().run()],
-                ['Task List', () => editor.chain().focus().toggleTaskList().run()],
-                ['Blockquote', () => editor.chain().focus().toggleBlockquote().run()],
-                ['Code Block', () => editor.chain().focus().setCodeBlock().run()],
-              ] as const
-            ).map(([label, fn]) => (
-              <button
-                key={label}
-                type="button"
-                onClick={() => {
-                  fn();
-                  setTurnOpen(false);
-                }}
-                className="block w-full rounded-lg px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
-
-      <button
-        type="button"
-        title="Bold (⌘B)"
-        onClick={() => editor.chain().focus().toggleBold().run()}
-        className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('bold') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-      >
-        <Bold className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        title="Italic (⌘I)"
-        onClick={() => editor.chain().focus().toggleItalic().run()}
-        className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('italic') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-      >
-        <Italic className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        title="Underline (⌘U)"
-        onClick={() => editor.chain().focus().toggleUnderline().run()}
-        className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('underline') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-      >
-        <UnderlineIcon className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        title="Strikethrough"
-        onClick={() => editor.chain().focus().toggleStrike().run()}
-        className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('strike') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-      >
-        <Strikethrough className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        title="Inline Code"
-        onClick={() => editor.chain().focus().toggleCode().run()}
-        className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('code') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-      >
-        <Code className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        title="Inline Equation (⌘⇧E)"
-        onClick={() => {
-          const { from, to } = editor.state.selection;
-          const selected = editor.state.doc.textBetween(from, to, ' ').trim();
-          editor.chain().focus().deleteRange({ from, to }).insertContent({ type: 'inlineMath', attrs: { latex: selected } }).run();
-        }}
-        className="rounded-lg p-1.5 hover:bg-zinc-500/10 cursor-pointer"
-      >
-        <Sigma className="h-3.5 w-3.5" />
-      </button>
-
-      {/* Link Popover */}
-      <div className="relative">
-        <button
-          type="button"
-          title="Link (⌘K)"
-          onClick={() => onSetLinkOpen(!linkOpen)}
-          className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('link') || linkOpen ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-        >
-          <Link2 className="h-3.5 w-3.5" />
-        </button>
-        {linkOpen && (
-          <div className="mote-glass absolute left-1/2 top-full z-50 mt-1.5 flex -translate-x-1/2 items-center gap-1 rounded-xl p-1.5 shadow-xl">
-            <input
-              autoFocus
-              value={linkDraft}
-              onChange={(e) => setLinkDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  applyLink();
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onSetLinkOpen(false);
-                }
-              }}
-              placeholder="https://…"
-              className="w-48 rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
-            />
+      {linkOpen ? (
+        /* In-place unified Link bar (morphs seamlessly inside the bubble pill — zero dangling second popover) */
+        <div className="flex items-center gap-1 px-1">
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+          <input
+            autoFocus
+            value={linkDraft}
+            onChange={(e) => setLinkDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                applyLink();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                onSetLinkOpen(false);
+              }
+            }}
+            placeholder="https://…"
+            className="w-52 bg-transparent px-1 py-0.5 text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
+          />
+          <button
+            type="button"
+            title="Apply link (↵)"
+            onClick={applyLink}
+            className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 cursor-pointer"
+          >
+            Apply
+          </button>
+          {editor.isActive('link') && (
             <button
               type="button"
-              onClick={applyLink}
-              className="rounded-md bg-[var(--mote-accent)] px-2 py-1 text-xs font-medium text-white cursor-pointer"
+              title="Remove link"
+              onClick={() => {
+                editor.chain().focus().unsetLink().run();
+                onSetLinkOpen(false);
+              }}
+              className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-red-500 hover:bg-red-500/10 cursor-pointer"
             >
-              Apply
+              <Unlink className="h-3.5 w-3.5" />
             </button>
-            {editor.isActive('link') && (
-              <button
-                type="button"
-                title="Remove link"
-                onClick={() => {
-                  editor.chain().focus().unsetLink().run();
-                  onSetLinkOpen(false);
-                }}
-                className="rounded-md p-1 text-red-500 hover:bg-red-500/10 cursor-pointer"
-              >
-                <Unlink className="h-3.5 w-3.5" />
-              </button>
+          )}
+          <button
+            type="button"
+            title="Cancel (Esc)"
+            aria-label="Cancel link edit"
+            onClick={() => onSetLinkOpen(false)}
+            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Turn into dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setTurnOpen((v) => !v);
+                setColorOpen(false);
+                onSetLinkOpen(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:bg-zinc-500/10 cursor-pointer"
+            >
+              {currentBlockLabel}
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+            {turnOpen && (
+              <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-36 rounded-[14px] p-1 text-xs">
+                {(
+                  [
+                    ['Text', () => editor.chain().focus().setParagraph().run()],
+                    ['Heading 1', () => editor.chain().focus().setHeading({ level: 1 }).run()],
+                    ['Heading 2', () => editor.chain().focus().setHeading({ level: 2 }).run()],
+                    ['Heading 3', () => editor.chain().focus().setHeading({ level: 3 }).run()],
+                    ['Bullet List', () => editor.chain().focus().toggleBulletList().run()],
+                    ['Numbered List', () => editor.chain().focus().toggleOrderedList().run()],
+                    ['Task List', () => editor.chain().focus().toggleTaskList().run()],
+                    ['Blockquote', () => editor.chain().focus().toggleBlockquote().run()],
+                    ['Code Block', () => editor.chain().focus().setCodeBlock().run()],
+                  ] as const
+                ).map(([label, fn]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      fn();
+                      setTurnOpen(false);
+                    }}
+                    className="block w-full rounded-lg px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
-        )}
-      </div>
 
-      {/* Text & Highlight Color Swatches */}
-      <div className="relative">
-        <button
-          type="button"
-          title="Text & Highlight color"
-          onClick={() => {
-            setColorOpen((v) => !v);
-            setTurnOpen(false);
-            onSetLinkOpen(false);
-          }}
-          className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('highlight') || colorOpen ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
-        >
-          <Palette className="h-3.5 w-3.5" />
-        </button>
-        {colorOpen && (
-          <div className="mote-glass absolute right-0 top-full z-50 mt-1.5 w-48 rounded-xl p-2.5 text-xs shadow-xl">
-            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Text Color
-            </div>
-            <div className="flex items-center gap-1.5">
-              {TEXT_COLORS.map((c) => (
-                <button
-                  key={c.label}
-                  type="button"
-                  title={c.label}
-                  onClick={() => {
-                    if (c.color) editor.chain().focus().setColor(c.color).run();
-                    else editor.chain().focus().unsetColor().run();
-                    setColorOpen(false);
-                  }}
-                  style={{ color: c.color || 'var(--mote-fg)' }}
-                  className="flex h-5 w-5 items-center justify-center rounded border border-[var(--mote-border)] font-semibold hover:scale-110 cursor-pointer"
-                >
-                  A
-                </button>
-              ))}
-            </div>
-            <div className="mt-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Highlight
-            </div>
-            <div className="flex items-center gap-1.5">
-              {HIGHLIGHT_COLORS.map((c) => (
-                <button
-                  key={c.label}
-                  type="button"
-                  title={c.label}
-                  onClick={() => {
-                    if (c.color) editor.chain().focus().setHighlight({ color: c.color }).run();
-                    else editor.chain().focus().unsetHighlight().run();
-                    setColorOpen(false);
-                  }}
-                  style={{ background: c.color || 'transparent' }}
-                  className="flex h-5 w-5 items-center justify-center rounded border border-[var(--mote-border-strong)] hover:scale-110 cursor-pointer"
-                >
-                  {!c.color && <Highlighter className="h-3 w-3 text-[var(--mote-muted)]" />}
-                </button>
-              ))}
-            </div>
+          <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
+
+          <button
+            type="button"
+            title={`Bold (${modKey('CmdOrCtrl+B')})`}
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('bold') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+          >
+            <Bold className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={`Italic (${modKey('CmdOrCtrl+I')})`}
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('italic') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+          >
+            <Italic className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Underline (⌘U)"
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('underline') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+          >
+            <UnderlineIcon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Strikethrough"
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+            className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('strike') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+          >
+            <Strikethrough className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Inline Code"
+            onClick={() => editor.chain().focus().toggleCode().run()}
+            className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('code') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+          >
+            <Code className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Inline Equation (⌘⇧E)"
+            onClick={() => {
+              const { from, to } = editor.state.selection;
+              const selected = editor.state.doc.textBetween(from, to, ' ').trim();
+              editor.chain().focus().deleteRange({ from, to }).insertContent({ type: 'inlineMath', attrs: { latex: selected } }).run();
+            }}
+            className="rounded-lg p-1.5 hover:bg-zinc-500/10 cursor-pointer"
+          >
+            <Sigma className="h-3.5 w-3.5" />
+          </button>
+
+          {/* Link trigger (morphs bubble pill in place when opened) */}
+          <button
+            type="button"
+            title="Link (⌘K)"
+            onClick={() => onSetLinkOpen(true)}
+            className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('link') ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </button>
+
+          {/* Text & Highlight Color Swatches */}
+          <div className="relative">
+            <button
+              type="button"
+              title="Text & Highlight color"
+              onClick={() => {
+                setColorOpen((v) => !v);
+                setTurnOpen(false);
+                onSetLinkOpen(false);
+              }}
+              className={`rounded-lg p-1.5 cursor-pointer ${editor.isActive('highlight') || colorOpen ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/10'}`}
+            >
+              <Palette className="h-3.5 w-3.5" />
+            </button>
+            {colorOpen && (
+              <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-48 rounded-[16px] p-2.5 text-xs">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+                  Text Color
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {TEXT_COLORS.map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      title={c.label}
+                      onClick={() => {
+                        if (c.color) editor.chain().focus().setColor(c.color).run();
+                        else editor.chain().focus().unsetColor().run();
+                        setColorOpen(false);
+                      }}
+                      style={{ color: c.color || 'var(--mote-fg)' }}
+                      className="flex h-5 w-5 items-center justify-center rounded border border-[var(--mote-border)] font-semibold hover:scale-110 cursor-pointer"
+                    >
+                      A
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+                  Highlight
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {HIGHLIGHT_COLORS.map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      title={c.label}
+                      onClick={() => {
+                        if (c.color) editor.chain().focus().setHighlight({ color: c.color }).run();
+                        else editor.chain().focus().unsetHighlight().run();
+                        setColorOpen(false);
+                      }}
+                      style={{ background: c.color || 'transparent' }}
+                      className="flex h-5 w-5 items-center justify-center rounded border border-[var(--mote-border-strong)] hover:scale-110 cursor-pointer"
+                    >
+                      {!c.color && <Highlighter className="h-3 w-3 text-[var(--mote-muted)]" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      <button
-        type="button"
-        title="Clear formatting"
-        onClick={() => editor.chain().focus().unsetAllMarks().run()}
-        className="rounded-lg p-1.5 hover:bg-zinc-500/10 cursor-pointer"
-      >
-        <Eraser className="h-3.5 w-3.5" />
-      </button>
+          <button
+            type="button"
+            title="Clear formatting"
+            onClick={() => editor.chain().focus().unsetAllMarks().run()}
+            className="rounded-lg p-1.5 hover:bg-zinc-500/10 cursor-pointer"
+          >
+            <Eraser className="h-3.5 w-3.5" />
+          </button>
 
-      <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
+          <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
 
-      <button
-        type="button"
-        title="Comment on selection (⌘⇧M)"
-        onClick={onCommentSelection}
-        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--mote-amber)] hover:bg-[var(--mote-amber-soft)] cursor-pointer"
-      >
-        <MessageSquare className="h-3.5 w-3.5" />
-        Comment
-      </button>
+          <button
+            type="button"
+            title="Comment on selection (⌘⇧M)"
+            onClick={onCommentSelection}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--mote-amber)] hover:bg-[var(--mote-amber-soft)] cursor-pointer"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            Comment
+          </button>
+        </>
+      )}
     </div>
   );
 }

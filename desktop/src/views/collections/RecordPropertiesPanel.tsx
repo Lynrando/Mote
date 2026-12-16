@@ -339,7 +339,7 @@ export function RecordSidePeekDrawer({
     <div className="fixed inset-0 z-[55] flex justify-end pt-[74px] pr-[14px] pb-[14px]" onClick={onClose}>
       <aside
         onClick={(e) => e.stopPropagation()}
-        className={`mote-glass-drawer mote-slide-in-right flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-200 ${drawerWidthCls}`}
+        className={`mote-glass-drawer mote-slide-in-right flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-[var(--mote-dur-sheet)] ease-[var(--mote-ease-spring)] ${drawerWidthCls}`}
       >
         {/* Exact 42px Header matching MyGo 0.1.1 (Collection pill + ^ v | Details | Layout | template | fullscreen | red trash | ×) */}
         <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b-[0.5px] border-[var(--mote-border)] px-[14px] text-xs">

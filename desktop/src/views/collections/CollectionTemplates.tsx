@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, Copy, Edit3, Files, MoreHorizontal, Plus, Star, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Copy, Edit3, Files, MoreHorizontal, Plus, Star, Trash2 } from 'lucide-react';
 import type { PropertyDefinition, Template } from '../../types/mote';
 import { resolveTemplateTitle, unwrapPropValue } from '../../utils/format';
 import { PropertyCellEditor, RecordTagsCell } from './CollectionCells';
@@ -305,23 +305,24 @@ export function CollectionTemplateEditorDrawer({
             <Files className="h-4 w-4 text-[var(--mote-accent)]" />
             <span>{template ? 'Edit Template' : 'New Collection Template'}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={!name.trim() || saving}
-              onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent)] px-3 py-1 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
+              title="Cancel (Esc)"
+              onClick={onClose}
+              className="inline-flex h-[26px] items-center rounded-full px-2.5 text-xs font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
-              <Check className="h-3.5 w-3.5" />
-              {saving ? 'Saving…' : 'Save Template'}
+              Cancel
             </button>
             <button
               type="button"
-              aria-label="Close template editor"
-              onClick={onClose}
-              className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+              title="Save template"
+              disabled={!name.trim() || saving}
+              onClick={() => void handleSave()}
+              className="inline-flex h-[26px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-3 text-xs font-medium text-white hover:opacity-92 disabled:opacity-45 cursor-pointer"
             >
-              <X className="h-4 w-4" />
+              <Check className="h-3.5 w-3.5" />
+              {saving ? 'Saving…' : 'Save Template'}
             </button>
           </div>
         </div>
@@ -336,7 +337,7 @@ export function CollectionTemplateEditorDrawer({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Sprint Task, Meeting Notes…"
-              className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2 text-sm font-semibold outline-none focus:border-[var(--mote-accent)]"
+              className="mote-field w-full rounded-[12px] px-3 py-2 text-sm font-semibold"
             />
           </div>
 
@@ -348,7 +349,7 @@ export function CollectionTemplateEditorDrawer({
               value={titlePattern}
               onChange={(e) => setTitlePattern(e.target.value)}
               placeholder="e.g., Standup — @Today"
-              className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+              className="mote-field w-full rounded-[12px] px-3 py-1.5 text-xs"
             />
             <div className="mt-1.5 flex flex-wrap items-center gap-1">
               {MENTION_CHIPS.map((chip) => (
@@ -356,14 +357,14 @@ export function CollectionTemplateEditorDrawer({
                   key={chip}
                   type="button"
                   onClick={() => setTitlePattern((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${chip}`)}
-                  className="rounded-md bg-[var(--mote-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
+                  className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--mote-accent)] hover:opacity-85 cursor-pointer"
                 >
                   {chip}
                 </button>
               ))}
             </div>
             {titlePattern.trim() && (
-              <div className="mt-2 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-card)] px-2.5 py-1.5 text-[11px]">
+              <div className="mt-2 rounded-[10px] border border-[var(--mote-border)]/75 bg-[var(--mote-surface-subtle)] px-2.5 py-1.5 text-[11px]">
                 <span className="text-[var(--mote-muted)]">Preview: </span>
                 <span className="font-medium text-[var(--mote-fg)]">{resolveTemplateTitle(titlePattern)}</span>
               </div>
@@ -379,7 +380,7 @@ export function CollectionTemplateEditorDrawer({
           </label>
 
           {/* Default Properties */}
-          <div className="rounded-xl border border-[var(--mote-border)] bg-[var(--mote-card)] p-3">
+          <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-3">
             <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               Default Properties
             </div>
@@ -414,8 +415,14 @@ export function CollectionTemplateEditorDrawer({
               rows={9}
               value={bodyMd}
               onChange={(e) => setBodyMd(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && name.trim()) {
+                  e.preventDefault();
+                  void handleSave();
+                }
+              }}
               placeholder={'## Agenda\n- \n\n## Action Items\n- [ ] '}
-              className="w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3 font-mono text-xs leading-relaxed outline-none focus:border-[var(--mote-accent)]"
+              className="mote-field w-full rounded-[14px] p-3 font-mono text-xs leading-relaxed"
             />
           </div>
         </div>

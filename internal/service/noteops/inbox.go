@@ -84,8 +84,12 @@ func (s *Service) GetInboxPolicy(ctx context.Context) (model.InboxPolicy, error)
 	return normalizeInboxPolicy(pol), nil
 }
 
-// UpdateInboxPolicy updates and persists the synced Inbox lifecycle policy.
+// UpdateInboxPolicy validates, updates, and persists the synced Inbox lifecycle policy.
+// Disabling automatic transitions (enabled=false, stale_after_days<1, or auto_delete_after_days<1) is rejected.
 func (s *Service) UpdateInboxPolicy(ctx context.Context, patch model.InboxPolicy) (model.InboxPolicy, error) {
+	if err := validateInboxPolicy(patch); err != nil {
+		return model.InboxPolicy{}, err
+	}
 	pol := normalizeInboxPolicy(patch)
 	raw, err := json.Marshal(pol)
 	if err != nil {
@@ -103,12 +107,27 @@ func (s *Service) UpdateInboxPolicy(ctx context.Context, patch model.InboxPolicy
 	return pol, nil
 }
 
-func normalizeInboxPolicy(p model.InboxPolicy) model.InboxPolicy {
-	if p.StaleAfterDays < 0 {
-		p.StaleAfterDays = 0
+func validateInboxPolicy(p model.InboxPolicy) error {
+	if !p.Enabled {
+		return &BadRequestError{Message: "inbox auto-lifecycle cannot be disabled"}
 	}
-	if p.AutoDeleteAfterDays < 0 {
-		p.AutoDeleteAfterDays = 0
+	if p.StaleAfterDays < 1 {
+		return &BadRequestError{Message: "stale_after_days must be at least 1 day (Inbox auto-transitions cannot be turned off)"}
+	}
+	if p.AutoDeleteAfterDays < 1 {
+		return &BadRequestError{Message: "auto_delete_after_days must be at least 1 day (Inbox auto-transitions cannot be turned off)"}
+	}
+	return nil
+}
+
+func normalizeInboxPolicy(p model.InboxPolicy) model.InboxPolicy {
+	defaults := model.DefaultInboxPolicy()
+	p.Enabled = true
+	if p.StaleAfterDays < 1 {
+		p.StaleAfterDays = defaults.StaleAfterDays
+	}
+	if p.AutoDeleteAfterDays < 1 {
+		p.AutoDeleteAfterDays = defaults.AutoDeleteAfterDays
 	}
 	if p.StaleTargetState == "" {
 		p.StaleTargetState = model.InboxStateStale

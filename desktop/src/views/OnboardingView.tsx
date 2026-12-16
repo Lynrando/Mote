@@ -9,9 +9,12 @@ import {
   Layers,
   Shapes,
   Upload,
+  X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { PillSwitch } from '../components/PillSwitch';
+import { KbdCap } from '../components/ShortcutKeycaps';
+import { formatAcceleratorTokens, parseRecordedShortcut } from '../utils/shortcuts';
 
 function MoteLogoMark({ size }: { size: number }) {
   const radius = Math.round(size * 0.25);
@@ -108,6 +111,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
 
   const [step, setStep] = useState<1 | 2>(1);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [hotkeyError, setHotkeyError] = useState('');
   const [loadDemo, setLoadDemo] = useState(!prefs.demo_seeded);
   const [syncDir, setSyncDir] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -115,30 +119,57 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
   const [syncRecoveryKey, setSyncRecoveryKey] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Hotkey recorder
+  // Unified click-to-record hotkey handler (matching Settings → Shortcuts)
   useEffect(() => {
     if (!recordingHotkey) return;
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === 'Escape') {
+      const res = parseRecordedShortcut(e);
+      if (res.action === 'ignore') return;
+      if (res.action === 'cancel') {
         setRecordingHotkey(false);
+        setHotkeyError('');
         return;
       }
-      if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;
-      const parts: string[] = [];
-      if (e.metaKey || e.ctrlKey) parts.push('CommandOrControl');
-      if (e.altKey) parts.push('Alt');
-      if (e.shiftKey) parts.push('Shift');
-      if (parts.length === 0) return;
-      const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
-      parts.push(key);
-      setRecordingHotkey(false);
-      void updateDesktopSettings({ quicknote_hotkey: parts.join('+') });
+      if (res.action === 'clear') {
+        setRecordingHotkey(false);
+        setHotkeyError('');
+        void updateDesktopSettings({ quicknote_hotkey: '' });
+        return;
+      }
+      if (res.action === 'error') {
+        setHotkeyError(res.error || 'Invalid shortcut');
+        return;
+      }
+      if (res.action === 'commit' && res.accelerator) {
+        setRecordingHotkey(false);
+        setHotkeyError('');
+        void updateDesktopSettings({ quicknote_hotkey: res.accelerator });
+      }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [recordingHotkey, updateDesktopSettings]);
+
+  // Honor Enter key advertised on "Next ↵" and "Get started ↵" buttons (UX Principle 6 & 7)
+  useEffect(() => {
+    if (recordingHotkey || syncRecoveryKey) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName === 'BUTTON') return; // let focused button click natively
+      e.preventDefault();
+      if (step === 1) {
+        setStep(2);
+      } else {
+        void finishOnboarding();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recordingHotkey, step, syncRecoveryKey, busy, loadDemo, syncDir, passphrase, confirmPassphrase]);
 
   const handleImportMarkdownFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -188,7 +219,11 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
         }
       }
       if (loadDemo) {
-        await api.seedDemo(false).catch(() => {});
+        try {
+          await api.seedDemo(false);
+        } catch (err) {
+          pushToast({ kind: 'error', message: `Could not load starter workspace: ${err instanceof Error ? err.message : String(err)}` });
+        }
       }
       await updatePrefs({ onboarding_completed: true });
       await refreshWorkspace();
@@ -203,17 +238,17 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
   return (
     /* 1:1 main: full-screen Tahoe aurora stage (.mote-app-bg), no dimmed workspace behind */
     <div className="mote-app-bg fixed inset-0 z-[90] flex items-center justify-center p-6">
-      <div className="mote-glass-sheet flex w-[min(604px,94vw)] flex-col overflow-hidden rounded-[26px]">
+      <div className="mote-glass-sheet mote-sheet-in flex w-[min(604px,94vw)] flex-col overflow-hidden rounded-[26px]">
         {/* Header: animated pill progress bars left + Skip right */}
         <div className="flex items-center justify-between px-6 pt-5 pb-1">
           <div className="flex items-center gap-1.5">
             <span
-              className={`h-[4px] rounded-full transition-all duration-200 ${
+              className={`h-[4px] rounded-full transition-[width,background-color] duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-spring)] ${
                 step === 1 ? 'w-[28px] bg-[var(--mote-accent)]' : 'w-[18px] bg-zinc-500/25'
               }`}
             />
             <span
-              className={`h-[4px] rounded-full transition-all duration-200 ${
+              className={`h-[4px] rounded-full transition-[width,background-color] duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-spring)] ${
                 step === 2 ? 'w-[28px] bg-[var(--mote-accent)]' : 'w-[18px] bg-zinc-500/25'
               }`}
             />
@@ -250,8 +285,12 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(syncRecoveryKey);
-                    pushToast({ kind: 'success', message: 'Recovery key copied' });
+                    try {
+                      await navigator.clipboard.writeText(syncRecoveryKey);
+                      pushToast({ kind: 'success', message: 'Recovery key copied' });
+                    } catch {
+                      pushToast({ kind: 'error', message: 'Could not copy recovery key to clipboard' });
+                    }
                   }}
                   className="mote-glass-pill rounded-full px-4 py-2 text-[12.5px] font-medium cursor-pointer"
                 >
@@ -260,8 +299,18 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    await api.ackSyncRecovery().catch(() => {});
-                    if (loadDemo) await api.seedDemo(false).catch(() => {});
+                    try {
+                      await api.ackSyncRecovery();
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                    }
+                    if (loadDemo) {
+                      try {
+                        await api.seedDemo(false);
+                      } catch (err) {
+                        pushToast({ kind: 'error', message: `Could not load starter workspace: ${err instanceof Error ? err.message : String(err)}` });
+                      }
+                    }
                     await updatePrefs({ onboarding_completed: true });
                     await refreshWorkspace();
                     onComplete();
@@ -315,38 +364,90 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                         value={passphrase}
                         onChange={(e) => setPassphrase(e.target.value)}
                         placeholder="Passphrase (min 8 chars)"
-                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+                        className="mote-field px-2.5 py-1.5 text-xs"
                       />
                       <input
                         type="password"
                         value={confirmPassphrase}
                         onChange={(e) => setConfirmPassphrase(e.target.value)}
                         placeholder="Confirm passphrase"
-                        className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+                        className="mote-field px-2.5 py-1.5 text-xs"
                       />
                     </div>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div className="flex items-center gap-2.5">
-                    <Keyboard className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
-                    <div>
-                      <div className="font-semibold text-[var(--mote-fg)]">Quick Note</div>
-                      <div className="text-[11.5px] text-[var(--mote-muted)]">Capture thoughts from anywhere</div>
+                <div className="space-y-1.5 px-4 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Keyboard className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
+                      <div>
+                        <div className="font-semibold text-[var(--mote-fg)]">Quick Note</div>
+                        <div className="text-[11.5px] text-[var(--mote-muted)]">Capture thoughts from anywhere</div>
+                      </div>
                     </div>
+                    {(() => {
+                      const tokens = formatAcceleratorTokens(desktopSettings.quicknote_hotkey);
+                      return (
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            setHotkeyError('');
+                            setRecordingHotkey(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (!recordingHotkey && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault();
+                              setHotkeyError('');
+                              setRecordingHotkey(true);
+                            }
+                          }}
+                          className={`relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
+                            recordingHotkey
+                              ? 'min-w-[116px] border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
+                              : tokens.length > 0
+                                ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-white/[0.045]'
+                                : 'min-w-[104px] border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-white/[0.045]'
+                          }`}
+                        >
+                          {recordingHotkey ? (
+                            <span className="px-[10px] text-[11.5px] font-medium text-[var(--mote-accent)]">
+                              Press shortcut…
+                            </span>
+                          ) : tokens.length > 0 ? (
+                            <>
+                              <span className="inline-flex items-center gap-[3px] pr-[24px] pl-[6px]">
+                                {tokens.map((tok, i) => (
+                                  <KbdCap key={i}>{tok}</KbdCap>
+                                ))}
+                              </span>
+                              <button
+                                type="button"
+                                title="Disable shortcut"
+                                aria-label="Clear shortcut"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setHotkeyError('');
+                                  void updateDesktopSettings({ quicknote_hotkey: '' });
+                                }}
+                                className="absolute top-1/2 right-[4px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                              >
+                                <X className="h-[11px] w-[11px]" />
+                              </button>
+                            </>
+                          ) : (
+                            <span className="px-[10px] text-[11.5px] text-[var(--mote-placeholder)]">
+                              Click to set…
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setRecordingHotkey(true)}
-                    className={`rounded-full border px-3 py-1 font-mono text-[11.5px] font-medium cursor-pointer ${
-                      recordingHotkey
-                        ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                        : 'border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)] text-[var(--mote-fg)]'
-                    }`}
-                  >
-                    {recordingHotkey ? 'Press keys…' : desktopSettings.quicknote_hotkey || 'Alt+Space'}
-                  </button>
+                  {hotkeyError && (
+                    <div className="text-[11.5px] text-[var(--mote-danger)]">{hotkeyError}</div>
+                  )}
                 </div>
               </div>
 
@@ -367,7 +468,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                         key={mode}
                         type="button"
                         onClick={() => void updatePrefs({ theme_mode: mode })}
-                        className={`flex flex-col gap-1.5 rounded-[14px] border p-1.5 text-left transition-all cursor-pointer ${
+                        className={`flex flex-col gap-1.5 rounded-[14px] border p-1.5 text-left transition-[transform,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.98] cursor-pointer ${
                           selected
                             ? 'border-[var(--mote-accent)] bg-[var(--mote-accent)]/[0.06] ring-2 ring-[var(--mote-accent)]/20'
                             : 'border-[var(--mote-border)] hover:border-[var(--mote-border-strong)]'

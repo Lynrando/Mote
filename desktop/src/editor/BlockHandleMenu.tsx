@@ -289,17 +289,17 @@ export function BlockHandleMenu({
     setTurnIntoOpen(false);
   };
 
-  // Drag reorder pointer loop
+  // Drag reorder pointer loop (RAF-batched with global grabbing lock)
   const startDrag = (e: React.MouseEvent, idx: number) => {
     if (e.button !== 0 || !scrollContainerRef.current) return;
     const startY = e.clientY;
     let moved = false;
+    let rafId: number | null = null;
+    let latestClientY = startY;
     const scroller = scrollContainerRef.current;
 
-    const onMove = (ev: MouseEvent) => {
-      if (!moved && Math.abs(ev.clientY - startY) < 6) return;
-      moved = true;
-      draggingIndexRef.current = idx;
+    const updateIndicator = () => {
+      rafId = null;
       const pmEl = scroller.querySelector<HTMLElement>('.ProseMirror');
       if (!pmEl) return;
       const children = Array.from(pmEl.children) as HTMLElement[];
@@ -309,7 +309,7 @@ export function BlockHandleMenu({
       for (let i = 0; i < children.length; i++) {
         const r = children[i].getBoundingClientRect();
         const mid = (r.top + r.bottom) / 2;
-        if (ev.clientY < mid) {
+        if (latestClientY < mid) {
           bestIdx = i;
           bestTop = r.top - scrollRect.top + scroller.scrollTop;
           break;
@@ -321,7 +321,25 @@ export function BlockHandleMenu({
       setDropIndicatorTop(bestTop);
     };
 
+    const onMove = (ev: MouseEvent) => {
+      latestClientY = ev.clientY;
+      if (!moved && Math.abs(ev.clientY - startY) < 6) return;
+      if (!moved) {
+        moved = true;
+        draggingIndexRef.current = idx;
+        document.body.classList.add('mote-dragging-block');
+      }
+      if (rafId === null) {
+        rafId = requestAnimationFrame(updateIndicator);
+      }
+    };
+
     const onUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.classList.remove('mote-dragging-block');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       if (moved && draggingIndexRef.current !== null && dropTargetIndexRef.current !== null) {
@@ -346,8 +364,11 @@ export function BlockHandleMenu({
     <>
       {dropIndicatorTop !== null && (
         <div
-          style={{ top: dropIndicatorTop, left: Math.max(24, hovered.left + 44) }}
-          className="pointer-events-none absolute right-10 z-30 h-0.5 rounded-full bg-[var(--mote-accent)]"
+          style={{
+            transform: `translate3d(0, ${dropIndicatorTop}px, 0)`,
+            left: Math.max(24, hovered.left + 44),
+          }}
+          className="pointer-events-none absolute top-0 right-10 z-30 h-0.5 rounded-full bg-[var(--mote-accent)] transition-transform duration-[70ms] ease-[var(--mote-ease-snappy)]"
         />
       )}
 

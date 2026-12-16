@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, CheckCircle2, MessageSquare, RotateCcw, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { CommentThread } from '../types/mote';
-import { formatRelativeTime } from '../utils/format';
+import { formatRelativeTime, modKey } from '../utils/format';
 
 export interface DraftCommentAnchor {
   anchorType: 'inline' | 'block' | 'page';
@@ -167,6 +167,7 @@ export function CommentsDrawer({
 
   const visible = threads.filter((t) => (showResolved ? true : !t.resolved_at));
   const openCount = threads.filter((t) => !t.resolved_at).length;
+  const resolvedCount = threads.length - openCount;
 
   return (
     <aside className="mote-glass-drawer mote-slide-in-right fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px]">
@@ -180,14 +181,29 @@ export function CommentsDrawer({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          aria-label="Close comments"
-          onClick={onClose}
-          className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          {resolvedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowResolved((v) => !v)}
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                showResolved
+                  ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                  : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+              }`}
+            >
+              {showResolved ? 'Hide resolved' : `Resolved (${resolvedCount})`}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Close comments"
+            onClick={onClose}
+            className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* Compact single-row composer with circular 24x24 blue ↑ send button (1:1 main/comments_drawer.go) */}
@@ -208,7 +224,7 @@ export function CommentsDrawer({
             </button>
           </div>
         )}
-        <div className="flex items-end gap-1.5 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] py-1.5 pr-1.5 pl-2.5 focus-within:border-[var(--mote-accent)]">
+        <div className="mote-field flex items-end gap-1.5 rounded-[13px] py-1.5 pr-1.5 pl-2.5">
           <textarea
             rows={1}
             value={newBody}
@@ -225,6 +241,7 @@ export function CommentsDrawer({
           <button
             type="button"
             aria-label="Send comment"
+            title={`Send comment (${modKey('CmdOrCtrl+↵')})`}
             disabled={!newBody.trim()}
             onClick={() => void submitNew()}
             className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-accent)] text-white disabled:opacity-35 cursor-pointer"
@@ -251,19 +268,24 @@ export function CommentsDrawer({
         ) : (
           visible.map((t) => {
             const isHighlighted = activeThreadId === t.id;
+            const isEditingThread = t.messages.some((m) => editingMsg?.id === m.id);
             return (
               <div
                 key={t.id}
                 ref={(el) => {
                   threadRefs.current[t.id] = el;
                 }}
-                onClick={() => onJumpToThread?.(t)}
-                className={`cursor-pointer rounded-[9px] border p-[10px] text-[12.5px] transition-colors ${
-                  isHighlighted
-                    ? 'border-[var(--mote-comment-stroke)] bg-[var(--mote-comment-fill)]'
-                    : t.resolved_at
-                      ? 'border-[var(--mote-border)] opacity-60'
-                      : 'border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-comment-stroke)]'
+                onClick={() => {
+                  if (!isEditingThread) onJumpToThread?.(t);
+                }}
+                className={`rounded-[12px] border p-[10px] text-[12.5px] transition-colors ${
+                  isEditingThread
+                    ? 'cursor-default border-[var(--mote-accent)]/35 bg-[var(--mote-card)] ring-2 ring-[var(--mote-accent)]/10'
+                    : isHighlighted
+                      ? 'cursor-pointer border-[var(--mote-comment-stroke)] bg-[var(--mote-comment-fill)]'
+                      : t.resolved_at
+                        ? 'cursor-pointer border-[var(--mote-border)] opacity-60'
+                        : 'cursor-pointer border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-comment-stroke)]'
                 }`}
               >
                 <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -277,81 +299,119 @@ export function CommentsDrawer({
                   </div>
                 )}
                 <div className="space-y-2">
-                  {t.messages.map((m) => (
-                    <div key={m.id} className="group/msg">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--mote-muted)]">
-                        <span className="font-semibold text-[var(--mote-fg)]">{m.author || 'You'}</span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingMsg({ id: m.id, body: m.body })}
-                            className="opacity-0 transition-opacity group-hover/msg:opacity-100 hover:text-[var(--mote-accent)] cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <span>{formatRelativeTime(m.created_at)}</span>
+                  {t.messages.map((m) => {
+                    const isEditingThis = editingMsg?.id === m.id;
+                    return (
+                      <div key={m.id} className="group/msg">
+                        <div className="flex h-[22px] items-center justify-between gap-2 text-[11px] text-[var(--mote-muted)]">
+                          <span className="truncate font-semibold text-[var(--mote-fg)]">{m.author || 'You'}</span>
+                          {isEditingThis ? (
+                            <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                title="Cancel editing (Esc)"
+                                onClick={() => setEditingMsg(null)}
+                                className="inline-flex h-[22px] items-center rounded-full px-2 text-[11px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="comment-edit-save"
+                                title={`Save changes (${modKey('CmdOrCtrl+↵')})`}
+                                disabled={!editingMsg.body.trim()}
+                                onClick={() => void saveEditMessage()}
+                                className="inline-flex h-[22px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-2 text-[11px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+                              >
+                                <span>Save</span>
+                                <span className="text-[9.5px] opacity-80">{modKey('CmdOrCtrl+↵')}</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {!isEditingThread && (
+                                <button
+                                  type="button"
+                                  title="Edit comment"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingMsg({ id: m.id, body: m.body });
+                                  }}
+                                  className="opacity-0 transition-opacity group-hover/msg:opacity-100 focus:opacity-100 hover:text-[var(--mote-accent)] cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              <span>{formatRelativeTime(m.created_at)}</span>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                      {editingMsg?.id === m.id ? (
-                        <div className="mt-1 space-y-1">
+                        {isEditingThis ? (
                           <textarea
                             autoFocus
-                            rows={2}
+                            rows={3}
+                            data-testid="comment-edit-input"
                             value={editingMsg.body}
+                            onClick={(e) => e.stopPropagation()}
                             onChange={(e) => setEditingMsg({ id: m.id, body: e.target.value })}
                             onKeyDown={(e) => {
                               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                                 e.preventDefault();
                                 void saveEditMessage();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setEditingMsg(null);
                               }
                             }}
-                            className="w-full resize-none rounded border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] p-1.5 text-xs outline-none"
+                            placeholder="Edit comment…"
+                            className="mt-1 w-full resize-none bg-transparent p-0 text-xs leading-relaxed text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/60"
                           />
-                          <div className="flex justify-end gap-1.5">
-                            <button type="button" onClick={() => setEditingMsg(null)} className="px-2 py-0.5 text-[11px] text-[var(--mote-muted)] cursor-pointer">
-                              Cancel
-                            </button>
-                            <button type="button" onClick={() => void saveEditMessage()} className="rounded bg-[var(--mote-accent)] px-2 py-0.5 text-[11px] text-white cursor-pointer">
-                              Save
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed">{m.body}</p>
-                      )}
-                    </div>
-                  ))}
+                        ) : (
+                          <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed">{m.body}</p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-                <div className="mt-2 flex items-center gap-1.5">
-                  <input
-                    value={replyDrafts[t.id] || ''}
-                    onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void submitReply(t.id);
-                      }
-                    }}
-                    placeholder="Reply…"
-                    className="min-w-0 flex-1 rounded-md border border-[var(--mote-border)] bg-transparent px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
-                  />
-                  <button
-                    type="button"
-                    title={t.resolved_at ? 'Reopen thread' : 'Resolve thread'}
-                    onClick={() => void toggleResolve(t)}
-                    className="rounded p-1 text-[var(--mote-muted)] hover:text-emerald-500 cursor-pointer"
-                  >
-                    {t.resolved_at ? <RotateCcw className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    title="Delete thread"
-                    onClick={() => void deleteThread(t)}
-                    className="rounded p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                {!isEditingThread && (
+                  <div className="mt-2 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      value={replyDrafts[t.id] || ''}
+                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void submitReply(t.id);
+                        }
+                      }}
+                      placeholder="Reply…"
+                      className="min-w-0 flex-1 rounded-[8px] bg-transparent px-2 py-1 text-xs text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/60 outline-none transition-colors hover:bg-[var(--mote-wash-subtle)] focus:bg-[var(--mote-wash-subtle)]"
+                    />
+                    <button
+                      type="button"
+                      title={t.resolved_at ? 'Reopen thread' : 'Resolve thread'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleResolve(t);
+                      }}
+                      className="rounded p-1 text-[var(--mote-muted)] hover:text-emerald-500 cursor-pointer"
+                    >
+                      {t.resolved_at ? <RotateCcw className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete thread"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteThread(t);
+                      }}
+                      className="rounded p-1 text-[var(--mote-muted)] hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })

@@ -23,6 +23,8 @@ Apply every principle below when designing, implementing, or reviewing any Mote 
 ## 4. Preserve spatial continuity with zero layout jitter
 
 - Reserve layout geometry up front for hover-revealed controls (row/column handles, card `⋯` menus, active tab chevrons, hover borders, inline action buttons) so hovering produces `0pt` reflow.
+- Reserve scrollbar gutters (`scrollbar-gutter: stable`) and keep identical container widths, padding, and topbar geometry across every tab, filter, and route switch (e.g., Settings Appearance ↔ Sync & Data ↔ Shortcuts ↔ Trash, Home All ↔ Favorites, Inbox Active ↔ Stale, Hidden filters, Collection views) so switching views produces **0px horizontal or vertical layout jump**. Never let a scrollbar appearing/disappearing or an unstyled `Suspense` fallback jolt the layout.
+- Keep hover transitions ultra-snappy (`90ms–120ms`, GPU-composited `transform`/`opacity`/`border-color` only; never animate multi-layer `box-shadow` or slow `200ms+` spring lifts on pointer hover) so cards and controls feel instantaneous and locked to the cursor.
 - Keep parent drawers and reference panels open when interacting with child overlays or the referenced document: clicking any `BlockEditor` overlay inside Side-Peek must not close Side-Peek, and clicking/selecting inside the document must not dismiss Version History or Comments Drawer.
 - Offset floating overlays cleanly below the topbar (`HeaderH`), clamp submenus inside viewport bounds, and scroll keyboard-selected items into view.
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowDownUp,
@@ -77,9 +78,11 @@ const VIEW_LAYOUTS: Array<{
 /* Add View Popover (2-column visual miniature layout cards)                  */
 /* -------------------------------------------------------------------------- */
 export function AddViewPopover({
+  anchorRect,
   onCreate,
   onClose,
 }: {
+  anchorRect?: DOMRect | null;
   onCreate: (name: string, type: CollectionViewDef['view_type']) => void;
   onClose: () => void;
 }) {
@@ -94,8 +97,25 @@ export function AddViewPopover({
     onClose();
   };
 
-  return (
-    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-72 rounded-[18px] p-3 text-xs">
+  const w = 288;
+  const body = (
+    <div
+      ref={ref}
+      data-mote-child-overlay="true"
+      onMouseDown={(e) => e.stopPropagation()}
+      style={
+        anchorRect
+          ? {
+              left: Math.max(12, Math.min(anchorRect.left, window.innerWidth - w - 12)),
+              top: Math.min(anchorRect.bottom + 8, window.innerHeight - 280),
+              width: w,
+            }
+          : { width: w }
+      }
+      className={`mote-glass-popover mote-pop-in z-[75] rounded-[18px] p-3 text-xs ${
+        anchorRect ? 'fixed' : 'absolute left-0 top-full mt-1.5'
+      }`}
+    >
       <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
         New Saved View
       </div>
@@ -110,7 +130,7 @@ export function AddViewPopover({
           }
         }}
         placeholder="View name (optional)…"
-        className="mb-2.5 w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+        className="mote-field mb-2.5 w-full px-2.5 py-1.5 text-xs"
       />
       <div className="grid grid-cols-2 gap-1.5">
         {VIEW_LAYOUTS.map(({ type, label, desc, Icon }) => (
@@ -118,10 +138,10 @@ export function AddViewPopover({
             key={type}
             type="button"
             onClick={() => setLayout(type)}
-            className={`flex items-start gap-2 rounded-lg border p-2 text-left transition-colors cursor-pointer ${
+            className={`flex items-start gap-2 rounded-[11px] border p-2 text-left transition-colors cursor-pointer ${
               layout === type
-                ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                : 'border-[var(--mote-border)] hover:bg-zinc-500/8'
+                ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
             }`}
           >
             <Icon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -146,12 +166,14 @@ export function AddViewPopover({
       </div>
     </div>
   );
+  return anchorRect && typeof document !== 'undefined' ? createPortal(body, document.body) : body;
 }
 
 /* -------------------------------------------------------------------------- */
 /* View Options Popover (Rename, Switch Layout, Group By, Duplicate, Reorder) */
 /* -------------------------------------------------------------------------- */
 export function ViewOptionsPopover({
+  anchorRect,
   view,
   viewIndex,
   viewCount,
@@ -166,6 +188,7 @@ export function ViewOptionsPopover({
   onDelete,
   onClose,
 }: {
+  anchorRect?: DOMRect | null;
   view: CollectionViewDef;
   viewIndex: number;
   viewCount: number;
@@ -189,8 +212,25 @@ export function ViewOptionsPopover({
     if (trimmed && trimmed !== view.name) onRename(trimmed);
   };
 
-  return (
-    <div ref={ref} data-mote-child-overlay="true" className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-64 rounded-[18px] p-2.5 text-xs">
+  const w = 256;
+  const body = (
+    <div
+      ref={ref}
+      data-mote-child-overlay="true"
+      onMouseDown={(e) => e.stopPropagation()}
+      style={
+        anchorRect
+          ? {
+              left: Math.max(12, Math.min(anchorRect.left, window.innerWidth - w - 12)),
+              top: Math.min(anchorRect.bottom + 8, window.innerHeight - 320),
+              width: w,
+            }
+          : { width: w }
+      }
+      className={`mote-glass-popover mote-pop-in z-[75] rounded-[18px] p-2.5 text-xs ${
+        anchorRect ? 'fixed' : 'absolute left-0 top-full mt-1.5'
+      }`}
+    >
       <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
         View Name
       </div>
@@ -205,7 +245,7 @@ export function ViewOptionsPopover({
             onClose();
           }
         }}
-        className="mb-2.5 w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+        className="mote-field mb-2.5 w-full px-2.5 py-1.5 text-xs"
       />
 
       <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
@@ -218,10 +258,10 @@ export function ViewOptionsPopover({
             type="button"
             title={label}
             onClick={() => onChangeLayout(type)}
-            className={`flex flex-col items-center gap-0.5 rounded-lg border py-1.5 cursor-pointer ${
+            className={`flex flex-col items-center gap-0.5 rounded-[10px] border py-1.5 transition-colors cursor-pointer ${
               view.view_type === type
-                ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                : 'border-[var(--mote-border)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                : 'border-transparent bg-black/[0.025] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] dark:bg-white/[0.035]'
             }`}
           >
             <Icon className="h-3.5 w-3.5" />
@@ -237,7 +277,7 @@ export function ViewOptionsPopover({
           <select
             value={filterConfig.groupBy || groupableProps[0]?.id || ''}
             onChange={(e) => onChangeGroupBy(e.target.value)}
-            className="w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs"
+            className="mote-field w-full px-2 py-1 text-xs"
           >
             {groupableProps.map((p) => (
               <option key={p.id} value={p.id}>{p.name}</option>
@@ -297,6 +337,7 @@ export function ViewOptionsPopover({
       </div>
     </div>
   );
+  return anchorRect && typeof document !== 'undefined' ? createPortal(body, document.body) : body;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -389,17 +430,32 @@ export function FilterPopover({
       <div className="space-y-1.5">
         {config.rules.map((rule) => {
           const ops = getOperatorsForField(rule.prop, props);
-          const curOp = ops.find((o) => o.op === rule.op) || ops[0];
+          const normalizedOp =
+            rule.op === 'eq' && ops.some((o) => o.op === 'is')
+              ? 'is'
+              : rule.op === 'neq' && ops.some((o) => o.op === 'is_not')
+                ? 'is_not'
+                : rule.op;
+          const curOp = ops.find((o) => o.op === normalizedOp) || ops[0];
           const propDef = props.find((p) => p.id === rule.prop);
           const isSelectProp = propDef && (propDef.type === 'select' || propDef.type === 'status' || propDef.type === 'multi_select');
+          const isDateField =
+            rule.prop === SYS_PROP_CREATED ||
+            rule.prop === SYS_PROP_EDITED ||
+            propDef?.type === 'date' ||
+            propDef?.type === 'created_time' ||
+            propDef?.type === 'updated_time';
           const opts = isSelectProp ? parsePropertyConfig(propDef.config_json).options : [];
+          const selectVal = isSelectProp
+            ? (opts.find((o) => o.id === rule.value || o.label.toLowerCase() === rule.value.toLowerCase())?.id ?? rule.value)
+            : rule.value;
 
           return (
             <div key={rule.id} className="flex items-center gap-1.5">
               <select
                 value={rule.prop}
                 onChange={(e) => updateRule(rule.id, { prop: e.target.value })}
-                className="w-28 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-1 text-xs"
+                className="mote-field w-28 px-2 py-1 text-xs"
               >
                 {fieldOptions.map((f) => (
                   <option key={f.id} value={f.id}>{f.label}</option>
@@ -407,9 +463,9 @@ export function FilterPopover({
               </select>
 
               <select
-                value={curOp?.op || rule.op}
+                value={curOp?.op || normalizedOp}
                 onChange={(e) => updateRule(rule.id, { op: e.target.value })}
-                className="w-28 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-1 text-xs"
+                className="mote-field w-28 px-2 py-1 text-xs"
               >
                 {ops.map((o) => (
                   <option key={o.op} value={o.op}>{o.label}</option>
@@ -419,21 +475,28 @@ export function FilterPopover({
               {curOp?.needsValue && (
                 isSelectProp ? (
                   <select
-                    value={rule.value}
+                    value={selectVal}
                     onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                    className="min-w-0 flex-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-1 text-xs"
+                    className="mote-field min-w-0 flex-1 px-2 py-1 text-xs"
                   >
                     <option value="">Any…</option>
                     {opts.map((o) => (
                       <option key={o.id} value={o.id}>{o.label}</option>
                     ))}
                   </select>
+                ) : isDateField ? (
+                  <input
+                    type="date"
+                    value={rule.value.slice(0, 10)}
+                    onChange={(e) => updateRule(rule.id, { value: e.target.value })}
+                    className="mote-field min-w-0 flex-1 px-2 py-1 text-xs"
+                  />
                 ) : (
                   <input
                     value={rule.value}
                     onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                    placeholder={propDef?.type === 'date' ? 'YYYY-MM-DD' : 'Value…'}
-                    className="min-w-0 flex-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+                    placeholder="Value…"
+                    className="mote-field min-w-0 flex-1 px-2 py-1 text-xs"
                   />
                 )
               )}
@@ -515,7 +578,7 @@ export function SortPopover({
               onChange={(e) =>
                 onChange(sorts.map((s, i) => (i === idx ? { ...s, prop: e.target.value } : s)))
               }
-              className="min-w-0 flex-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs"
+              className="mote-field min-w-0 flex-1 px-2 py-1 text-xs"
             >
               {fields.map((f) => (
                 <option key={f.id} value={f.id}>{f.label}</option>
@@ -526,7 +589,7 @@ export function SortPopover({
               onChange={(e) =>
                 onChange(sorts.map((s, i) => (i === idx ? { ...s, dir: e.target.value as 'asc' | 'desc' } : s)))
               }
-              className="w-24 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-1 text-xs"
+              className="mote-field w-24 px-2 py-1 text-xs"
             >
               <option value="asc">Asc</option>
               <option value="desc">Desc</option>
@@ -728,7 +791,7 @@ export function EditPropertyModal({
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-pop-in max-h-[84vh] w-full max-w-md overflow-y-auto rounded-[26px] p-5 text-xs"
+        className="mote-glass-sheet mote-sheet-in max-h-[84vh] w-full max-w-md overflow-y-auto rounded-[26px] p-5 text-xs"
       >
         <div className="mb-4 flex items-center justify-between">
           <span className="text-sm font-semibold">Edit Property</span>
@@ -743,7 +806,7 @@ export function EditPropertyModal({
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
-          className="mb-3 w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--mote-accent)]"
+          className="mote-field mb-3 w-full px-2.5 py-1.5 text-xs"
         />
 
         <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
@@ -755,10 +818,10 @@ export function EditPropertyModal({
               key={pt.type}
               type="button"
               onClick={() => setType(pt.type)}
-              className={`rounded-lg border px-2 py-1.5 text-left text-[11px] cursor-pointer ${
+              className={`rounded-[9px] border px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
                 type === pt.type
-                  ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                  : 'border-[var(--mote-border)] hover:bg-zinc-500/8'
+                  ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                  : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
               }`}
             >
               {pt.label}
@@ -781,10 +844,10 @@ export function EditPropertyModal({
               key={v}
               type="button"
               onClick={() => setVisibility(v)}
-              className={`rounded-lg border px-2 py-1.5 text-center text-[11px] cursor-pointer ${
+              className={`rounded-[9px] border px-2 py-1.5 text-center text-[11px] transition-colors cursor-pointer ${
                 visibility === v
-                  ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                  : 'border-[var(--mote-border)] hover:bg-zinc-500/8'
+                  ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                  : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
               }`}
             >
               {label}
@@ -799,7 +862,7 @@ export function EditPropertyModal({
             </label>
             <div className="space-y-1.5">
               {options.map((opt, idx) => (
-                <div key={opt.id} className="flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1">
+                <div key={opt.id} className="mote-field flex items-center gap-1.5 px-2 py-1">
                   {/* Color dot cycle */}
                   <div className="flex items-center gap-0.5">
                     {SEMANTIC_COLORS.map((c) => (
@@ -829,7 +892,7 @@ export function EditPropertyModal({
                       onChange={(e) =>
                         setOptions((prev) => prev.map((o, i) => (i === idx ? { ...o, group: e.target.value } : o)))
                       }
-                      className="rounded border border-[var(--mote-border)] bg-transparent px-1 py-0.5 text-[10px]"
+                      className="mote-field rounded-[6px] px-1.5 py-0.5 text-[10px]"
                     >
                       <option value="to_do">To-do</option>
                       <option value="in_progress">In progress</option>
@@ -856,7 +919,7 @@ export function EditPropertyModal({
                     }
                   }}
                   placeholder="New option label…"
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+                  className="mote-field min-w-0 flex-1 px-2.5 py-1 text-xs"
                 />
                 <button
                   type="button"
@@ -926,7 +989,7 @@ export function BatchActionBar({
     : [];
 
   return (
-    <div className="mote-glass-popover mote-fade-in fixed bottom-[20px] left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full px-4 py-1.5 text-[12.5px]">
+    <div className="mote-glass-popover mote-pop-up fixed bottom-[20px] left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full px-4 py-1.5 text-[12.5px]">
       <span className="font-semibold tabular-nums text-[var(--mote-accent)]">{selectedCount} selected</span>
       <div className="h-3.5 w-px bg-[var(--mote-border)]" />
 
@@ -940,14 +1003,14 @@ export function BatchActionBar({
             Edit property
           </button>
           {editOpen && chosenProp && (
-            <div className="mote-glass-popover mote-pop-in absolute bottom-full left-0 mb-2 w-64 space-y-2 rounded-[18px] p-3">
+            <div className="mote-glass-popover mote-pop-up absolute bottom-full left-0 mb-2 w-64 space-y-2 rounded-[18px] p-3">
               <select
                 value={chosenProp.id}
                 onChange={(e) => {
                   setChosenPropId(e.target.value);
                   setChosenVal('');
                 }}
-                className="w-full rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs"
+                className="mote-field w-full px-2 py-1 text-xs"
               >
                 {props
                   .filter((p) => p.type !== 'created_time' && p.type !== 'updated_time')
@@ -991,7 +1054,7 @@ export function BatchActionBar({
                     value={chosenVal}
                     onChange={(e) => setChosenVal(e.target.value)}
                     placeholder="Value…"
-                    className="min-w-0 flex-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 text-xs outline-none"
+                    className="mote-field min-w-0 flex-1 px-2.5 py-1 text-xs"
                   />
                   <button
                     type="button"

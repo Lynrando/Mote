@@ -299,7 +299,7 @@ export function OptionPickerCell({
       )}
     >
       <div data-mote-child-overlay="true">
-        <div className="mb-1.5 flex items-center gap-1.5 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1 focus-within:border-[var(--mote-accent)]">
+        <div className="mote-field mb-1.5 flex items-center gap-1.5 px-2.5 py-1">
           <Search className="h-3 w-3 text-[var(--mote-muted)]" />
           <input
             autoFocus
@@ -510,7 +510,7 @@ export function RecordTagsCell({
             }
           }}
           placeholder="Add tag…"
-          className="w-full rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2.5 py-1 text-xs outline-none focus:border-[var(--mote-accent)]"
+          className="mote-field w-full px-2.5 py-1 text-xs"
         />
         {suggestions.length > 0 && (
           <div className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto">

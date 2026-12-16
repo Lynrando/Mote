@@ -33,7 +33,12 @@ export function DroppableZone({
 }) {
   const { isOver, setNodeRef } = useDroppable({ id, data });
   return (
-    <div ref={setNodeRef} className={`${className} ${isOver ? overClassName : ''}`}>
+    <div
+      ref={setNodeRef}
+      className={`transition-[background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-fade)] ${className} ${
+        isOver ? overClassName : ''
+      }`}
+    >
       {children}
     </div>
   );

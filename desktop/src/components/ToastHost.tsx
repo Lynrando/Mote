@@ -24,7 +24,7 @@ export function ToastHost({
         <div
           key={t.id}
           role="status"
-          className="mote-glass-popover mote-pop-in pointer-events-auto flex w-[min(356px,92vw)] items-center gap-2.5 rounded-[22px] px-[16px] py-[12px] text-[13px] leading-[19px]"
+          className="mote-glass-popover mote-toast-in pointer-events-auto flex w-[min(356px,92vw)] items-center gap-2.5 rounded-[22px] px-[16px] py-[12px] text-[13px] leading-[19px]"
         >
           {t.kind === 'error' ? (
             <OctagonX className="h-4 w-4 shrink-0 text-[var(--mote-danger)]" />
@@ -41,7 +41,7 @@ export function ToastHost({
                 void t.onUndo?.();
                 onDismiss(t.id);
               }}
-              className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[8px] border border-[var(--mote-border-strong)] bg-[var(--mote-surface-solid)]/80 px-2.5 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              className="mote-pressable inline-flex h-[24px] shrink-0 items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2.5 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" />
               Undo

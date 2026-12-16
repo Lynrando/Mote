@@ -19,6 +19,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
   let apiToken = '';
   const apiHeaders = (): Record<string, string> => (apiToken ? { 'X-Mote-Token': apiToken } : {});
   const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
 
   test.beforeAll(async () => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-e2e-'));
@@ -41,6 +42,11 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     page = await app.firstWindow();
     page.on('pageerror', (err) => {
       pageErrors.push(err.message || String(err));
+    });
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
     });
 
     await page.waitForLoadState('domcontentloaded');
@@ -309,11 +315,22 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await paletteInput.press('Enter');
     await expect(page.getByText('New Folder').first()).toBeVisible();
 
-    // Open Knowledge Graph
+    // Open Knowledge Graph: simplified single search bar, zero Global/Local/Type/Folder/Tag filter clutter
     await page.keyboard.press(`${MOD}+k`);
     await paletteInput.fill('>Open Graph');
     await paletteInput.press('Enter');
     await expect(page.getByText('Graph', { exact: true }).first()).toBeVisible();
+    await expect(page.locator('input[placeholder="Search graph…"]')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Global', exact: true })).toHaveCount(0);
+
+    // Verify redesigned Workspace Switcher popover in Sidebar footer always shows current workspace
+    await page.getByTestId('sidebar-workspace-switcher').click();
+    const wsPop = page.getByTestId('workspace-switcher-popover');
+    await expect(wsPop).toBeVisible();
+    await expect(wsPop.getByText('Workspaces')).toBeVisible();
+    await expect(wsPop.getByText('Open or Create Workspace…')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(wsPop).toBeHidden();
 
     // Navigate to our E2E note via Command Palette (scoped inside cmdk listbox) and open Split View
     await page.keyboard.press(`${MOD}+k`);
@@ -384,16 +401,22 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press(`${MOD}+,`);
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 
-    // Appearance tab: exact 4 sections (Theme, Page width, Text size, Reduce transparency) — NO Offline spellcheck!
+    // Appearance tab: unified single Liquid Glass style (3 sections: Theme, Page width, Text size; NO Reduce transparency or Offline spellcheck)
     await expect(page.getByText('Theme', { exact: true })).toBeVisible();
     await expect(page.getByText('Page width', { exact: true })).toBeVisible();
     await expect(page.getByText('Text size', { exact: true })).toBeVisible();
-    await expect(page.getByText('Reduce transparency', { exact: true })).toBeVisible();
+    await expect(page.getByText('Reduce transparency', { exact: true })).toHaveCount(0);
     await expect(page.getByText(/Offline spellcheck/i)).toHaveCount(0);
 
-    // Sync & Data tab (1:1 progressive Sync folder + Data & backup + Hidden Space + Updates + Developer tools)
+    // Measure zero-layout-shift baseline on Appearance tab (Principle 4)
+    const settingsH1 = page.getByRole('heading', { name: 'Settings' });
+    const appearH1Box = await settingsH1.boundingBox();
+    expect(appearH1Box).not.toBeNull();
+
+    // Sync & Data tab (1:1 progressive Sync folder + Workspaces + Data & backup + Hidden Space + Updates + Developer tools)
     await page.getByRole('button', { name: /Sync & Data/i }).click();
     await expect(page.getByText('Sync folder', { exact: true })).toBeVisible();
+    await expect(page.getByText('Workspaces', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /Choose…|Change…/i })).toBeVisible();
     await expect(page.getByText('Import files…')).toBeVisible();
     await expect(page.getByText('Import folder…')).toBeVisible();
@@ -402,16 +425,29 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.getByText('Updates', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /Check for updates/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Replay welcome setup/i })).toBeVisible();
+    const syncH1Box = await settingsH1.boundingBox();
+    expect(Math.abs((syncH1Box?.x ?? 0) - (appearH1Box?.x ?? 0))).toBeLessThanOrEqual(0.5);
 
-    // Shortcuts tab: unified click-to-record Global Quick Note field inside Global & Navigation + × clear button
+    // Shortcuts tab: zero horizontal jump + ALL global & in-app shortcuts editable with × clear & Reset
     await page.getByRole('button', { name: /Shortcuts/i }).click();
     await expect(page.getByText('Global & Navigation')).toBeVisible();
     await expect(page.getByText('Global Quick Note')).toBeVisible();
     await expect(page.getByText('Global Quick Note Hotkey')).toHaveCount(0);
-    const clearBtn = page.getByRole('button', { name: 'Disable global Quick Note shortcut' });
+    const shortcutsH1Box = await settingsH1.boundingBox();
+    expect(Math.abs((shortcutsH1Box?.x ?? 0) - (appearH1Box?.x ?? 0))).toBeLessThanOrEqual(0.5);
+
+    // Verify in-app shortcut (New Note) can be cleared & reset cleanly
+    await expect(page.getByTestId('shortcut-input-new_note')).toBeVisible();
+    await page.getByTestId('shortcut-clear-new_note').click();
+    await expect(page.getByTestId('shortcut-input-new_note')).toContainText('Click to set…');
+    await page.getByRole('button', { name: 'Reset all to defaults' }).click();
+    await expect(page.getByTestId('shortcut-clear-new_note')).toBeVisible();
+
+    const clearBtn = page.getByTestId('quicknote-hotkey-clear');
     if ((await clearBtn.count()) > 0) {
       await clearBtn.click();
-      await expect(page.getByText('Click to set…')).toBeVisible();
+      await expect(page.getByTestId('quicknote-hotkey-input')).toContainText('Click to set…');
+      await page.getByRole('button', { name: 'Reset', exact: true }).first().click();
     }
   });
 
@@ -505,23 +541,36 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Quick Note capture from E2E-09 should already be visible in Inbox Active stream!
     await expect(page.getByText('Quick E2E Capture')).toBeVisible();
 
-    // Inline Memos capture with interactive todo checkbox
+    // Inline Memos capture with optional document title + interactive todo checkbox + inline title editing
+    await page.getByTestId('inbox-title-input').fill('Initial Memo Title');
     const composer = page.getByTestId('inbox-composer');
     await composer.fill('Inline memo thought from E2E #memos\n- [ ] Check off directly in Inbox');
     await page.getByTestId('inbox-capture-btn').click();
+    await expect(page.getByText('Initial Memo Title')).toBeVisible();
     await expect(page.getByText('Inline memo thought from E2E')).toBeVisible();
+
+    // Inline edit title & body directly inside Inbox card
+    const memoCard = page.getByTestId('inbox-card').filter({ hasText: 'Initial Memo Title' }).first();
+    await memoCard.hover();
+    await memoCard.getByRole('button', { name: 'Edit memo' }).click();
+    await page.getByTestId('inbox-inline-title').fill('Edited Inbox Title');
+    await page.getByTestId('inbox-inline-save').click();
+    await expect(page.getByText('Edited Inbox Title')).toBeVisible();
+
     const inboxTodo = page.locator('input.mote-checkbox[aria-label="Check off directly in Inbox"]');
     await expect(inboxTodo).toBeVisible();
     await inboxTodo.click();
     await expect(inboxTodo).toBeChecked();
 
-    // Open Policy popover, inspect 3-step diagram, and switch Stage 1 to 14d
+    // Open Policy popover, inspect 3-step diagram, verify no Off / disable options exist, and switch Stage 1 to 14d
     await page.getByTestId('inbox-policy-trigger').click();
     const pop = page.getByTestId('inbox-policy-popover');
     await expect(pop).toBeVisible();
     await expect(pop.getByText('Active', { exact: true })).toBeVisible();
     await expect(pop.getByText('Stale', { exact: true })).toBeVisible();
     await expect(pop.getByText('Trash', { exact: true })).toBeVisible();
+    await expect(pop.getByRole('button', { name: 'Off', exact: true })).toHaveCount(0);
+    await expect(pop.getByRole('switch', { name: 'Enable Inbox auto-lifecycle' })).toHaveCount(0);
     await pop.getByRole('button', { name: '14d', exact: true }).first().click();
 
     await expect
@@ -531,6 +580,16 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
         return pol.stale_after_days;
       })
       .toBe(14);
+
+    // Backend HTTP API also rejects turning off any auto-transition stage or disabling lifecycle
+    for (const badBody of [{ enabled: false }, { stale_after_days: 0 }, { auto_delete_after_days: 0 }]) {
+      const badRes = await fetch(`${apiBaseUrl}/api/v1/inbox/policy`, {
+        method: 'PATCH',
+        headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(badBody),
+      });
+      expect(badRes.status).toBe(400);
+    }
     await page.keyboard.press('Escape');
 
     // Graduate "Quick E2E Capture" out of Inbox -> Workspace Root (clears inbox_state)
@@ -593,8 +652,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press('Escape');
   });
 
-  test('E2E-13: Unified Agent Memory Collection, Side-Peek Tahoe Checkbox & External Export', async () => {
-    // Add a pinned memory via API so we verify recall + Side-Peek Tahoe Checkbox + fenced export
+  test('E2E-13: Lean System Memory Collection, Side-Peek Tahoe Checkbox & Cross-Agent Recall', async () => {
+    // Add a pinned memory via API so we verify lean 5-prop schema, Side-Peek Tahoe Checkbox, and recall
     const remRes = await fetch(`${apiBaseUrl}/api/v1/memory`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...apiHeaders() },
@@ -602,10 +661,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
         title: 'Never use sparkles icon in Mote UI',
         content: 'Enforced across all desktop components.',
         kind: 'rule',
-        scope: 'project',
         project: 'Mote',
         source_agent: 'claude',
-        confidence: 'high',
         pinned: true,
       }),
     });
@@ -614,34 +671,28 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.getByTestId('sidebar-memory').click();
     await expect(page.getByRole('heading', { name: 'Memory' })).toBeVisible();
     await expect(page.getByText('Never use sparkles icon in Mote UI').first()).toBeVisible();
+    // Default Memory "All" view must have ZERO cluttered system-field filter/sort chips and ZERO Sync Agents chrome
+    await expect(page.getByText(/__sys_edited|Status is not/i)).toHaveCount(0);
+    await expect(page.getByTestId('memory-sync-trigger')).toHaveCount(0);
 
-    // Open Side-Peek for the memory record and verify circular Tahoe Checkbox (mote-checkbox)
+    // Open Side-Peek for the memory record and verify lean schema (zero hidden bloat properties) & Tahoe Checkbox
     await page.getByText('Never use sparkles icon in Mote UI').first().click();
     await expect(page.locator('input.mote-checkbox').first()).toBeVisible();
+    await expect(page.getByText(/Show \d+ hidden propert/i)).toHaveCount(0);
     // Verify ZERO unstyled raw checkboxes exist anywhere in the DOM
     const unstyledCheckboxes = await page.locator('input[type="checkbox"]:not(.mote-checkbox)').count();
     expect(unstyledCheckboxes).toBe(0);
     await page.keyboard.press('Escape');
 
-    // Open Sync Agents popover, preview dry-run, and export fenced block to a temp CLAUDE.md
-    const exportFile = path.join(tmpRoot, 'CLAUDE.md');
-    fs.writeFileSync(exportFile, '# Existing Manual Rules\n\nKeep me intact.\n', 'utf8');
-    await page.getByTestId('memory-sync-trigger').click();
-    const memPop = page.getByTestId('memory-sync-popover');
-    await expect(memPop).toBeVisible();
-    await memPop.locator('input[placeholder="Optional custom .md / rules path…"]').fill(exportFile);
-    await page.getByTestId('memory-preview-btn').click();
-    await expect(page.getByTestId('memory-preview-box')).toBeVisible();
-    await page.getByTestId('memory-export-btn').click();
-
-    await expect
-      .poll(() => {
-        const txt = fs.readFileSync(exportFile, 'utf8');
-        return txt.includes('<!-- mote:memory:start -->') && txt.includes('Never use sparkles icon in Mote UI');
-      })
-      .toBe(true);
-    expect(fs.readFileSync(exportFile, 'utf8')).toContain('Keep me intact.');
-    await page.keyboard.press('Escape');
+    // Verify cross-agent recall directly against Mote's single Memory source of truth
+    const recallRes = await fetch(`${apiBaseUrl}/api/v1/memory/recall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...apiHeaders() },
+      body: JSON.stringify({ query: 'sparkles icon UI', project: 'Mote', limit: 5 }),
+    });
+    expect(recallRes.status).toBe(200);
+    const recalled = (await recallRes.json()) as { items: Array<{ title: string }> };
+    expect(recalled.items[0]?.title).toBe('Never use sparkles icon in Mote UI');
   });
 
   test('E2E-14: Workspace Lint Modal via Command Palette & Live MCP 130-Tool Verification', async () => {
@@ -796,5 +847,194 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
     // Global invariant: zero uncaught page errors across the entire E2E session
     expect(pageErrors).toEqual([]);
+  });
+
+  test('E2E-16: Motion System — Sliding Glass Pills, Hover Lens Enter/Exit, 120fps Direct-DOM Resize & Directional Overlays', async () => {
+    // Helper: verify SegmentedGlassPill's single sliding bubble aligns cleanly over the active button
+    const assertSlidingBubbleAligned = async (groupAriaLabel: string, activeButtonName: string | RegExp) => {
+      const group = page.locator(`[role="group"][aria-label="${groupAriaLabel}"]`).first();
+      await expect(group).toBeVisible();
+      const indicator = group.locator('.mote-glass-bubble').first();
+      await expect(indicator).toBeVisible();
+      const btn = group.getByRole('button', { name: activeButtonName }).first();
+      await expect(btn).toHaveAttribute('aria-pressed', 'true');
+      // Wait for spring transition (200ms) to settle before measuring exact alignment
+      await page.waitForTimeout(260);
+      const indBox = await indicator.boundingBox();
+      const btnBox = await btn.boundingBox();
+      expect(indBox).not.toBeNull();
+      expect(btnBox).not.toBeNull();
+      expect(Math.abs((indBox?.x ?? 0) - (btnBox?.x ?? 0))).toBeLessThanOrEqual(2);
+      expect(Math.abs((indBox?.width ?? 0) - (btnBox?.width ?? 0))).toBeLessThanOrEqual(2);
+    };
+
+    // 1. Verify unified Apple Tahoe motion CSS tokens exist on :root
+    const motionTokens = await page.evaluate(() => {
+      const cs = getComputedStyle(document.documentElement);
+      return {
+        spring: cs.getPropertyValue('--mote-ease-spring').trim(),
+        snappy: cs.getPropertyValue('--mote-ease-snappy').trim(),
+        durHover: cs.getPropertyValue('--mote-dur-hover').trim(),
+        durNormal: cs.getPropertyValue('--mote-dur-normal').trim(),
+        durSheet: cs.getPropertyValue('--mote-dur-sheet').trim(),
+      };
+    });
+    expect(motionTokens.spring).toContain('cubic-bezier');
+    expect(motionTokens.snappy).toContain('cubic-bezier');
+    expect(motionTokens.durHover).toMatch(/^(105ms|0?\.105s)$/);
+    expect(motionTokens.durNormal).toMatch(/^(190ms|0?\.19s)$/);
+    expect(motionTokens.durSheet).toMatch(/^(225ms|0?\.225s)$/);
+
+    // 2. Home SegmentedGlassPill glide: All <-> Favorites and Grid <-> List
+    await page.getByRole('button', { name: 'Workspace' }).first().click();
+    await assertSlidingBubbleAligned('Browse filter', 'All');
+    await page.locator('[role="group"][aria-label="Browse filter"]').getByRole('button', { name: 'Favorites' }).click();
+    await assertSlidingBubbleAligned('Browse filter', 'Favorites');
+    await page.locator('[role="group"][aria-label="Browse filter"]').getByRole('button', { name: 'All' }).click();
+    await assertSlidingBubbleAligned('Browse filter', 'All');
+
+    await assertSlidingBubbleAligned('View layout', 'Grid view');
+    await page.locator('[role="group"][aria-label="View layout"]').getByRole('button', { name: 'List view' }).click();
+    await assertSlidingBubbleAligned('View layout', 'List view');
+    await page.locator('[role="group"][aria-label="View layout"]').getByRole('button', { name: 'Grid view' }).click();
+    await assertSlidingBubbleAligned('View layout', 'Grid view');
+
+    // 3. Bottom floating Batch Select bar uses directional .mote-pop-up and closes on Esc
+    await page.locator('button[aria-label="Select items"]').click();
+    const batchBar = page.locator('.mote-pop-up', { hasText: 'selected' }).first();
+    await expect(batchBar).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(batchBar).toBeHidden();
+
+    // 4. Direct-DOM 120fps Sidebar drag resize + global cursor/iframe lock cleanup
+    const sidebarAside = page.locator('aside.mote-glass-sidebar:not(.mote-glass-sidebar-floating)').first();
+    await expect(sidebarAside).toBeVisible();
+    const origSidebarBox = await sidebarAside.boundingBox();
+    const resizer = page.locator('div[title="Drag to resize sidebar"]').first();
+    const resizerBox = await resizer.boundingBox();
+    expect(origSidebarBox).not.toBeNull();
+    expect(resizerBox).not.toBeNull();
+
+    const startX = (resizerBox?.x ?? 0) + (resizerBox?.width ?? 0) / 2;
+    const startY = (resizerBox?.y ?? 0) + (resizerBox?.height ?? 0) / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 44, startY, { steps: 6 });
+    // Verify body drag-lock is active during resize (prevents text selection & iframe event capture)
+    expect(await page.evaluate(() => document.body.classList.contains('mote-resizing-col'))).toBe(true);
+    await page.mouse.up();
+    // Verify body drag-lock cleans up immediately on release
+    expect(await page.evaluate(() => document.body.classList.contains('mote-resizing-col'))).toBe(false);
+    const resizedSidebarBox = await sidebarAside.boundingBox();
+    expect((resizedSidebarBox?.width ?? 0) - (origSidebarBox?.width ?? 0)).toBeGreaterThanOrEqual(30);
+
+    // Drag sidebar back to default width cleanly
+    const resizerAfter = await resizer.boundingBox();
+    const backX = (resizerAfter?.x ?? 0) + (resizerAfter?.width ?? 0) / 2;
+    await page.mouse.move(backX, startY);
+    await page.mouse.down();
+    await page.mouse.move(backX - 44, startY, { steps: 4 });
+    await page.mouse.up();
+
+    // 5. Split View direct-DOM resize + lock cleanup
+    await page.keyboard.press(`${MOD}+Alt+\\`);
+    const splitResizer = page.locator('div[title="Drag to resize split view"]').first();
+    await expect(splitResizer).toBeVisible();
+    const splitBox = await splitResizer.boundingBox();
+    expect(splitBox).not.toBeNull();
+    const sx = (splitBox?.x ?? 0) + (splitBox?.width ?? 0) / 2;
+    const sy = (splitBox?.y ?? 0) + (splitBox?.height ?? 0) / 2;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx + 60, sy, { steps: 5 });
+    expect(await page.evaluate(() => document.body.classList.contains('mote-resizing-col'))).toBe(true);
+    await page.mouse.up();
+    expect(await page.evaluate(() => document.body.classList.contains('mote-resizing-col'))).toBe(false);
+    await page.locator('button[title="Close split view"]').click();
+    await expect(splitResizer).toBeHidden();
+
+    // 6. Hover Sidebar Lens smooth GPU enter (data-open="true") AND exit unmount
+    await page.keyboard.press(`${MOD}+\\`);
+    const sidebarToggle = page.locator('button[title^="Sidebar ("]');
+    await expect(sidebarToggle).toBeVisible();
+    const toggleBefore = await sidebarToggle.boundingBox();
+    await sidebarToggle.hover();
+    const hoverLens = page.locator('aside.mote-sidebar-lens');
+    await expect(hoverLens).toBeVisible();
+    await expect(hoverLens).toHaveAttribute('data-open', 'true');
+    const toggleAfter = await sidebarToggle.boundingBox();
+    expect(Math.abs((toggleAfter?.x ?? 0) - (toggleBefore?.x ?? 0))).toBeLessThanOrEqual(1);
+    // Move mouse away -> smooth GPU exit and clean unmount
+    await page.mouse.move(800, 400);
+    await expect(hoverLens).toHaveCount(0, { timeout: 2000 });
+    // Re-dock cleanly
+    await sidebarToggle.click();
+    await expect(sidebarAside).toBeVisible();
+
+    // 7. Centered modal sheets use .mote-sheet-in (Command Palette & Shortcuts Modal)
+    await page.keyboard.press(`${MOD}+k`);
+    await expect(page.locator('.mote-glass-sheet.mote-sheet-in').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.mote-glass-sheet.mote-sheet-in')).toHaveCount(0);
+
+    await page.keyboard.press(`${MOD}+/`);
+    await expect(page.locator('.mote-glass-sheet.mote-sheet-in', { hasText: 'Shortcuts' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.mote-glass-sheet.mote-sheet-in')).toHaveCount(0);
+
+    // 8. Settings SegmentedGlassPill (sections + Text size) & zero-re-render scroll header fade
+    await page.keyboard.press(`${MOD}+,`);
+    await assertSlidingBubbleAligned('Settings sections', 'Appearance');
+    await assertSlidingBubbleAligned('Text size', 'Default');
+    await page.locator('[role="group"][aria-label="Text size"]').getByRole('button', { name: 'Large' }).click();
+    await assertSlidingBubbleAligned('Text size', 'Large');
+    await page.locator('[role="group"][aria-label="Text size"]').getByRole('button', { name: 'Default' }).click();
+    await assertSlidingBubbleAligned('Text size', 'Default');
+
+    await page.locator('[role="group"][aria-label="Settings sections"]').getByRole('button', { name: /Shortcuts/i }).click();
+    await assertSlidingBubbleAligned('Settings sections', /Shortcuts/i);
+
+    // Scroll Settings -> verify direct-DOM header fade & smooth topbar scroll-edge veil opacity
+    const settingsScroll = page.locator('[data-mote-scroll="primary"]').first();
+    await settingsScroll.evaluate((el) => {
+      el.scrollTop = 120;
+      el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    await page.waitForTimeout(220);
+    const scrollEdgeOpacity = await page.locator('.mote-topbar-scroll-edge').evaluate((el) => Number(getComputedStyle(el).opacity));
+    expect(scrollEdgeOpacity).toBeGreaterThan(0.9);
+    await settingsScroll.evaluate((el) => {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    await page.waitForTimeout(220);
+    const scrollEdgeTopOpacity = await page.locator('.mote-topbar-scroll-edge').evaluate((el) => Number(getComputedStyle(el).opacity));
+    expect(scrollEdgeTopOpacity).toBeLessThan(0.1);
+
+    // Return to Home & open a note to verify Find & Replace .mote-pop-in
+    await page.getByRole('button', { name: 'Back' }).first().click();
+    await page.getByText('Welcome to Mote').first().click();
+    await expect(page.locator('.mote-prose')).toBeVisible();
+    await page.keyboard.press(`${MOD}+f`);
+    const findBar = page.locator('.mote-pop-in', { has: page.locator('input[placeholder="Find in note…"]') });
+    await expect(findBar).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(findBar).toBeHidden();
+
+    // 9. Whiteboard center-anchored smooth camera zoom buttons
+    await page.getByText('System Architecture').first().click();
+    const zoomInBtn = page.locator('button[title="Zoom in"]').first();
+    await expect(zoomInBtn).toBeVisible();
+    await zoomInBtn.click();
+    await page.waitForTimeout(240);
+    const zoomResetBtn = page.locator('button[title^="Reset to 100%"]').first();
+    await expect(zoomResetBtn).not.toHaveText('100%');
+    await zoomResetBtn.click();
+    await page.waitForTimeout(240);
+    await expect(zoomResetBtn).toHaveText('100%');
+
+    // Final global invariants: zero page errors & zero console errors across all 16 E2E tests!
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
   });
 });

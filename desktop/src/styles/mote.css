@@ -8,13 +8,13 @@
 :root {
   color-scheme: light;
   --mote-bg: #cfe1f8;
-  --mote-canvas-veil: rgba(252, 254, 255, 0.76);
+  --mote-canvas-veil: rgba(252, 254, 255, 0.72);
   --mote-canvas-solid: #ffffff;
-  --mote-surface: rgba(255, 255, 255, 0.68);
+  --mote-surface: rgba(255, 255, 255, 0.58);
   --mote-surface-solid: #f9fcff;
   --mote-surface-subtle: rgba(15, 28, 56, 0.045);
-  --mote-card: rgba(255, 255, 255, 0.80);
-  --mote-sidebar: rgba(246, 250, 255, 0.70);
+  --mote-card: rgba(255, 255, 255, 0.66);
+  --mote-sidebar: rgba(246, 250, 255, 0.58);
   --mote-fg: #0a0a0a;
   --mote-text: #1f2225;
   --mote-muted: #737373;
@@ -41,20 +41,31 @@
   --mote-shadow-float: 0 0 0 0.5px rgba(24, 52, 108, 0.095), 0 4px 14px -2px rgba(18, 44, 94, 0.10), 0 14px 28px -6px rgba(28, 62, 132, 0.18);
   --mote-shadow-sheet: 0 0 0 0.5px rgba(24, 52, 108, 0.10), 0 6px 18px -3px rgba(16, 42, 96, 0.12), 0 20px 38px -8px rgba(24, 58, 128, 0.24);
   --mote-shadow-accent: 0 2px 6px -1px rgba(0, 108, 255, 0.18), 0 6px 14px -3px rgba(0, 122, 255, 0.24);
-  --mote-glass-blur: blur(14px) saturate(165%);
+  --mote-glass-blur: blur(26px) saturate(205%);
   --mote-font-scale: 1;
+
+  /* Unified Apple macOS 26 Tahoe Motion Tokens (single source of truth) */
+  --mote-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --mote-ease-snappy: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --mote-ease-bounce: cubic-bezier(0.34, 1.38, 0.64, 1);
+  --mote-ease-fade: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --mote-dur-instant: 75ms;
+  --mote-dur-hover: 105ms;
+  --mote-dur-fast: 140ms;
+  --mote-dur-normal: 190ms;
+  --mote-dur-sheet: 225ms;
 }
 
 .dark {
   color-scheme: dark;
   --mote-bg: #0d1220;
-  --mote-canvas-veil: rgba(12, 18, 34, 0.72);
+  --mote-canvas-veil: rgba(11, 17, 33, 0.68);
   --mote-canvas-solid: #151a26;
-  --mote-surface: rgba(24, 33, 53, 0.68);
+  --mote-surface: rgba(22, 32, 54, 0.56);
   --mote-surface-solid: #182032;
   --mote-surface-subtle: rgba(255, 255, 255, 0.065);
-  --mote-card: rgba(24, 35, 58, 0.66);
-  --mote-sidebar: rgba(20, 29, 50, 0.70);
+  --mote-card: rgba(22, 34, 60, 0.54);
+  --mote-sidebar: rgba(18, 28, 50, 0.56);
   --mote-fg: #fafafa;
   --mote-text: #fafafa;
   --mote-muted: #a1a1a1;
@@ -81,20 +92,7 @@
   --mote-shadow-float: 0 0 0 0.5px rgba(0, 0, 0, 0.42), 0 5px 16px -2px rgba(0, 0, 0, 0.48), 0 16px 32px -6px rgba(2, 6, 20, 0.66);
   --mote-shadow-sheet: 0 0 0 0.5px rgba(0, 0, 0, 0.46), 0 8px 20px -3px rgba(0, 0, 0, 0.58), 0 22px 42px -8px rgba(1, 4, 16, 0.76);
   --mote-shadow-accent: 0 2px 8px -1px rgba(48, 148, 255, 0.20), 0 7px 16px -3px rgba(32, 124, 255, 0.28);
-  --mote-glass-blur: blur(14px) saturate(170%);
-}
-
-[data-opaque="true"] {
-  --mote-canvas-veil: var(--mote-canvas-solid);
-  --mote-surface: var(--mote-surface-solid);
-  --mote-card: #f9fcff;
-  --mote-sidebar: #e8f0fb;
-  --mote-glass-blur: none;
-}
-
-.dark[data-opaque="true"] {
-  --mote-card: #1a2338;
-  --mote-sidebar: #151e32;
+  --mote-glass-blur: blur(26px) saturate(210%);
 }
 
 [data-font-scale="small"] {
@@ -134,16 +132,12 @@ body,
 
 .dark .mote-app-bg {
   background:
-    radial-gradient(62% 62% at 14% 12%, rgba(36, 134, 255, 0.52) 0%, rgba(28, 96, 224, 0.22) 48%, transparent 100%),
-    radial-gradient(56% 56% at 84% 16%, rgba(148, 86, 255, 0.44) 0%, rgba(104, 62, 208, 0.18) 50%, transparent 100%),
-    radial-gradient(46% 46% at 50% 26%, rgba(42, 198, 240, 0.26) 0%, transparent 100%),
-    radial-gradient(58% 58% at 18% 88%, rgba(22, 196, 188, 0.38) 0%, rgba(16, 132, 146, 0.14) 52%, transparent 100%),
-    radial-gradient(52% 52% at 86% 84%, rgba(186, 84, 214, 0.28) 0%, transparent 100%),
+    radial-gradient(62% 62% at 14% 12%, rgba(38, 140, 255, 0.58) 0%, rgba(28, 96, 224, 0.24) 48%, transparent 100%),
+    radial-gradient(56% 56% at 84% 16%, rgba(154, 92, 255, 0.50) 0%, rgba(104, 62, 208, 0.20) 50%, transparent 100%),
+    radial-gradient(46% 46% at 50% 26%, rgba(44, 206, 246, 0.30) 0%, transparent 100%),
+    radial-gradient(58% 58% at 18% 88%, rgba(24, 204, 196, 0.44) 0%, rgba(16, 132, 146, 0.16) 52%, transparent 100%),
+    radial-gradient(52% 52% at 86% 84%, rgba(196, 92, 224, 0.32) 0%, transparent 100%),
     linear-gradient(138deg, #07132c 0%, #0d102a 46%, #051a27 100%);
-}
-
-[data-opaque="true"] .mote-app-bg {
-  background: var(--mote-bg);
 }
 
 /* Modal Scrim (1:1 main/design/dialog.go — no full-screen viewport blur) */
@@ -156,16 +150,10 @@ body,
 
 /* Topbar Scroll-Edge Gradient Veil (1:1 backup/mygo-0.1.1 glass.go ApplyScrollEdge — full-bleed behind sidebar) */
 .mote-topbar-scroll-edge {
-  background: linear-gradient(180deg, rgba(252, 254, 255, 0.67) 0%, rgba(252, 254, 255, 0.33) 54%, transparent 100%);
+  background: linear-gradient(180deg, rgba(252, 254, 255, 0.62) 0%, rgba(252, 254, 255, 0.28) 54%, transparent 100%);
 }
 .dark .mote-topbar-scroll-edge {
-  background: linear-gradient(180deg, rgba(12, 18, 34, 0.63) 0%, rgba(12, 18, 34, 0.32) 54%, transparent 100%);
-}
-[data-opaque="true"] .mote-topbar-scroll-edge {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.72) 65%, transparent 100%);
-}
-.dark[data-opaque="true"] .mote-topbar-scroll-edge {
-  background: linear-gradient(180deg, rgba(21, 26, 38, 0.94) 0%, rgba(21, 26, 38, 0.72) 65%, transparent 100%);
+  background: linear-gradient(180deg, rgba(12, 18, 34, 0.58) 0%, rgba(12, 18, 34, 0.28) 54%, transparent 100%);
 }
 
 /* Route Stage Veil: transparent on Home/Graph/Settings, calm frosted veil on Note/Collection */
@@ -176,115 +164,96 @@ body,
   background: var(--mote-canvas-solid);
 }
 
-/* Tier 1: Floating Liquid Glass Capsule (Topbar breadcrumbs, Search pill, Tool clusters — 1:1 mygo-0.1.1) */
+/* Tier 1: Floating Liquid Glass Capsule (Topbar breadcrumbs, Search pill, Tool clusters — Apple macOS 26 Tahoe) */
 .mote-glass-pill {
-  background: rgba(255, 255, 255, 0.66);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(248, 252, 255, 0.48) 100%);
   -webkit-backdrop-filter: var(--mote-glass-blur);
   backdrop-filter: var(--mote-glass-blur);
-  border: 0.9px solid rgba(255, 255, 255, 0.90);
+  border: 0.9px solid rgba(255, 255, 255, 0.88);
   box-shadow:
-    inset 0 0.75px 0 rgba(255, 255, 255, 0.48),
-    inset 0 -0.75px 0 rgba(255, 255, 255, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -0.85px 0 rgba(255, 255, 255, 0.44),
     var(--mote-shadow-pill);
+}
+button.mote-glass-pill,
+a.mote-glass-pill {
+  transition:
+    transform var(--mote-dur-hover) var(--mote-ease-snappy),
+    background-color var(--mote-dur-hover) var(--mote-ease-fade),
+    border-color var(--mote-dur-hover) var(--mote-ease-fade),
+    color var(--mote-dur-hover) var(--mote-ease-fade),
+    opacity var(--mote-dur-hover) var(--mote-ease-fade);
+}
+button.mote-glass-pill:active:not(:disabled),
+a.mote-glass-pill:active {
+  transform: scale(0.965);
+  transition-duration: var(--mote-dur-instant);
 }
 .dark .mote-glass-pill {
-  background: rgba(30, 40, 62, 0.58);
+  background: linear-gradient(180deg, rgba(34, 48, 78, 0.56) 0%, rgba(20, 30, 52, 0.44) 100%);
   border-color: rgba(255, 255, 255, 0.16);
   box-shadow:
-    inset 0 0.75px 0 rgba(236, 246, 255, 0.28),
-    inset 0 -0.75px 0 rgba(236, 246, 255, 0.28),
+    inset 0 1px 0 rgba(236, 246, 255, 0.24),
+    inset 0 -0.85px 0 rgba(168, 210, 255, 0.12),
     var(--mote-shadow-pill);
-}
-[data-opaque="true"] .mote-glass-pill {
-  background: #f1f6fe;
-  border-color: var(--mote-border);
-  box-shadow: var(--mote-shadow-pill);
-}
-.dark[data-opaque="true"] .mote-glass-pill {
-  background: #1e283e;
-  border-color: var(--mote-border);
-  box-shadow: var(--mote-shadow-pill);
 }
 
 /* Active Glass Bubble inside segmented Liquid Glass pills & active sidebar rows */
 .mote-glass-bubble {
-  background: rgba(255, 255, 255, 0.88);
-  border: 0.8px solid rgba(255, 255, 255, 0.94);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(248, 252, 255, 0.82) 100%);
+  border: 0.85px solid rgba(255, 255, 255, 0.96);
   box-shadow:
     0 0 0 0.5px rgba(24, 52, 108, 0.08),
-    inset 0 0.75px 0 #ffffff,
-    inset 0 -0.75px 0 rgba(255, 255, 255, 0.55),
-    0 2px 8px -1px rgba(24, 56, 120, 0.12);
+    inset 0 1px 0 #ffffff,
+    inset 0 -0.75px 0 rgba(255, 255, 255, 0.62),
+    0 2px 8px -1px rgba(24, 56, 120, 0.13);
 }
 .dark .mote-glass-bubble {
-  background: rgba(255, 255, 255, 0.15);
-  border: 0.8px solid rgba(255, 255, 255, 0.18);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.19) 0%, rgba(210, 230, 255, 0.12) 100%);
+  border: 0.85px solid rgba(255, 255, 255, 0.24);
   box-shadow:
     0 0 0 0.5px rgba(0, 0, 0, 0.36),
-    inset 0 0.75px 0 rgba(255, 255, 255, 0.20),
-    inset 0 -0.75px 0 rgba(168, 210, 255, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -0.75px 0 rgba(168, 210, 255, 0.14),
     0 2px 8px -1px rgba(0, 0, 0, 0.38);
 }
-[data-opaque="true"] .mote-glass-bubble {
-  background: #ffffff;
-  border-color: var(--mote-border);
-}
-.dark[data-opaque="true"] .mote-glass-bubble {
-  background: #28354f;
-  border-color: var(--mote-border-strong);
-}
 
-/* Tier 2: Freestanding 24px Rounded Liquid Glass Sidebar Island (170° vertical glass gradient, 1:1 mygo-0.1.1) */
+/* Tier 2: Freestanding 24px Rounded Liquid Glass Sidebar Island (170° refractive glass gradient) */
 .mote-glass-sidebar {
-  background: linear-gradient(170deg, rgba(248, 252, 255, 0.74) 0%, rgba(242, 248, 254, 0.66) 48%, rgba(246, 250, 255, 0.76) 100%);
-  border: 0.75px solid rgba(255, 255, 255, 0.88);
+  background: linear-gradient(168deg, rgba(252, 254, 255, 0.66) 0%, rgba(242, 249, 255, 0.54) 48%, rgba(248, 252, 255, 0.64) 100%);
+  -webkit-backdrop-filter: blur(28px) saturate(205%);
+  backdrop-filter: blur(28px) saturate(205%);
+  border: 0.9px solid rgba(255, 255, 255, 0.88);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -0.9px 0 rgba(236, 246, 255, 0.70),
+    inset 1px 0 0 rgba(255, 255, 255, 0.55),
+    inset 0 -0.9px 0 rgba(236, 246, 255, 0.64),
     var(--mote-shadow-float);
 }
 .mote-glass-sidebar-floating {
-  background: linear-gradient(170deg, rgba(248, 252, 255, 0.86) 0%, rgba(242, 248, 254, 0.80) 48%, rgba(246, 250, 255, 0.88) 100%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  background: linear-gradient(168deg, rgba(252, 254, 255, 0.78) 0%, rgba(244, 250, 255, 0.70) 48%, rgba(248, 252, 255, 0.78) 100%);
+  -webkit-backdrop-filter: blur(32px) saturate(215%);
+  backdrop-filter: blur(32px) saturate(215%);
   border: 1px solid rgba(255, 255, 255, 0.92);
-  animation: moteSidebarFloatIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .dark .mote-glass-sidebar {
-  background: linear-gradient(170deg, rgba(24, 35, 58, 0.74) 0%, rgba(18, 27, 46, 0.66) 48%, rgba(16, 24, 42, 0.76) 100%);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(168deg, rgba(26, 39, 68, 0.62) 0%, rgba(16, 26, 48, 0.50) 48%, rgba(16, 24, 44, 0.60) 100%);
+  border-color: rgba(255, 255, 255, 0.15);
   box-shadow:
-    inset 0 1px 0 rgba(240, 248, 255, 0.32),
-    inset 0 -0.9px 0 rgba(176, 206, 255, 0.16),
+    inset 0 1px 0 rgba(240, 248, 255, 0.24),
+    inset 1px 0 0 rgba(200, 224, 255, 0.10),
+    inset 0 -0.9px 0 rgba(176, 206, 255, 0.14),
     var(--mote-shadow-float);
 }
 .dark .mote-glass-sidebar-floating {
-  background: linear-gradient(170deg, rgba(24, 35, 58, 0.86) 0%, rgba(18, 27, 46, 0.82) 48%, rgba(16, 24, 42, 0.88) 100%);
-  border-color: rgba(255, 255, 255, 0.18);
-}
-[data-opaque="true"] .mote-glass-sidebar {
-  background: #e8f0fb;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-color: var(--mote-border);
-}
-[data-opaque="true"] .mote-glass-sidebar-floating {
-  background: #f0f6fe;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-color: var(--mote-border);
-}
-.dark[data-opaque="true"] .mote-glass-sidebar {
-  background: #151e32;
-}
-.dark[data-opaque="true"] .mote-glass-sidebar-floating {
-  background: #182135;
+  background: linear-gradient(168deg, rgba(26, 39, 68, 0.76) 0%, rgba(16, 26, 48, 0.68) 48%, rgba(16, 24, 44, 0.76) 100%);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
-@keyframes moteSidebarFloatIn {
+@keyframes moteSidebarDockIn {
   from {
     opacity: 0;
-    transform: translateX(-14px);
+    transform: translate3d(-12px, 0, 0);
   }
   to {
     opacity: 1;
@@ -292,115 +261,104 @@ body,
   }
 }
 
+.mote-sidebar-dock-in {
+  animation: moteSidebarDockIn var(--mote-dur-sheet) var(--mote-ease-spring) both;
+}
+
+/* Hover-revealed Floating Sidebar Lens: smooth GPU enter & exit with zero abrupt unmount pop */
+.mote-sidebar-lens {
+  transform-origin: top left;
+  transition:
+    opacity var(--mote-dur-normal) var(--mote-ease-spring),
+    transform var(--mote-dur-sheet) var(--mote-ease-spring);
+  will-change: opacity, transform;
+}
+.mote-sidebar-lens[data-open="false"] {
+  opacity: 0;
+  transform: translate3d(-14px, 0, 0) scale(0.985);
+  pointer-events: none;
+}
+.mote-sidebar-lens[data-open="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
 /* Tier 3: Liquid Glass Popover & Context Menus (18px radius) */
 .mote-glass {
-  background: rgba(254, 255, 255, 0.94);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.94);
+  background: linear-gradient(168deg, rgba(254, 255, 255, 0.86) 0%, rgba(248, 252, 255, 0.78) 100%);
+  -webkit-backdrop-filter: blur(28px) saturate(205%);
+  backdrop-filter: blur(28px) saturate(205%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    inset 0 -0.9px 0 rgba(255, 255, 255, 0.50),
+    inset 0 -0.9px 0 rgba(255, 255, 255, 0.52),
     var(--mote-shadow-float);
 }
 .dark .mote-glass {
-  background: rgba(24, 33, 53, 0.94);
-  border-color: rgba(255, 255, 255, 0.15);
+  background: linear-gradient(168deg, rgba(26, 37, 62, 0.84) 0%, rgba(18, 27, 46, 0.76) 100%);
+  border-color: rgba(255, 255, 255, 0.19);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -0.9px 0 rgba(168, 210, 255, 0.10),
+    inset 0 1px 0 rgba(240, 248, 255, 0.26),
+    inset 0 -0.9px 0 rgba(168, 210, 255, 0.14),
     var(--mote-shadow-float);
 }
-[data-opaque="true"] .mote-glass {
-  background: #f9fcff;
-  border-color: var(--mote-border-strong);
-}
-.dark[data-opaque="true"] .mote-glass {
-  background: #1c2539;
-}
 
-/* Tier 3b: High-Legibility Liquid Glass Popover & Modal Surfaces (prevents text bleed-through in Light & Dark) */
+/* Tier 3b: High-Legibility Liquid Glass Popover & Modal Surfaces (frosted blur + luminous rim, zero bleed-through) */
 .mote-glass-popover {
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid var(--mote-border);
+  background: linear-gradient(168deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 252, 255, 0.82) 100%);
+  -webkit-backdrop-filter: blur(30px) saturate(205%);
+  backdrop-filter: blur(30px) saturate(205%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -0.85px 0 rgba(255, 255, 255, 0.50),
     var(--mote-shadow-float);
 }
 .dark .mote-glass-popover {
-  background: rgba(24, 33, 53, 0.96);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: linear-gradient(168deg, rgba(26, 37, 62, 0.86) 0%, rgba(18, 27, 46, 0.80) 100%);
+  border-color: rgba(255, 255, 255, 0.18);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 1px 0 rgba(240, 248, 255, 0.24),
+    inset 0 -0.85px 0 rgba(168, 210, 255, 0.12),
     var(--mote-shadow-float);
 }
-[data-opaque="true"] .mote-glass-popover {
-  background: #ffffff;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-color: var(--mote-border-strong);
-}
-.dark[data-opaque="true"] .mote-glass-popover {
-  background: #1b2438;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
 
-/* Tier 4: Floating Inset Liquid Glass Drawers (24px radius: Side-Peek, Comments, History — 1:1 mygo-0.1.1) */
+/* Tier 4: Floating Inset Liquid Glass Drawers (24px radius: Side-Peek, Comments, History) */
 .mote-glass-drawer {
-  background: rgba(252, 254, 255, 0.96);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  background: linear-gradient(168deg, rgba(252, 254, 255, 0.88) 0%, rgba(246, 251, 255, 0.84) 100%);
+  -webkit-backdrop-filter: blur(30px) saturate(200%);
+  backdrop-filter: blur(30px) saturate(200%);
   border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
     var(--mote-shadow-float);
 }
 .dark .mote-glass-drawer {
-  background: rgba(20, 27, 44, 0.96);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(168deg, rgba(22, 32, 54, 0.88) 0%, rgba(16, 24, 42, 0.84) 100%);
+  border-color: rgba(255, 255, 255, 0.18);
   box-shadow:
-    inset 0 1px 0 rgba(240, 248, 255, 0.24),
+    inset 0 1px 0 rgba(240, 248, 255, 0.28),
     var(--mote-shadow-float);
 }
-[data-opaque="true"] .mote-glass-drawer {
-  background: #f6faff;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-color: var(--mote-border-strong);
-}
-.dark[data-opaque="true"] .mote-glass-drawer {
-  background: #182032;
-}
 
-/* Tier 5: Elevated Liquid Glass Modal Sheet (26px radius: Command Palette, Onboarding, HTML Lightbox) */
+/* Tier 5: Elevated Liquid Glass Modal Sheet (26px radius: Command Palette, Onboarding, Lint, Lightbox) */
 .mote-glass-sheet {
-  background: rgba(252, 254, 255, 0.90);
-  backdrop-filter: var(--mote-glass-blur);
-  -webkit-backdrop-filter: var(--mote-glass-blur);
+  background: linear-gradient(168deg, rgba(253, 254, 255, 0.88) 0%, rgba(248, 252, 255, 0.84) 100%);
+  -webkit-backdrop-filter: blur(34px) saturate(210%);
+  backdrop-filter: blur(34px) saturate(210%);
   border: 1px solid rgba(255, 255, 255, 0.94);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    inset 0 -0.9px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -0.9px 0 rgba(255, 255, 255, 0.56),
     var(--mote-shadow-sheet);
 }
 .dark .mote-glass-sheet {
-  background: rgba(22, 31, 50, 0.90);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(168deg, rgba(24, 34, 58, 0.86) 0%, rgba(16, 25, 44, 0.82) 100%);
+  border-color: rgba(255, 255, 255, 0.20);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.20),
-    inset 0 -0.9px 0 rgba(168, 210, 255, 0.12),
+    inset 0 1px 0 rgba(240, 248, 255, 0.26),
+    inset 0 -0.9px 0 rgba(168, 210, 255, 0.14),
     var(--mote-shadow-sheet);
-}
-[data-opaque="true"] .mote-glass-sheet {
-  background: #fafcff;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-.dark[data-opaque="true"] .mote-glass-sheet {
-  background: #192236;
 }
 
 /* Tier 6: Luminous Brand-Blue Liquid Glass Accent Pill (Onboarding / Split + New CTA) */
@@ -412,6 +370,16 @@ body,
     inset 0 -0.9px 0 rgba(132, 202, 255, 0.28),
     var(--mote-shadow-accent);
   color: #ffffff;
+  transition:
+    transform var(--mote-dur-fast) var(--mote-ease-snappy),
+    filter var(--mote-dur-fast) var(--mote-ease-fade);
+}
+.mote-glass-accent:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+.mote-glass-accent:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--mote-dur-instant);
 }
 .dark .mote-glass-accent {
   background: linear-gradient(180deg, rgba(72, 166, 255, 0.92) 0%, rgba(46, 148, 255, 0.88) 100%);
@@ -421,54 +389,75 @@ body,
 /* Legacy chrome surface helper (used on secondary pane bars & standalone windows) */
 .mote-chrome {
   background: var(--mote-surface);
-  backdrop-filter: var(--mote-glass-blur);
   -webkit-backdrop-filter: var(--mote-glass-blur);
+  backdrop-filter: var(--mote-glass-blur);
   border-color: var(--mote-border);
 }
 
 [data-mote-scroll] {
   contain: layout style;
+  scrollbar-gutter: stable;
 }
 
-/* Refractive Liquid Glass Gallery & Settings Cards (148° diagonal gradient + 22px squircle, 1:1 mygo-0.1.1) */
+/* Refractive Liquid Glass Gallery & Settings Cards (148° diagonal glass + specular rim + ultra-snappy GPU hover) */
 .mote-card {
-  background: linear-gradient(148deg, rgba(255, 255, 255, 0.82) 0%, rgba(248, 252, 255, 0.74) 48%, rgba(244, 249, 255, 0.84) 100%);
-  border: 0.9px solid rgba(255, 255, 255, 0.92);
+  background: linear-gradient(148deg, rgba(255, 255, 255, 0.74) 0%, rgba(246, 251, 255, 0.62) 48%, rgba(242, 248, 255, 0.72) 100%);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  backdrop-filter: blur(18px) saturate(190%);
+  border: 0.9px solid rgba(255, 255, 255, 0.88);
   box-shadow:
-    inset 0 0.75px 0 rgba(255, 255, 255, 0.56),
-    inset 0 -0.75px 0 rgba(255, 255, 255, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -0.8px 0 rgba(255, 255, 255, 0.45),
     var(--mote-shadow);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, border-color 180ms ease;
+  transition:
+    transform var(--mote-dur-hover) var(--mote-ease-snappy),
+    border-color var(--mote-dur-hover) var(--mote-ease-fade);
 }
 .dark .mote-card {
-  background: linear-gradient(148deg, rgba(34, 48, 78, 0.68) 0%, rgba(22, 33, 56, 0.60) 48%, rgba(18, 28, 49, 0.70) 100%);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(148deg, rgba(30, 45, 78, 0.54) 0%, rgba(19, 30, 54, 0.44) 48%, rgba(16, 26, 46, 0.54) 100%);
+  border-color: rgba(255, 255, 255, 0.14);
   box-shadow:
-    inset 0 0.75px 0 rgba(236, 246, 255, 0.24),
-    inset 0 -0.75px 0 rgba(168, 210, 255, 0.14),
+    inset 0 1px 0 rgba(236, 246, 255, 0.22),
+    inset 0 -0.8px 0 rgba(168, 210, 255, 0.10),
     var(--mote-shadow);
 }
 .mote-card-interactive:hover {
-  transform: translateY(-2.5px);
+  transform: translate3d(0, -2px, 0);
+  border-color: rgba(255, 255, 255, 0.98);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
     inset 0 -0.9px 0 rgba(236, 246, 255, 0.74),
     var(--mote-shadow-hover);
 }
+.mote-card-interactive:active {
+  transform: translate3d(0, -0.5px, 0) scale(0.988);
+  transition-duration: var(--mote-dur-instant);
+}
 .dark .mote-card-interactive:hover {
-  border-color: rgba(255, 255, 255, 0.26);
+  border-color: rgba(255, 255, 255, 0.24);
   box-shadow:
-    inset 0 1px 0 rgba(240, 248, 255, 0.38),
-    inset 0 -0.9px 0 rgba(176, 206, 255, 0.20),
+    inset 0 1px 0 rgba(240, 248, 255, 0.32),
+    inset 0 -0.9px 0 rgba(176, 206, 255, 0.16),
     var(--mote-shadow-hover);
 }
-[data-opaque="true"] .mote-card {
-  background: #f9fcff;
-  border-color: var(--mote-border);
+.dark .mote-card-interactive:active {
+  transform: translate3d(0, -0.5px, 0) scale(0.988);
+  transition-duration: var(--mote-dur-instant);
 }
-.dark[data-opaque="true"] .mote-card {
-  background: #1a2338;
-  border-color: var(--mote-border);
+
+/* Soft bottom-edge optical masks so gallery previews never abruptly slice lines in half */
+.mote-paper-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 58%, rgba(0, 0, 0, 0.42) 80%, transparent 98%);
+  mask-image: linear-gradient(to bottom, #000 58%, rgba(0, 0, 0, 0.42) 80%, transparent 98%);
+}
+.mote-card-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+}
+.group:hover .mote-sidebar-feather,
+.mote-sidebar-feather-active {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 38px), transparent calc(100% - 18px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 38px), transparent calc(100% - 18px));
 }
 
 .mote-drag-region {
@@ -680,10 +669,16 @@ body,
   vertical-align: middle;
   cursor: pointer;
   transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    opacity 140ms ease;
+    transform var(--mote-dur-fast) var(--mote-ease-bounce),
+    background-color var(--mote-dur-fast) var(--mote-ease-fade),
+    border-color var(--mote-dur-fast) var(--mote-ease-fade),
+    box-shadow var(--mote-dur-fast) var(--mote-ease-fade),
+    opacity var(--mote-dur-fast) var(--mote-ease-fade);
+}
+.mote-checkbox:active:not(:disabled),
+.mote-prose ul[data-type="taskList"] input[type="checkbox"]:active:not(:disabled) {
+  transform: scale(0.86);
+  transition-duration: var(--mote-dur-instant);
 }
 .dark .mote-checkbox,
 .dark .mote-prose ul[data-type="taskList"] input[type="checkbox"] {
@@ -884,14 +879,120 @@ body,
 /* Global keyboard-only focus rings (never clutters mouse clicks or ProseMirror) */
 button:focus-visible,
 a:focus-visible,
-select:focus-visible,
+select:not(.mote-field):not(.mote-field-pill):focus-visible,
 summary:focus-visible,
 [data-sidebar-item="true"]:focus-visible {
   outline: 2px solid var(--mote-accent);
   outline-offset: 2px;
 }
 
-/* Crisp GPU-composited spatial micro-transitions for overlays & drawers */
+/* Unified macOS 26 Tahoe Whisper-Soft Recessed Input Fields (replaces heavy solid-box borders) */
+.mote-field,
+.mote-field-pill {
+  border: 0;
+  outline: none;
+  color: var(--mote-fg);
+  background-color: rgba(15, 25, 45, 0.036);
+  box-shadow: inset 0 0 0 0.75px rgba(15, 23, 42, 0.08);
+  transition:
+    background-color var(--mote-dur-hover) var(--mote-ease-fade),
+    box-shadow var(--mote-dur-hover) var(--mote-ease-fade);
+}
+.mote-field {
+  border-radius: 10px;
+}
+.mote-field-pill {
+  border-radius: 9999px;
+}
+.mote-field::placeholder,
+.mote-field-pill::placeholder,
+.mote-field input::placeholder,
+.mote-field-pill input::placeholder {
+  color: var(--mote-placeholder);
+}
+.mote-field:hover,
+.mote-field-pill:hover {
+  background-color: rgba(15, 25, 45, 0.052);
+  box-shadow: inset 0 0 0 0.75px rgba(15, 23, 42, 0.11);
+}
+.mote-field:focus,
+.mote-field:focus-within,
+.mote-field-pill:focus,
+.mote-field-pill:focus-within {
+  background-color: rgba(255, 255, 255, 0.76);
+  box-shadow:
+    inset 0 0 0 0.75px rgba(0, 122, 255, 0.34),
+    0 0 0 3px rgba(0, 122, 255, 0.085);
+}
+.dark .mote-field,
+.dark .mote-field-pill {
+  background-color: rgba(255, 255, 255, 0.048);
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.085);
+}
+.dark .mote-field:hover,
+.dark .mote-field-pill:hover {
+  background-color: rgba(255, 255, 255, 0.072);
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.12);
+}
+.dark .mote-field:focus,
+.dark .mote-field:focus-within,
+.dark .mote-field-pill:focus,
+.dark .mote-field-pill:focus-within {
+  background-color: rgba(255, 255, 255, 0.088);
+  box-shadow:
+    inset 0 0 0 0.75px rgba(64, 156, 255, 0.40),
+    0 0 0 3px rgba(64, 156, 255, 0.11);
+}
+select.mote-field,
+select.mote-field-pill {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 24px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 11px 11px;
+}
+.dark select.mote-field,
+.dark select.mote-field-pill {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* Global direct-manipulation drag/resize cursor locks (zero selection & zero iframe event capture) */
+body.mote-resizing-col,
+body.mote-resizing-col * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.mote-resizing-col iframe {
+  pointer-events: none !important;
+}
+body.mote-dragging-block,
+body.mote-dragging-block * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.mote-dragging-block iframe {
+  pointer-events: none !important;
+}
+
+/* Tactile press helper for buttons, icon triggers & controls */
+.mote-pressable {
+  transition:
+    transform var(--mote-dur-hover) var(--mote-ease-snappy),
+    background-color var(--mote-dur-hover) var(--mote-ease-fade),
+    color var(--mote-dur-hover) var(--mote-ease-fade),
+    opacity var(--mote-dur-hover) var(--mote-ease-fade);
+}
+.mote-pressable:active:not(:disabled) {
+  transform: scale(0.955);
+  transition-duration: var(--mote-dur-instant);
+}
+
+/* Crisp GPU-composited spatial micro-transitions (all anchored to unified Apple Tahoe motion tokens) */
 @keyframes moteFadeIn {
   from {
     opacity: 0;
@@ -904,7 +1005,40 @@ summary:focus-visible,
 @keyframes motePopIn {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.985);
+    transform: translate3d(0, -5px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes motePopUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes moteSheetIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.968);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes moteToastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.96);
   }
   to {
     opacity: 1;
@@ -915,7 +1049,7 @@ summary:focus-visible,
 @keyframes moteSlideInRight {
   from {
     opacity: 0;
-    transform: translateX(18px);
+    transform: translate3d(22px, 0, 0) scale(0.992);
   }
   to {
     opacity: 1;
@@ -923,22 +1057,44 @@ summary:focus-visible,
   }
 }
 
+/* Use backwards fill-mode so completed opacity animations never pin a Chromium Backdrop Root that blocks child backdrop-filter blur. */
 .mote-fade-in {
-  animation: moteFadeIn 140ms ease-out both;
+  animation: moteFadeIn 160ms var(--mote-ease-fade) backwards;
 }
 
 .mote-pop-in {
-  animation: motePopIn 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: top center;
+  animation: motePopIn var(--mote-dur-fast) var(--mote-ease-snappy) backwards;
+}
+
+.mote-pop-up {
+  transform-origin: bottom center;
+  animation: motePopUp 175ms var(--mote-ease-spring) backwards;
+}
+
+.mote-sheet-in {
+  transform-origin: center center;
+  animation: moteSheetIn var(--mote-dur-sheet) var(--mote-ease-spring) backwards;
+}
+
+.mote-toast-in {
+  transform-origin: top center;
+  animation: moteToastIn var(--mote-dur-normal) var(--mote-ease-spring) backwards;
 }
 
 .mote-slide-in-right {
-  animation: moteSlideInRight 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: right center;
+  animation: moteSlideInRight var(--mote-dur-sheet) var(--mote-ease-spring) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .mote-fade-in,
   .mote-pop-in,
-  .mote-slide-in-right {
+  .mote-pop-up,
+  .mote-sheet-in,
+  .mote-toast-in,
+  .mote-slide-in-right,
+  .mote-sidebar-dock-in {
     animation: none !important;
   }
   *,

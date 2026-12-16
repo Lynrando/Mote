@@ -11,6 +11,7 @@ import {
   EyeOff,
   FileCode2,
   FilePlus,
+  Files,
   FileText,
   Folder,
   FolderOpen,
@@ -20,7 +21,6 @@ import {
   Inbox,
   Keyboard,
   Layers,
-  LayoutTemplate,
   Link2,
   Moon,
   PanelLeft,
@@ -38,6 +38,7 @@ import { useWorkspace } from '../state/useWorkspace';
 import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type { AppRoute, NoteDetail, SearchHit, Template } from '../types/mote';
 import { modKey } from '../utils/format';
+import { formatShortcutDisplay } from '../utils/shortcuts';
 
 type PaletteSection =
   | 'Recent'
@@ -149,14 +150,17 @@ export function CommandPalette() {
   } = useWorkspace();
 
   const [query, setQuery] = useState(commandPaletteInitial);
+  const [selectedValue, setSelectedValue] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [activeNoteHeadings, setActiveNoteHeadings] = useState<ExtractedHeading[]>([]);
   const splitModRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (commandPaletteOpen) {
       setQuery(commandPaletteInitial);
       splitModRef.current = false;
+      requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [commandPaletteOpen, commandPaletteInitial]);
 
@@ -219,7 +223,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'New Note',
         subtitle: 'Create a blank note',
-        shortcut: modKey('CmdOrCtrl+N'),
+        shortcut: formatShortcutDisplay('new_note', prefs.shortcuts) || undefined,
         icon: <FilePlus className="h-4 w-4 text-[var(--mote-accent)]" />,
         run: () => void createAndOpenNote(),
       },
@@ -260,7 +264,7 @@ export function CommandPalette() {
         id: 'cmd-inbox',
         section: 'Commands',
         label: 'Open Inbox',
-        subtitle: 'Memos-style zero-friction capture stream & auto-expiry policy',
+        subtitle: 'Quick capture stream with automatic expiry',
         icon: <Inbox className="h-4 w-4 text-[var(--mote-accent)]" />,
         run: () => navigate({ kind: 'inbox' }),
       },
@@ -331,7 +335,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: prefs.sidebar_collapsed ? 'Show Sidebar' : 'Hide Sidebar',
         subtitle: 'Toggle navigation tree',
-        shortcut: modKey('CmdOrCtrl+\\'),
+        shortcut: formatShortcutDisplay('toggle_sidebar', prefs.shortcuts) || undefined,
         icon: <PanelLeft className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => void updatePrefs({ sidebar_collapsed: !prefs.sidebar_collapsed }),
       },
@@ -340,7 +344,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Toggle Side-by-Side Split View',
         subtitle: 'Open two documents simultaneously',
-        shortcut: modKey('CmdOrCtrl+Alt+\\'),
+        shortcut: formatShortcutDisplay('toggle_split', prefs.shortcuts) || undefined,
         icon: <Columns2 className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => toggleSplit(),
       },
@@ -373,7 +377,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Open Hidden',
         subtitle: 'View private hidden space items',
-        shortcut: modKey('CmdOrCtrl+Shift+H'),
+        shortcut: formatShortcutDisplay('hidden_space', prefs.shortcuts) || undefined,
         icon: <EyeOff className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => navigate({ kind: 'hidden' }),
       },
@@ -390,7 +394,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Open Settings',
         subtitle: 'Appearance, Sync & Data, Shortcuts, Trash',
-        shortcut: modKey('CmdOrCtrl+,'),
+        shortcut: formatShortcutDisplay('open_settings', prefs.shortcuts) || undefined,
         icon: <Settings className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => navigate({ kind: 'settings' }),
       },
@@ -399,7 +403,7 @@ export function CommandPalette() {
         section: 'Commands',
         label: 'Keyboard Shortcuts',
         subtitle: 'View all keyboard shortcuts',
-        shortcut: modKey('CmdOrCtrl+/'),
+        shortcut: formatShortcutDisplay('open_shortcuts', prefs.shortcuts) || undefined,
         icon: <Keyboard className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => setShortcutsOpen(true),
       },
@@ -438,11 +442,11 @@ export function CommandPalette() {
       {
         id: 'cmd-switch-vault',
         section: 'Commands',
-        label: 'Switch Vault…',
+        label: 'Switch Workspace…',
         subtitle: dataDir || '~/.mote',
         icon: <FolderOpen className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => {
-          void window.moteDesktop?.pickFolder('Choose Mote Vault Folder', dataDir).then((chosen) => {
+          void window.moteDesktop?.pickFolder('Open or Create Workspace Folder', dataDir).then((chosen) => {
             if (chosen) void switchVault(chosen);
           });
         },
@@ -455,8 +459,10 @@ export function CommandPalette() {
         icon: <Link2 className="h-4 w-4 text-[var(--mote-muted)]" />,
         run: () => {
           const link = buildRouteDeepLink(route);
-          void navigator.clipboard.writeText(link);
-          pushToast({ kind: 'success', message: `Copied ${link}` });
+          void navigator.clipboard
+            .writeText(link)
+            .then(() => pushToast({ kind: 'success', message: `Copied ${link}` }))
+            .catch(() => pushToast({ kind: 'error', message: 'Could not copy link to clipboard' }));
         },
       },
       {
@@ -475,7 +481,7 @@ export function CommandPalette() {
         section: 'Templates',
         label: `New from Template: ${tpl.name}`,
         subtitle: tpl.description || 'Create note from template',
-        icon: <LayoutTemplate className="h-4 w-4 text-[var(--mote-accent)]" />,
+        icon: <Files className="h-4 w-4 text-[var(--mote-accent)]" />,
         run: (split) => {
           void api
             .instantiateTemplate(tpl.id)
@@ -643,7 +649,7 @@ export function CommandPalette() {
           id: `tag-${t.id}`,
           section: 'Tags',
           label: `#${t.label}`,
-          subtitle: `${t.count} notes`,
+          subtitle: `${t.count} note${t.count === 1 ? '' : 's'}`,
           icon: <Hash className="h-4 w-4 text-[var(--mote-muted)]" />,
           run: () => navigate({ kind: 'home', tag: t.label }),
         });
@@ -674,6 +680,17 @@ export function CommandPalette() {
     return groups;
   }, [entries]);
 
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    if (entries.length === 0) {
+      setSelectedValue('');
+      return;
+    }
+    if (!entries.some((e) => e.id === selectedValue)) {
+      setSelectedValue(entries[0].id);
+    }
+  }, [commandPaletteOpen, entries, selectedValue]);
+
   if (!commandPaletteOpen) return null;
 
   const trimmedQuery = query.trim();
@@ -688,21 +705,25 @@ export function CommandPalette() {
       <Command
         shouldFilter={false}
         loop
+        value={selectedValue}
+        onValueChange={setSelectedValue}
         label="Command Palette"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           splitModRef.current = e.metaKey || e.ctrlKey;
           if (e.key === 'Escape') {
             e.preventDefault();
+            e.stopPropagation();
             setCommandPaletteOpen(false);
           }
         }}
-        className="mote-glass-sheet mote-pop-in w-[min(560px,92vw)] overflow-hidden rounded-[26px] p-4"
+        className="mote-glass-sheet mote-sheet-in w-[min(560px,92vw)] overflow-hidden rounded-[26px] p-4"
       >
         {/* 38px Search Input Header (15px, clear X, no ESC badge) */}
         <div className="flex h-[38px] items-center gap-2.5 border-b border-[var(--mote-border)] px-1 pb-2">
           <Search className="h-[16px] w-[16px] shrink-0 text-[var(--mote-muted)]" />
           <Command.Input
+            ref={inputRef}
             autoFocus
             value={query}
             onValueChange={setQuery}
@@ -741,7 +762,7 @@ export function CommandPalette() {
                   }}
                   className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
                 >
-                  <FilePlus className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                  <FilePlus className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />
                   <span>New Note &ldquo;{trimmedQuery}&rdquo;</span>
                 </button>
                 <button
@@ -752,8 +773,36 @@ export function CommandPalette() {
                   }}
                   className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
                 >
-                  <Shapes className="h-3.5 w-3.5 text-amber-500" />
+                  <Shapes className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400" />
                   <span>New Canvas &ldquo;{trimmedQuery}&rdquo;</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setCommandPaletteOpen(false);
+                    try {
+                      const created = await api.createFolder({ name: trimmedQuery });
+                      await refreshWorkspace();
+                      navigate({ kind: 'home', folderId: created.id });
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: `Create folder failed: ${err instanceof Error ? err.message : String(err)}` });
+                    }
+                  }}
+                  className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                  <span>New Folder &ldquo;{trimmedQuery}&rdquo;</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void createAndOpenCollection({ name: trimmedQuery });
+                    setCommandPaletteOpen(false);
+                  }}
+                  className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <Layers className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+                  <span>New Collection &ldquo;{trimmedQuery}&rdquo;</span>
                 </button>
               </div>
             )}
@@ -787,7 +836,7 @@ export function CommandPalette() {
                     )}
                   </div>
                   {entry.shortcut && (
-                    <kbd className="shrink-0 rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">
+                    <kbd className="shrink-0 rounded-[6px] bg-[var(--mote-wash-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">
                       {entry.shortcut}
                     </kbd>
                   )}

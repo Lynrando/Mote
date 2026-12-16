@@ -4,7 +4,7 @@ import {
   Check,
   ChevronRight,
   Download,
-  ExternalLink,
+  FolderOpen,
   FolderPlus,
   Pencil,
   Plus,
@@ -17,7 +17,22 @@ import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
 import { Checkbox } from '../components/Checkbox';
+import { compactHomePath } from '../utils/shortcuts';
 import type { SkillSummary, SkillSyncConfig, SkillTargetInfo } from '../types/mote';
+
+const TARGET_SHORT_LABELS: Record<string, string> = {
+  agents: 'Agents',
+  claude: 'Claude',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  agy: 'Antigravity',
+  windsurf: 'Windsurf',
+  gemini: 'Gemini',
+};
+
+function friendlyTargetBadge(target: string, label?: string): string {
+  return TARGET_SHORT_LABELS[target.toLowerCase()] || label || target;
+}
 
 export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
   const { api, sseTick, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
@@ -73,16 +88,18 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setSyncOpen(false);
         setCreateOpen(false);
         setImportOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [createOpen, importOpen, syncOpen]);
 
@@ -209,7 +226,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
     try {
       await api.resetBuiltinSkill(skill.slug);
       await loadSkills();
-      pushToast({ kind: 'success', message: `Restored "${skill.slug}" to canonical built-in version (backup saved)` });
+      pushToast({ kind: 'success', message: `Restored "${skill.slug}" to default (previous version saved as backup)` });
     } catch (err) {
       pushToast({ kind: 'error', message: `Reset failed: ${err instanceof Error ? err.message : String(err)}` });
     }
@@ -219,7 +236,19 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
     try {
       await api.deleteSkill(skill.slug, false);
       await Promise.all([loadSkills(), refreshWorkspace()]);
-      pushToast({ kind: 'info', message: `Moved "${skill.slug}" to Trash` });
+      pushToast({
+        kind: 'undo',
+        message: `Moved "${skill.slug}" to Trash`,
+        onUndo: async () => {
+          if (skill.is_multi_file) {
+            await api.restoreFolder(skill.id);
+            if (skill.primary_note_id) await api.restoreNote(skill.primary_note_id).catch(() => {});
+          } else if (skill.primary_note_id) {
+            await api.restoreNote(skill.primary_note_id);
+          }
+          await Promise.all([loadSkills(), refreshWorkspace()]);
+        },
+      });
     } catch (err) {
       pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
     }
@@ -296,7 +325,9 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10.5px] text-[var(--mote-muted)]">{t.base_dir}</div>
+                      <div className="truncate font-mono text-[10.5px] text-[var(--mote-muted)]" title={t.base_dir}>
+                        {compactHomePath(t.base_dir)}
+                      </div>
                     </div>
                     <PillSwitch
                       checked={checked}
@@ -317,12 +348,27 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                   onChange={(next) => void toggleAutoSync(next)}
                 />
               </div>
-              <input
-                value={customDirInput}
-                onChange={(e) => setCustomDirInput(e.target.value)}
-                placeholder="Optional custom folder path…"
-                className="w-full rounded-[9px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-2.5 py-1.5 text-[12px] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/70 outline-none focus:border-[var(--mote-accent)]"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  value={customDirInput}
+                  onChange={(e) => setCustomDirInput(e.target.value)}
+                  placeholder="Optional custom folder path…"
+                  className="mote-field min-w-0 flex-1 px-2.5 py-1.5 text-[12px]"
+                />
+                {window.moteDesktop?.pickFolder && (
+                  <button
+                    type="button"
+                    title="Choose custom sync folder"
+                    onClick={async () => {
+                      const picked = await window.moteDesktop?.pickFolder?.('Choose Skill Sync Folder');
+                      if (picked) setCustomDirInput(picked);
+                    }}
+                    className="mote-field inline-flex shrink-0 items-center justify-center px-2 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
               <label className="flex items-center gap-2 text-[12px] text-[var(--mote-fg)] cursor-pointer select-none">
                 <Checkbox
                   checked={pruneDisabled}
@@ -389,6 +435,32 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
         <div className="mx-auto w-full max-w-[920px] space-y-4">
           {loading ? (
             <div className="py-12 text-center text-[13px] text-[var(--mote-muted)]">Loading Skills…</div>
+          ) : skills.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--mote-wash-hover)] text-[var(--mote-muted)]">
+                <Blocks className="h-5 w-5" />
+              </div>
+              <div className="text-[14px] font-semibold text-[var(--mote-fg)]">No skills yet</div>
+              <p className="mt-1 max-w-[320px] text-[12.5px] text-[var(--mote-muted)]">
+                Create a reusable agent skill or import an existing skill folder to sync across your AI tools.
+              </p>
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="mote-glass-accent inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New Skill
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="mote-glass-pill inline-flex h-[32px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" /> Import
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
               {skills.map((sk) => {
@@ -403,7 +475,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                     data-testid={`skill-card-${sk.slug}`}
                     onMouseEnter={() => sk.primary_note_id && void prefetchNote(sk.primary_note_id)}
                     onClick={() => sk.primary_note_id && navigate({ kind: 'note', noteId: sk.primary_note_id })}
-                    className={`group flex cursor-pointer flex-col justify-between rounded-[16px] border bg-[var(--mote-card)] p-4 transition-all hover:border-[var(--mote-fg)]/20 hover:shadow-[0_4px_18px_rgba(0,0,0,0.05)] ${
+                    className={`mote-card mote-card-interactive group flex cursor-pointer flex-col justify-between rounded-[18px] p-4 ${
                       sk.enabled ? 'border-[var(--mote-border)]' : 'border-[var(--mote-border)]/70 opacity-65'
                     }`}
                   >
@@ -450,16 +522,29 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                     <div className="flex items-center justify-between gap-2 border-t border-[var(--mote-border)]/70 pt-2.5">
                       {/* Per-app sync indicator dots */}
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {enabledStatuses.slice(0, 5).map((st) => (
-                          <span
-                            key={st.target}
-                            title={`${st.label}: ${st.status} (${st.dir})`}
-                            className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2 py-[2px] text-[10.5px] text-[var(--mote-muted)]"
+                        {enabledStatuses.length > 0 ? (
+                          enabledStatuses.slice(0, 5).map((st) => (
+                            <span
+                              key={st.target}
+                              title={`${st.label}: ${st.status.replace(/_/g, ' ')} (${compactHomePath(st.dir)})`}
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2 py-[2px] text-[10.5px] text-[var(--mote-muted)]"
+                            >
+                              <span className={`h-1.5 w-1.5 rounded-full ${statusDotColor(st.status)}`} />
+                              <span>{friendlyTargetBadge(st.target, st.label)}</span>
+                            </span>
+                          ))
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSyncOpen(true);
+                            }}
+                            className="rounded-full px-2 py-[2px] text-[10.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                           >
-                            <span className={`h-1.5 w-1.5 rounded-full ${statusDotColor(st.status)}`} />
-                            <span>{st.target}</span>
-                          </span>
-                        ))}
+                            Select apps to sync…
+                          </button>
+                        )}
                       </div>
 
                       {/* 0pt-jitter hover actions */}
@@ -486,7 +571,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                         {isBuiltin ? (
                           <button
                             type="button"
-                            title="Reset to canonical built-in version"
+                            title="Reset to default version"
                             onClick={() => void handleResetBuiltin(sk)}
                             className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                           >
@@ -521,7 +606,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
           <div
             data-testid="skills-create-modal"
             onClick={(e) => e.stopPropagation()}
-            className="mote-glass-popover mote-pop-in w-full max-w-[440px] rounded-[22px] p-5"
+            className="mote-glass-sheet mote-sheet-in w-full max-w-[440px] rounded-[22px] p-5"
           >
             <div className="mb-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -544,8 +629,14 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                   data-testid="skill-slug-input"
                   value={newSlug}
                   onChange={(e) => setNewSlug(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newSlug.trim()) {
+                      e.preventDefault();
+                      void handleCreateSkill();
+                    }
+                  }}
                   placeholder="e.g. weekly-review"
-                  className="w-full rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                  className="mote-field w-full px-3 py-2"
                 />
               </div>
               <div>
@@ -554,8 +645,14 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                   data-testid="skill-desc-input"
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newSlug.trim()) {
+                      e.preventDefault();
+                      void handleCreateSkill();
+                    }
+                  }}
                   placeholder="When agents should trigger this skill…"
-                  className="w-full rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                  className="mote-field w-full px-3 py-2"
                 />
               </div>
               <div>
@@ -565,9 +662,15 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                 <textarea
                   value={newBody}
                   onChange={(e) => setNewBody(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && newSlug.trim()) {
+                      e.preventDefault();
+                      void handleCreateSkill();
+                    }
+                  }}
                   rows={4}
                   placeholder="# Workflow&#10;1. Read recent notes..."
-                  className="w-full resize-none rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                  className="mote-field w-full resize-none px-3 py-2"
                 />
               </div>
             </div>
@@ -602,7 +705,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="mote-glass-popover mote-pop-in w-full max-w-[420px] rounded-[22px] p-5"
+            className="mote-glass-sheet mote-sheet-in w-full max-w-[420px] rounded-[22px] p-5"
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[14px] font-semibold text-[var(--mote-fg)]">Import Skill Directory</span>
@@ -619,8 +722,14 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                 autoFocus
                 value={importDir}
                 onChange={(e) => setImportDir(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && importDir.trim()) {
+                    e.preventDefault();
+                    void handleImportSkill();
+                  }
+                }}
                 placeholder="/path/to/skill-folder (containing SKILL.md)"
-                className="min-w-0 flex-1 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-3 py-2 text-[12.5px] text-[var(--mote-fg)] outline-none focus:border-[var(--mote-accent)]"
+                className="mote-field min-w-0 flex-1 px-3 py-2 text-[12.5px]"
               />
               {window.moteDesktop?.pickFolder && (
                 <button
@@ -629,9 +738,9 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                     const picked = await window.moteDesktop?.pickFolder?.('Choose Skill Directory');
                     if (picked) setImportDir(picked);
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-surface)] px-2.5 text-[12px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                  className="mote-field inline-flex shrink-0 items-center gap-1 px-2.5 text-[12px] hover:text-[var(--mote-fg)] cursor-pointer"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <FolderOpen className="h-3.5 w-3.5" />
                   <span>Browse</span>
                 </button>
               )}

@@ -393,7 +393,7 @@ export function buildSlashCommands(opts: {
             id: 'embed',
             section: 'Diagrams & Media' as SlashSection,
             title: 'Embed Note',
-            subtitle: 'Transclude another note (![[Note]])',
+            subtitle: 'Embed content from another note',
             keywords: ['embed', 'transclude', 'note', 'qr', 'qianru', '嵌入'],
             icon: <FileText className="h-4 w-4" />,
             run: () => opts.onEmbedNote?.(),
@@ -487,10 +487,10 @@ export function SlashCommandPopup({
   return (
     <div
       style={{
-        top: Math.max(52, Math.min(position.top, window.innerHeight - 340)),
+        top: Math.max(66, Math.min(position.top, window.innerHeight - 340)),
         left: Math.max(12, Math.min(position.left, window.innerWidth - 280)),
       }}
-      className="mote-glass fixed z-50 max-h-80 w-68 overflow-y-auto rounded-xl p-1.5 shadow-xl"
+      className="mote-glass-popover mote-pop-in fixed z-50 max-h-80 w-68 overflow-y-auto rounded-[18px] p-1.5"
     >
       {grouped.map((g, gIdx) => (
         <div key={g.section ?? 'results'} className={gIdx > 0 ? 'mt-1.5 border-t border-[var(--mote-border)] pt-1.5' : ''}>
@@ -515,7 +515,7 @@ export function SlashCommandPopup({
                 idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
               }`}
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-[var(--mote-wash-subtle)]">
                 {item.icon}
               </span>
               <span className="min-w-0 flex-1">

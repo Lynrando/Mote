@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
+  Brain,
   Calendar as CalendarIcon,
   ChevronDown,
   ChevronLeft,
@@ -31,7 +32,6 @@ import { useVirtualRows } from '../hooks/useVirtualRows';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from '../components/DndPrimitives';
 import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } from '../types/mote';
-import { MemorySyncPopover } from './collections/MemorySyncPopover';
 import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
 import {
   PROPERTY_TYPES,
@@ -46,6 +46,9 @@ import {
   defaultConfigForType,
   deriveInitialPropsFromFilters,
   formatCellBadges,
+  formatFilterOperatorLabel,
+  formatFilterValueLabel,
+  normalizeSystemPropId,
   parsePropertyConfig,
   parseViewFilterConfig,
   parseViewSortRules,
@@ -213,8 +216,8 @@ export default function CollectionView({
   const [colNameDraft, setColNameDraft] = useState(collection?.name || '');
   const [colMenuOpen, setColMenuOpen] = useState(false);
   const [colMoveOpen, setColMoveOpen] = useState(false);
-  const [addViewOpen, setAddViewOpen] = useState(false);
-  const [viewOptsOpenId, setViewOptsOpenId] = useState<string | null>(null);
+  const [addViewAnchor, setAddViewAnchor] = useState<DOMRect | null>(null);
+  const [viewOptsState, setViewOptsState] = useState<{ id: string; rect: DOMRect } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [propsPopOpen, setPropsPopOpen] = useState(false);
@@ -352,11 +355,23 @@ export default function CollectionView({
     e.stopPropagation();
     const startX = e.clientX;
     let finalWidth = initialWidth;
+    let rafId: number | null = null;
+    document.body.classList.add('mote-resizing-col');
+
     const onMove = (ev: MouseEvent) => {
       finalWidth = Math.max(88, Math.min(520, Math.round(initialWidth + (ev.clientX - startX))));
-      setDraftColWidths((prev) => ({ ...prev, [colKey]: finalWidth }));
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setDraftColWidths((prev) => (prev[colKey] === finalWidth ? prev : { ...prev, [colKey]: finalWidth }));
+      });
     };
     const onUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.classList.remove('mote-resizing-col');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       const nextWidths = { ...visConfig.columnWidths, [colKey]: finalWidth };
@@ -576,12 +591,140 @@ export default function CollectionView({
   });
 
   const fieldLabel = (fieldId: string) => {
-    if (fieldId === SYS_PROP_TITLE) return 'Title';
-    if (fieldId === SYS_PROP_TAGS) return '#Tags';
-    if (fieldId === SYS_PROP_CREATED) return 'Created';
-    if (fieldId === SYS_PROP_EDITED) return 'Last edited';
-    return props.find((p) => p.id === fieldId)?.name || fieldId;
+    const norm = normalizeSystemPropId(fieldId);
+    if (norm === SYS_PROP_TITLE) return 'Title';
+    if (norm === SYS_PROP_TAGS) return '#Tags';
+    if (norm === SYS_PROP_CREATED) return 'Created';
+    if (norm === SYS_PROP_EDITED) return 'Last edited';
+    return props.find((p) => p.id === norm)?.name || fieldId;
   };
+
+  const isSystemMemory = collectionId === SYS_COLLECTION_MEMORY_ID;
+
+  const renderCollectionMenuItems = () => (
+    <>
+      {!isSystemMemory && (
+        <>
+          <button
+            type="button"
+            onClick={() => setColMoveOpen((v) => !v)}
+            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
+            </span>
+            <span className="text-[10px]">{colMoveOpen ? '▾' : '▸'}</span>
+          </button>
+          {colMoveOpen && (
+            <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await api.updateCollection(collectionId, { folder_id: null });
+                    await refreshWorkspace();
+                    setColMenuOpen(false);
+                  } catch (err) {
+                    pushToast({ kind: 'error', message: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+                  }
+                }}
+                className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              >
+                Workspace Root
+              </button>
+              {activeFolders.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await api.updateCollection(collectionId, { folder_id: f.id });
+                      await refreshWorkspace();
+                      setColMenuOpen(false);
+                    } catch (err) {
+                      pushToast({ kind: 'error', message: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+                    }
+                  }}
+                  className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                >
+                  {f.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          setColMenuOpen(false);
+          void navigator.clipboard
+            .writeText(`mote://collection/${collectionId}`)
+            .then(() => pushToast({ kind: 'success', message: 'Link copied' }))
+            .catch(() => pushToast({ kind: 'error', message: 'Could not copy link to clipboard' }));
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+      >
+        <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
+      </button>
+      {!isSystemMemory && (
+        <>
+          <button
+            type="button"
+            onClick={async () => {
+              const nextHidden = !collection.hidden_at;
+              setColMenuOpen(false);
+              try {
+                await api.updateCollection(collectionId, { hidden: nextHidden });
+                await refreshWorkspace();
+                if (nextHidden) navigate({ kind: 'home' });
+                pushToast({
+                  kind: 'undo',
+                  message: nextHidden ? 'Moved Collection to Hidden Space' : 'Restored Collection from Hidden Space',
+                  onUndo: async () => {
+                    await api.updateCollection(collectionId, { hidden: !nextHidden });
+                    await refreshWorkspace();
+                  },
+                });
+              } catch (err) {
+                pushToast({ kind: 'error', message: `Update failed: ${err instanceof Error ? err.message : String(err)}` });
+              }
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+          >
+            <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+            {collection.hidden_at ? 'Unhide Collection' : 'Move to Hidden Space'}
+          </button>
+          <div className="my-1 border-t border-[var(--mote-border)]" />
+          <button
+            type="button"
+            onClick={async () => {
+              setColMenuOpen(false);
+              try {
+                await api.deleteCollection(collectionId);
+                await refreshWorkspace();
+                navigate({ kind: 'home' });
+                pushToast({
+                  kind: 'undo',
+                  message: `Moved "${collection.name}" to Trash`,
+                  onUndo: async () => {
+                    await api.restoreCollection(collectionId);
+                    await refreshWorkspace();
+                    navigate({ kind: 'collection', collectionId });
+                  },
+                });
+              } catch (err) {
+                pushToast({ kind: 'error', message: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
+              }
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+          </button>
+        </>
+      )}
+    </>
+  );
 
   return (
     <div className={`relative flex min-h-0 flex-1 overflow-hidden ${embedded ? 'rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-card)]' : 'h-full'}`}>
@@ -591,7 +734,7 @@ export default function CollectionView({
           <div className="flex min-w-0 items-center gap-2">
             {embedded && <Layers className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />}
             <div className="min-w-0">
-              {editingTitle && !embedded ? (
+              {editingTitle && !embedded && !isSystemMemory ? (
                 <input
                   autoFocus
                   value={colNameDraft}
@@ -602,17 +745,21 @@ export default function CollectionView({
                       e.preventDefault();
                       void handleSaveCollectionName();
                     } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
                       setColNameDraft(collection.name);
                       setEditingTitle(false);
                     }
                   }}
-                  className="rounded-lg border border-[var(--mote-accent)] bg-transparent px-1.5 text-[28px] font-bold leading-tight tracking-tight outline-none"
+                  className="-mx-2 rounded-[10px] bg-[var(--mote-accent-soft)]/60 px-2 text-[28px] font-bold leading-tight tracking-tight text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                 />
               ) : (
                 <h1
-                  onClick={() => !embedded && setEditingTitle(true)}
-                  title={embedded ? collection.name : 'Click to rename Collection'}
-                  className={`truncate font-bold tracking-tight text-[var(--mote-fg)] ${embedded ? 'text-sm' : 'cursor-text text-[28px] leading-tight hover:opacity-85'}`}
+                  onClick={() => !embedded && !isSystemMemory && setEditingTitle(true)}
+                  title={embedded || isSystemMemory ? collection.name : 'Click to rename Collection'}
+                  className={`truncate font-bold tracking-tight text-[var(--mote-fg)] ${
+                    embedded ? 'text-sm' : isSystemMemory ? 'text-[28px] leading-tight' : 'cursor-text text-[28px] leading-tight hover:opacity-85'
+                  }`}
                 >
                   {collection.name}
                 </h1>
@@ -621,7 +768,6 @@ export default function CollectionView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {!embedded && collectionId === SYS_COLLECTION_MEMORY_ID && <MemorySyncPopover />}
             {embedded && (
               <button
                 type="button"
@@ -643,100 +789,7 @@ export default function CollectionView({
                 </button>
                 {colMenuOpen && (
                   <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-[18px] p-1.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setColMoveOpen((v) => !v)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
-                      </span>
-                      <span className="text-[10px]">{colMoveOpen ? '▾' : '▸'}</span>
-                    </button>
-                    {colMoveOpen && (
-                      <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.updateCollection(collectionId, { folder_id: null });
-                            await refreshWorkspace();
-                            setColMenuOpen(false);
-                          }}
-                          className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                        >
-                          Workspace Root
-                        </button>
-                        {activeFolders.map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            onClick={async () => {
-                              await api.updateCollection(collectionId, { folder_id: f.id });
-                              await refreshWorkspace();
-                              setColMenuOpen(false);
-                            }}
-                            className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                          >
-                            {f.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(`mote://collection/${collectionId}`);
-                        pushToast({ kind: 'success', message: 'Link copied' });
-                        setColMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                    >
-                      <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const nextHidden = !collection.hidden_at;
-                        await api.updateCollection(collectionId, { hidden: nextHidden });
-                        await refreshWorkspace();
-                        setColMenuOpen(false);
-                        if (nextHidden) navigate({ kind: 'home' });
-                        pushToast({
-                          kind: 'undo',
-                          message: nextHidden ? 'Moved Collection to Hidden Space' : 'Restored Collection from Hidden Space',
-                          onUndo: async () => {
-                            await api.updateCollection(collectionId, { hidden: !nextHidden });
-                            await refreshWorkspace();
-                          },
-                        });
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                    >
-                      <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                      {collection.hidden_at ? 'Unhide Collection' : 'Move to Hidden Space'}
-                    </button>
-                    <div className="my-1 border-t border-[var(--mote-border)]" />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setColMenuOpen(false);
-                        await api.deleteCollection(collectionId);
-                        await refreshWorkspace();
-                        navigate({ kind: 'home' });
-                        pushToast({
-                          kind: 'undo',
-                          message: `Moved "${collection.name}" to Trash`,
-                          onUndo: async () => {
-                            await api.restoreCollection(collectionId);
-                            await refreshWorkspace();
-                            navigate({ kind: 'collection', collectionId });
-                          },
-                        });
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> Move to Trash
-                    </button>
+                    {renderCollectionMenuItems()}
                   </div>
                 )}
               </div>
@@ -767,7 +820,11 @@ export default function CollectionView({
               </React.Fragment>
             ))}
             <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
-            <Layers className="ml-0.5 h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+            {isSystemMemory ? (
+              <Brain className="ml-0.5 h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+            ) : (
+              <Layers className="ml-0.5 h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-accent)]" />
+            )}
             <span className="truncate font-semibold text-[var(--mote-fg)]">{collection.name}</span>
           </div>
         </TopbarLeft>
@@ -817,102 +874,9 @@ export default function CollectionView({
               </button>
             {colMenuOpen && (
               <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-52 rounded-[18px] p-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setColMoveOpen((v) => !v)}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to Folder…
-                  </span>
-                  <span className="text-[10px]">{colMoveOpen ? '▾' : '▸'}</span>
-                </button>
-                {colMoveOpen && (
-                  <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.updateCollection(collectionId, { folder_id: null });
-                        await refreshWorkspace();
-                        setColMenuOpen(false);
-                      }}
-                      className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                    >
-                      Workspace Root
-                    </button>
-                    {activeFolders.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={async () => {
-                          await api.updateCollection(collectionId, { folder_id: f.id });
-                          await refreshWorkspace();
-                          setColMenuOpen(false);
-                        }}
-                        className="block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                      >
-                        {f.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(`mote://collection/${collectionId}`);
-                    pushToast({ kind: 'success', message: 'Link copied' });
-                    setColMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Copy Deep Link
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const nextHidden = !collection.hidden_at;
-                    await api.updateCollection(collectionId, { hidden: nextHidden });
-                    await refreshWorkspace();
-                    setColMenuOpen(false);
-                    if (nextHidden) navigate({ kind: 'home' });
-                    pushToast({
-                      kind: 'undo',
-                      message: nextHidden ? 'Moved Collection to Hidden Space' : 'Restored Collection from Hidden Space',
-                      onUndo: async () => {
-                        await api.updateCollection(collectionId, { hidden: !nextHidden });
-                        await refreshWorkspace();
-                      },
-                    });
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                >
-                  <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                  {collection.hidden_at ? 'Unhide Collection' : 'Move to Hidden Space'}
-                </button>
-                <div className="my-1 border-t border-[var(--mote-border)]" />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setColMenuOpen(false);
-                    await api.deleteCollection(collectionId);
-                    await refreshWorkspace();
-                    navigate({ kind: 'home' });
-                    pushToast({
-                      kind: 'undo',
-                      message: `Moved "${collection.name}" to Trash`,
-                      onUndo: async () => {
-                        await api.restoreCollection(collectionId);
-                        await refreshWorkspace();
-                        navigate({ kind: 'collection', collectionId });
-                      },
-                    });
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Move to Trash
-                </button>
-                </div>
-              )}
+                {renderCollectionMenuItems()}
+              </div>
+            )}
             </div>
           </div>
         </TopbarRight>
@@ -928,12 +892,14 @@ export default function CollectionView({
                 <div key={v.id} className="relative shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
                       if (isActive) {
-                        setViewOptsOpenId((cur) => (cur === v.id ? null : v.id));
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setViewOptsState((cur) => (cur?.id === v.id ? null : { id: v.id, rect }));
                       } else {
                         setActiveViewId(v.id);
-                        setViewOptsOpenId(null);
+                        setViewOptsState(null);
                       }
                     }}
                     className={`group/tab inline-flex h-[28px] items-center gap-1.5 rounded-[14px] px-[10px] text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
@@ -949,8 +915,9 @@ export default function CollectionView({
                     )}
                   </button>
 
-                  {viewOptsOpenId === v.id && (
+                  {viewOptsState?.id === v.id && (
                     <ViewOptionsPopover
+                      anchorRect={viewOptsState.rect}
                       view={v}
                       viewIndex={vIdx}
                       viewCount={views.length}
@@ -1004,7 +971,7 @@ export default function CollectionView({
                           pushToast({ kind: 'error', message: `Delete view failed: ${err instanceof Error ? err.message : String(err)}` });
                         }
                       }}
-                      onClose={() => setViewOptsOpenId(null)}
+                      onClose={() => setViewOptsState(null)}
                     />
                   )}
                 </div>
@@ -1012,18 +979,23 @@ export default function CollectionView({
             })}
 
             {/* Icon-only 28×28 + Add View button */}
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 type="button"
                 title="Add saved view"
                 aria-label="Add saved view"
-                onClick={() => setAddViewOpen((o) => !o)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setAddViewAnchor((cur) => (cur ? null : rect));
+                }}
                 className="inline-flex h-[28px] w-[28px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
-              {addViewOpen && (
+              {addViewAnchor && (
                 <AddViewPopover
+                  anchorRect={addViewAnchor}
                   onCreate={async (name, type) => {
                     try {
                       const created = await api.createCollectionView(collectionId, { name, view_type: type });
@@ -1033,16 +1005,16 @@ export default function CollectionView({
                       pushToast({ kind: 'error', message: `Create view failed: ${err instanceof Error ? err.message : String(err)}` });
                     }
                   }}
-                  onClose={() => setAddViewOpen(false)}
+                  onClose={() => setAddViewAnchor(null)}
                 />
               )}
             </div>
           </div>
 
           {/* Right Toolbar Controls: Uniform 28px height across Search Pill, Filter/Sort/Properties, and +New ▾ */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Quick Search Full Pill (148×28px) */}
-            <div className="flex h-[28px] w-[148px] items-center gap-1.5 rounded-full border-[0.5px] border-[var(--mote-border)] bg-white/65 px-2.5 focus-within:border-[var(--mote-accent)] dark:bg-white/[0.06]">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {/* Quick Search Soft Recessed Pill (148×28px) */}
+            <div className="mote-field-pill flex h-[28px] w-[148px] items-center gap-1.5 px-2.5">
               <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
               <input
                 value={search}
@@ -1183,39 +1155,48 @@ export default function CollectionView({
           </div>
         </div>
 
-        {/* Removable Filter & Sort Summary Chips */}
+        {/* Removable Filter & Sort Summary Chips (human-readable operators & option labels) */}
         {(filterConfig.rules.length > 0 || sortRules.length > 0) && (
           <div className="mb-2.5 flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
-            {filterConfig.rules.map((r) => (
-              <span
-                key={r.id}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--mote-accent)]/25 bg-[var(--mote-accent-soft)] px-2.5 py-0.5 text-[var(--mote-accent)]"
-              >
-                <span className="font-medium">{fieldLabel(r.prop)}</span>
-                <span className="opacity-75">{r.op.replace(/_/g, ' ')}</span>
-                {r.value && <span className="font-semibold">“{r.value}”</span>}
-                <button
-                  type="button"
-                  onClick={() =>
-                    void persistViewPatch({
-                      filter_json: { ...filterConfig, rules: filterConfig.rules.filter((x) => x.id !== r.id) },
-                    })
-                  }
-                  className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+            {filterConfig.rules.map((r) => {
+              const propDef = props.find((p) => p.id === r.prop);
+              const opLabel = formatFilterOperatorLabel(r.op, propDef);
+              const valLabel = formatFilterValueLabel(r.value, propDef);
+              return (
+                <span
+                  key={r.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--mote-accent)]/25 bg-[var(--mote-accent-soft)] px-2.5 py-0.5 text-[var(--mote-accent)]"
                 >
-                  <X className="h-3 w-3" />
-                </button>
-              </span>
-            ))}
+                  <span className="font-medium">{fieldLabel(r.prop)}</span>
+                  <span className="opacity-75">{opLabel}</span>
+                  {valLabel && <span className="font-semibold">“{valLabel}”</span>}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${fieldLabel(r.prop)} filter`}
+                    onClick={() =>
+                      void persistViewPatch({
+                        filter_json: { ...filterConfig, rules: filterConfig.rules.filter((x) => x.id !== r.id) },
+                      })
+                    }
+                    className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              );
+            })}
             {sortRules.map((s, idx) => (
               <span
                 key={`${s.prop}-${idx}`}
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--mote-border-strong)] bg-[var(--mote-card)] px-2.5 py-0.5 text-[var(--mote-muted)]"
               >
                 <ArrowDownUp className="h-3 w-3" />
-                <span>{fieldLabel(s.prop)} ({s.dir})</span>
+                <span>
+                  {fieldLabel(s.prop)} {s.dir === 'desc' ? '↓' : '↑'}
+                </span>
                 <button
                   type="button"
+                  aria-label={`Remove ${fieldLabel(s.prop)} sort`}
                   onClick={() => void persistViewPatch({ sort_json: sortRules.filter((_, i) => i !== idx) })}
                   className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
                 >
@@ -1242,12 +1223,12 @@ export default function CollectionView({
                 }
               }}
               placeholder="Property name…"
-              className="rounded-lg border border-[var(--mote-border)] bg-transparent px-2.5 py-1 outline-none focus:border-[var(--mote-accent)]"
+              className="mote-field px-2.5 py-1"
             />
             <select
               value={newPropType}
               onChange={(e) => setNewPropType(e.target.value as PropertyDefinition['type'])}
-              className="rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1"
+              className="mote-field px-2 py-1"
             >
               {PROPERTY_TYPES.map((pt) => (
                 <option key={pt.type} value={pt.type}>{pt.label}</option>
@@ -1487,16 +1468,32 @@ export default function CollectionView({
                   style={{ contain: 'strict' }}
                   className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
                 >
-                  {records.length === 0 && rawRecords.length === 0 ? (
+                  {records.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--mote-muted)]">
-                      <span>No records yet</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCreateRecord()}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-3 py-1.5 font-medium text-[var(--mote-accent)] cursor-pointer"
-                      >
-                        <Plus className="h-3.5 w-3.5" /> New record
-                      </button>
+                      <span>{rawRecords.length === 0 ? 'No records yet' : 'No matching records'}</span>
+                      <div className="flex items-center gap-2">
+                        {rawRecords.length > 0 && (search.trim() || filterConfig.rules.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearch('');
+                              if (filterConfig.rules.length > 0) {
+                                void persistViewPatch({ filter_json: { ...filterConfig, rules: [] } });
+                              }
+                            }}
+                            className="mote-glass-pill rounded-full px-3 py-1.5 font-medium text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            Clear filters
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleCreateRecord()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--mote-accent-soft)] px-3 py-1.5 font-medium text-[var(--mote-accent)] cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> New record
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div style={{ height: tableVirtual.virtual.totalHeight, position: 'relative' }}>
@@ -1559,12 +1556,16 @@ export default function CollectionView({
                                       }
                                     }}
                                     onKeyDown={(e) => {
-                                      if (e.key === 'Enter') e.currentTarget.blur();
-                                      else if (e.key === 'Escape') {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        e.currentTarget.blur();
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        e.stopPropagation();
                                         setEditingRowTitleId(null);
                                       }
                                     }}
-                                    className="w-full rounded border border-[var(--mote-accent)] bg-transparent px-1 py-0.5 text-[13px] outline-none"
+                                    className="w-full rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 py-[2px] text-[13.5px] font-medium text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                                   />
                                 ) : (
                                   <>
@@ -1731,10 +1732,16 @@ export default function CollectionView({
                                     await refreshWorkspace();
                                   }}
                                   onKeyDown={(e) => {
-                                    if (e.key === 'Enter') e.currentTarget.blur();
-                                    else if (e.key === 'Escape') setRenamingGroupOpt(null);
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      e.currentTarget.blur();
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setRenamingGroupOpt(null);
+                                    }
                                   }}
-                                  className="w-36 rounded border border-[var(--mote-accent)] bg-transparent px-1 font-medium outline-none"
+                                  className="w-36 rounded-full bg-[var(--mote-accent-soft)]/70 px-2 py-[2px] text-[11.5px] font-medium text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
                                 />
                               ) : (
                                 <span className={`inline-flex max-w-[175px] items-center gap-[5px] truncate rounded-full px-[8px] py-[2px] text-[11.5px] font-medium ${pillCls}`}>
@@ -1872,7 +1879,7 @@ export default function CollectionView({
                     {groupProp && (
                       <div className="mt-3 w-[236px] shrink-0">
                         {addingGroupOpen ? (
-                          <div className="mote-card rounded-[20px] p-3 text-xs">
+                          <div className="mote-card rounded-[20px] !border-[var(--mote-accent)]/35 px-3.5 py-2.5 text-xs ring-2 ring-[var(--mote-accent)]/10">
                             <input
                               autoFocus
                               value={addingGroupName}
@@ -1884,26 +1891,38 @@ export default function CollectionView({
                                   setAddingGroupName('');
                                   setAddingGroupOpen(false);
                                 } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
                                   setAddingGroupName('');
                                   setAddingGroupOpen(false);
                                 }
                               }}
                               placeholder="Group name…"
-                              className="mb-2 w-full rounded-[10px] border border-[var(--mote-accent)] bg-transparent px-2.5 py-1 outline-none"
+                              className="w-full bg-transparent py-0.5 text-[13px] font-medium text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/60"
                             />
-                            <div className="flex justify-end gap-1.5">
-                              <button type="button" onClick={() => setAddingGroupOpen(false)} className="px-2 py-1 text-[var(--mote-muted)] cursor-pointer">
+                            <div className="mt-2 flex items-center justify-end gap-1 border-t border-[var(--mote-border)]/70 pt-2">
+                              <button
+                                type="button"
+                                title="Cancel (Esc)"
+                                onClick={() => {
+                                  setAddingGroupName('');
+                                  setAddingGroupOpen(false);
+                                }}
+                                className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                              >
                                 Cancel
                               </button>
                               <button
                                 type="button"
+                                title="Add group (↵)"
+                                disabled={!addingGroupName.trim()}
                                 onClick={async () => {
                                   if (!addingGroupName.trim()) return;
                                   await handleCreateOptionInline(groupProp, addingGroupName.trim());
                                   setAddingGroupName('');
                                   setAddingGroupOpen(false);
                                 }}
-                                className="rounded-[9px] bg-[var(--mote-accent)] px-2.5 py-1 font-medium text-white cursor-pointer"
+                                className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
                               >
                                 Add
                               </button>
@@ -1929,7 +1948,7 @@ export default function CollectionView({
                 const dragged = records.find((r) => r.id === draggingBoardRecId);
                 if (!dragged) return null;
                 return (
-                  <div className="w-64 rounded-xl border border-[var(--mote-accent)] bg-[var(--mote-surface-solid)] p-3 text-xs shadow-2xl">
+                  <div className="mote-glass-popover w-64 rounded-[18px] p-3 text-xs">
                     <div className="font-semibold">{dragged.title || 'Untitled'}</div>
                     {dragged.excerpt && (
                       <p className="mt-1 line-clamp-2 text-[11px] text-[var(--mote-muted)]">{dragged.excerpt}</p>
@@ -2142,7 +2161,7 @@ export default function CollectionView({
                       <select
                         value={dateProp.id}
                         onChange={(e) => void persistViewPatch({ filter_json: { ...filterConfig, dateProp: e.target.value } })}
-                        className="rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-2.5 py-0.5 text-[12px] text-[var(--mote-fg)]"
+                        className="mote-field-pill px-2.5 py-0.5 text-[12px]"
                       >
                         {dateProps.map((dp) => (
                           <option key={dp.id} value={dp.id}>By {dp.name}</option>
@@ -2245,9 +2264,26 @@ export default function CollectionView({
         props={props}
         onBatchSetProp={async (prop, val) => {
           const ids = Array.from(selectedIds);
-          await Promise.all(ids.map((id) => api.setNotePropertyValue(id, prop.id, prop.type, val)));
+          let ok = 0;
+          let failed = 0;
+          await Promise.all(
+            ids.map(async (id) => {
+              try {
+                await api.setNotePropertyValue(id, prop.id, prop.type, val);
+                ok++;
+              } catch {
+                failed++;
+              }
+            }),
+          );
           await refreshWorkspace();
-          pushToast({ kind: 'success', message: `Updated "${prop.name}" on ${ids.length} records` });
+          if (ok === 0 && failed > 0) {
+            pushToast({ kind: 'error', message: `Failed to update "${prop.name}"` });
+          } else if (failed > 0) {
+            pushToast({ kind: 'info', message: `Updated "${prop.name}" on ${ok} record${ok === 1 ? '' : 's'} (${failed} failed)` });
+          } else {
+            pushToast({ kind: 'success', message: `Updated "${prop.name}" on ${ok} record${ok === 1 ? '' : 's'}` });
+          }
         }}
         onDuplicate={handleBatchDuplicate}
         onDelete={() => handleDeleteRecords(records.filter((r) => selectedIds.has(r.id)))}

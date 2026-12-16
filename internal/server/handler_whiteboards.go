@@ -242,7 +242,8 @@ func (s *Server) handleExportWhiteboardSVG(w http.ResponseWriter, r *http.Reques
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	svg, err := s.noteOps.ExportWhiteboardSVG(r.Context(), whiteboardRefFromRequest(r))
+	dark, _ := strconv.ParseBool(strings.TrimSpace(r.URL.Query().Get("dark")))
+	svg, err := s.noteOps.ExportWhiteboardSVGWithTheme(r.Context(), whiteboardRefFromRequest(r), dark)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return

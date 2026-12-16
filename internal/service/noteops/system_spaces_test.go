@@ -85,16 +85,22 @@ func TestSystemSpacesBootstrapIdempotentAndProtected(t *testing.T) {
 		t.Fatalf("expected deleting Memory system collection to fail")
 	}
 
-	// Verify Memory Collection has 9 properties & 4 saved views
+	// Verify lean Memory Collection schema: 5 properties (Kind, Source Agent, Status, Pinned, optional Project) & 3 saved views
 	memCol, err := ops.GetCollection(ctx, model.SysCollectionMemoryID)
 	if err != nil {
 		t.Fatalf("GetCollection(Memory): %v", err)
 	}
-	if len(memCol.Properties) < 9 {
-		t.Fatalf("expected >= 9 Memory properties, got %d", len(memCol.Properties))
+	if len(memCol.Properties) != 5 {
+		t.Fatalf("expected 5 lean Memory properties, got %d", len(memCol.Properties))
 	}
-	if len(memCol.Views) < 4 {
-		t.Fatalf("expected >= 4 Memory views, got %d", len(memCol.Views))
+	for _, p := range memCol.Properties {
+		switch p.ID {
+		case model.SysMemoryPropScopeID, model.SysMemoryPropConfidenceID, model.SysMemoryPropLastVerifiedID, model.SysMemoryPropExternalRefID:
+			t.Fatalf("retired hidden Memory property %q (%s) must not be seeded", p.Name, p.ID)
+		}
+	}
+	if len(memCol.Views) != 3 {
+		t.Fatalf("expected 3 lean Memory views, got %d", len(memCol.Views))
 	}
 }
 
@@ -219,6 +225,53 @@ func TestInboxTwoStageLifecycleSweepAndExemption(t *testing.T) {
 	}
 	if memNote.DatabaseID == nil || *memNote.DatabaseID != model.SysCollectionMemoryID {
 		t.Fatalf("expected promoted memory record in Memory collection, got db=%v", memNote.DatabaseID)
+	}
+}
+
+func TestInboxPolicyDisallowsTurningOffAutoTransitions(t *testing.T) {
+	ctx := context.Background()
+	ops, _, _ := setupNoteOps(t)
+
+	base, err := ops.GetInboxPolicy(ctx)
+	if err != nil {
+		t.Fatalf("GetInboxPolicy: %v", err)
+	}
+
+	// Reject turning off master switch or either automatic transition stage.
+	disabled := base
+	disabled.Enabled = false
+	if _, err := ops.UpdateInboxPolicy(ctx, disabled); err == nil {
+		t.Fatalf("expected error when disabling inbox policy enabled=false")
+	}
+
+	zeroStale := base
+	zeroStale.StaleAfterDays = 0
+	if _, err := ops.UpdateInboxPolicy(ctx, zeroStale); err == nil {
+		t.Fatalf("expected error when setting stale_after_days=0")
+	}
+
+	zeroDelete := base
+	zeroDelete.AutoDeleteAfterDays = 0
+	if _, err := ops.UpdateInboxPolicy(ctx, zeroDelete); err == nil {
+		t.Fatalf("expected error when setting auto_delete_after_days=0")
+	}
+
+	// Legacy persisted pref with enabled=false / 0 days heals safely on read.
+	if _, err := ops.ApplyWorkspacePrefChanges(ctx, []model.WorkspacePref{
+		{
+			Key:       "inbox.policy",
+			ValueJSON: `{"enabled":false,"stale_after_days":0,"auto_delete_after_days":0,"delete_mode":"trash"}`,
+			UpdatedAt: 1,
+		},
+	}, nil); err != nil {
+		t.Fatalf("ApplyWorkspacePrefChanges: %v", err)
+	}
+	healed, err := ops.GetInboxPolicy(ctx)
+	if err != nil {
+		t.Fatalf("GetInboxPolicy(healed): %v", err)
+	}
+	if !healed.Enabled || healed.StaleAfterDays < 1 || healed.AutoDeleteAfterDays < 1 {
+		t.Fatalf("expected legacy disabled policy to heal to mandatory defaults, got %+v", healed)
 	}
 }
 

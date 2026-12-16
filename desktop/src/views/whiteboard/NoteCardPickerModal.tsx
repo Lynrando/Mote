@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, FilePlus2, FileText, Search, X } from 'lucide-react';
+import { FilePlus2, FileText, Search, X } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
+import { Checkbox } from '../../components/Checkbox';
 
 export function NoteCardPickerModal({
   attachedNoteIds,
@@ -89,10 +90,13 @@ export function NoteCardPickerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
+    <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Attach Note to Canvas"
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass flex max-h-[75vh] w-full max-w-md flex-col rounded-2xl p-4 text-xs shadow-2xl"
+        className="mote-glass-sheet mote-sheet-in flex max-h-[75vh] w-full max-w-md flex-col rounded-[26px] p-5 text-xs"
       >
         <div className="mb-3 flex items-center justify-between">
           <span className="text-sm font-semibold">Attach Note to Canvas</span>
@@ -101,7 +105,7 @@ export function NoteCardPickerModal({
           </button>
         </div>
 
-        <div className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-3 py-2">
+        <div className="mote-field mb-3 flex items-center gap-2 rounded-[12px] px-3 py-2">
           <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
           <input
             autoFocus
@@ -113,6 +117,11 @@ export function NoteCardPickerModal({
         </div>
 
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+          {candidates.length === 0 && !canCreate && (
+            <div className="py-8 text-center text-[12px] text-[var(--mote-muted)]">
+              No notes yet — type a title above to create and attach one.
+            </div>
+          )}
           {candidates.map((n, idx) => {
             const isAttached = attachedNoteIds.has(n.id);
             const isPicked = picked.has(n.id);
@@ -126,15 +135,12 @@ export function NoteCardPickerModal({
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                      isPicked
-                        ? 'border-[var(--mote-accent)] bg-[var(--mote-accent)] text-white'
-                        : 'border-[var(--mote-border-strong)]'
-                    }`}
-                  >
-                    {isPicked && <Check className="h-3 w-3" />}
-                  </span>
+                  <Checkbox
+                    checked={isPicked}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => togglePick(n.id)}
+                    aria-label={n.title || 'Untitled'}
+                  />
                   <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
                   <div className="min-w-0">
                     <div className="truncate font-medium">{n.title || 'Untitled'}</div>

@@ -100,6 +100,25 @@ func TestMCPWorkspaceExtToolsResourcesAndPrompts(t *testing.T) {
 	if int(pol["stale_after_days"].(float64)) != 10 {
 		t.Fatalf("expected stale_after_days=10, got %v", pol["stale_after_days"])
 	}
+	// Disabling any auto-transition via MCP must return isError=true.
+	for _, badArgs := range []map[string]any{
+		{"enabled": false},
+		{"stale_after_days": 0},
+		{"auto_delete_after_days": 0},
+		{"delete_after_days": 0},
+	} {
+		rawArgs, _ := json.Marshal(badArgs)
+		resp := engine.HandleRequest(ctx, mcp.RPCRequest{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("99"),
+			Method:  "tools/call",
+			Params:  json.RawMessage(`{"name":"update_inbox_policy","arguments":` + string(rawArgs) + `}`),
+		})
+		raw, _ := json.Marshal(resp.Result)
+		if !strings.Contains(string(raw), `"isError":true`) {
+			t.Fatalf("expected update_inbox_policy(%v) to fail, got %s", badArgs, string(raw))
+		}
+	}
 	callExtMCPTool(t, engine, "snooze_inbox_item", map[string]any{"id": noteID, "days": 5})
 
 	// 3. Memory: remember -> recall -> verify -> supersede

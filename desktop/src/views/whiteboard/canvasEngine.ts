@@ -70,11 +70,38 @@ export function resolveStickyStroke(tone: string | undefined, isDark: boolean): 
   return isDark ? hit.darkBorder : hit.lightBorder;
 }
 
+const STROKE_ALIAS_TO_ID: Record<string, string> = {
+  gray: 'tint-gray',
+  grey: 'tint-gray',
+  slate: 'tint-gray',
+  '#64748b': 'tint-gray',
+  blue: 'tint-blue',
+  '#336df4': 'tint-blue',
+  green: 'tint-green',
+  emerald: 'tint-green',
+  '#10b981': 'tint-green',
+  amber: 'tint-amber',
+  orange: 'tint-amber',
+  yellow: 'tint-amber',
+  '#d97706': 'tint-amber',
+  rose: 'tint-rose',
+  red: 'tint-rose',
+  pink: 'tint-rose',
+  '#e11d48': 'tint-rose',
+  violet: 'tint-violet',
+  purple: 'tint-violet',
+  '#7c3aed': 'tint-violet',
+};
+
 export function resolveCanvasStroke(raw: string | undefined, isDark: boolean): string {
   const s = (raw || '').trim();
-  if (!s || s === 'ink') return isDark ? '#e5e7eb' : '#0a0a0a';
-  if (s === 'paper') return isDark ? '#23262e' : '#ffffff';
-  const hit = STROKE_PALETTE.find((p) => p.id === s);
+  const low = s.toLowerCase();
+  if (!low || low === 'ink' || low === 'default' || low === '#1f2329' || low === '#191919' || low === '#000000' || low === '#0a0a0a') {
+    return isDark ? '#e5e7eb' : '#0a0a0a';
+  }
+  if (low === 'paper') return isDark ? '#23262e' : '#ffffff';
+  const canonicalId = STROKE_ALIAS_TO_ID[low] ?? low;
+  const hit = STROKE_PALETTE.find((p) => p.id === canonicalId);
   if (hit) return isDark ? hit.dark : hit.light;
   return s;
 }
@@ -91,9 +118,12 @@ export function resolveCanvasFill(
     return isDark ? hit.dark : hit.light;
   }
   const s = (raw || '').trim();
-  if (!s || s === 'transparent' || s === 'none') return 'transparent';
-  if (s === 'ink') return isDark ? '#e5e7eb' : '#0a0a0a';
-  const hit = FILL_PALETTE.find((p) => p.id === s);
+  const low = s.toLowerCase();
+  if (!low || low === 'transparent' || low === 'none') return 'transparent';
+  if (low === 'white' || low === '#ffffff' || low === '#fff') return isDark ? '#23262e' : '#ffffff';
+  if (low === 'ink') return isDark ? '#e5e7eb' : '#0a0a0a';
+  const canonicalId = STROKE_ALIAS_TO_ID[low] ?? low;
+  const hit = FILL_PALETTE.find((p) => p.id === canonicalId);
   if (hit) return isDark ? hit.dark : hit.light;
   return s;
 }
@@ -251,38 +281,114 @@ export function syncBoundConnectors(elements: WhiteboardElement[]): WhiteboardEl
   return changed ? next : elements;
 }
 
+function normalizeVec(dx: number, dy: number): WhiteboardPoint {
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return { x: 1, y: 0 };
+  return { x: dx / len, y: dy / len };
+}
+
+export function buildArrowheadPath(tip: WhiteboardPoint, dir: WhiteboardPoint, strokeWidth = 2): string {
+  const len = Math.max(9, strokeWidth * 3.8);
+  const spread = Math.max(4.5, strokeWidth * 1.9);
+  const bx = tip.x - dir.x * len;
+  const by = tip.y - dir.y * len;
+  const px = -dir.y * spread;
+  const py = dir.x * spread;
+  return `M ${(bx + px).toFixed(1)} ${(by + py).toFixed(1)} L ${tip.x.toFixed(1)} ${tip.y.toFixed(1)} L ${(bx - px).toFixed(1)} ${(by - py).toFixed(1)}`;
+}
+
 export function buildConnectorPath(
   start: WhiteboardPoint,
   end: WhiteboardPoint,
   routing: WhiteboardElement['routing'] = 'curved',
   startAnchor?: AnchorSide,
   endAnchor?: AnchorSide,
-): { d: string; mid: WhiteboardPoint } {
+): { d: string; mid: WhiteboardPoint; startDir: WhiteboardPoint; endDir: WhiteboardPoint } {
+  // Self-loop connector (e.g., Sequence diagram self-call or state self-transition)
+  const rawDist = Math.hypot(end.x - start.x, end.y - start.y);
+  if (routing === 'curved' && rawDist < 42 && Math.abs(end.x - start.x) < 20) {
+    const loopW = 54;
+    const c1 = { x: start.x + loopW, y: start.y - 6 };
+    const c2 = { x: end.x + loopW, y: end.y + 6 };
+    const mid = {
+      x: 0.125 * start.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * end.x,
+      y: 0.125 * start.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * end.y,
+    };
+    return {
+      d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+      mid,
+      startDir: normalizeVec(start.x - c1.x, start.y - c1.y),
+      endDir: normalizeVec(end.x - c2.x, end.y - c2.y),
+    };
+  }
+
   if (routing === 'straight') {
+    const endDir = normalizeVec(end.x - start.x, end.y - start.y);
     return {
       d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
       mid: { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 },
+      startDir: { x: -endDir.x, y: -endDir.y },
+      endDir,
     };
   }
+
   if (routing === 'orthogonal') {
-    const midX = (start.x + end.x) / 2;
-    return {
-      d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} L ${midX.toFixed(1)} ${start.y.toFixed(1)} L ${midX.toFixed(1)} ${end.y.toFixed(1)} L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
-      mid: { x: midX, y: (start.y + end.y) / 2 },
-    };
+    const verticalFirst =
+      startAnchor === 'top' ||
+      startAnchor === 'bottom' ||
+      (!startAnchor && Math.abs(end.y - start.y) > Math.abs(end.x - start.x));
+    const pts: WhiteboardPoint[] = verticalFirst
+      ? (() => {
+          const midY = (start.y + end.y) / 2;
+          return [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end];
+        })()
+      : (() => {
+          const midX = (start.x + end.x) / 2;
+          return [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end];
+        })();
+
+    // Rounded orthogonal corners matching Go SVG renderer
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const prev = pts[i - 1];
+      const cur = pts[i];
+      const next = pts[i + 1];
+      const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+      const d2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+      const r = Math.min(8, Math.min(d1, d2) * 0.45);
+      if (r < 1 || d1 < 1e-3 || d2 < 1e-3) {
+        d += ` L ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}`;
+      } else {
+        const ix = cur.x - ((cur.x - prev.x) / d1) * r;
+        const iy = cur.y - ((cur.y - prev.y) / d1) * r;
+        const ox = cur.x + ((next.x - cur.x) / d2) * r;
+        const oy = cur.y + ((next.y - cur.y) / d2) * r;
+        d += ` L ${ix.toFixed(1)} ${iy.toFixed(1)} Q ${cur.x.toFixed(1)} ${cur.y.toFixed(1)} ${ox.toFixed(1)} ${oy.toFixed(1)}`;
+      }
+    }
+    const last = pts[pts.length - 1];
+    d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+    const mid = verticalFirst
+      ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
+      : { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    const startDir = normalizeVec(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    const endDir = normalizeVec(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y);
+    return { d, mid, startDir, endDir };
   }
+
   // Smooth cubic bezier guided by anchor tangent when bound
-  const dist = Math.max(40, Math.min(180, Math.hypot(end.x - start.x, end.y - start.y) * 0.45));
-  const offsetFor = (pt: WhiteboardPoint, side: AnchorSide | undefined, fallbackDx: number) => {
+  const dist = Math.max(40, Math.min(180, rawDist * 0.45));
+  const offsetFor = (pt: WhiteboardPoint, side: AnchorSide | undefined, fallbackDx: number, fallbackDy: number) => {
     if (side === 'top') return { x: pt.x, y: pt.y - dist };
     if (side === 'bottom') return { x: pt.x, y: pt.y + dist };
     if (side === 'left') return { x: pt.x - dist, y: pt.y };
     if (side === 'right') return { x: pt.x + dist, y: pt.y };
-    return { x: pt.x + fallbackDx, y: pt.y };
+    return { x: pt.x + fallbackDx, y: pt.y + fallbackDy };
   };
   const dx = (end.x - start.x) * 0.45;
-  const c1 = offsetFor(start, startAnchor, dx);
-  const c2 = offsetFor(end, endAnchor, -dx);
+  const dy = (end.y - start.y) * 0.15;
+  const c1 = offsetFor(start, startAnchor, dx, dy);
+  const c2 = offsetFor(end, endAnchor, -dx, -dy);
   const mid = {
     x: 0.125 * start.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * end.x,
     y: 0.125 * start.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * end.y,
@@ -290,6 +396,8 @@ export function buildConnectorPath(
   return {
     d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
     mid,
+    startDir: normalizeVec(start.x - c1.x, start.y - c1.y),
+    endDir: normalizeVec(end.x - c2.x, end.y - c2.y),
   };
 }
 
@@ -354,37 +462,177 @@ export function hitTestElement(pt: WhiteboardPoint, el: WhiteboardElement, pad =
   return pt.x >= b.x - pad && pt.x <= b.x + b.width + pad && pt.y >= b.y - pad && pt.y <= b.y + b.height + pad;
 }
 
+export function approxCharWidth(ch: string, fontSize = 14): number {
+  const code = ch.codePointAt(0) ?? 65;
+  // CJK / Hangul / Fullwidth symbols occupy ~1.05em
+  if (code >= 0x2e80) return fontSize * 1.05;
+  if (' il1.,/:;|!()[]'.includes(ch)) return fontSize * 0.38;
+  if ('mwMW@#%&'.includes(ch)) return fontSize * 0.78;
+  return fontSize * 0.58;
+}
+
+export function measureApproxTextWidth(text: string, fontSize = 14): number {
+  let w = 0;
+  for (const ch of text) w += approxCharWidth(ch, fontSize);
+  return w;
+}
+
 export function wrapSvgText(text: string, maxWidth: number, fontSize = 14): string[] {
   if (!text) return [];
-  const approxCharW = fontSize * 0.58;
-  const maxChars = Math.max(6, Math.floor((maxWidth - 20) / approxCharW));
+  const budget = Math.max(fontSize * 3, maxWidth - 20);
   const lines: string[] = [];
+
   for (const para of text.split('\n')) {
     if (!para) {
       lines.push('');
       continue;
     }
     let cur = '';
+    let curW = 0;
+    const pushLongToken = (token: string) => {
+      for (const ch of token) {
+        const cw = approxCharWidth(ch, fontSize);
+        if (cur && curW + cw > budget) {
+          lines.push(cur.trimEnd());
+          cur = ch === ' ' ? '' : ch;
+          curW = ch === ' ' ? 0 : cw;
+        } else {
+          cur += ch;
+          curW += cw;
+        }
+      }
+    };
+
     for (const token of para.split(/(\s+)/)) {
-      if ((cur + token).length <= maxChars) {
+      if (!token) continue;
+      const tw = measureApproxTextWidth(token, fontSize);
+      if (curW + tw <= budget) {
         cur += token;
+        curW += tw;
+      } else if (tw > budget) {
+        // Long CJK phrase or unbroken identifier: wrap cleanly at glyph boundary
+        pushLongToken(token);
       } else {
         if (cur.trim()) lines.push(cur.trimEnd());
-        if (token.length > maxChars) {
-          // Break long CJK / unspaced strings cleanly
-          for (let i = 0; i < token.length; i += maxChars) {
-            const chunk = token.slice(i, i + maxChars);
-            if (i + maxChars < token.length) lines.push(chunk);
-            else cur = chunk;
-          }
-        } else {
-          cur = token.trimStart();
-        }
+        cur = token.trimStart();
+        curW = measureApproxTextWidth(cur, fontSize);
       }
     }
     if (cur) lines.push(cur.trimEnd());
   }
   return lines;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Multi-Selection Union Bounds, Alignment & Distribution                     */
+/* -------------------------------------------------------------------------- */
+export type AlignMode = 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom';
+
+export function getSelectionBounds(elements: WhiteboardElement[], selectedIds: Set<string>): RectBox | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+  for (const el of elements) {
+    if (!selectedIds.has(el.id)) continue;
+    const b = getElementBounds(el);
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.width > maxX) maxX = b.x + b.width;
+    if (b.y + b.height > maxY) maxY = b.y + b.height;
+    count++;
+  }
+  if (count === 0) return null;
+  return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
+
+export function alignElements(
+  elements: WhiteboardElement[],
+  selectedIds: Set<string>,
+  mode: AlignMode,
+): WhiteboardElement[] {
+  const targets = elements.filter((e) => selectedIds.has(e.id) && !e.locked && e.type !== 'arrow' && e.type !== 'line');
+  if (targets.length < 2) return elements;
+  const boxes = targets.map((el) => ({ el, b: getElementBounds(el) }));
+  const minX = Math.min(...boxes.map((x) => x.b.x));
+  const maxX = Math.max(...boxes.map((x) => x.b.x + x.b.width));
+  const midX = (minX + maxX) / 2;
+  const minY = Math.min(...boxes.map((x) => x.b.y));
+  const maxY = Math.max(...boxes.map((x) => x.b.y + x.b.height));
+  const midY = (minY + maxY) / 2;
+
+  const deltaById = new Map<string, { dx: number; dy: number }>();
+  for (const { el, b } of boxes) {
+    let dx = 0;
+    let dy = 0;
+    if (mode === 'left') dx = minX - b.x;
+    else if (mode === 'right') dx = maxX - (b.x + b.width);
+    else if (mode === 'centerX') dx = midX - (b.x + b.width / 2);
+    else if (mode === 'top') dy = minY - b.y;
+    else if (mode === 'bottom') dy = maxY - (b.y + b.height);
+    else if (mode === 'centerY') dy = midY - (b.y + b.height / 2);
+    deltaById.set(el.id, { dx: Math.round(dx), dy: Math.round(dy) });
+  }
+
+  const moved = elements.map((el) => {
+    const d = deltaById.get(el.id);
+    if (!d || (d.dx === 0 && d.dy === 0)) return el;
+    return { ...el, x: el.x + d.dx, y: el.y + d.dy };
+  });
+  return syncBoundConnectors(moved);
+}
+
+export function distributeElements(
+  elements: WhiteboardElement[],
+  selectedIds: Set<string>,
+  axis: 'horizontal' | 'vertical',
+): WhiteboardElement[] {
+  const targets = elements.filter((e) => selectedIds.has(e.id) && !e.locked && e.type !== 'arrow' && e.type !== 'line');
+  if (targets.length < 3) return elements;
+  const boxes = targets.map((el) => ({ el, b: getElementBounds(el) }));
+  boxes.sort((a, c) => (axis === 'horizontal' ? a.b.x - c.b.x : a.b.y - c.b.y));
+
+  const first = boxes[0].b;
+  const last = boxes[boxes.length - 1].b;
+  const totalSpan = axis === 'horizontal' ? last.x + last.width - first.x : last.y + last.height - first.y;
+  const totalSize = boxes.reduce((acc, x) => acc + (axis === 'horizontal' ? x.b.width : x.b.height), 0);
+  const gap = (totalSpan - totalSize) / (boxes.length - 1);
+
+  const deltaById = new Map<string, { dx: number; dy: number }>();
+  let cursor = axis === 'horizontal' ? first.x : first.y;
+  for (const { el, b } of boxes) {
+    if (axis === 'horizontal') {
+      deltaById.set(el.id, { dx: Math.round(cursor - b.x), dy: 0 });
+      cursor += b.width + gap;
+    } else {
+      deltaById.set(el.id, { dx: 0, dy: Math.round(cursor - b.y) });
+      cursor += b.height + gap;
+    }
+  }
+
+  const moved = elements.map((el) => {
+    const d = deltaById.get(el.id);
+    if (!d || (d.dx === 0 && d.dy === 0)) return el;
+    return { ...el, x: el.x + d.dx, y: el.y + d.dy };
+  });
+  return syncBoundConnectors(moved);
+}
+
+export function isLikelyMermaidSource(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^```mermaid\s*\n?/i, '').replace(/```\s*$/, '').trim();
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('%%'));
+  let i = 0;
+  if (lines[0] === '---') {
+    i = 1;
+    while (i < lines.length && lines[i] !== '---') i++;
+    i++;
+  }
+  const head = (lines[i] || '').toLowerCase();
+  return /^(flowchart|graph|sequencediagram|statediagram(-v2)?|classdiagram|erdiagram|mindmap)\b/.test(head);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -511,9 +759,13 @@ export function autoLayoutElements(
 /* Dark-mode SVG Thumbnail Adaptation (1:1 mygo-0.1.1 homeWhiteboardDark)     */
 /* -------------------------------------------------------------------------- */
 const DARK_SVG_HEX: Record<string, string> = {
-  // Ink & dark text -> soft light ink
-  '#0a0a0a': '#e5e7eb',
-  '#171717': '#e5e7eb',
+  // Ink & dark text -> crisp light ink (includes Go default #1f2329!)
+  '#000': '#f1f5f9',
+  '#000000': '#f1f5f9',
+  '#0a0a0a': '#f1f5f9',
+  '#171717': '#f1f5f9',
+  '#191919': '#f1f5f9',
+  '#1f2329': '#f1f5f9',
   '#1f2225': '#e2e8f0',
   '#1e293b': '#e2e8f0',
   '#111827': '#f1f5f9',
@@ -524,13 +776,18 @@ const DARK_SVG_HEX: Record<string, string> = {
   '#4c1d28': '#f7cad3',
   '#332f28': '#e6dfd3',
   '#52525b': '#9ca3af',
+  '#6b7280': '#a1a1aa',
   '#737373': '#a1a1aa',
+  '#787f8a': '#94a3b8',
   '#64748b': '#94a3b8',
   // Neutral borders & light paper fills
   '#cbd5e1': '#3b4760',
   '#d4d4d8': '#3f485e',
+  '#dcdcdc': '#3f485e',
   '#e2e8f0': '#334155',
   '#e4e4e7': '#2d374c',
+  '#e5e5e5': '#334155',
+  '#f3f4f6': '#242d40',
   '#e8d896': '#5d502b',
   '#b2dfc6': '#315744',
   '#b5d4f5': '#314f73',
@@ -576,18 +833,25 @@ const DARK_SVG_FILL_PAPER: Record<string, string> = {
   '#fff': '#1e273b',
   '#fafafa': '#1e273b',
   '#f8fafc': '#1e273b',
+  '#f8f8f7': '#19191b',
   '#f1f5f9': '#242e42',
 };
 
 export function adaptSvgForDarkMode(svg: string, isDark: boolean): string {
   if (!isDark || !svg) return svg;
-  // Single-pass replacement prevents cascading double-mapping (e.g. #1f2225 -> #e2e8f0 -> #334155).
+  // Single-pass replacement prevents cascading double-mapping (e.g. #1f2329 -> #f1f5f9 -> #242e42).
   return svg
-    .replace(/fill="(#[0-9a-f]{3,6})"/gi, (m, hex: string) => {
-      const low = hex.toLowerCase();
-      if (DARK_SVG_FILL_PAPER[low]) return `fill="${DARK_SVG_FILL_PAPER[low]}"`;
-      if (DARK_SVG_HEX[low]) return `fill="${DARK_SVG_HEX[low]}"`;
-      return m;
-    })
-    .replace(/(?<!fill=")(#[0-9a-f]{6})\b/gi, (m, hex: string) => DARK_SVG_HEX[hex.toLowerCase()] ?? m);
+    .replace(
+      /(fill|stroke)="(#[0-9a-f]{3,6})"/gi,
+      (m, attr: string, hex: string) => {
+        const low = hex.toLowerCase();
+        if (attr.toLowerCase() === 'fill' && DARK_SVG_FILL_PAPER[low]) {
+          return `${attr}="${DARK_SVG_FILL_PAPER[low]}"`;
+        }
+        const mapped = DARK_SVG_HEX[low];
+        return mapped ? `${attr}="${mapped}"` : m;
+      },
+    )
+    .replace(/fill="rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*[\d.]+\s*\)"/gi, 'fill="rgba(38,44,58,0.42)"')
+    .replace(/fill="rgba\(\s*15\s*,\s*23\s*,\s*42\s*,\s*0\.0[68]\s*\)"/gi, 'fill="rgba(0,0,0,0.32)"');
 }

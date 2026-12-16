@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -51,10 +59,12 @@ import { TopbarLeft, TopbarRight } from '../../components/TopbarSlot';
 import { QuickCreateMenu } from '../../components/QuickCreateMenu';
 import { useWorkspace } from '../../state/useWorkspace';
 import { Checkbox } from '../../components/Checkbox';
+import { modKey } from '../../utils/format';
 import {
   FILL_PALETTE,
   STICKY_TONES,
   STROKE_PALETTE,
+  type AlignMode,
   type CanvasTool,
 } from './canvasEngine';
 
@@ -438,12 +448,23 @@ export function CanvasBottomDock({
     const onDown = (e: MouseEvent) => {
       if (shapeRef.current && !shapeRef.current.contains(e.target as Node)) setShapesOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShapesOpen(false);
+      }
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
   }, [shapesOpen]);
 
   const btnCls = (active: boolean) =>
-    `relative inline-flex h-[32px] w-[32px] items-center justify-center rounded-full transition-colors cursor-pointer ${
+    `mote-pressable relative inline-flex h-[32px] w-[32px] items-center justify-center rounded-full cursor-pointer ${
       active
         ? 'bg-[var(--mote-accent)] text-white shadow-sm'
         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
@@ -478,7 +499,7 @@ export function CanvasBottomDock({
           />
         </button>
         {shapesOpen && (
-          <div className="mote-glass mote-fade-in absolute bottom-full left-1/2 mb-[10px] flex h-[38px] -translate-x-1/2 items-center gap-1 rounded-full px-1.5 text-[12px]">
+          <div className="mote-glass mote-pop-up absolute bottom-full left-1/2 mb-[10px] flex h-[38px] -translate-x-1/2 items-center gap-1 rounded-full px-1.5 text-[12px]">
             {(
               [
                 ['rect', 'Rectangle', Square],
@@ -535,7 +556,7 @@ export function CanvasBottomDock({
 
       <button
         type="button"
-        title="Undo (⌘Z)"
+        title={`Undo (${modKey('CmdOrCtrl+Z')})`}
         disabled={!canUndo}
         onClick={onUndo}
         className="inline-flex h-[32px] w-[32px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
@@ -544,7 +565,7 @@ export function CanvasBottomDock({
       </button>
       <button
         type="button"
-        title="Redo (⇧⌘Z)"
+        title={`Redo (${modKey('CmdOrCtrl+Shift+Z')})`}
         disabled={!canRedo}
         onClick={onRedo}
         className="inline-flex h-[32px] w-[32px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-30 cursor-pointer"
@@ -561,7 +582,10 @@ export function CanvasBottomDock({
 export function SelectionMiniBar({
   selected,
   isDark,
+  topOffset = false,
   onPatchSelected,
+  onAlign,
+  onDistribute,
   onDuplicate,
   onToggleLock,
   onGroup,
@@ -571,7 +595,10 @@ export function SelectionMiniBar({
 }: {
   selected: WhiteboardElement[];
   isDark: boolean;
+  topOffset?: boolean;
   onPatchSelected: (patch: Partial<WhiteboardElement>) => void;
+  onAlign?: (mode: AlignMode) => void;
+  onDistribute?: (axis: 'horizontal' | 'vertical') => void;
   onDuplicate: () => void;
   onToggleLock: () => void;
   onGroup: () => void;
@@ -584,13 +611,19 @@ export function SelectionMiniBar({
   const isSticky = selected.every((e) => e.type === 'sticky');
   const isConnector = selected.every((e) => e.type === 'arrow' || e.type === 'line');
   const isNoteCard = selected.length === 1 && (primary.type === 'noteCard' || primary.type === 'notecard');
+  const supportsFontSize = selected.some(
+    (e) => e.type === 'rect' || e.type === 'ellipse' || e.type === 'diamond' || e.type === 'sticky' || e.type === 'text',
+  );
+  const alignableCount = selected.filter((e) => !e.locked && e.type !== 'arrow' && e.type !== 'line').length;
   const hasGroup = selected.some((e) => Boolean(e.groupId));
   const allLocked = selected.every((e) => Boolean(e.locked));
 
   return (
     <div
       onMouseDown={(e) => e.stopPropagation()}
-      className="mote-glass absolute top-14 left-1/2 z-20 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs shadow-xl"
+      className={`mote-glass mote-pop-in absolute left-1/2 z-20 flex max-w-[calc(100%-32px)] -translate-x-1/2 flex-nowrap items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-xs whitespace-nowrap ${
+        topOffset ? 'top-[68px]' : 'top-14'
+      }`}
     >
       {/* NoteCard specific controls */}
       {isNoteCard ? (
@@ -724,20 +757,21 @@ export function SelectionMiniBar({
             </>
           )}
 
-          {/* Connector Routing & Arrowheads */}
+          {/* Connector Routing & Dual Arrowheads (Start + End) */}
           {isConnector && (
             <>
               <div className="h-4 w-px bg-[var(--mote-border)]" />
-              <div className="inline-flex rounded-lg border border-[var(--mote-border)] p-0.5 text-[10px]">
+              <div className="inline-flex rounded-full bg-[var(--mote-wash-subtle)] p-0.5 text-[10.5px]">
                 {(['straight', 'curved', 'orthogonal'] as const).map((r) => (
                   <button
                     key={r}
                     type="button"
+                    title={`${r === 'orthogonal' ? 'Elbow' : r} connector`}
                     onClick={() => onPatchSelected({ routing: r })}
-                    className={`rounded px-1.5 py-0.5 capitalize cursor-pointer ${
+                    className={`rounded-full px-2 py-0.5 capitalize cursor-pointer ${
                       (primary.routing || 'curved') === r
                         ? 'bg-[var(--mote-accent-soft)] font-semibold text-[var(--mote-accent)]'
-                        : 'text-[var(--mote-muted)]'
+                        : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
                     }`}
                   >
                     {r === 'orthogonal' ? 'Elbow' : r}
@@ -746,14 +780,101 @@ export function SelectionMiniBar({
               </div>
               <button
                 type="button"
+                title="Toggle start arrowhead"
+                onClick={() =>
+                  onPatchSelected({ startArrowhead: primary.startArrowhead === 'arrow' ? 'none' : 'arrow' })
+                }
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium cursor-pointer ${
+                  primary.startArrowhead === 'arrow'
+                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                    : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)]'
+                }`}
+              >
+                ←
+              </button>
+              <button
+                type="button"
                 title="Toggle end arrowhead"
-                onClick={() => onPatchSelected({ endArrowhead: primary.endArrowhead === 'none' ? 'arrow' : 'none' })}
-                className={`rounded-md px-1.5 py-0.5 text-[11px] cursor-pointer ${
-                  primary.endArrowhead !== 'none' ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'
+                onClick={() =>
+                  onPatchSelected({
+                    endArrowhead: (primary.endArrowhead ?? (primary.type === 'arrow' ? 'arrow' : 'none')) === 'none' ? 'arrow' : 'none',
+                  })
+                }
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium cursor-pointer ${
+                  (primary.endArrowhead ?? (primary.type === 'arrow' ? 'arrow' : 'none')) !== 'none'
+                    ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                    : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)]'
                 }`}
               >
                 →
               </button>
+            </>
+          )}
+
+          {/* Font Size selector for Text / Shapes / Stickies */}
+          {supportsFontSize && !isConnector && (
+            <>
+              <div className="h-4 w-px bg-[var(--mote-border)]" />
+              <div className="inline-flex items-center rounded-full bg-[var(--mote-wash-subtle)] p-0.5 text-[10.5px]" title="Font size">
+                {(
+                  [
+                    [12, 'S'],
+                    [14, 'M'],
+                    [18, 'L'],
+                  ] as const
+                ).map(([sz, lbl]) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    title={`Font size ${sz}px`}
+                    onClick={() => onPatchSelected({ fontSize: sz })}
+                    className={`rounded-full px-1.5 py-0.5 font-medium cursor-pointer ${
+                      (primary.fontSize || 14) === sz
+                        ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                        : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* Multi-selection Alignment & Distribution */}
+          {alignableCount >= 2 && onAlign && (
+            <>
+              <div className="h-4 w-px bg-[var(--mote-border)]" />
+              <div className="flex items-center gap-0.5">
+                <button type="button" title="Align left" onClick={() => onAlign('left')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <AlignStartVertical className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Align center horizontally" onClick={() => onAlign('centerX')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <AlignCenterVertical className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Align right" onClick={() => onAlign('right')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <AlignEndVertical className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Align top" onClick={() => onAlign('top')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <AlignStartHorizontal className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Align middle vertically" onClick={() => onAlign('centerY')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <AlignCenterHorizontal className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" title="Align bottom" onClick={() => onAlign('bottom')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                  <AlignEndHorizontal className="h-3.5 w-3.5" />
+                </button>
+                {alignableCount >= 3 && onDistribute && (
+                  <>
+                    <button type="button" title="Distribute horizontally" onClick={() => onDistribute('horizontal')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                      <AlignHorizontalSpaceAround className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" title="Distribute vertically" onClick={() => onDistribute('vertical')} className="rounded-full p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+                      <AlignVerticalSpaceAround className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
             </>
           )}
         </>
@@ -762,24 +883,24 @@ export function SelectionMiniBar({
       <div className="h-4 w-px bg-[var(--mote-border)]" />
 
       {/* Universal Actions: Duplicate, Group/Ungroup, Lock, Delete */}
-      <button type="button" title="Duplicate (⌘D)" onClick={onDuplicate} className="rounded-lg p-1 hover:bg-zinc-500/10 cursor-pointer">
+      <button type="button" title={`Duplicate (${modKey('CmdOrCtrl+D')})`} onClick={onDuplicate} className="rounded-full p-1 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
         <Copy className="h-3.5 w-3.5" />
       </button>
       {selected.length >= 2 && (
-        <button type="button" title="Group (⌘G)" onClick={onGroup} className="rounded-lg p-1 hover:bg-zinc-500/10 cursor-pointer">
+        <button type="button" title={`Group (${modKey('CmdOrCtrl+G')})`} onClick={onGroup} className="rounded-full p-1 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
           <Group className="h-3.5 w-3.5" />
         </button>
       )}
       {hasGroup && (
-        <button type="button" title="Ungroup (⇧⌘G)" onClick={onUngroup} className="rounded-lg p-1 hover:bg-zinc-500/10 cursor-pointer">
+        <button type="button" title={`Ungroup (${modKey('CmdOrCtrl+Shift+G')})`} onClick={onUngroup} className="rounded-full p-1 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
           <Ungroup className="h-3.5 w-3.5" />
         </button>
       )}
       <button
         type="button"
-        title={allLocked ? 'Unlock (⇧⌘L)' : 'Lock (⇧⌘L)'}
+        title={allLocked ? `Unlock (${modKey('CmdOrCtrl+Shift+L')})` : `Lock (${modKey('CmdOrCtrl+Shift+L')})`}
         onClick={onToggleLock}
-        className={`rounded-lg p-1 cursor-pointer ${allLocked ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300' : 'hover:bg-zinc-500/10'}`}
+        className={`rounded-full p-1 cursor-pointer ${allLocked ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300' : 'hover:bg-[var(--mote-wash-hover)]'}`}
       >
         {allLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
       </button>
@@ -787,7 +908,7 @@ export function SelectionMiniBar({
         type="button"
         title="Delete (⌫)"
         onClick={onDelete}
-        className="rounded-lg p-1 text-red-500 hover:bg-red-500/12 cursor-pointer"
+        className="rounded-full p-1 text-red-500 hover:bg-red-500/12 cursor-pointer"
       >
         <Trash2 className="h-3.5 w-3.5" />
       </button>
@@ -802,6 +923,8 @@ export function CanvasZoomPill({
   zoomLabelRef,
   zoomPct,
   snapToGrid,
+  helpOpen: controlledHelpOpen,
+  onSetHelpOpen,
   onZoomIn,
   onZoomOut,
   onResetZoom,
@@ -811,13 +934,42 @@ export function CanvasZoomPill({
   zoomLabelRef: React.RefObject<HTMLSpanElement | null>;
   zoomPct: number;
   snapToGrid: boolean;
+  helpOpen?: boolean;
+  onSetHelpOpen?: (v: boolean) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetZoom: () => void;
   onFitToCanvas: () => void;
   onToggleSnap: () => void;
 }) {
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [internalHelpOpen, setInternalHelpOpen] = useState(false);
+  const helpOpen = controlledHelpOpen ?? internalHelpOpen;
+  const setHelpOpen = (next: boolean) => {
+    if (onSetHelpOpen) onSetHelpOpen(next);
+    else setInternalHelpOpen(next);
+  };
+  const helpRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!helpOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (helpRef.current && !helpRef.current.contains(e.target as Node)) setHelpOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setHelpOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [helpOpen]);
 
   return (
     <div className="mote-glass-pill absolute bottom-[16px] left-[18px] z-20 flex h-[32px] items-center gap-[2px] rounded-full px-[4px] text-xs">
@@ -826,7 +978,7 @@ export function CanvasZoomPill({
       </button>
       <button
         type="button"
-        title="Reset to 100% (⌘0)"
+        title={`Reset to 100% (${modKey('CmdOrCtrl+0')})`}
         onClick={onResetZoom}
         className="inline-flex h-[24px] min-w-[44px] items-center justify-center rounded-full px-1.5 text-[11.5px] font-medium tabular-nums text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
       >
@@ -838,7 +990,7 @@ export function CanvasZoomPill({
       <div className="mx-0.5 h-3.5 w-px bg-[var(--mote-border)]" />
       <button
         type="button"
-        title="Fit all elements to screen (⇧1)"
+        title={`Fit all elements to screen (${modKey('Shift+1')})`}
         onClick={onFitToCanvas}
         className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
       >
@@ -854,20 +1006,30 @@ export function CanvasZoomPill({
       >
         <LayoutGrid className="h-[13px] w-[13px]" />
       </button>
-      <div className="relative">
+      <div ref={helpRef} className="relative">
         <button
           type="button"
-          title="Canvas keyboard shortcuts"
-          onClick={() => setHelpOpen((v) => !v)}
-          className="rounded p-1 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+          title="Canvas keyboard shortcuts (?)"
+          aria-label="Canvas keyboard shortcuts"
+          onClick={() => setHelpOpen(!helpOpen)}
+          className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-full cursor-pointer ${
+            helpOpen ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+          }`}
         >
-          <HelpCircle className="h-3.5 w-3.5" />
+          <HelpCircle className="h-[13.5px] w-[13.5px]" />
         </button>
         {helpOpen && (
-          <div className="mote-glass absolute bottom-full left-0 mb-2 w-64 rounded-xl p-3 text-[11px] shadow-2xl">
-            <div className="mb-2 flex items-center justify-between font-semibold">
+          <div className="mote-glass-popover mote-pop-up absolute bottom-full left-0 mb-2.5 w-64 rounded-[18px] p-3 text-[11px]">
+            <div className="mb-2 flex items-center justify-between font-semibold text-[var(--mote-fg)]">
               <span>Canvas Shortcuts</span>
-              <button type="button" onClick={() => setHelpOpen(false)} className="cursor-pointer"><X className="h-3.5 w-3.5" /></button>
+              <button
+                type="button"
+                aria-label="Close shortcuts"
+                onClick={() => setHelpOpen(false)}
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
             <div className="space-y-1 text-[var(--mote-muted)]">
               {[
@@ -875,10 +1037,13 @@ export function CanvasZoomPill({
                 ['R / O / D', 'Rect / Ellipse / Diamond'],
                 ['A / L / P / E', 'Arrow / Line / Pen / Eraser'],
                 ['S / T / F / I / N', 'Sticky / Text / Frame / Image / Note'],
+                ['Edge Dot', 'Click add node / Drag connect'],
+                ['Alt + Drag Frame', 'Move frame without children'],
                 ['Tab / Enter', 'Mindmap child / sibling'],
-                ['⌘D / ⌘G / ⇧⌘G', 'Duplicate / Group / Ungroup'],
-                ['⌘[ / ⌘] / ⇧⌘L', 'Z-order / Lock element'],
-                ['⇧⌘A / ⇧1 / ⌘0', 'Auto-Layout / Fit / 100%'],
+                [`${modKey('CmdOrCtrl+V')}`, 'Paste elements / text / Mermaid'],
+                [`${modKey('CmdOrCtrl+D')} / ${modKey('CmdOrCtrl+G')}`, 'Duplicate / Group'],
+                [`${modKey('CmdOrCtrl+[')} / ${modKey('CmdOrCtrl+]')}`, 'Send back / Bring front'],
+                [`${modKey('CmdOrCtrl+Shift+A')} / ${modKey('CmdOrCtrl+0')}`, 'Auto-Layout / 100%'],
               ].map(([k, d]) => (
                 <div key={k} className="flex justify-between gap-2">
                   <span className="font-mono text-[var(--mote-fg)]">{k}</span>
@@ -912,7 +1077,7 @@ export function PresentationPill({
   onExit: () => void;
 }) {
   return (
-    <div className="mote-glass-pill fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-xs">
+    <div className="mote-glass-pill mote-pop-up fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-xs">
       <button type="button" onClick={onPrev} className="rounded-lg p-1 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
         <ArrowLeft className="h-4 w-4" />
       </button>
@@ -989,54 +1154,54 @@ export function CanvasContextMenu({
         left: Math.min(pos.x, window.innerWidth - 200),
       }}
       onMouseDown={(e) => e.stopPropagation()}
-      className="mote-glass fixed z-50 w-48 rounded-xl p-1 text-xs shadow-2xl"
+      className="mote-glass-popover mote-pop-in fixed z-50 w-48 rounded-[16px] p-1 text-xs"
     >
       {hasSelection ? (
         <>
-          <button type="button" onClick={() => act(onCopy)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-            <span>Copy</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘C</span>
+          <button type="button" onClick={() => act(onCopy)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+            <span>Copy</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+C')}</span>
           </button>
-          <button type="button" onClick={() => act(onDuplicate)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-            <span>Duplicate</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘D</span>
+          <button type="button" onClick={() => act(onDuplicate)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+            <span>Duplicate</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+D')}</span>
           </button>
-          <button type="button" onClick={() => act(onBringFront)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-            <span>Bring to front</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘]</span>
+          <button type="button" onClick={() => act(onBringFront)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+            <span>Bring to front</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+]')}</span>
           </button>
-          <button type="button" onClick={() => act(onSendBack)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-            <span>Send to back</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘[</span>
+          <button type="button" onClick={() => act(onSendBack)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+            <span>Send to back</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+[')}</span>
           </button>
           {multiSelected && (
-            <button type="button" onClick={() => act(onGroup)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-              <span>Group</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘G</span>
+            <button type="button" onClick={() => act(onGroup)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+              <span>Group</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+G')}</span>
             </button>
           )}
           {hasGroup && (
-            <button type="button" onClick={() => act(onUngroup)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-              <span>Ungroup</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⇧⌘G</span>
+            <button type="button" onClick={() => act(onUngroup)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+              <span>Ungroup</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+Shift+G')}</span>
             </button>
           )}
-          <button type="button" onClick={() => act(onToggleLock)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-            <span>{allLocked ? 'Unlock' : 'Lock'}</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⇧⌘L</span>
+          <button type="button" onClick={() => act(onToggleLock)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+            <span>{allLocked ? 'Unlock' : 'Lock'}</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+Shift+L')}</span>
           </button>
           {multiSelected && (
-            <button type="button" onClick={() => act(onAutoLayout)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-              <span>Auto-Layout</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⇧⌘A</span>
+            <button type="button" onClick={() => act(onAutoLayout)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+              <span>Auto-Layout</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+Shift+A')}</span>
             </button>
           )}
           <div className="my-1 border-t border-[var(--mote-border)]" />
-          <button type="button" onClick={() => act(onDelete)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer">
+          <button type="button" onClick={() => act(onDelete)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer">
             <span>Delete</span><span className="font-mono text-[10px]">⌫</span>
           </button>
         </>
       ) : (
         <>
           {hasClipboard && (
-            <button type="button" onClick={() => act(onPaste)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-              <span>Paste</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⌘V</span>
+            <button type="button" onClick={() => act(onPaste)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+              <span>Paste</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+V')}</span>
             </button>
           )}
-          <button type="button" onClick={() => act(onAutoLayout)} className="flex w-full justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer">
-            <span>Auto-Layout All</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">⇧⌘A</span>
+          <button type="button" onClick={() => act(onAutoLayout)} className="flex w-full justify-between rounded-[10px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer">
+            <span>Auto-Layout All</span><span className="font-mono text-[10px] text-[var(--mote-muted)]">{modKey('CmdOrCtrl+Shift+A')}</span>
           </button>
         </>
       )}
@@ -1071,8 +1236,14 @@ export function ImportMermaidModal({
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet w-full max-w-lg rounded-[26px] p-5 text-xs">
+    <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Import Mermaid Diagram"
+        onClick={(e) => e.stopPropagation()}
+        className="mote-glass-sheet mote-sheet-in w-full max-w-lg rounded-[26px] p-5 text-xs"
+      >
         <div className="mb-3 flex items-center justify-between">
           <span className="text-sm font-semibold">Import Mermaid Diagram</span>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
@@ -1084,7 +1255,7 @@ export function ImportMermaidModal({
           rows={8}
           value={code}
           onChange={(e) => setCode(e.target.value)}
-          className="mb-3 w-full rounded-xl border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-3 font-mono text-xs outline-none focus:border-[var(--mote-accent)]"
+          className="mote-field mb-3 w-full rounded-[14px] p-3 font-mono text-xs leading-relaxed"
         />
         <label className="mb-4 flex items-center gap-2 cursor-pointer">
           <Checkbox

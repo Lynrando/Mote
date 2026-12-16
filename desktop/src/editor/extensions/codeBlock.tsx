@@ -79,6 +79,31 @@ function loadMermaid(dark: boolean): Promise<typeof import('mermaid')> {
   });
 }
 
+function detectConvertibleMermaid(code: string): { convertible: boolean; title: string } {
+  const lines = code
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('%%'));
+  let i = 0;
+  if (lines[0] === '---') {
+    i = 1;
+    while (i < lines.length && lines[i] !== '---') i++;
+    i++;
+  }
+  const header = (lines[i] || '').toLowerCase();
+  const titleLine = lines.find((l) => /^title\s+/i.test(l));
+  const explicitTitle = titleLine ? titleLine.replace(/^title\s+/i, '').trim() : '';
+
+  if (/^(flowchart|graph)\b/.test(header)) return { convertible: true, title: explicitTitle || 'Flowchart' };
+  if (/^sequencediagram\b/.test(header)) return { convertible: true, title: explicitTitle || 'Sequence Diagram' };
+  if (/^statediagram(-v2)?\b/.test(header)) return { convertible: true, title: explicitTitle || 'State Diagram' };
+  if (/^classdiagram\b/.test(header)) return { convertible: true, title: explicitTitle || 'Class Diagram' };
+  if (/^erdiagram\b/.test(header)) return { convertible: true, title: explicitTitle || 'ER Diagram' };
+  if (/^mindmap\b/.test(header)) return { convertible: true, title: explicitTitle || 'Mindmap' };
+  return { convertible: false, title: explicitTitle || 'Mermaid Diagram' };
+}
+
 type MermaidMode = 'split' | 'preview' | 'code';
 
 function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
@@ -200,13 +225,19 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
     setTimeout(() => setCopied(false), 1500);
   };
 
+  const mermaidMeta = useMemo(() => (isMermaid ? detectConvertibleMermaid(codeText) : null), [codeText, isMermaid]);
+
   // Convert Mermaid in-place to an embedded Canvas node (undoable via Cmd+Z!)
   const handleConvertToCanvas = async () => {
     if (!ws || converting || !codeText.trim()) return;
+    if (mermaidMeta && !mermaidMeta.convertible) {
+      ws.pushToast({ kind: 'info', message: 'This Mermaid diagram type stays as live Mermaid (Flowchart, Sequence, State, Class, ER, and Mindmap support Canvas conversion).' });
+      return;
+    }
     setConverting(true);
     try {
       const created = await ws.api.whiteboardFromMermaid({
-        title: 'Mermaid Diagram',
+        title: mermaidMeta?.title || 'Mermaid Diagram',
         code: codeText,
         is_embedded: true,
       });
@@ -254,11 +285,12 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         <div ref={pickerRef} className="relative">
           <button
             type="button"
+            title="Choose code language"
             onClick={() => {
               setLangQuery('');
               setLangPickerOpen((v) => !v);
             }}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <span>{currentLangLabel}</span>
             <ChevronDown className="h-3 w-3 opacity-70" />
@@ -266,7 +298,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
 
           {langPickerOpen && (
             <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-40 mt-1 w-48 rounded-[16px] p-1.5">
-              <div className="mb-1 flex items-center gap-1.5 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] px-2 py-1">
+              <div className="mote-field mb-1 flex items-center gap-1.5 px-2 py-1">
                 <Search className="h-3 w-3 text-[var(--mote-muted)]" />
                 <input
                   autoFocus
@@ -311,8 +343,8 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         <div className="flex items-center gap-0.5">
           {isMermaid ? (
             <>
-              {/* Tri-mode segmented pill: Split | Preview | Code */}
-              <div className="mr-1 inline-flex items-center rounded-md border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] p-0.5 text-[11px]">
+              {/* Tri-mode segmented pill integrated seamlessly inside the glass toolbar */}
+              <div className="mr-0.5 inline-flex items-center rounded-full bg-[var(--mote-wash-subtle)] p-[2px] text-[11px]">
                 {(
                   [
                     ['split', 'Split', Columns2],
@@ -323,8 +355,9 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                   <button
                     key={m}
                     type="button"
+                    title={`${label} view`}
                     onClick={() => setMermaidMode(m)}
-                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 cursor-pointer ${
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition-colors cursor-pointer ${
                       mermaidMode === m
                         ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
                         : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
@@ -345,13 +378,13 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                   <Maximize2 className="h-3.5 w-3.5" />
                 </button>
               )}
-              {ws && (
+              {ws && mermaidMeta?.convertible && (
                 <button
                   type="button"
                   disabled={converting}
                   onClick={() => void handleConvertToCanvas()}
                   title="Convert diagram in-place to editable Canvas"
-                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] disabled:opacity-50 cursor-pointer"
                 >
                   <Shapes className="h-3.5 w-3.5" />
                   {converting ? 'Converting…' : 'Canvas'}
