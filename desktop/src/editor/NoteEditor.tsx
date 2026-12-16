@@ -86,6 +86,10 @@ import {
   type DateMentionOption,
 } from './EditorPopovers';
 import { RecordPropertiesSection } from '../views/collections/RecordPropertiesPanel';
+import { Collapsible } from '../components/Collapsible';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { useGlidingIndicator } from '../hooks/useGlidingIndicator';
 
 interface NoteEditorProps {
   noteId: string;
@@ -168,6 +172,9 @@ export default function NoteEditor({
   const [collectionPickerOpen, setCollectionPickerOpen] = useState(false);
   const [newEmbedColName, setNewEmbedColName] = useState('');
   const [newEmbedColTpl, setNewEmbedColTpl] = useState<'tasks' | 'reading' | 'meetings' | 'blank'>('tasks');
+  const commentsPresence = useAnimatedPresence(commentsOpen && !compact, 200);
+  const historyPresence = useAnimatedPresence(historyOpen && !compact, 200);
+  const collectionPickerPresence = useAnimatedPresence(collectionPickerOpen, 170);
 
   // Find & Replace (backed by FindReplaceExtension decorations)
   const [findOpen, setFindOpen] = useState(false);
@@ -858,6 +865,16 @@ export default function NoteEditor({
     walk(editor?.getJSON() ?? (note?.content_json as JSONContent | undefined));
     return out;
   }, [editor, note?.content_json, noteId, workspace?.notes]);
+
+  const {
+    containerRef: refsTabBarRef,
+    registerItem: registerRefsTabBtn,
+    indicator: refsTabIndicator,
+  } = useGlidingIndicator<'backlinks' | 'references' | 'unlinked'>(
+    refsTab,
+    [backlinks.length, outgoingRefs.length, unlinked.length, compact, previewRev],
+    noteId,
+  );
 
   // Keyboard shortcuts & native Electron menu commands
   useEffect(() => {
@@ -1698,7 +1715,11 @@ export default function NoteEditor({
           note?.pinned ? 'text-amber-500' : ''
         }`}
       >
-        <Star className="h-[15.5px] w-[15.5px]" fill={note?.pinned ? 'currentColor' : 'none'} />
+        <Star
+          key={note?.pinned ? 'starred' : 'unstarred'}
+          className={`h-[15.5px] w-[15.5px] ${note?.pinned ? 'mote-icon-pop' : ''}`}
+          fill={note?.pinned ? 'currentColor' : 'none'}
+        />
       </button>
       <button
         type="button"
@@ -1820,26 +1841,28 @@ export default function NoteEditor({
           >
             <List className="h-[15px] w-[15px]" />
           </button>
-          {tocOpen && (
-            <div className="mote-glass-popover mote-pop-in mt-1.5 max-h-[60vh] w-[232px] overflow-y-auto rounded-[18px] p-2">
-              <div className="border-b border-[var(--mote-border)] px-2 pb-1.5 text-[12px] font-semibold text-[var(--mote-fg)]">
-                Outline
-              </div>
-              <div className="mt-1 space-y-0.5">
-                {headings.map((h, idx) => (
-                  <button
-                    key={`${h.pos}-${idx}`}
-                    type="button"
-                    onClick={() => editor?.chain().focus().setTextSelection(h.pos + 1).scrollIntoView().run()}
-                    style={{ paddingLeft: `${(h.level - 1) * 12 + 8}px` }}
-                    className="flex h-[32px] w-full items-center truncate rounded-[9px] pr-2 text-left text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                  >
-                    <span className="truncate">{h.text}</span>
-                  </button>
-                ))}
-              </div>
+          <AnimatedOverlay
+            open={tocOpen}
+            variant="pop-in"
+            className="mote-glass-popover mt-1.5 max-h-[60vh] w-[232px] overflow-y-auto rounded-[18px] p-2"
+          >
+            <div className="border-b border-[var(--mote-border)] px-2 pb-1.5 text-[12px] font-semibold text-[var(--mote-fg)]">
+              Outline
             </div>
-          )}
+            <div className="mt-1 space-y-0.5">
+              {headings.map((h, idx) => (
+                <button
+                  key={`${h.pos}-${idx}`}
+                  type="button"
+                  onClick={() => editor?.chain().focus().setTextSelection(h.pos + 1).scrollIntoView().run()}
+                  style={{ paddingLeft: `${(h.level - 1) * 12 + 8}px` }}
+                  className="flex h-[32px] w-full items-center truncate rounded-[9px] pr-2 text-left text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <span className="truncate">{h.text}</span>
+                </button>
+              ))}
+            </div>
+          </AnimatedOverlay>
         </div>
       )}
 
@@ -1855,7 +1878,7 @@ export default function NoteEditor({
       >
         {/* Neutral GlassPopover Version History Preview Banner (1:1 main/history_drawer.go) */}
         {previewRev && (
-          <div className={`mote-glass mote-no-print sticky z-30 mx-auto mb-4 flex min-h-[40px] max-w-[740px] flex-wrap items-center justify-between gap-2 rounded-[18px] px-3.5 py-1.5 text-[12.5px] ${!compact && useGlobalTopbar ? 'top-[72px]' : 'top-2'}`}>
+          <div className={`mote-glass mote-pop-in mote-no-print sticky z-30 mx-auto mb-4 flex min-h-[40px] max-w-[740px] flex-wrap items-center justify-between gap-2 rounded-[18px] px-3.5 py-1.5 text-[12.5px] ${!compact && useGlobalTopbar ? 'top-[72px]' : 'top-2'}`}>
             <div className="flex items-center gap-2 font-medium text-[var(--mote-fg)]">
               <History className="h-4 w-4 text-[var(--mote-muted)]" />
               <span>
@@ -2067,7 +2090,7 @@ export default function NoteEditor({
                 </span>
               ))}
               {addingTag ? (
-                <div className="relative">
+                <div className="mote-pop-in relative">
                   <input
                     autoFocus
                     value={tagInput}
@@ -2189,7 +2212,20 @@ export default function NoteEditor({
           {!compact && !previewRev && (backlinks.length > 0 || outgoingRefs.length > 0 || unlinked.length > 0) && (
             <div className="mote-no-print mt-14 border-t border-[var(--mote-border)] pt-2 pb-2">
               <div className="flex h-[40px] items-center justify-between gap-2">
-                <div className="flex items-center gap-4">
+                <div ref={refsTabBarRef} className="relative flex items-center gap-4">
+                  {refsTabIndicator && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: `${refsTabIndicator.width}px`,
+                        transform: `translate3d(${refsTabIndicator.left}px, 0, 0)`,
+                        transition: refsTabIndicator.animate
+                          ? 'transform var(--mote-dur-normal) var(--mote-ease-spring), width var(--mote-dur-normal) var(--mote-ease-spring)'
+                          : 'none',
+                      }}
+                      className="pointer-events-none absolute bottom-0 left-0 h-[1.75px] rounded-full bg-[var(--mote-accent)]"
+                    />
+                  )}
                   {(
                     [
                       ['backlinks', `Backlinks (${backlinks.length})`],
@@ -2199,18 +2235,19 @@ export default function NoteEditor({
                   ).map(([id, lbl]) => (
                     <button
                       key={id}
+                      ref={registerRefsTabBtn(id)}
                       type="button"
                       onClick={() => {
                         setRefsTab(id);
                         setRefsOpen(true);
                       }}
-                      className={`relative h-[40px] text-[12.5px] font-medium transition-colors cursor-pointer ${
+                      className={`relative h-[40px] text-[12.5px] font-medium cursor-pointer ${
                         refsTab === id ? 'text-[var(--mote-fg)]' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
                       }`}
                     >
                       {lbl}
-                      {refsTab === id && (
-                        <span className="absolute right-0 bottom-0 left-0 h-[1.5px] rounded-full bg-[var(--mote-accent)]" />
+                      {!refsTabIndicator && refsTab === id && (
+                        <span className="absolute right-0 bottom-0 left-0 h-[1.75px] rounded-full bg-[var(--mote-accent)]" />
                       )}
                     </button>
                   ))}
@@ -2235,83 +2272,83 @@ export default function NoteEditor({
                 </div>
               </div>
 
-              {refsOpen && (
-                <div className="mt-1 space-y-0.5">
-                  {refsTab === 'backlinks' &&
-                    (backlinks.length === 0 ? (
-                      <div className="py-3 text-[12.5px] text-[var(--mote-muted)]">No backlinks yet.</div>
-                    ) : (
-                      backlinks.map((bl, idx) => (
-                        <button
-                          key={`${bl.note_id}-${idx}`}
-                          type="button"
-                          onClick={(e) =>
-                            navigate(
-                              { kind: 'note', noteId: bl.note_id, heading: bl.heading || undefined },
-                              { split: e.metaKey || e.ctrlKey },
-                            )
-                          }
-                          className="block w-full rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                        >
-                          <div className="text-[14px] font-medium text-[var(--mote-accent)]">{bl.title || 'Untitled'}</div>
-                          {(bl.context || bl.excerpt) && (
-                            <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--mote-muted)]">{bl.context || bl.excerpt}</p>
-                          )}
-                        </button>
-                      ))
-                    ))}
-
-                  {refsTab === 'references' &&
-                    (outgoingRefs.length === 0 ? (
-                      <div className="py-3 text-[12.5px] text-[var(--mote-muted)]">No outgoing links in this note.</div>
-                    ) : (
-                      outgoingRefs.map((ref) => (
-                        <button
-                          key={ref.noteId}
-                          type="button"
-                          onClick={(e) =>
-                            navigate(
-                              { kind: 'note', noteId: ref.noteId, heading: ref.heading },
-                              { split: e.metaKey || e.ctrlKey },
-                            )
-                          }
-                          className="flex h-[30px] w-full items-center rounded-[8px] px-2.5 text-left text-[14px] font-medium text-[var(--mote-accent)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                        >
-                          <span className="truncate">{ref.title}</span>
-                        </button>
-                      ))
-                    ))}
-
-                  {refsTab === 'unlinked' &&
-                    (unlinked.length === 0 ? (
-                      <div className="py-3 text-[12.5px] text-[var(--mote-muted)]">No unlinked mentions found.</div>
-                    ) : (
-                      unlinked.map((u) => (
-                        <div key={u.source_note_id} className="flex items-center justify-between gap-3 rounded-[8px] px-2.5 py-2 hover:bg-[var(--mote-wash-hover)]">
-                          <div className="min-w-0">
-                            <div className="truncate text-[14px] font-medium text-[var(--mote-accent)]">{u.source_title || 'Untitled'}</div>
-                            <p className="truncate text-[12px] text-[var(--mote-muted)]">{u.context}</p>
-                          </div>
+              <Collapsible open={refsOpen}>
+                <div key={refsTab} className="mote-view-in mt-1 space-y-0.5">
+                    {refsTab === 'backlinks' &&
+                      (backlinks.length === 0 ? (
+                        <div className="py-3 text-[12.5px] text-[var(--mote-muted)]">No backlinks yet.</div>
+                      ) : (
+                        backlinks.map((bl, idx) => (
                           <button
+                            key={`${bl.note_id}-${idx}`}
                             type="button"
-                            onClick={async () => {
-                              try {
-                                await api.linkMention(noteId, u.source_note_id);
-                                pushToast({ kind: 'success', message: `Linked mention from "${u.source_title}"` });
-                                void loadNote();
-                              } catch (err) {
-                                pushToast({ kind: 'error', message: `Link failed: ${err instanceof Error ? err.message : String(err)}` });
-                              }
-                            }}
-                            className="shrink-0 rounded-full border border-[var(--mote-border-strong)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer"
+                            onClick={(e) =>
+                              navigate(
+                                { kind: 'note', noteId: bl.note_id, heading: bl.heading || undefined },
+                                { split: e.metaKey || e.ctrlKey },
+                              )
+                            }
+                            className="block w-full rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--mote-wash-hover)] cursor-pointer"
                           >
-                            Link
+                            <div className="text-[14px] font-medium text-[var(--mote-accent)]">{bl.title || 'Untitled'}</div>
+                            {(bl.context || bl.excerpt) && (
+                              <p className="mt-0.5 line-clamp-2 text-[12px] text-[var(--mote-muted)]">{bl.context || bl.excerpt}</p>
+                            )}
                           </button>
-                        </div>
-                      ))
-                    ))}
-                </div>
-              )}
+                        ))
+                      ))}
+
+                    {refsTab === 'references' &&
+                      (outgoingRefs.length === 0 ? (
+                        <div className="py-3 text-[12.5px] text-[var(--mote-muted)]">No outgoing links in this note.</div>
+                      ) : (
+                        outgoingRefs.map((ref) => (
+                          <button
+                            key={ref.noteId}
+                            type="button"
+                            onClick={(e) =>
+                              navigate(
+                                { kind: 'note', noteId: ref.noteId, heading: ref.heading },
+                                { split: e.metaKey || e.ctrlKey },
+                              )
+                            }
+                            className="flex h-[30px] w-full items-center rounded-[8px] px-2.5 text-left text-[14px] font-medium text-[var(--mote-accent)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                          >
+                            <span className="truncate">{ref.title}</span>
+                          </button>
+                        ))
+                      ))}
+
+                    {refsTab === 'unlinked' &&
+                      (unlinked.length === 0 ? (
+                        <div className="py-3 text-[12.5px] text-[var(--mote-muted)]">No unlinked mentions found.</div>
+                      ) : (
+                        unlinked.map((u) => (
+                          <div key={u.source_note_id} className="flex items-center justify-between gap-3 rounded-[8px] px-2.5 py-2 transition-colors hover:bg-[var(--mote-wash-hover)]">
+                            <div className="min-w-0">
+                              <div className="truncate text-[14px] font-medium text-[var(--mote-accent)]">{u.source_title || 'Untitled'}</div>
+                              <p className="truncate text-[12px] text-[var(--mote-muted)]">{u.context}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.linkMention(noteId, u.source_note_id);
+                                  pushToast({ kind: 'success', message: `Linked mention from "${u.source_title}"` });
+                                  void loadNote();
+                                } catch (err) {
+                                  pushToast({ kind: 'error', message: `Link failed: ${err instanceof Error ? err.message : String(err)}` });
+                                }
+                              }}
+                              className="shrink-0 rounded-full border border-[var(--mote-border-strong)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer"
+                            >
+                              Link
+                            </button>
+                          </div>
+                        ))
+                      ))}
+                  </div>
+              </Collapsible>
             </div>
           )}
         </div>
@@ -2353,7 +2390,7 @@ export default function NoteEditor({
             top: Math.max(52, Math.min(wikiState.pos.top, window.innerHeight - 260)),
             left: Math.max(12, Math.min(wikiState.pos.left, window.innerWidth - 270)),
           }}
-          className="mote-glass fixed z-50 max-h-64 w-64 overflow-y-auto rounded-xl p-1.5 shadow-xl"
+          className="mote-glass mote-pop-in fixed z-50 max-h-64 w-64 overflow-y-auto rounded-[18px] p-1.5 shadow-xl"
         >
           <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
             {wikiState.embed ? 'Embed Note' : 'Link Note'}
@@ -2412,14 +2449,19 @@ export default function NoteEditor({
       )}
 
       {/* Collection Picker Modal (for /collection slash command) */}
-      {collectionPickerOpen && (
+      {collectionPickerPresence.mounted && (
         <div
-          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4"
+          inert={collectionPickerPresence.closing || undefined}
+          className={`mote-scrim fixed inset-0 z-[75] flex items-center justify-center p-4 ${
+            collectionPickerPresence.closing ? 'mote-scrim-out' : 'mote-fade-in'
+          }`}
           onClick={() => setCollectionPickerOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="mote-glass-sheet w-full max-w-md rounded-[26px] p-5 text-xs"
+            className={`mote-glass-sheet w-full max-w-md rounded-[26px] p-5 text-xs ${
+              collectionPickerPresence.closing ? 'mote-sheet-out' : 'mote-sheet-in'
+            }`}
           >
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold">
@@ -2546,11 +2588,12 @@ export default function NoteEditor({
       )}
 
       {/* Side-by-Side Margin Comments Drawer */}
-      {commentsOpen && !compact && (
+      {commentsPresence.mounted && (
         <CommentsDrawer
           noteId={noteId}
           draftAnchor={draftCommentAnchor}
           activeThreadId={activeCommentThreadId}
+          closing={commentsPresence.closing}
           onClearDraftAnchor={() => setDraftCommentAnchor(null)}
           onThreadCreated={(created, anchor) => {
             if (editor && anchor?.anchorType === 'inline' && anchor.range && anchor.range.to > anchor.range.from) {
@@ -2571,11 +2614,12 @@ export default function NoteEditor({
       )}
 
       {/* Version History Drawer */}
-      {historyOpen && !compact && (
+      {historyPresence.mounted && (
         <HistoryDrawer
           noteId={noteId}
           currentPlainText={note?.plain_text || editor?.getText() || ''}
           previewingRevisionId={previewRev?.id ?? null}
+          closing={historyPresence.closing}
           onPreviewRevision={(rev) => {
             setPreviewRev(rev);
             setPreviewDiffMode(false);

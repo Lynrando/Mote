@@ -14,8 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { Checkbox } from '../components/Checkbox';
 import { compactHomePath } from '../utils/shortcuts';
 import type { SkillSummary, SkillSyncConfig, SkillTargetInfo } from '../types/mote';
@@ -59,6 +61,8 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
   const [importOpen, setImportOpen] = useState(false);
   const [importDir, setImportDir] = useState('');
   const [importing, setImporting] = useState(false);
+  const createPresence = useAnimatedPresence(createOpen, 170);
+  const importPresence = useAnimatedPresence(importOpen, 170);
 
   const syncRef = useRef<HTMLDivElement | null>(null);
 
@@ -295,11 +299,12 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
           <span>Sync to Apps</span>
         </button>
 
-        {syncOpen && (
-          <div
-            data-testid="skills-sync-popover"
-            className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-[350px] rounded-[18px] p-4"
-          >
+        <AnimatedOverlay
+          open={syncOpen}
+          variant="pop-in"
+          testId="skills-sync-popover"
+          className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-[350px] rounded-[18px] p-4"
+        >
             <div className="mb-2.5 flex items-center justify-between">
               <div>
                 <div className="text-[13px] font-semibold text-[var(--mote-fg)]">External Agent Targets</div>
@@ -389,8 +394,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span>{syncing ? 'Syncing…' : 'Sync Enabled Skills Now'}</span>
             </button>
-          </div>
-        )}
+        </AnimatedOverlay>
       </div>
 
       <button
@@ -598,15 +602,20 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
       </div>
 
       {/* Create Skill Modal */}
-      {createOpen && (
+      {createPresence.mounted && (
         <div
-          className="mote-scrim mote-fade-in fixed inset-0 z-50 flex items-center justify-center p-4"
+          inert={createPresence.closing || undefined}
+          className={`mote-scrim fixed inset-0 z-50 flex items-center justify-center p-4 ${
+            createPresence.closing ? 'mote-scrim-out' : 'mote-fade-in'
+          }`}
           onClick={() => setCreateOpen(false)}
         >
           <div
             data-testid="skills-create-modal"
             onClick={(e) => e.stopPropagation()}
-            className="mote-glass-sheet mote-sheet-in w-full max-w-[440px] rounded-[22px] p-5"
+            className={`mote-glass-sheet w-full max-w-[440px] rounded-[22px] p-5 ${
+              createPresence.closing ? 'mote-sheet-out' : 'mote-sheet-in'
+            }`}
           >
             <div className="mb-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -698,14 +707,19 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
       )}
 
       {/* Import External Skill Modal */}
-      {importOpen && (
+      {importPresence.mounted && (
         <div
-          className="mote-scrim mote-fade-in fixed inset-0 z-50 flex items-center justify-center p-4"
+          inert={importPresence.closing || undefined}
+          className={`mote-scrim fixed inset-0 z-50 flex items-center justify-center p-4 ${
+            importPresence.closing ? 'mote-scrim-out' : 'mote-fade-in'
+          }`}
           onClick={() => setImportOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="mote-glass-sheet mote-sheet-in w-full max-w-[420px] rounded-[22px] p-5"
+            className={`mote-glass-sheet w-full max-w-[420px] rounded-[22px] p-5 ${
+              importPresence.closing ? 'mote-sheet-out' : 'mote-sheet-in'
+            }`}
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[14px] font-semibold text-[var(--mote-fg)]">Import Skill Directory</span>

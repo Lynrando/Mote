@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React from 'react';
+import { useGlidingIndicator } from '../hooks/useGlidingIndicator';
 
 export interface SegmentedGlassOption<T extends string> {
   id: T;
@@ -21,6 +22,7 @@ export function SegmentedGlassPill<T extends string>({
   ariaLabel,
   className = '',
   surfaceClassName = 'mote-glass-pill',
+  indicatorClassName = 'mote-glass-bubble',
   heightClass = 'h-[34px]',
   defaultButtonClass = 'px-[14px] text-[12px]',
   activeTextClass = 'font-semibold text-[var(--mote-fg)]',
@@ -32,42 +34,13 @@ export function SegmentedGlassPill<T extends string>({
   ariaLabel?: string;
   className?: string;
   surfaceClassName?: string;
+  indicatorClassName?: string;
   heightClass?: string;
   defaultButtonClass?: string;
   activeTextClass?: string;
   inactiveTextClass?: string;
 }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const btnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const hasMeasuredRef = useRef(false);
-  const [indicator, setIndicator] = useState<{ left: number; width: number; animate: boolean } | null>(null);
-
-  useLayoutEffect(() => {
-    const measure = (allowAnimate: boolean) => {
-      const container = containerRef.current;
-      const activeBtn = btnRefs.current.get(value);
-      if (!container || !activeBtn) return;
-      const left = activeBtn.offsetLeft;
-      const width = activeBtn.offsetWidth;
-      if (width <= 0) return;
-      const animate = allowAnimate && hasMeasuredRef.current;
-      hasMeasuredRef.current = true;
-      setIndicator((prev) => {
-        if (prev && prev.left === left && prev.width === width && prev.animate === animate) return prev;
-        return { left, width, animate };
-      });
-    };
-
-    measure(true);
-
-    const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measure(false));
-    ro.observe(container);
-    const activeBtn = btnRefs.current.get(value);
-    if (activeBtn) ro.observe(activeBtn);
-    return () => ro.disconnect();
-  }, [value, options]);
+  const { containerRef, registerItem, indicator } = useGlidingIndicator<T>(value, [options]);
 
   return (
     <div
@@ -86,7 +59,7 @@ export function SegmentedGlassPill<T extends string>({
               ? 'transform var(--mote-dur-normal) var(--mote-ease-spring), width var(--mote-dur-normal) var(--mote-ease-spring)'
               : 'none',
           }}
-          className="mote-glass-bubble pointer-events-none absolute top-[2.1px] bottom-[2.1px] left-[2.1px] z-0 rounded-full"
+          className={`${indicatorClassName} pointer-events-none absolute top-[2.1px] bottom-[2.1px] left-[2.1px] z-0 rounded-full`}
         />
       )}
       {options.map((opt) => {
@@ -94,19 +67,16 @@ export function SegmentedGlassPill<T extends string>({
         return (
           <button
             key={opt.id}
-            ref={(el) => {
-              if (el) btnRefs.current.set(opt.id, el);
-              else btnRefs.current.delete(opt.id);
-            }}
+            ref={registerItem(opt.id)}
             type="button"
             aria-pressed={active}
             aria-label={opt.ariaLabel}
             data-testid={opt.testId}
             title={opt.title}
             onClick={() => onChange(opt.id)}
-            className={`relative z-10 inline-flex h-full items-center justify-center rounded-full transition-[color,transform] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.96] cursor-pointer ${
+            className={`relative z-10 inline-flex h-full items-center justify-center rounded-full transition-[color,scale] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.96] cursor-pointer ${
               opt.buttonClassName ?? defaultButtonClass
-            } ${active ? activeTextClass : inactiveTextClass} ${!indicator && active ? 'mote-glass-bubble' : ''}`}
+            } ${active ? activeTextClass : inactiveTextClass} ${!indicator && active ? indicatorClassName : ''}`}
           >
             {opt.label}
           </button>

@@ -33,6 +33,8 @@ import {
 import { DndContext, DragOverlay, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
 import { MoveToFolderModal } from './MoveToFolderModal';
+import { Collapsible } from './Collapsible';
+import { AnimatedOverlay } from './AnimatedOverlay';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimitives';
 import { QuickCreateMenu } from './QuickCreateMenu';
 import { IS_MAC } from '../utils/format';
@@ -459,10 +461,8 @@ export function Sidebar({
   };
 
   const rowCls = (active: boolean) =>
-    `group relative flex h-[32px] w-full cursor-pointer items-center gap-[8px] rounded-[9px] pl-[10px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
-      active
-        ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-        : 'border-[0.8px] border-transparent text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+    `mote-nav-row group relative flex h-[32px] w-full cursor-pointer items-center gap-[8px] rounded-[9px] pl-[10px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
+      active ? 'mote-nav-row-active font-medium' : ''
     }`;
 
   // Unified Workspace Tree (1:1 main/sidebar.go — Folders + Collections + Canvases + Notes in one calm tree)
@@ -502,10 +502,8 @@ export function Sidebar({
                   data-parent-folder-id={parentId || undefined}
                   style={{ paddingLeft: `${baseIndent + 6}px` }}
                   onClick={() => navigate({ kind: 'home', folderId: f.id })}
-                  className={`group relative flex h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
-                    active
-                      ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                      : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                  className={`mote-nav-row group relative flex h-[34px] cursor-pointer items-center gap-[5px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
+                    active ? 'mote-nav-row-active font-medium' : ''
                   }`}
                 >
                   <button
@@ -541,7 +539,7 @@ export function Sidebar({
                           setRenaming(null);
                         }
                       }}
-                      className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
+                      className="mote-inline-input -mx-1.5 min-w-0 flex-1 rounded-[6px] px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)]"
                     />
                   ) : (
                     <span
@@ -600,7 +598,7 @@ export function Sidebar({
                   </div>
                 </DraggableSurface>
               </DroppableZone>
-              {isOpen && renderWorkspaceTree(f.id, depth + 1)}
+              <Collapsible open={isOpen}>{() => renderWorkspaceTree(f.id, depth + 1)}</Collapsible>
             </div>
           );
         })}
@@ -617,10 +615,8 @@ export function Sidebar({
               data-parent-folder-id={parentId || undefined}
               style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
               onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
-              className={`group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
-                active
-                  ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              className={`mote-nav-row group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
+                active ? 'mote-nav-row-active font-medium' : ''
               }`}
             >
               <Layers
@@ -645,7 +641,7 @@ export function Sidebar({
                       setRenaming(null);
                     }
                   }}
-                  className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
+                  className="mote-inline-input -mx-1.5 min-w-0 flex-1 rounded-[6px] px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)]"
                 />
               ) : (
                 <span className="min-w-0 flex-1 truncate">{c.name}</span>
@@ -679,10 +675,8 @@ export function Sidebar({
               data-parent-folder-id={parentId || undefined}
               style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
               onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
-              className={`group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
-                active
-                  ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              className={`mote-nav-row group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
+                active ? 'mote-nav-row-active font-medium' : ''
               }`}
             >
               <Shapes className="h-[14.5px] w-[14.5px] shrink-0 text-[var(--mote-fg)] opacity-75 dark:text-[var(--mote-muted)]" />
@@ -703,7 +697,7 @@ export function Sidebar({
                       setRenaming(null);
                     }
                   }}
-                  className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
+                  className="mote-inline-input -mx-1.5 min-w-0 flex-1 rounded-[6px] px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)]"
                 />
               ) : (
                 <span className="min-w-0 flex-1 truncate">{b.title}</span>
@@ -739,10 +733,8 @@ export function Sidebar({
               onMouseEnter={() => void prefetchNote(n.id)}
               style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
               onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
-              className={`group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] transition-colors ${
-                active
-                  ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              className={`mote-nav-row group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
+                active ? 'mote-nav-row-active font-medium' : ''
               }`}
             >
               <FileText className="h-[14.5px] w-[14.5px] shrink-0 text-[var(--mote-fg)] opacity-75 dark:text-[var(--mote-muted)]" />
@@ -763,7 +755,7 @@ export function Sidebar({
                       setRenaming(null);
                     }
                   }}
-                  className="-mx-1.5 min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/50 px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/25"
+                  className="mote-inline-input -mx-1.5 min-w-0 flex-1 rounded-[6px] px-1.5 text-[13px] leading-[20px] text-[var(--mote-fg)]"
                 />
               ) : (
                 <span className="min-w-0 flex-1 truncate">{n.title || 'Untitled'}</span>
@@ -966,10 +958,10 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() => navigate({ kind: 'home', filter: 'favorites' })}
-                className={`flex h-[26px] w-full items-center rounded-[8px] px-[8px] text-left text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`mote-nav-row flex h-[26px] w-full items-center rounded-[8px] px-[8px] text-left text-[11.5px] font-medium cursor-pointer ${
                   route.kind === 'home' && route.filter === 'favorites'
-                    ? 'mote-glass-bubble text-[var(--mote-fg)]'
-                    : 'text-[#333739] hover:bg-[var(--mote-wash-hover)] dark:text-[#fafafa]/80'
+                    ? 'mote-nav-row-active text-[var(--mote-fg)]'
+                    : 'text-[#333739] dark:text-[#fafafa]/80'
                 }`}
               >
                 Favorites
@@ -989,10 +981,8 @@ export function Sidebar({
                         ? navigate({ kind: 'note', noteId: it.id }, { split: e.metaKey || e.ctrlKey })
                         : navigate({ kind: 'whiteboard', whiteboardId: it.id }, { split: e.metaKey || e.ctrlKey })
                     }
-                    className={`group flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] px-[8px] text-[12.5px] transition-colors ${
-                      active
-                        ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                        : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                    className={`mote-nav-row group flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] px-[8px] text-[12.5px] text-[var(--mote-fg)] ${
+                      active ? 'mote-nav-row-active font-medium' : ''
                     }`}
                   >
                     {it.kind === 'whiteboard' ? (
@@ -1027,8 +1017,8 @@ export function Sidebar({
               overClassName="rounded-[9px] bg-[var(--mote-accent-soft)] ring-1 ring-[var(--mote-accent)]"
             >
               <div
-                className={`flex h-[28px] items-center justify-between rounded-[9px] pr-[4px] pl-[8px] transition-colors ${
-                  isWorkspaceRootActive ? 'mote-glass-bubble' : 'hover:bg-[var(--mote-wash-hover)]'
+                className={`mote-nav-row flex h-[28px] items-center justify-between rounded-[9px] pr-[4px] pl-[8px] ${
+                  isWorkspaceRootActive ? 'mote-nav-row-active' : ''
                 }`}
               >
                 <button
@@ -1065,35 +1055,37 @@ export function Sidebar({
                     >
                       <ListFilter className="h-3 w-3" />
                     </button>
-                    {filterOpen && (
-                      <div className="mote-glass mote-pop-in absolute right-0 top-full z-50 mt-1 w-36 rounded-[14px] p-1 text-[12px]">
-                        {(
-                          [
-                            ['all', 'All items'],
-                            ['folders', 'Folders'],
-                            ['notes', 'Notes'],
-                            ['collections', 'Collections'],
-                            ['canvases', 'Canvases'],
-                          ] as const
-                        ).map(([id, lbl]) => (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => {
-                              setTreeFilter(id);
-                              setFilterOpen(false);
-                            }}
-                            className={`block w-full rounded-[8px] px-2 py-1 text-left cursor-pointer ${
-                              treeFilter === id
-                                ? 'bg-[var(--mote-wash-active)] font-medium text-[var(--mote-fg)]'
-                                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
-                            }`}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <AnimatedOverlay
+                      open={filterOpen}
+                      variant="pop-in"
+                      className="mote-glass absolute right-0 top-full z-50 mt-1 w-36 rounded-[14px] p-1 text-[12px]"
+                    >
+                      {(
+                        [
+                          ['all', 'All items'],
+                          ['folders', 'Folders'],
+                          ['notes', 'Notes'],
+                          ['collections', 'Collections'],
+                          ['canvases', 'Canvases'],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            setTreeFilter(id);
+                            setFilterOpen(false);
+                          }}
+                          className={`block w-full rounded-[8px] px-2 py-1 text-left cursor-pointer ${
+                            treeFilter === id
+                              ? 'bg-[var(--mote-wash-active)] font-medium text-[var(--mote-fg)]'
+                              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </AnimatedOverlay>
                   </div>
 
                   {/* Quick Create "+" Popover (Portaled 2×2 four-citizen grid) */}
@@ -1184,7 +1176,7 @@ export function Sidebar({
 
         <DragOverlay>
           {draggingItem ? (
-            <div className="mote-glass rounded-[10px] px-2.5 py-1 text-xs font-medium">
+            <div className="mote-glass mote-drag-lift rounded-[10px] px-2.5 py-1 text-xs font-medium">
               {draggingItem.label}
             </div>
           ) : null}
@@ -1215,10 +1207,10 @@ export function Sidebar({
             data-testid="sidebar-workspace-switcher"
             title={`Workspace: ${activeWorkspaceName} — click to switch or create`}
             onClick={openWorkspaceSwitcher}
-            className={`flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[9px] px-[7px] text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
+            className={`mote-nav-row flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[9px] px-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
               vaultModalOpen
-                ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                : 'text-[var(--mote-fg)]/85 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
+                : 'text-[var(--mote-fg)]/85 hover:text-[var(--mote-fg)]'
             }`}
           >
             <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--mote-accent-soft)] text-[11px] font-semibold text-[var(--mote-accent)]">
@@ -1233,10 +1225,10 @@ export function Sidebar({
             title={`Settings${formatShortcutDisplay('open_settings', prefs.shortcuts) ? ` (${formatShortcutDisplay('open_settings', prefs.shortcuts)})` : ''}`}
             aria-label="Settings"
             onClick={() => navigate({ kind: 'settings' })}
-            className={`inline-flex h-[32px] w-[30px] shrink-0 items-center justify-center rounded-[9px] transition-colors cursor-pointer ${
+            className={`mote-nav-row inline-flex h-[32px] w-[30px] shrink-0 items-center justify-center rounded-[9px] cursor-pointer ${
               route.kind === 'settings' && route.tab !== 'trash'
-                ? 'mote-glass-bubble text-[var(--mote-fg)]'
-                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                ? 'mote-nav-row-active text-[var(--mote-fg)]'
+                : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
             <Settings className="h-[14.5px] w-[14.5px] shrink-0" />
@@ -1247,12 +1239,12 @@ export function Sidebar({
             title={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
             aria-label={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
             onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
-            className={`inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] transition-colors cursor-pointer ${
+            className={`mote-nav-row inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] cursor-pointer ${
               trashCount > 0 ? 'px-2' : 'w-[30px]'
             } ${
               route.kind === 'settings' && route.tab === 'trash'
-                ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
-                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
+                : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
             <Trash2 className="h-[14.5px] w-[14.5px] shrink-0" />

@@ -12,6 +12,7 @@ import type { AppRoute } from '../types/mote';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
 import { TopbarProvider, useTopbarTargets } from './TopbarSlot';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { IS_MAC } from '../utils/format';
 import { formatShortcutDisplay, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';
 
@@ -252,6 +253,10 @@ function AppShellInner() {
     updatePrefs,
   ]);
 
+  const commandPalettePresence = useAnimatedPresence(commandPaletteOpen, 180);
+  const shortcutsPresence = useAnimatedPresence(shortcutsOpen, 180);
+  const lintModalPresence = useAnimatedPresence(lintModalOpen, 180);
+
   // Warm-preload core routes & overlays on idle so Inbox, Graph, Skills, Settings & Cmd+K open instantaneously with zero flash.
   useEffect(() => {
     const warm = () => {
@@ -404,7 +409,7 @@ function AppShellInner() {
   return (
     <div className="mote-app-bg relative flex h-full w-full overflow-hidden">
       {/* Continuous Edge-to-Edge Stage Veil underneath floating 24px sidebar island & pills */}
-      <div aria-hidden className={`pointer-events-none absolute inset-0 z-0 transition-colors duration-200 ${stageVeilClass}`} />
+      <div aria-hidden className={`pointer-events-none absolute inset-0 z-0 transition-colors duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-fade)] ${stageVeilClass}`} />
 
       {/* Full-Bleed Scroll-Edge Topbar Veil (silky opacity fade, spans x=0..winW underneath docked z-20 sidebar) */}
       {route.kind !== 'whiteboard' && !focusModeActive && (
@@ -559,7 +564,7 @@ function AppShellInner() {
 
                 <div
                   onMouseDown={() => setActivePane('secondary')}
-                  className="relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden"
+                  className="mote-fade-in relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden"
                 >
                   {/* Secondary Pane Header (transparent 36px, subtle bottom hairline — 1:1 split_view.go) */}
                   <div className="mote-no-print flex h-[36px] shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 text-[12.5px] text-[var(--mote-muted)]">
@@ -608,17 +613,17 @@ function AppShellInner() {
           <OnboardingView onComplete={() => setReplayOnboarding(false)} />
         </Suspense>
       )}
-      {commandPaletteOpen && (
+      {commandPalettePresence.mounted && (
         <Suspense fallback={null}>
           <CommandPalette />
         </Suspense>
       )}
-      {shortcutsOpen && (
+      {shortcutsPresence.mounted && (
         <Suspense fallback={null}>
           <ShortcutsModal />
         </Suspense>
       )}
-      {lintModalOpen && (
+      {lintModalPresence.mounted && (
         <Suspense fallback={null}>
           <LintModal />
         </Suspense>

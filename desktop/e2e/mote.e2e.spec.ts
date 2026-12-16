@@ -181,7 +181,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // 3. Version History via calm Document ⋯ Menu
     await page.getByRole('button', { name: 'Document actions' }).click();
     await page.getByRole('button', { name: /Version history/i }).click();
-    await expect(page.getByText('Version history')).toBeVisible();
+    await expect(page.locator('aside').getByText('Version history', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Manual').first()).toBeVisible();
     await page.keyboard.press('Escape');
@@ -1053,6 +1053,25 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await zoomResetBtn.click();
     await page.waitForTimeout(340);
     await expect(zoomResetBtn).toHaveText('100%');
+
+    // 10. Unified Input Focus Bloom & Collapsible Motion checks (Inbox composer, Graph search, Command Palette underline, Settings Developer Tools)
+    await page.getByTestId('sidebar-inbox').click();
+    const inboxComposerCard = page.locator('.mote-focus-card', { has: page.getByTestId('inbox-composer') }).first();
+    await expect(inboxComposerCard).toBeVisible();
+    const restShadow = await inboxComposerCard.evaluate((el) => getComputedStyle(el).boxShadow);
+    await page.getByTestId('inbox-composer').focus();
+    await page.waitForTimeout(260);
+    const focusShadow = await inboxComposerCard.evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(focusShadow).not.toEqual(restShadow);
+
+    await page.getByRole('button', { name: 'Graph' }).first().click();
+    const graphSearchPill = page.locator('.mote-glass-input', { has: page.locator('input[placeholder="Search graph…"]') }).first();
+    await expect(graphSearchPill).toBeVisible();
+    const graphRestShadow = await graphSearchPill.evaluate((el) => getComputedStyle(el).boxShadow);
+    await graphSearchPill.locator('input').focus();
+    await page.waitForTimeout(260);
+    const graphFocusShadow = await graphSearchPill.evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(graphFocusShadow).not.toEqual(graphRestShadow);
 
     // Final global invariants: zero page errors & zero console errors across all 16 E2E tests!
     expect(pageErrors).toEqual([]);

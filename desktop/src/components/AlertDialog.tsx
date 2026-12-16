@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 /**
  * Centered GlassSheet destructive / confirmation AlertDialog (1:1 backup/mygo-0.1.1:internal/design/dialog.go).
@@ -27,6 +28,7 @@ export function AlertDialog({
   onConfirm: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const { mounted, closing } = useAnimatedPresence(open, 170);
 
   useEffect(() => {
     if (!open) return;
@@ -42,12 +44,15 @@ export function AlertDialog({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onCancel]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   return createPortal(
     <div
-      data-mote-child-overlay="true"
-      className="mote-scrim mote-fade-in fixed inset-0 z-[85] flex items-center justify-center p-4"
+      data-mote-child-overlay={!closing ? 'true' : undefined}
+      inert={closing || undefined}
+      className={`mote-scrim fixed inset-0 z-[85] flex items-center justify-center p-4 ${
+        closing ? 'mote-scrim-out' : 'mote-fade-in'
+      }`}
       onClick={onCancel}
     >
       <div
@@ -56,7 +61,9 @@ export function AlertDialog({
         aria-labelledby="mote-alert-title"
         aria-describedby="mote-alert-desc"
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-sheet-in w-full max-w-[420px] rounded-[24px] p-[22px]"
+        className={`mote-glass-sheet w-full max-w-[420px] rounded-[24px] p-[22px] ${
+          closing ? 'mote-sheet-out' : 'mote-sheet-in'
+        }`}
       >
         <h2 id="mote-alert-title" className="text-[15.5px] font-semibold leading-[22px] text-[var(--mote-fg)]">
           {title}

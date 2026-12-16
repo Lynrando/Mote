@@ -57,6 +57,9 @@ import {
 import type { FolderInfo, WhiteboardElement } from '../../types/mote';
 import { TopbarLeft, TopbarRight } from '../../components/TopbarSlot';
 import { QuickCreateMenu } from '../../components/QuickCreateMenu';
+import { AnimatedOverlay } from '../../components/AnimatedOverlay';
+import { Collapsible } from '../../components/Collapsible';
+import { useGlidingIndicator } from '../../hooks/useGlidingIndicator';
 import { useWorkspace } from '../../state/useWorkspace';
 import { Checkbox } from '../../components/Checkbox';
 import { modKey } from '../../utils/format';
@@ -185,7 +188,7 @@ export function CanvasTopChrome({
         value={title}
         onChange={(e) => onChangeTitle(e.target.value)}
         placeholder="Untitled Canvas"
-        className="h-[26px] w-[196px] bg-transparent px-1 text-[12.5px] font-semibold text-[var(--mote-fg)] outline-none focus:rounded-md focus:bg-[var(--mote-wash-hover)]"
+        className="mote-quiet-input h-[26px] w-[196px] bg-transparent px-1.5 text-[12.5px] font-semibold text-[var(--mote-fg)]"
       />
     </div>
   );
@@ -225,7 +228,11 @@ export function CanvasTopChrome({
             pinned ? 'text-amber-500' : ''
           }`}
         >
-          <Star className="h-[15.5px] w-[15.5px]" fill={pinned ? 'currentColor' : 'none'} />
+          <Star
+            key={pinned ? 'starred' : 'unstarred'}
+            className={`h-[15.5px] w-[15.5px] ${pinned ? 'mote-icon-pop' : ''}`}
+            fill={pinned ? 'currentColor' : 'none'}
+          />
         </button>
       )}
       {portalToTopbar && (
@@ -245,12 +252,16 @@ export function CanvasTopChrome({
           type="button"
           aria-label="Canvas options"
           onClick={() => setMenuOpen((v) => !v)}
-          className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+          className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] cursor-pointer ${
+            menuOpen ? 'bg-[var(--mote-wash-active)]' : ''
+          }`}
         >
           <MoreHorizontal className="h-4 w-4" />
         </button>
-        {menuOpen && (
-          <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-56 rounded-[18px] p-1.5 text-xs">
+        <AnimatedOverlay
+          open={menuOpen}
+          className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-56 rounded-[18px] p-1.5 text-xs"
+        >
             <button
               type="button"
               onClick={() => act(onOpenImportMermaid)}
@@ -298,9 +309,9 @@ export function CanvasTopChrome({
                   <span className="inline-flex items-center gap-2">
                     <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to…
                   </span>
-                  <span className="text-[10px]">{moveOpen ? '▾' : '▸'}</span>
+                  <ChevronRight className={`h-3 w-3 text-[var(--mote-muted)] transition-transform ${moveOpen ? 'rotate-90' : ''}`} />
                 </button>
-                {moveOpen && (
+                <Collapsible open={moveOpen}>
                   <div className="my-0.5 ml-4 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
                     <button
                       type="button"
@@ -320,7 +331,7 @@ export function CanvasTopChrome({
                       </button>
                     ))}
                   </div>
-                )}
+                </Collapsible>
                 <button
                   type="button"
                   onClick={() => act(onCopyDeepLink)}
@@ -346,8 +357,7 @@ export function CanvasTopChrome({
                 </button>
               </>
             )}
-          </div>
-        )}
+        </AnimatedOverlay>
       </div>
       {inModal && onCloseModal && (
         <button
@@ -440,8 +450,14 @@ export function CanvasBottomDock({
   const [shapesOpen, setShapesOpen] = useState(false);
   const shapeRef = useRef<HTMLDivElement | null>(null);
   const isShapeActive = tool === 'rect' || tool === 'ellipse' || tool === 'diamond' || tool === 'line' || tool === 'frame';
+  const activeToolSlot = isShapeActive ? 'shapes' : tool;
   const ActiveShapeIcon =
     tool === 'ellipse' ? Circle : tool === 'diamond' ? Diamond : tool === 'line' ? Minus : tool === 'frame' ? Frame : Square;
+  const {
+    containerRef: dockRef,
+    registerItem: setToolBtnRef,
+    indicator: dockIndicator,
+  } = useGlidingIndicator<string>(activeToolSlot, []);
 
   useEffect(() => {
     if (!shapesOpen) return;
@@ -464,24 +480,43 @@ export function CanvasBottomDock({
   }, [shapesOpen]);
 
   const btnCls = (active: boolean) =>
-    `mote-pressable relative inline-flex h-[32px] w-[32px] items-center justify-center rounded-full cursor-pointer ${
+    `mote-pressable relative z-10 inline-flex h-[32px] w-[32px] items-center justify-center rounded-full cursor-pointer ${
       active
-        ? 'bg-[var(--mote-accent)] text-white shadow-sm'
+        ? dockIndicator
+          ? 'text-white'
+          : 'bg-[var(--mote-accent)] text-white shadow-sm'
         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
     }`;
 
   return (
-    <div className="mote-glass-pill absolute bottom-[16px] left-1/2 z-20 flex h-[44px] -translate-x-1/2 items-center gap-[3px] rounded-full px-[8px]">
-      <button type="button" title="Select (V)" onClick={() => onSelectTool('select')} className={btnCls(tool === 'select')}>
+    <div
+      ref={dockRef}
+      className="mote-glass-pill absolute bottom-[16px] left-1/2 z-20 flex h-[44px] -translate-x-1/2 items-center gap-[3px] rounded-full px-[8px]"
+    >
+      {dockIndicator && (
+        <span
+          aria-hidden="true"
+          style={{
+            width: `${dockIndicator.width}px`,
+            transform: `translate3d(${dockIndicator.left}px, 0, 0)`,
+            transition: dockIndicator.animate
+              ? 'transform var(--mote-dur-normal) var(--mote-ease-spring), width var(--mote-dur-normal) var(--mote-ease-spring)'
+              : 'none',
+          }}
+          className="pointer-events-none absolute top-[calc(50%-16px)] left-0 z-0 h-[32px] rounded-full bg-[var(--mote-accent)] shadow-[var(--mote-shadow-accent)]"
+        />
+      )}
+      <button ref={setToolBtnRef('select')} type="button" title="Select (V)" onClick={() => onSelectTool('select')} className={btnCls(tool === 'select')}>
         <MousePointer2 className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Pan (H / Space)" onClick={() => onSelectTool('pan')} className={btnCls(tool === 'pan')}>
+      <button ref={setToolBtnRef('pan')} type="button" title="Pan (H / Space)" onClick={() => onSelectTool('pan')} className={btnCls(tool === 'pan')}>
         <Hand className="h-[15px] w-[15px]" />
       </button>
 
       {/* Consolidated Shapes Popover (5 labeled pills: Rectangle, Ellipse, Diamond, Line, Frame) */}
-      <div ref={shapeRef} className="relative">
+      <div ref={shapeRef} className="relative z-10">
         <button
+          ref={setToolBtnRef('shapes')}
           type="button"
           title="Shapes (R / O / D / L / F)"
           onClick={() => {
@@ -498,57 +533,59 @@ export function CanvasBottomDock({
             }`}
           />
         </button>
-        {shapesOpen && (
-          <div className="mote-glass mote-pop-up absolute bottom-full left-1/2 mb-[10px] flex h-[38px] -translate-x-1/2 items-center gap-1 rounded-full px-1.5 text-[12px]">
-            {(
-              [
-                ['rect', 'Rectangle', Square],
-                ['ellipse', 'Ellipse', Circle],
-                ['diamond', 'Diamond', Diamond],
-                ['line', 'Line', Minus],
-                ['frame', 'Frame', Frame],
-              ] as const
-            ).map(([t, label, Icon]) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => {
-                  onSelectTool(t);
-                  setShapesOpen(false);
-                }}
-                className={`inline-flex h-[28px] items-center gap-1.5 rounded-full px-2.5 whitespace-nowrap cursor-pointer ${
-                  tool === t
-                    ? 'bg-[var(--mote-accent)] font-medium text-white'
-                    : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${t === 'line' ? '-rotate-45' : ''}`} />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <AnimatedOverlay
+          open={shapesOpen}
+          variant="pop-up"
+          className="mote-glass absolute bottom-full left-1/2 mb-[10px] flex h-[38px] -translate-x-1/2 items-center gap-1 rounded-full px-1.5 text-[12px]"
+        >
+          {(
+            [
+              ['rect', 'Rectangle', Square],
+              ['ellipse', 'Ellipse', Circle],
+              ['diamond', 'Diamond', Diamond],
+              ['line', 'Line', Minus],
+              ['frame', 'Frame', Frame],
+            ] as const
+          ).map(([t, label, Icon]) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => {
+                onSelectTool(t);
+                setShapesOpen(false);
+              }}
+              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full px-2.5 whitespace-nowrap cursor-pointer ${
+                tool === t
+                  ? 'bg-[var(--mote-accent)] font-medium text-white'
+                  : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+              }`}
+            >
+              <Icon className={`h-3.5 w-3.5 ${t === 'line' ? '-rotate-45' : ''}`} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </AnimatedOverlay>
       </div>
 
-      <button type="button" title="Connector (A)" onClick={() => onSelectTool('arrow')} className={btnCls(tool === 'arrow')}>
+      <button ref={setToolBtnRef('arrow')} type="button" title="Connector (A)" onClick={() => onSelectTool('arrow')} className={btnCls(tool === 'arrow')}>
         <ArrowUpRight className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Draw (P)" onClick={() => onSelectTool('pen')} className={btnCls(tool === 'pen')}>
+      <button ref={setToolBtnRef('pen')} type="button" title="Draw (P)" onClick={() => onSelectTool('pen')} className={btnCls(tool === 'pen')}>
         <Pencil className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Text (T)" onClick={() => onSelectTool('text')} className={btnCls(tool === 'text')}>
+      <button ref={setToolBtnRef('text')} type="button" title="Text (T)" onClick={() => onSelectTool('text')} className={btnCls(tool === 'text')}>
         <Type className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Sticky Note (S)" onClick={() => onSelectTool('sticky')} className={btnCls(tool === 'sticky')}>
+      <button ref={setToolBtnRef('sticky')} type="button" title="Sticky Note (S)" onClick={() => onSelectTool('sticky')} className={btnCls(tool === 'sticky')}>
         <StickyNote className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Attach note (N)" onClick={onOpenNoteCardPicker} className={btnCls(tool === 'noteCard')}>
+      <button ref={setToolBtnRef('noteCard')} type="button" title="Attach note (N)" onClick={onOpenNoteCardPicker} className={btnCls(tool === 'noteCard')}>
         <FileText className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Insert image (I)" onClick={onPickImage} className={btnCls(tool === 'image')}>
+      <button ref={setToolBtnRef('image')} type="button" title="Insert image (I)" onClick={onPickImage} className={btnCls(tool === 'image')}>
         <ImageIcon className="h-[15px] w-[15px]" />
       </button>
-      <button type="button" title="Eraser (E)" onClick={() => onSelectTool('eraser')} className={btnCls(tool === 'eraser')}>
+      <button ref={setToolBtnRef('eraser')} type="button" title="Eraser (E)" onClick={() => onSelectTool('eraser')} className={btnCls(tool === 'eraser')}>
         <Eraser className="h-[15px] w-[15px]" />
       </button>
 
@@ -1018,41 +1055,43 @@ export function CanvasZoomPill({
         >
           <HelpCircle className="h-[13.5px] w-[13.5px]" />
         </button>
-        {helpOpen && (
-          <div className="mote-glass-popover mote-pop-up absolute bottom-full left-0 mb-2.5 w-64 rounded-[18px] p-3 text-[11px]">
-            <div className="mb-2 flex items-center justify-between font-semibold text-[var(--mote-fg)]">
-              <span>Canvas Shortcuts</span>
-              <button
-                type="button"
-                aria-label="Close shortcuts"
-                onClick={() => setHelpOpen(false)}
-                className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="space-y-1 text-[var(--mote-muted)]">
-              {[
-                ['V / H / Space', 'Select / Pan / Hold Pan'],
-                ['R / O / D', 'Rect / Ellipse / Diamond'],
-                ['A / L / P / E', 'Arrow / Line / Pen / Eraser'],
-                ['S / T / F / I / N', 'Sticky / Text / Frame / Image / Note'],
-                ['Edge Dot', 'Click add node / Drag connect'],
-                ['Alt + Drag Frame', 'Move frame without children'],
-                ['Tab / Enter', 'Mindmap child / sibling'],
-                [`${modKey('CmdOrCtrl+V')}`, 'Paste elements / text / Mermaid'],
-                [`${modKey('CmdOrCtrl+D')} / ${modKey('CmdOrCtrl+G')}`, 'Duplicate / Group'],
-                [`${modKey('CmdOrCtrl+[')} / ${modKey('CmdOrCtrl+]')}`, 'Send back / Bring front'],
-                [`${modKey('CmdOrCtrl+Shift+A')} / ${modKey('CmdOrCtrl+0')}`, 'Auto-Layout / 100%'],
-              ].map(([k, d]) => (
-                <div key={k} className="flex justify-between gap-2">
-                  <span className="font-mono text-[var(--mote-fg)]">{k}</span>
-                  <span className="truncate">{d}</span>
-                </div>
-              ))}
-            </div>
+        <AnimatedOverlay
+          open={helpOpen}
+          variant="pop-up"
+          className="mote-glass-popover absolute bottom-full left-0 mb-2.5 w-64 rounded-[18px] p-3 text-[11px]"
+        >
+          <div className="mb-2 flex items-center justify-between font-semibold text-[var(--mote-fg)]">
+            <span>Canvas Shortcuts</span>
+            <button
+              type="button"
+              aria-label="Close shortcuts"
+              onClick={() => setHelpOpen(false)}
+              className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
-        )}
+          <div className="space-y-1 text-[var(--mote-muted)]">
+            {[
+              ['V / H / Space', 'Select / Pan / Hold Pan'],
+              ['R / O / D', 'Rect / Ellipse / Diamond'],
+              ['A / L / P / E', 'Arrow / Line / Pen / Eraser'],
+              ['S / T / F / I / N', 'Sticky / Text / Frame / Image / Note'],
+              ['Edge Dot', 'Click add node / Drag connect'],
+              ['Alt + Drag Frame', 'Move frame without children'],
+              ['Tab / Enter', 'Mindmap child / sibling'],
+              [`${modKey('CmdOrCtrl+V')}`, 'Paste elements / text / Mermaid'],
+              [`${modKey('CmdOrCtrl+D')} / ${modKey('CmdOrCtrl+G')}`, 'Duplicate / Group'],
+              [`${modKey('CmdOrCtrl+[')} / ${modKey('CmdOrCtrl+]')}`, 'Send back / Bring front'],
+              [`${modKey('CmdOrCtrl+Shift+A')} / ${modKey('CmdOrCtrl+0')}`, 'Auto-Layout / 100%'],
+            ].map(([k, d]) => (
+              <div key={k} className="flex justify-between gap-2">
+                <span className="font-mono text-[var(--mote-fg)]">{k}</span>
+                <span className="truncate">{d}</span>
+              </div>
+            ))}
+          </div>
+        </AnimatedOverlay>
       </div>
     </div>
   );

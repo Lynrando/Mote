@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type { AppRoute, NoteDetail, SearchHit, Template } from '../types/mote';
 import { modKey } from '../utils/format';
@@ -691,7 +692,9 @@ export function CommandPalette() {
     }
   }, [commandPaletteOpen, entries, selectedValue]);
 
-  if (!commandPaletteOpen) return null;
+  const { mounted, closing } = useAnimatedPresence(commandPaletteOpen, 170);
+
+  if (!mounted) return null;
 
   const trimmedQuery = query.trim();
   const canQuickCreate = Boolean(trimmedQuery && !trimmedQuery.startsWith('>') && !trimmedQuery.startsWith('#'));
@@ -699,7 +702,10 @@ export function CommandPalette() {
   return (
     /* 1:1 main: vertically centered, .mote-scrim (no full-viewport blur) */
     <div
-      className="mote-scrim mote-fade-in fixed inset-0 z-[65] flex items-center justify-center p-4"
+      inert={closing || undefined}
+      className={`mote-scrim fixed inset-0 z-[65] flex items-center justify-center p-4 ${
+        closing ? 'mote-scrim-out' : 'mote-fade-in'
+      }`}
       onClick={() => setCommandPaletteOpen(false)}
     >
       <Command
@@ -717,10 +723,12 @@ export function CommandPalette() {
             setCommandPaletteOpen(false);
           }
         }}
-        className="mote-glass-sheet mote-sheet-in w-[min(560px,92vw)] overflow-hidden rounded-[26px] p-4"
+        className={`mote-glass-sheet w-[min(560px,92vw)] overflow-hidden rounded-[26px] p-4 ${
+          closing ? 'mote-sheet-out' : 'mote-sheet-in'
+        }`}
       >
-        {/* 38px Search Input Header (15px, clear X, no ESC badge) */}
-        <div className="flex h-[38px] items-center gap-2.5 border-b border-[var(--mote-border)] px-1 pb-2">
+        {/* 38px Search Input Header with smooth focus underline bloom & icon tint */}
+        <div className="mote-focus-underline flex h-[38px] items-center gap-2.5 border-b border-[var(--mote-border)] px-1 pb-2">
           <Search className="h-[16px] w-[16px] shrink-0 text-[var(--mote-muted)]" />
           <Command.Input
             ref={inputRef}
@@ -735,7 +743,7 @@ export function CommandPalette() {
               type="button"
               aria-label="Clear search"
               onClick={() => setQuery('')}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
+              className="mote-fade-in inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-black/[0.06] hover:text-[var(--mote-fg)] dark:hover:bg-white/[0.08] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

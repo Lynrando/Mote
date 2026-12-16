@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronRight, FilePlus, Files, Folder, FolderPlus, Layers, Shapes } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { formatShortcutDisplay } from '../utils/shortcuts';
+import { Collapsible } from './Collapsible';
 
 export interface QuickCreateMenuProps {
   folderId?: string | null;
@@ -225,7 +226,7 @@ export function QuickCreateMenu({
               </span>
               <ChevronRight className={`h-3.5 w-3.5 text-[var(--mote-muted)] transition-transform ${tplOpen ? 'rotate-90' : ''}`} />
             </button>
-            {tplOpen && (
+            <Collapsible open={tplOpen}>
               <div className="mt-1 ml-2.5 max-h-40 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-2">
                 {noteTemplates.map((tpl) => (
                   <button
@@ -250,7 +251,7 @@ export function QuickCreateMenu({
                   </button>
                 ))}
               </div>
-            )}
+            </Collapsible>
           </div>
         </>
       )}

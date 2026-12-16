@@ -308,7 +308,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
       >
         {/* Hover-only floating Liquid Glass corner pill (top-2 right-2, r=18px) */}
         <div
-          className={`mote-glass mote-no-print absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[18px] p-[3px] transition-opacity duration-150 ${
+          className={`mote-glass mote-no-print absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[18px] p-[3px] transition-opacity ${
             hovered ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 hover:opacity-100'
           }`}
         >

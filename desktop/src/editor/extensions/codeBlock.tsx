@@ -293,7 +293,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
             className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <span>{currentLangLabel}</span>
-            <ChevronDown className="h-3 w-3 opacity-70" />
+            <ChevronDown className={`h-3 w-3 opacity-70 transition-transform ${langPickerOpen ? 'rotate-180' : ''}`} />
           </button>
 
           {langPickerOpen && (
@@ -421,7 +421,11 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
             title="Copy code"
             className="inline-flex items-center gap-1 rounded p-1 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? (
+              <Check key="copied" className="mote-icon-pop h-3.5 w-3.5 text-emerald-500" />
+            ) : (
+              <Copy key="copy" className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
       </div>

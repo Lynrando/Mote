@@ -484,4 +484,33 @@ describe('Mote Electron Frontend Core', () => {
       }
     }
   });
+
+  it('defines unified focus-bloom, collapsible, view-in, and exit motion primitives with reduced-motion guards', () => {
+    const moteCss = fs.readFileSync(path.resolve(__dirname, 'styles/mote.css'), 'utf8');
+    for (const cls of [
+      '.mote-field',
+      '.mote-glass-input',
+      '.mote-focus-card',
+      '.mote-focus-underline',
+      '.mote-inline-input',
+      '.mote-quiet-input',
+      '.mote-shortcut-field',
+      '.mote-nav-row',
+      '.mote-segment-track',
+      '.mote-icon-pop',
+      '.mote-view-in',
+      '.mote-collapse',
+      '.mote-scrim-out',
+      '.mote-sheet-out',
+      '.mote-pop-out',
+      '.mote-slide-out-right',
+      '.mote-toast-out',
+    ]) {
+      expect(moteCss, `Missing CSS motion/focus primitive ${cls}`).toContain(cls);
+    }
+    const reducedSection = moteCss.slice(moteCss.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(reducedSection).toContain('.mote-view-in');
+    expect(reducedSection).toContain('.mote-sheet-out');
+    expect(reducedSection).toContain('.mote-shortcut-field');
+  });
 });

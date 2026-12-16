@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  ChevronDown,
   ChevronRight,
   Code2,
   Copy,
@@ -28,6 +27,8 @@ import { TopbarLeft } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AlertDialog } from '../components/AlertDialog';
+import { Collapsible } from '../components/Collapsible';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { KbdCap, ShortcutKeyGroups } from '../components/ShortcutKeycaps';
 import type { SyncStatus, UpdateStatus } from '../types/mote';
 import { formatRelativeTime, modKey } from '../utils/format';
@@ -59,19 +60,19 @@ function normalizeTab(t?: LegacyTab): SettingsTab {
 /* -------------------------------------------------------------------------- */
 
 const BTN_OUTLINE_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] bg-white/75 px-[10px] text-[13px] font-medium text-[var(--mote-fg)] shadow-[0_1px_2px_rgba(15,28,56,0.05)] transition-colors hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] bg-white/75 px-[10px] text-[13px] font-medium text-[var(--mote-fg)] shadow-[0_1px_2px_rgba(15,28,56,0.05)] transition-[background-color,border-color,box-shadow,scale] hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
 
 const BTN_OUTLINE_XS =
-  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] border border-[var(--mote-border-strong)] bg-white/75 px-[8px] text-[12px] font-medium text-[var(--mote-fg)] transition-colors hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] border border-[var(--mote-border-strong)] bg-white/75 px-[8px] text-[12px] font-medium text-[var(--mote-fg)] transition-[background-color,border-color,scale] hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
 
 const BTN_PRIMARY_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-[#171717] px-[12px] text-[13px] font-medium text-[#fafafa] transition-opacity hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#171717] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-[#171717] px-[12px] text-[13px] font-medium text-[#fafafa] transition-[filter,scale,opacity] hover:brightness-115 dark:bg-[#e5e5e5] dark:text-[#171717] dark:hover:brightness-95 active:scale-[0.965] disabled:opacity-50 cursor-pointer';
 
 const BTN_GHOST_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] px-[10px] text-[13px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] px-[10px] text-[13px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
 
 const BTN_GHOST_XS =
-  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] px-[8px] text-[12px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] px-[8px] text-[12px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
 
 function PasswordField({
   value,
@@ -94,7 +95,7 @@ function PasswordField({
   return (
     <div
       className={`mote-field relative flex h-[32px] w-full items-center rounded-[8px] ${
-        invalid ? '!shadow-[inset_0_0_0_0.75px_var(--mote-danger)]' : ''
+        invalid ? 'mote-field-invalid' : ''
       }`}
     >
       <input
@@ -256,9 +257,9 @@ function DevSnippetBox({
             onCopied();
             window.setTimeout(() => setCopied(false), 1500);
           }}
-          className={BTN_GHOST_XS}
+          className={`${BTN_GHOST_XS} ${copied ? '!text-emerald-600 dark:!text-emerald-400' : ''}`}
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check key="check" className="mote-icon-pop h-3 w-3 text-emerald-500" /> : <Copy key="copy" className="h-3 w-3" />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
@@ -823,7 +824,7 @@ export default function SettingsView({
         {/* TAB 1: APPEARANCE — ONE single unified card, 4 sections (1:1)    */}
         {/* ================================================================ */}
         {tab === 'appearance' && (
-          <div className="mote-card divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
+          <div key="appearance" className="mote-card mote-view-in divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
             {/* Section 1: Theme (NO subtitle, NO checkmark circle) */}
             <div className="space-y-[10px] px-[20px] py-[13px]">
               <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Theme</div>
@@ -841,10 +842,10 @@ export default function SettingsView({
                       key={mode}
                       type="button"
                       onClick={() => void updatePrefs({ theme_mode: mode })}
-                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[transform,border-color,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.98] cursor-pointer ${
+                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[scale,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] active:scale-[0.975] cursor-pointer ${
                         selected
-                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2px_rgba(0,122,255,0.18)]'
-                          : 'border-white/70 bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
+                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2.5px_rgba(0,122,255,0.20)]'
+                          : 'border-white/70 bg-[var(--mote-surface-subtle)] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
                       }`}
                     >
                       <MiniWindowThemePreview mode={mode} />
@@ -881,10 +882,10 @@ export default function SettingsView({
                       key={w}
                       type="button"
                       onClick={() => void updatePrefs({ page_width: w })}
-                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[transform,border-color,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.98] cursor-pointer ${
+                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[scale,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] active:scale-[0.975] cursor-pointer ${
                         selected
-                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2px_rgba(0,122,255,0.18)]'
-                          : 'border-white/70 bg-[var(--mote-surface-subtle)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
+                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2.5px_rgba(0,122,255,0.20)]'
+                          : 'border-white/70 bg-[var(--mote-surface-subtle)] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
                       }`}
                     >
                       <MiniWindowWidthPreview width={w} />
@@ -931,7 +932,7 @@ export default function SettingsView({
         {/* TAB 2: SYNC & DATA — ONE single unified card, 8 sections (1:1)   */}
         {/* ================================================================ */}
         {tab === 'sync-data' && (
-          <div className="mote-card divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
+          <div key="sync-data" className="mote-card mote-view-in divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
             {/* Section 1: Sync folder (calm progressive disclosure — 1:1 mygo-0.1.1) */}
             <div className="space-y-[10px] px-[20px] py-[14px]">
               <div className="flex items-center justify-between gap-[16px]">
@@ -1024,8 +1025,11 @@ export default function SettingsView({
                         >
                           <MoreHorizontal className="h-[16px] w-[16px]" />
                         </button>
-                        {syncMenuOpen && (
-                          <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-[224px] rounded-[18px] p-[4px] text-[13px]">
+                        <AnimatedOverlay
+                          open={syncMenuOpen}
+                          variant="pop-in"
+                          className="mote-glass-popover absolute right-0 top-full z-50 mt-1.5 w-[224px] rounded-[18px] p-[4px] text-[13px]"
+                        >
                             <button
                               type="button"
                               onClick={async () => {
@@ -1095,8 +1099,7 @@ export default function SettingsView({
                               <X className="h-[14px] w-[14px]" />
                               <span>Disconnect…</span>
                             </button>
-                          </div>
-                        )}
+                        </AnimatedOverlay>
                       </div>
                     </>
                   )}
@@ -1135,7 +1138,7 @@ export default function SettingsView({
 
               {/* Conditional Recent Conflict Copies Box */}
               {syncStatus?.enabled && !conflictsDismissed && conflictNotes.length > 0 && (
-                <div className="space-y-[5px] rounded-[14px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[10px] py-[8px]">
+                <div className="mote-pop-in space-y-[5px] rounded-[14px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[10px] py-[8px]">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--mote-fg)]">
                       <History className="h-[12px] w-[12px] text-amber-500" />
@@ -1167,7 +1170,7 @@ export default function SettingsView({
 
               {/* Progressive Disclosure Subpanel: Setup New Encrypted Folder */}
               {syncAuthMode === 'setup' && (
-                <div className="space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
+                <div className="mote-pop-in space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
                   <div className="flex flex-wrap items-center gap-[6px]">
                     <Lock className="h-[13px] w-[13px] shrink-0 text-[var(--mote-accent)]" />
                     <span className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Set sync passphrase</span>
@@ -1212,7 +1215,7 @@ export default function SettingsView({
 
               {/* Progressive Disclosure Subpanel: Unlock Existing Encrypted Folder (single auto input) */}
               {activeSyncUnlockVisible && (
-                <div className="space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
+                <div className="mote-pop-in space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
                   <div className="flex flex-wrap items-center gap-[6px]">
                     <Lock className="h-[13px] w-[13px] shrink-0 text-amber-500" />
                     <span className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Unlock encrypted sync folder</span>
@@ -1251,7 +1254,7 @@ export default function SettingsView({
 
               {/* Progressive Disclosure Subpanel: Change Passphrase */}
               {syncAuthMode === 'change_pass' && (
-                <div className="space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
+                <div className="mote-pop-in space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
                   <div className="flex items-center gap-[6px]">
                     <Pencil className="h-[13px] w-[13px] shrink-0 text-[var(--mote-accent)]" />
                     <span className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Change passphrase</span>
@@ -1302,7 +1305,7 @@ export default function SettingsView({
 
               {/* Persistent One-Time Recovery Key Card (calm accent border, 1:1 sync_auth_ui.go) */}
               {pendingRecoveryKey && (
-                <div className="space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-accent)]/45 bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
+                <div className="mote-pop-in space-y-[8px] rounded-[16px] border-[0.5px] border-[var(--mote-accent)]/45 bg-[var(--mote-surface-subtle)] px-[12px] py-[10px]">
                   <div className="flex items-center gap-[6px]">
                     <Lock className="h-[13px] w-[13px] text-[var(--mote-accent)]" />
                     <span className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Save your recovery key</span>
@@ -1738,14 +1741,14 @@ export default function SettingsView({
                     Optional command-line tools and external assistant integrations.
                   </div>
                 </div>
-                {devToolsOpen ? (
-                  <ChevronDown className="h-[15px] w-[15px] shrink-0 text-[var(--mote-muted)]" />
-                ) : (
-                  <ChevronRight className="h-[15px] w-[15px] shrink-0 text-[var(--mote-muted)]" />
-                )}
+                <ChevronRight
+                  className={`h-[15px] w-[15px] shrink-0 text-[var(--mote-muted)] transition-transform ${
+                    devToolsOpen ? 'rotate-90' : ''
+                  }`}
+                />
               </button>
 
-              {devToolsOpen && (
+              <Collapsible open={devToolsOpen}>
                 <div className="divide-y divide-[var(--mote-border)] border-t border-[var(--mote-border)]">
                   <div className="space-y-[12px] px-[20px] py-[16px]">
                     <div className="flex items-center gap-2">
@@ -1780,7 +1783,7 @@ export default function SettingsView({
                     />
                   </div>
                 </div>
-              )}
+              </Collapsible>
             </div>
 
             {/* Section 8: Welcome setup footer row (1:1 settings_view.go:893-911) */}
@@ -1801,7 +1804,7 @@ export default function SettingsView({
         {/* TAB 3: SHORTCUTS — All global & in-app shortcuts editable        */}
         {/* ================================================================ */}
         {tab === 'shortcuts' && (
-          <div className="space-y-[16px]">
+          <div key="shortcuts" className="mote-view-in space-y-[16px]">
             {hasAnyCustomShortcut && (
               <div className="flex items-center justify-between rounded-[16px] border border-[var(--mote-border)] bg-[var(--mote-card)] px-[16px] py-[9px] text-[12px]">
                 <span className="text-[var(--mote-muted)]">Custom keyboard shortcuts active</span>
@@ -1865,6 +1868,7 @@ export default function SettingsView({
                                 tabIndex={0}
                                 title={isRecording ? 'Press a shortcut combination' : 'Click to record shortcut'}
                                 data-testid={testId}
+                                data-recording={isRecording ? 'true' : 'false'}
                                 onClick={() => {
                                   setHotkeyError(null);
                                   setRecordingShortcutId(rowId);
@@ -1876,12 +1880,12 @@ export default function SettingsView({
                                     setRecordingShortcutId(rowId);
                                   }
                                 }}
-                                className={`relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
+                                className={`mote-shortcut-field relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] cursor-pointer ${
                                   isRecording
-                                    ? 'min-w-[122px] border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
+                                    ? 'min-w-[122px]'
                                     : tokens.length > 0
-                                      ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
-                                      : 'min-w-[116px] border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] hover:bg-[rgba(15,25,45,0.045)] dark:border-white/[0.10] dark:bg-white/[0.045] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.07]'
+                                      ? ''
+                                      : 'min-w-[116px]'
                                 }`}
                               >
                                 {isRecording ? (
@@ -1954,7 +1958,7 @@ export default function SettingsView({
         {/* TAB 4: TRASH — ONE single unified card + AlertDialog confirm     */}
         {/* ================================================================ */}
         {tab === 'trash' && (
-          <div className="mote-card overflow-hidden rounded-[22px]">
+          <div key="trash" className="mote-card mote-view-in overflow-hidden rounded-[22px]">
             {trashTotal === 0 ? (
               <div className="flex flex-col items-center justify-center gap-[4px] px-[18px] py-[32px] text-center">
                 <div className="text-[14px] font-medium text-[var(--mote-fg)]">Trash is empty</div>

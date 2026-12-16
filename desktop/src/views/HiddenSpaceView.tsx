@@ -21,6 +21,7 @@ import {
 import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { formatRelativeTime } from '../utils/format';
 
 type FilterKind = 'all' | 'folders' | 'notes' | 'canvases' | 'collections' | 'trash';
@@ -284,9 +285,9 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
               <button
                 type="button"
                 onClick={() => setFilterKind(filterKind === 'trash' ? 'all' : 'trash')}
-                className={`inline-flex h-[26px] items-center gap-1.5 rounded-full px-2.5 transition-colors cursor-pointer ${
+                className={`mote-nav-row inline-flex h-[26px] items-center gap-1.5 rounded-full px-2.5 cursor-pointer ${
                   filterKind === 'trash'
-                    ? 'mote-glass-bubble font-medium text-[var(--mote-fg)]'
+                    ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
                     : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
                 }`}
               >
@@ -305,14 +306,14 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
             >
               <Plus className="h-[13.5px] w-[13.5px]" />
               <span>New</span>
-              <ChevronDown className="h-3 w-3 opacity-60" />
+              <ChevronDown className={`h-3 w-3 opacity-60 transition-transform ${newMenuOpen ? 'rotate-180' : ''}`} />
             </button>
-            {newMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Create private item"
-                className="mote-glass-popover mote-pop-in absolute top-full right-0 z-40 mt-2 w-[244px] rounded-[18px] p-2 text-[12.5px]"
-              >
+            <AnimatedOverlay
+              open={newMenuOpen}
+              variant="pop-in"
+              role="menu"
+              className="mote-glass-popover absolute top-full right-0 z-40 mt-2 w-[244px] rounded-[18px] p-2 text-[12.5px]"
+            >
                 {currentFolder && (
                   <div className="mb-1.5 flex items-center gap-1.5 px-1.5 pt-0.5 text-[11px] font-medium text-[var(--mote-muted)]">
                     <Folder className="h-3 w-3 shrink-0 opacity-75" />
@@ -368,8 +369,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <span className="font-medium text-[var(--mote-fg)]">Collection</span>
                   </button>
                 </div>
-              </div>
-            )}
+            </AnimatedOverlay>
           </div>
         </div>
       </TopbarRight>
@@ -387,7 +387,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
             </span>
           </div>
 
-          <div className="mote-glass-pill flex h-[34px] w-[248px] items-center gap-2 rounded-full px-3">
+          <div className="mote-glass-pill mote-glass-input flex h-[34px] w-[248px] items-center gap-2 rounded-full px-3">
             <Search className="h-[13.5px] w-[13.5px] shrink-0 text-[var(--mote-muted)]" />
             <input
               ref={searchRef}
@@ -401,7 +401,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearch('')}
-                className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="mote-fade-in text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -432,7 +432,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
         )}
 
         {creatingFolder && (
-          <div className="mote-card mb-4 flex items-center gap-2.5 rounded-[18px] !border-[var(--mote-accent)]/35 px-4 py-2.5 text-sm ring-2 ring-[var(--mote-accent)]/10">
+          <div className="mote-card mote-focus-card mote-pop-in mb-4 flex items-center gap-2.5 rounded-[18px] px-4 py-2.5 text-sm">
             <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-blue-500/12 text-blue-600 dark:text-blue-400">
               <Folder className="h-4 w-4" />
             </div>
@@ -484,7 +484,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
 
         {/* Hidden Trash View */}
         {filterKind === 'trash' ? (
-          <div className="space-y-3 text-xs">
+          <div key="hidden-trash" className="mote-view-in space-y-3 text-xs">
             {hiddenTrashTotal > 0 && (
               <div className="flex items-center justify-between">
                 <span className="text-[var(--mote-muted)]">{hiddenTrashTotal} deleted private item(s)</span>
@@ -721,7 +721,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
           </div>
         ) : (
           /* GlassCard (rounded-[22px]) with min-h-[56px] rows & 34×34 semantic icon badges */
-          <div className="mote-card divide-y divide-[var(--mote-border)] rounded-[22px]">
+          <div key={`hidden:${filterKind}:${currentFolderId || ''}`} className="mote-card mote-view-in divide-y divide-[var(--mote-border)] rounded-[22px]">
             {showFolders &&
               hiddenFolders.map((f) => (
                 <div

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Info, OctagonX, RotateCcw, X } from 'lucide-react';
 
 export interface ToastItem {
@@ -8,7 +8,12 @@ export interface ToastItem {
   onUndo?: () => void | Promise<void>;
 }
 
-/** Top-center 356px Sonner-style Liquid Glass toast stack (1:1 backup/mygo-0.1.1:internal/design/toast.go). */
+interface RenderedToast {
+  item: ToastItem;
+  exiting: boolean;
+}
+
+/** Top-center 356px Sonner-style Liquid Glass toast stack with smooth enter & exit glide. */
 export function ToastHost({
   toasts,
   onDismiss,
@@ -16,15 +21,80 @@ export function ToastHost({
   toasts: ToastItem[];
   onDismiss: (id: string) => void;
 }) {
-  if (toasts.length === 0) return null;
-  const visible = toasts.slice(-3);
+  const [rendered, setRendered] = useState<RenderedToast[]>([]);
+  const timersRef = useRef<Map<string, number>>(new Map());
+
+  // Pure state reconciliation (StrictMode-safe; no side effects inside state updater)
+  useEffect(() => {
+    const incoming = toasts.slice(-3);
+    const incomingById = new Map(incoming.map((t) => [t.id, t]));
+
+    setRendered((prev) => {
+      const next: RenderedToast[] = [];
+      const seen = new Set<string>();
+      for (const entry of prev) {
+        const fresh = incomingById.get(entry.item.id);
+        if (fresh) {
+          next.push({ item: fresh, exiting: false });
+          seen.add(entry.item.id);
+        } else {
+          next.push({ item: entry.item, exiting: true });
+          seen.add(entry.item.id);
+        }
+      }
+      for (const t of incoming) {
+        if (!seen.has(t.id)) {
+          next.push({ item: t, exiting: false });
+        }
+      }
+      return next;
+    });
+  }, [toasts]);
+
+  // Synchronize exit unmount timers cleanly outside state updaters
+  useEffect(() => {
+    const exitingIds = new Set<string>();
+    for (const entry of rendered) {
+      if (entry.exiting) {
+        exitingIds.add(entry.item.id);
+        if (!timersRef.current.has(entry.item.id)) {
+          const id = entry.item.id;
+          const tid = window.setTimeout(() => {
+            timersRef.current.delete(id);
+            setRendered((cur) => cur.filter((x) => !(x.item.id === id && x.exiting)));
+          }, 180);
+          timersRef.current.set(id, tid);
+        }
+      }
+    }
+    // Cancel any timer whose toast re-entered or already unmounted
+    for (const [id, tid] of Array.from(timersRef.current.entries())) {
+      if (!exitingIds.has(id)) {
+        window.clearTimeout(tid);
+        timersRef.current.delete(id);
+      }
+    }
+  }, [rendered]);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const tid of timers.values()) window.clearTimeout(tid);
+      timers.clear();
+    };
+  }, []);
+
+  if (rendered.length === 0) return null;
   return (
     <div className="mote-no-print pointer-events-none fixed top-[74px] left-1/2 z-[80] flex -translate-x-1/2 flex-col items-center gap-2">
-      {visible.map((t) => (
+      {rendered.map(({ item: t, exiting }) => (
         <div
           key={t.id}
           role="status"
-          className="mote-glass-popover mote-toast-in pointer-events-auto flex w-[min(356px,92vw)] items-center gap-2.5 rounded-[22px] px-[16px] py-[12px] text-[13px] leading-[19px]"
+          inert={exiting || undefined}
+          className={`mote-glass-popover flex w-[min(356px,92vw)] items-center gap-2.5 rounded-[22px] px-[16px] py-[12px] text-[13px] leading-[19px] ${
+            exiting ? 'mote-toast-out pointer-events-none' : 'mote-toast-in pointer-events-auto'
+          }`}
         >
           {t.kind === 'error' ? (
             <OctagonX className="h-4 w-4 shrink-0 text-[var(--mote-danger)]" />

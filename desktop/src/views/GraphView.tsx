@@ -583,9 +583,9 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
         </div>
       </TopbarRight>
 
-      {/* Single calm floating glass search pill */}
+      {/* Single calm floating glass search pill with smooth focus bloom */}
       <div
-        className={`mote-glass-pill absolute left-1/2 z-20 flex h-[36px] w-[min(280px,calc(100vw-32px))] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 text-[12.5px] ${
+        className={`mote-glass-pill mote-glass-input absolute left-1/2 z-20 flex h-[36px] w-[min(280px,calc(100vw-32px))] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 text-[12.5px] ${
           useGlobalTopbar ? 'top-[68px]' : 'top-3.5'
         }`}
       >
@@ -603,7 +603,7 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
             title="Clear search"
             aria-label="Clear search"
             onClick={() => setFilter('')}
-            className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="mote-fade-in inline-flex h-[18px] w-[18px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <X className="h-3 w-3" />
           </button>

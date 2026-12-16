@@ -21,7 +21,7 @@ function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
 
   if (editing && editor.isEditable) {
     return (
-      <NodeViewWrapper as="span" className="relative inline-flex items-center rounded bg-[var(--mote-accent-soft)] px-1.5 py-0.5 align-baseline">
+      <NodeViewWrapper as="span" className="mote-inline-input relative inline-flex items-center rounded-[7px] px-1.5 py-0.5 align-baseline">
         <input
           autoFocus
           value={draft}
@@ -45,7 +45,7 @@ function InlineMathView({ node, updateAttributes, editor }: NodeViewProps) {
         {err && (
           <span
             contentEditable={false}
-            className="mote-glass pointer-events-none absolute left-0 top-full z-40 mt-1 max-w-xs truncate rounded-md border border-red-500/35 px-2 py-0.5 font-mono text-[10px] text-red-500 shadow"
+            className="mote-glass mote-pop-in pointer-events-none absolute left-0 top-full z-40 mt-1 max-w-xs truncate rounded-md border border-red-500/35 px-2 py-0.5 font-mono text-[10px] text-red-500 shadow"
           >
             {err}
           </span>
@@ -106,10 +106,10 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
 
   return (
     <NodeViewWrapper
-      className={`my-3 transition-colors ${
+      className={`my-3 ${
         isEditing
-          ? 'mote-card rounded-[18px] !border-[var(--mote-accent)]/35 px-4 py-3 ring-2 ring-[var(--mote-accent)]/10'
-          : 'rounded-xl border border-transparent p-3 hover:border-[var(--mote-border)]'
+          ? 'mote-card mote-focus-card mote-pop-in rounded-[18px] px-4 py-3'
+          : 'rounded-xl border border-transparent p-3 transition-colors hover:border-[var(--mote-border)]'
       }`}
       contentEditable={false}
     >

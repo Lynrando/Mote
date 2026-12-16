@@ -15,6 +15,7 @@ export function CommentsDrawer({
   noteId,
   draftAnchor,
   activeThreadId,
+  closing = false,
   onClearDraftAnchor,
   onThreadCreated,
   onJumpToThread,
@@ -23,6 +24,7 @@ export function CommentsDrawer({
   noteId: string;
   draftAnchor: DraftCommentAnchor | null;
   activeThreadId?: string | null;
+  closing?: boolean;
   onClearDraftAnchor: () => void;
   onThreadCreated?: (thread: CommentThread, anchor: DraftCommentAnchor | null) => void;
   onJumpToThread?: (thread: CommentThread) => void;
@@ -170,7 +172,12 @@ export function CommentsDrawer({
   const resolvedCount = threads.length - openCount;
 
   return (
-    <aside className="mote-glass-drawer mote-slide-in-right fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px]">
+    <aside
+      inert={closing || undefined}
+      className={`mote-glass-drawer fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px] ${
+        closing ? 'mote-slide-out-right' : 'mote-slide-in-right'
+      }`}
+    >
       <div className="flex items-center justify-between border-b border-[var(--mote-border)] py-[10px] pr-[12px] pl-[14px]">
         <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--mote-fg)]">
           <MessageSquare className="h-[15px] w-[15px]" />
@@ -365,7 +372,7 @@ export function CommentsDrawer({
                               }
                             }}
                             placeholder="Edit comment…"
-                            className="mt-1 w-full resize-none bg-transparent p-0 text-xs leading-relaxed text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/60"
+                            className="mote-field mt-1.5 w-full resize-none px-2.5 py-1.5 text-xs leading-relaxed text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/60"
                           />
                         ) : (
                           <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed">{m.body}</p>
@@ -386,7 +393,7 @@ export function CommentsDrawer({
                         }
                       }}
                       placeholder="Reply…"
-                      className="min-w-0 flex-1 rounded-[8px] bg-transparent px-2 py-1 text-xs text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/60 outline-none transition-colors hover:bg-[var(--mote-wash-subtle)] focus:bg-[var(--mote-wash-subtle)]"
+                      className="mote-field-pill min-w-0 flex-1 px-2.5 py-1 text-xs text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/60"
                     />
                     <button
                       type="button"

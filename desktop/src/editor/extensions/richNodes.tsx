@@ -284,7 +284,7 @@ function ToggleHeadingView({ node, updateAttributes }: NodeViewProps) {
     <NodeViewWrapper
       data-toggle-open={open ? 'true' : 'false'}
       data-toggle-level={String(level)}
-      className="mote-toggle-heading my-2 rounded-lg border border-transparent p-1 hover:border-[var(--mote-border)]"
+      className="mote-toggle-heading my-2 rounded-lg border border-transparent p-1 transition-colors hover:border-[var(--mote-border)]"
     >
       <div className="flex items-start gap-1.5">
         <button
@@ -358,7 +358,7 @@ function ToggleBlockView({ node, updateAttributes }: NodeViewProps) {
   return (
     <NodeViewWrapper
       data-toggle-open={open ? 'true' : 'false'}
-      className="mote-toggle-block my-1.5 rounded-lg border border-transparent p-1 hover:border-[var(--mote-border)]"
+      className="mote-toggle-block my-1.5 rounded-lg border border-transparent p-1 transition-colors hover:border-[var(--mote-border)]"
     >
       <div className="flex items-start gap-1.5">
         <button
@@ -856,7 +856,7 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
           }
         }}
         placeholder="Add caption…"
-        className={`mt-1.5 w-full bg-transparent text-center text-xs text-[var(--mote-muted)] outline-none transition-opacity ${
+        className={`mote-quiet-input mt-1.5 w-full bg-transparent px-2 py-0.5 text-center text-xs text-[var(--mote-muted)] ${
           captionDraft ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
         }`}
       />

@@ -21,6 +21,7 @@ import { useWorkspace } from '../state/useWorkspace';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { Checkbox } from '../components/Checkbox';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { formatRelativeTime, modKey, tagColorClass } from '../utils/format';
@@ -457,131 +458,123 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
           <span>Policy</span>
         </button>
 
-        {policyOpen && policy && (
-          <div
-            data-testid="inbox-policy-popover"
-            className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-[340px] rounded-[18px] p-4"
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-[var(--mote-fg)]">Inbox Lifecycle</span>
-              <span className="text-[11px] font-medium text-[var(--mote-muted)]">Always on</span>
-            </div>
+        <AnimatedOverlay
+          open={Boolean(policyOpen && policy)}
+          variant="pop-in"
+          testId="inbox-policy-popover"
+          className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-[340px] rounded-[18px] p-4"
+        >
+          {policy && (
+            <>
+              <div className="mb-3 flex items-center justify-between">
+                <span className="text-[13px] font-semibold text-[var(--mote-fg)]">Inbox Lifecycle</span>
+                <span className="text-[11px] font-medium text-[var(--mote-muted)]">Always on</span>
+              </div>
 
-            {/* Visual 3-Step Timeline Diagram (Principle 1: visual over prose) */}
-            <div className="mb-4 flex items-center justify-between gap-1.5 rounded-[12px] bg-[var(--mote-wash-subtle)] px-3 py-2.5 text-[11px]">
-              <div className="flex flex-col items-center">
-                <span className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 font-semibold text-[var(--mote-accent)]">
-                  Active
-                </span>
-              </div>
-              <div className="flex flex-1 flex-col items-center text-[10px] text-[var(--mote-muted)]">
-                <span>{`${policy.stale_after_days}d →`}</span>
-                <div className="mt-0.5 h-[1px] w-full bg-[var(--mote-border)]" />
-              </div>
-              <div className="flex flex-col items-center">
-                <span className="rounded-full bg-amber-500/14 px-2 py-0.5 font-semibold text-amber-600 dark:text-amber-400">
-                  Stale
-                </span>
-              </div>
-              <div className="flex flex-1 flex-col items-center text-[10px] text-[var(--mote-muted)]">
-                <span>{`${policy.auto_delete_after_days}d →`}</span>
-                <div className="mt-0.5 h-[1px] w-full bg-[var(--mote-border)]" />
-              </div>
-              <div className="flex flex-col items-center">
-                <span className="rounded-full bg-rose-500/14 px-2 py-0.5 font-semibold text-rose-600 dark:text-rose-400">
-                  Trash
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-3 text-[12px]">
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[var(--mote-muted)]">
-                  <span>Move Active → Stale after</span>
+              {/* Visual 3-Step Timeline Diagram (Principle 1: visual over prose) */}
+              <div className="mb-4 flex items-center justify-between gap-1.5 rounded-[12px] bg-[var(--mote-wash-subtle)] px-3 py-2.5 text-[11px]">
+                <div className="flex flex-col items-center">
+                  <span className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 font-semibold text-[var(--mote-accent)]">
+                    Active
+                  </span>
                 </div>
-                <div className="flex items-center gap-1">
-                  {STAGE1_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => void patchPolicy({ stale_after_days: p.value })}
-                      className={`flex-1 rounded-[9px] py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
-                        policy.stale_after_days === p.value
-                          ? 'bg-[var(--mote-accent)] text-white'
-                          : 'bg-[var(--mote-wash-subtle)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+                <div className="flex flex-1 flex-col items-center text-[10px] text-[var(--mote-muted)]">
+                  <span>{`${policy.stale_after_days}d →`}</span>
+                  <div className="mt-0.5 h-[1px] w-full bg-[var(--mote-border)]" />
+                </div>
+                <div className="flex flex-col items-center">
+                  <span className="rounded-full bg-amber-500/14 px-2 py-0.5 font-semibold text-amber-600 dark:text-amber-400">
+                    Stale
+                  </span>
+                </div>
+                <div className="flex flex-1 flex-col items-center text-[10px] text-[var(--mote-muted)]">
+                  <span>{`${policy.auto_delete_after_days}d →`}</span>
+                  <div className="mt-0.5 h-[1px] w-full bg-[var(--mote-border)]" />
+                </div>
+                <div className="flex flex-col items-center">
+                  <span className="rounded-full bg-rose-500/14 px-2 py-0.5 font-semibold text-rose-600 dark:text-rose-400">
+                    Trash
+                  </span>
                 </div>
               </div>
 
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[var(--mote-muted)]">
-                  <span>Move Stale → Trash after</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {STAGE2_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => void patchPolicy({ auto_delete_after_days: p.value })}
-                      className={`flex-1 rounded-[9px] py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
-                        policy.auto_delete_after_days === p.value
-                          ? 'bg-[var(--mote-accent)] text-white'
-                          : 'bg-[var(--mote-wash-subtle)] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2 border-t border-[var(--mote-border)] pt-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[var(--mote-fg)]">Quick Note defaults to Inbox</span>
-                  <PillSwitch
-                    checked={policy.quick_note_default}
-                    ariaLabel="Quick Note defaults to Inbox"
-                    onChange={(quick_note_default) => void patchPolicy({ quick_note_default })}
+              <div className="space-y-3 text-[12px]">
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[var(--mote-muted)]">
+                    <span>Move Active → Stale after</span>
+                  </div>
+                  <SegmentedGlassPill
+                    ariaLabel="Move Active to Stale after"
+                    value={String(policy.stale_after_days)}
+                    onChange={(next) => void patchPolicy({ stale_after_days: Number(next) })}
+                    surfaceClassName="mote-segment-track"
+                    className="w-full"
+                    heightClass="h-[30px]"
+                    defaultButtonClass="flex-1 text-[11.5px]"
+                    options={STAGE1_PRESETS.map((p) => ({ id: String(p.value), label: p.label }))}
                   />
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[var(--mote-fg)]">Starred memos never expire</span>
-                  <PillSwitch
-                    checked={policy.exempt_favorites}
-                    ariaLabel="Starred memos never expire"
-                    onChange={(exempt_favorites) => void patchPolicy({ exempt_favorites })}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[var(--mote-fg)]">Editing resets timer</span>
-                  <PillSwitch
-                    checked={policy.reset_timer_on_edit}
-                    ariaLabel="Editing resets timer"
-                    onChange={(reset_timer_on_edit) => void patchPolicy({ reset_timer_on_edit })}
-                  />
-                </div>
-              </div>
 
-              <div className="flex items-center justify-between border-t border-[var(--mote-border)] pt-2.5">
-                <span className="text-[11px] text-[var(--mote-muted)]">Filed notes are never expired</span>
-                <button
-                  type="button"
-                  disabled={sweeping}
-                  title="Run auto-expiration check right now"
-                  onClick={() => void handleRunSweep()}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${sweeping ? 'animate-spin' : ''}`} />
-                  <span>Sweep now</span>
-                </button>
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[var(--mote-muted)]">
+                    <span>Move Stale → Trash after</span>
+                  </div>
+                  <SegmentedGlassPill
+                    ariaLabel="Move Stale to Trash after"
+                    value={String(policy.auto_delete_after_days)}
+                    onChange={(next) => void patchPolicy({ auto_delete_after_days: Number(next) })}
+                    surfaceClassName="mote-segment-track"
+                    className="w-full"
+                    heightClass="h-[30px]"
+                    defaultButtonClass="flex-1 text-[11.5px]"
+                    options={STAGE2_PRESETS.map((p) => ({ id: String(p.value), label: p.label }))}
+                  />
+                </div>
+
+                <div className="space-y-2 border-t border-[var(--mote-border)] pt-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--mote-fg)]">Quick Note defaults to Inbox</span>
+                    <PillSwitch
+                      checked={policy.quick_note_default}
+                      ariaLabel="Quick Note defaults to Inbox"
+                      onChange={(quick_note_default) => void patchPolicy({ quick_note_default })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--mote-fg)]">Starred memos never expire</span>
+                    <PillSwitch
+                      checked={policy.exempt_favorites}
+                      ariaLabel="Starred memos never expire"
+                      onChange={(exempt_favorites) => void patchPolicy({ exempt_favorites })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--mote-fg)]">Editing resets timer</span>
+                    <PillSwitch
+                      checked={policy.reset_timer_on_edit}
+                      ariaLabel="Editing resets timer"
+                      onChange={(reset_timer_on_edit) => void patchPolicy({ reset_timer_on_edit })}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-[var(--mote-border)] pt-2.5">
+                  <span className="text-[11px] text-[var(--mote-muted)]">Filed notes are never expired</span>
+                  <button
+                    type="button"
+                    disabled={sweeping}
+                    title="Run auto-expiration check right now"
+                    onClick={() => void handleRunSweep()}
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${sweeping ? 'animate-spin' : ''}`} />
+                    <span>Sweep now</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </AnimatedOverlay>
       </div>
     </div>
   );
@@ -606,7 +599,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       >
         <div className="mx-auto w-full max-w-[740px] space-y-4">
           {/* Memos-style Inline Frosted Capture Composer (with optional Title + Body) */}
-          <div className="mote-card rounded-[20px] p-3.5 transition-shadow focus-within:ring-2 focus-within:ring-[var(--mote-accent)]/12">
+          <div className="mote-card mote-focus-card rounded-[20px] p-3.5">
             <input
               type="text"
               data-testid="inbox-title-input"
@@ -680,7 +673,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       }
                     }}
                     placeholder="tag…"
-                    className="mote-field-pill w-24 px-2.5 py-0.5 text-[11.5px]"
+                    className="mote-field-pill mote-pop-in w-24 px-2.5 py-0.5 text-[11.5px]"
                   />
                 ) : (
                   <button
@@ -829,7 +822,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
               </div>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div key={`${tab}:${tagFilter}`} className="mote-view-in space-y-2.5">
               {items.map((item) => {
                 const isStale = item.inbox_state === 'stale';
                 const countdownLabel = item.exempt
@@ -848,9 +841,9 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                     key={item.id}
                     data-testid="inbox-card"
                     onMouseEnter={() => void prefetchNote(item.id)}
-                    className={`mote-card group rounded-[18px] px-4 py-3.5 ${
+                    className={`mote-card mote-focus-card group rounded-[18px] px-4 py-3.5 ${
                       isEditing
-                        ? '!border-[var(--mote-accent)]/65 ring-2 ring-[var(--mote-accent)]/15'
+                        ? ''
                         : isStale
                           ? 'border-amber-500/45 hover:border-amber-500/70 dark:border-amber-400/38 dark:hover:border-amber-400/60'
                           : ''
@@ -878,7 +871,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                       </div>
 
                       {isEditing ? (
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="mote-fade-in flex shrink-0 items-center gap-1">
                           <button
                             type="button"
                             title="Open in full editor"
@@ -956,7 +949,11 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                               item.pinned ? 'text-amber-500' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
                             }`}
                           >
-                            <Star className="h-3.5 w-3.5" fill={item.pinned ? 'currentColor' : 'none'} />
+                            <Star
+                              key={item.pinned ? 'starred' : 'unstarred'}
+                              className={`h-3.5 w-3.5 ${item.pinned ? 'mote-icon-pop' : ''}`}
+                              fill={item.pinned ? 'currentColor' : 'none'}
+                            />
                           </button>
                           <button
                             type="button"
@@ -983,7 +980,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                     {/* Seamless Inline Title + Body Editor (same card surface, zero nested inner box) */}
                     {isEditing ? (
                       <div
-                        className="space-y-1.5"
+                        className="mote-fade-in space-y-1.5"
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') {
                             e.preventDefault();

@@ -642,7 +642,7 @@ export function PropertyCellEditor({
         }}
         onBlur={(e) => commitText(e.target.value, e.currentTarget)}
         placeholder={emptyLabel}
-        className={`h-[26px] w-full min-w-0 rounded-[7px] bg-[var(--mote-accent-soft)]/70 px-[6px] text-[12px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/45 placeholder:text-[var(--mote-placeholder)] ${
+        className={`mote-inline-input h-[26px] w-full min-w-0 rounded-[7px] px-[6px] text-[12px] text-[var(--mote-fg)] placeholder:text-[var(--mote-placeholder)] ${
           isNumber ? 'tabular-nums' : ''
         }`}
       />

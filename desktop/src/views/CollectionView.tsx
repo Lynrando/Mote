@@ -29,6 +29,7 @@ import {
 import { DndContext, DragOverlay, closestCorners, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
 import { useVirtualRows } from '../hooks/useVirtualRows';
+import { useGlidingIndicator } from '../hooks/useGlidingIndicator';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from '../components/DndPrimitives';
 import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
 import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } from '../types/mote';
@@ -77,6 +78,7 @@ import { PropertyTypeIcon, RecordSidePeekDrawer } from './collections/RecordProp
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { Checkbox } from '../components/Checkbox';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 const TABLE_ROW_HEIGHT = 40;
 const LIST_ROW_HEIGHT = 38;
@@ -191,6 +193,13 @@ export default function CollectionView({
   const activeView = views.find((v) => v.id === activeViewId) ?? views[0] ?? null;
   const activeViewType: CollectionViewDef['view_type'] = activeView?.view_type || 'table';
 
+  // Gliding active-tab indicator for Saved Views strip (unscaled layout coords + 0pt reflow)
+  const {
+    containerRef: viewTabBarRef,
+    registerItem: registerViewTabBtn,
+    indicator: viewTabIndicator,
+  } = useGlidingIndicator<string>(activeView?.id, [views], collectionId);
+
   const filterConfig = useMemo(() => parseViewFilterConfig(activeView), [activeView]);
   const sortRules = useMemo(() => parseViewSortRules(activeView), [activeView]);
   const visConfig = useMemo(() => parseVisiblePropsConfig(activeView, props), [activeView, props]);
@@ -212,6 +221,10 @@ export default function CollectionView({
   // Local UI state
   const [search, setSearch] = useState('');
   const [sidePeekNoteId, setSidePeekNoteId] = useState<string | null>(initialRecordId ?? null);
+  const lastSidePeekNoteIdRef = useRef<string | null>(sidePeekNoteId);
+  if (sidePeekNoteId) lastSidePeekNoteIdRef.current = sidePeekNoteId;
+  const sidePeekPresence = useAnimatedPresence(Boolean(sidePeekNoteId), 200);
+  const renderedSidePeekNoteId = sidePeekNoteId ?? lastSidePeekNoteIdRef.current;
   const [editingTitle, setEditingTitle] = useState(false);
   const [colNameDraft, setColNameDraft] = useState(collection?.name || '');
   const [colMenuOpen, setColMenuOpen] = useState(false);
@@ -751,7 +764,7 @@ export default function CollectionView({
                       setEditingTitle(false);
                     }
                   }}
-                  className="-mx-2 rounded-[10px] bg-[var(--mote-accent-soft)]/60 px-2 text-[28px] font-bold leading-tight tracking-tight text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                  className="mote-inline-input -mx-2 rounded-[10px] px-2 text-[28px] font-bold leading-tight tracking-tight text-[var(--mote-fg)]"
                 />
               ) : (
                 <h1
@@ -883,15 +896,31 @@ export default function CollectionView({
 
         {/* Saved Views Tab Strip + Action Toolbar (flush against table header — 1:1 backup/mygo-0.1.1) */}
         <div className="mb-0 flex shrink-0 items-center justify-between gap-2 border-b-[0.5px] border-[var(--mote-border)] pb-[6px]">
-          {/* Saved Views Tabs */}
-          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+          {/* Saved Views Tabs with gliding active pill & 0pt reserved chevron */}
+          <div ref={viewTabBarRef} className="relative -my-[4px] flex min-w-0 items-center gap-1 overflow-x-auto px-[2px] py-[4px]">
+            {viewTabIndicator && (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: `${viewTabIndicator.width}px`,
+                  transform: `translate3d(${viewTabIndicator.left}px, 0, 0)`,
+                  transition: viewTabIndicator.animate
+                    ? 'transform var(--mote-dur-normal) var(--mote-ease-spring), width var(--mote-dur-normal) var(--mote-ease-spring)'
+                    : 'none',
+                }}
+                className="mote-nav-row mote-nav-row-active pointer-events-none absolute top-[4px] left-0 z-0 h-[28px] rounded-[14px]"
+              />
+            )}
             {views.map((v, vIdx) => {
               const Icon = viewIcon(v.view_type);
               const isActive = activeView?.id === v.id;
+              const isOptsOpen = viewOptsState?.id === v.id;
               return (
-                <div key={v.id} className="relative shrink-0">
+                <div key={v.id} className="relative z-10 shrink-0">
                   <button
+                    ref={registerViewTabBtn(v.id)}
                     type="button"
+                    data-active-view-tab={isActive ? 'true' : undefined}
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       if (isActive) {
@@ -902,17 +931,21 @@ export default function CollectionView({
                         setViewOptsState(null);
                       }
                     }}
-                    className={`group/tab inline-flex h-[28px] items-center gap-1.5 rounded-[14px] px-[10px] text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    className={`group/tab inline-flex h-[28px] items-center gap-1.5 rounded-[14px] pr-[7px] pl-[10px] text-[12px] font-medium whitespace-nowrap cursor-pointer ${
                       isActive
-                        ? 'bg-[var(--mote-wash-hover)] text-[var(--mote-fg)]'
+                        ? `${!viewTabIndicator ? 'mote-nav-row mote-nav-row-active' : ''} text-[var(--mote-fg)]`
                         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" />
                     <span>{v.name}</span>
-                    {isActive && (
-                      <ChevronDown className="h-[11px] w-[11px] shrink-0 opacity-45 transition-opacity group-hover/tab:opacity-85" />
-                    )}
+                    <ChevronDown
+                      className={`h-[11px] w-[11px] shrink-0 transition-[opacity,rotate] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] ${
+                        isActive
+                          ? `${isOptsOpen ? 'rotate-180 opacity-90' : 'opacity-45 group-hover/tab:opacity-85'}`
+                          : 'opacity-0'
+                      }`}
+                    />
                   </button>
 
                   {viewOptsState?.id === v.id && (
@@ -1267,7 +1300,7 @@ export default function CollectionView({
         {/* ================================================================ */}
         {/* Flush Edge-to-Edge Table View — checkbox gutter recessed -32px so Name aligns 1:1 with Title & Tabs! */}
         {activeViewType === 'table' && (
-          <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5 -ml-[32px] w-[calc(100%+32px)]'}`}>
+          <div key={`table:${activeView?.id ?? ''}`} className={`mote-view-in relative flex min-h-0 flex-1 flex-col overflow-hidden ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5 -ml-[32px] w-[calc(100%+32px)]'}`}>
             {/* Subtle Right-Edge Horizontal Overflow Fade Shadow */}
             {hScrollShadow.right && (
               <div
@@ -1565,7 +1598,7 @@ export default function CollectionView({
                                         setEditingRowTitleId(null);
                                       }
                                     }}
-                                    className="w-full rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 py-[2px] text-[13.5px] font-medium text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                                    className="mote-inline-input w-full rounded-[6px] px-1.5 py-[2px] text-[13.5px] font-medium text-[var(--mote-fg)]"
                                   />
                                 ) : (
                                   <>
@@ -1667,7 +1700,7 @@ export default function CollectionView({
         {/* BOARD VIEW (Group By, +Add Group, Column ⋯ Menu, @dnd-kit DnD)   */}
         {/* ================================================================ */}
         {activeViewType === 'board' && (
-          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pb-16">
+          <div key={`board:${activeView?.id ?? ''}`} data-mote-scroll={embedded ? undefined : 'primary'} className="mote-view-in min-h-0 flex-1 overflow-y-auto pb-16">
             <DndContext
               sensors={dndSensors}
               collisionDetection={closestCorners}
@@ -1741,7 +1774,7 @@ export default function CollectionView({
                                       setRenamingGroupOpt(null);
                                     }
                                   }}
-                                  className="w-36 rounded-full bg-[var(--mote-accent-soft)]/70 px-2 py-[2px] text-[11.5px] font-medium text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                                  className="mote-inline-input w-36 rounded-full px-2 py-[2px] text-[11.5px] font-medium text-[var(--mote-fg)]"
                                 />
                               ) : (
                                 <span className={`inline-flex max-w-[175px] items-center gap-[5px] truncate rounded-full px-[8px] py-[2px] text-[11.5px] font-medium ${pillCls}`}>
@@ -1879,7 +1912,7 @@ export default function CollectionView({
                     {groupProp && (
                       <div className="mt-3 w-[236px] shrink-0">
                         {addingGroupOpen ? (
-                          <div className="mote-card rounded-[20px] !border-[var(--mote-accent)]/35 px-3.5 py-2.5 text-xs ring-2 ring-[var(--mote-accent)]/10">
+                          <div className="mote-card mote-focus-card mote-pop-in rounded-[20px] px-3.5 py-2.5 text-xs">
                             <input
                               autoFocus
                               value={addingGroupName}
@@ -1948,7 +1981,7 @@ export default function CollectionView({
                 const dragged = records.find((r) => r.id === draggingBoardRecId);
                 if (!dragged) return null;
                 return (
-                  <div className="mote-glass-popover w-64 rounded-[18px] p-3 text-xs">
+                  <div className="mote-glass-popover mote-drag-lift w-64 rounded-[18px] p-3 text-xs">
                     <div className="font-semibold">{dragged.title || 'Untitled'}</div>
                     {dragged.excerpt && (
                       <p className="mt-1 line-clamp-2 text-[11px] text-[var(--mote-muted)]">{dragged.excerpt}</p>
@@ -1965,7 +1998,7 @@ export default function CollectionView({
         {/* GALLERY VIEW (+New Card, Inset Cover, Excerpt, Chromatic Pills)  */}
         {/* ================================================================ */}
         {activeViewType === 'gallery' && (
-          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
+          <div key={`gallery:${activeView?.id ?? ''}`} data-mote-scroll={embedded ? undefined : 'primary'} className="mote-view-in min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {records.map((rec) => {
                 const isPeek = sidePeekNoteId === rec.id;
@@ -2034,7 +2067,7 @@ export default function CollectionView({
         {/* LIST VIEW (Flush Frameless — 1:1 backup/mygo-0.1.1)              */}
         {/* ================================================================ */}
         {activeViewType === 'list' && (
-          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden pt-2 ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
+          <div key={`list:${activeView?.id ?? ''}`} className={`mote-view-in flex min-h-0 flex-1 flex-col overflow-hidden pt-2 ${embedded ? 'max-h-[420px] rounded-[14px] border border-[var(--mote-border)]' : 'mb-5'}`}>
             <div
               ref={listVirtual.containerRef}
               onScroll={listVirtual.onScroll}
@@ -2132,7 +2165,7 @@ export default function CollectionView({
         {/* CALENDAR VIEW (Header above unified 22px 0.5px-hairline grid)    */}
         {/* ================================================================ */}
         {activeViewType === 'calendar' && (
-          <div data-mote-scroll={embedded ? undefined : 'primary'} className="min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
+          <div key={activeView?.id ?? 'calendar'} data-mote-scroll={embedded ? undefined : 'primary'} className="mote-view-in min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
             {!dateProp ? (
               <div className="mote-card flex flex-col items-center justify-center gap-3 rounded-[22px] py-16 text-center text-xs">
                 <CalendarIcon className="h-8 w-8 text-[var(--mote-muted)]/60" />
@@ -2340,13 +2373,14 @@ export default function CollectionView({
         />
       )}
 
-      {/* Floating Side-Peek Drawer (zero horizontal squeeze, works in-place inside embedded notes too!) */}
-      {sidePeekNoteId && (
+      {/* Floating Side-Peek Drawer (zero horizontal squeeze, smooth slide-in & slide-out!) */}
+      {sidePeekPresence.mounted && renderedSidePeekNoteId && (
         <RecordSidePeekDrawer
           collection={collection}
           records={records}
-          recordId={sidePeekNoteId}
+          recordId={renderedSidePeekNoteId}
           props={props}
+          closing={sidePeekPresence.closing}
           onSelectRecord={(id) => setSidePeekNoteId(id)}
           onOpenFullPage={(id) => {
             setSidePeekNoteId(null);

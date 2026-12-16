@@ -3,9 +3,11 @@ import { X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { buildUnifiedShortcutGroups, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';
 import { ShortcutKeyGroups } from '../components/ShortcutKeycaps';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 export function ShortcutsModal() {
   const { shortcutsOpen, setShortcutsOpen, desktopSettings, prefs } = useWorkspace();
+  const { mounted, closing } = useAnimatedPresence(shortcutsOpen, 170);
   const groups = useMemo(
     () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey, prefs.shortcuts),
     [desktopSettings.quicknote_hotkey, prefs.shortcuts],
@@ -24,18 +26,23 @@ export function ShortcutsModal() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [prefs.shortcuts, shortcutsOpen, setShortcutsOpen]);
 
-  if (!shortcutsOpen) return null;
+  if (!mounted) return null;
 
   return (
     <div
-      className="mote-scrim mote-fade-in fixed inset-0 z-[70] flex items-center justify-center p-4"
+      inert={closing || undefined}
+      className={`mote-scrim fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+        closing ? 'mote-scrim-out' : 'mote-fade-in'
+      }`}
       onClick={() => setShortcutsOpen(false)}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Shortcuts"
-        className="mote-glass-sheet mote-sheet-in relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[26px] p-[24px]"
+        className={`mote-glass-sheet relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[26px] p-[24px] ${
+          closing ? 'mote-sheet-out' : 'mote-sheet-in'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

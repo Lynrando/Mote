@@ -36,6 +36,7 @@ import {
 import type { FolderInfo, NoteDetail } from '../types/mote';
 import type { FindOptions } from './extensions/findReplace';
 import { FloatingPopover } from '../components/FloatingPopover';
+import { Collapsible } from '../components/Collapsible';
 import { modKey } from '../utils/format';
 
 /* -------------------------------------------------------------------------- */
@@ -102,24 +103,26 @@ export function FindReplaceBar({
   return (
     <div className={`mote-glass mote-pop-in mote-no-print sticky z-30 mx-auto mb-3 max-w-xl rounded-[18px] px-3 py-2 ${topOffset ? 'top-[62px]' : 'top-2'}`}>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
-        <input
-          ref={inputRef}
-          value={options.query}
-          onChange={(e) => onChangeOptions({ query: e.target.value, activeIndex: 0 })}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              onClose();
-            } else if (e.key === 'Enter') {
-              e.preventDefault();
-              if (e.shiftKey) onPrev();
-              else onNext();
-            }
-          }}
-          placeholder="Find in note…"
-          className="min-w-[130px] flex-1 bg-transparent text-xs outline-none"
-        />
+        <div className="mote-field-pill flex min-w-[160px] flex-1 items-center gap-1.5 px-2.5 py-1">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+          <input
+            ref={inputRef}
+            value={options.query}
+            onChange={(e) => onChangeOptions({ query: e.target.value, activeIndex: 0 })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                onClose();
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (e.shiftKey) onPrev();
+                else onNext();
+              }
+            }}
+            placeholder="Find in note…"
+            className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+          />
+        </div>
 
         {counterText && (
           <span
@@ -213,26 +216,28 @@ export function FindReplaceBar({
         <div className="mt-1.5 truncate font-mono text-[11px] text-red-500">{regexError}</div>
       )}
 
-      {showReplace && (
+      <Collapsible open={showReplace}>
         <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--mote-border)]/70 pt-2">
-          <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] text-[var(--mote-muted)]">
-            →
-          </span>
-          <input
-            value={replaceQuery}
-            onChange={(e) => onChangeReplace(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                onReplaceOne();
-              }
-            }}
-            placeholder="Replace with…"
-            className="min-w-[140px] flex-1 bg-transparent py-0.5 text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
-          />
+          <div className="mote-field-pill flex min-w-[160px] flex-1 items-center gap-1.5 px-2.5 py-1">
+            <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] text-[var(--mote-muted)]">
+              →
+            </span>
+            <input
+              value={replaceQuery}
+              onChange={(e) => onChangeReplace(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onClose();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  onReplaceOne();
+                }
+              }}
+              placeholder="Replace with…"
+              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
+            />
+          </div>
           <button
             type="button"
             title="Replace current match (↵)"
@@ -252,7 +257,7 @@ export function FindReplaceBar({
             Replace all
           </button>
         </div>
-      )}
+      </Collapsible>
     </div>
   );
 }
@@ -365,10 +370,10 @@ export function NoteDocumentMenu({
                   key={opt.id}
                   type="button"
                   onClick={() => onSetPageWidth(opt.id)}
-                  className={`flex flex-col items-center gap-1 rounded-[10px] border px-1.5 py-2 cursor-pointer transition-colors ${
+                  className={`flex flex-col items-center gap-1 rounded-[10px] border px-1.5 py-2 cursor-pointer transition-[border-color,background-color,color,box-shadow,scale] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] ${
                     noteWidth === opt.id
-                      ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                      : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
+                      ? 'border-[var(--mote-accent)]/50 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] shadow-[0_0_0_2px_rgba(0,122,255,0.16)]'
+                      : 'border-transparent bg-black/[0.025] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
                   }`}
                 >
                   <span className="flex h-5 w-12 flex-col items-center justify-center gap-0.5 rounded border border-current/20 bg-white/40 dark:bg-white/[0.06]">
@@ -759,25 +764,27 @@ export function BubbleFormattingToolbar({
     >
       {linkOpen ? (
         /* In-place unified Link bar (morphs seamlessly inside the bubble pill — zero dangling second popover) */
-        <div className="flex items-center gap-1 px-1">
-          <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
-          <input
-            autoFocus
-            value={linkDraft}
-            onChange={(e) => setLinkDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                applyLink();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                onSetLinkOpen(false);
-              }
-            }}
-            placeholder="https://…"
-            className="w-52 bg-transparent px-1 py-0.5 text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
-          />
+        <div className="mote-fade-in flex items-center gap-1.5 px-0.5">
+          <div className="mote-field-pill flex h-[28px] items-center gap-1.5 px-2.5">
+            <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+            <input
+              autoFocus
+              value={linkDraft}
+              onChange={(e) => setLinkDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyLink();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSetLinkOpen(false);
+                }
+              }}
+              placeholder="https://…"
+              className="w-48 bg-transparent text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
+            />
+          </div>
           <button
             type="button"
             title="Apply link (↵)"
@@ -1085,7 +1092,7 @@ export function DateMentionPopup({
         top: Math.max(52, Math.min(position.top, window.innerHeight - 220)),
         left: Math.max(12, Math.min(position.left, window.innerWidth - 250)),
       }}
-      className="mote-glass fixed z-50 w-56 rounded-xl p-1.5 shadow-xl"
+      className="mote-glass mote-pop-in fixed z-50 w-56 rounded-[18px] p-1.5 shadow-xl"
     >
       <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
         Date Mention

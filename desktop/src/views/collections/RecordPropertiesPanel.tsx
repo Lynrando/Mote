@@ -264,6 +264,7 @@ export function RecordSidePeekDrawer({
   records,
   recordId,
   props,
+  closing = false,
   onSelectRecord,
   onOpenFullPage,
   onSaveAsTemplate,
@@ -275,6 +276,7 @@ export function RecordSidePeekDrawer({
   records: NoteSummary[];
   recordId: string;
   props: PropertyDefinition[];
+  closing?: boolean;
   onSelectRecord: (id: string) => void;
   onOpenFullPage: (id: string) => void;
   onSaveAsTemplate: (rec: NoteSummary) => void;
@@ -293,8 +295,9 @@ export function RecordSidePeekDrawer({
   const idx = records.findIndex((r) => r.id === recordId);
   const record = idx >= 0 ? records[idx] : records[0] ?? null;
 
-  // Esc guarded against child overlays (UX Principle 4!)
+  // Esc guarded against child overlays (UX Principle 4!) and unbound while closing (UX Principle 7)
   useEffect(() => {
+    if (closing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (layoutPopOpen) {
@@ -309,7 +312,7 @@ export function RecordSidePeekDrawer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [layoutPopOpen, onClose]);
+  }, [closing, layoutPopOpen, onClose]);
 
   useEffect(() => {
     if (!layoutPopOpen) return;
@@ -336,10 +339,16 @@ export function RecordSidePeekDrawer({
 
   return (
     /* Transparent click-outside backdrop — NO darkened or blurred viewport scrim (1:1 main!) */
-    <div className="fixed inset-0 z-[55] flex justify-end pt-[74px] pr-[14px] pb-[14px]" onClick={onClose}>
+    <div
+      inert={closing || undefined}
+      className={`fixed inset-0 z-[55] flex justify-end pt-[74px] pr-[14px] pb-[14px] ${closing ? 'pointer-events-none' : ''}`}
+      onClick={onClose}
+    >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className={`mote-glass-drawer mote-slide-in-right flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-[var(--mote-dur-sheet)] ease-[var(--mote-ease-spring)] ${drawerWidthCls}`}
+        className={`mote-glass-drawer flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-[var(--mote-dur-sheet)] ease-[var(--mote-ease-spring)] ${
+          closing ? 'mote-slide-out-right' : 'mote-slide-in-right'
+        } ${drawerWidthCls}`}
       >
         {/* Exact 42px Header matching MyGo 0.1.1 (Collection pill + ^ v | Details | Layout | template | fullscreen | red trash | ×) */}
         <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b-[0.5px] border-[var(--mote-border)] px-[14px] text-xs">

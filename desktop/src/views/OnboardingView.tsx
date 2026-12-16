@@ -270,7 +270,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
         {/* Body */}
         <div className="px-7 pt-3 pb-6">
           {syncRecoveryKey ? (
-            <div className="space-y-4 text-xs">
+            <div key="recovery" className="mote-view-in space-y-4 text-xs">
               <div className="text-center">
                 <MoteLogoMark size={44} />
                 <h2 className="mt-3 text-[20px] font-bold tracking-tight">Save Your Recovery Key</h2>
@@ -322,7 +322,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
               </div>
             </div>
           ) : step === 1 ? (
-            <div className="space-y-5">
+            <div key="step-1" className="mote-view-in space-y-5">
               {/* Centered Mote 60×60 squircle logo + Title */}
               <div className="text-center">
                 <MoteLogoMark size={60} />
@@ -392,6 +392,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                         <div
                           role="button"
                           tabIndex={0}
+                          data-recording={recordingHotkey ? 'true' : 'false'}
                           onClick={() => {
                             setHotkeyError('');
                             setRecordingHotkey(true);
@@ -403,12 +404,12 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                               setRecordingHotkey(true);
                             }
                           }}
-                          className={`relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] border-[0.75px] transition-colors cursor-pointer ${
+                          className={`mote-shortcut-field relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] cursor-pointer ${
                             recordingHotkey
-                              ? 'min-w-[116px] border-[var(--mote-accent)]/70 bg-[var(--mote-accent-soft)]'
+                              ? 'min-w-[116px]'
                               : tokens.length > 0
-                                ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-white/[0.045]'
-                                : 'min-w-[104px] border-[rgba(15,23,42,0.10)] bg-[rgba(15,25,45,0.028)] hover:border-[rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-white/[0.045]'
+                                ? ''
+                                : 'min-w-[104px]'
                           }`}
                         >
                           {recordingHotkey ? (
@@ -468,17 +469,17 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                         key={mode}
                         type="button"
                         onClick={() => void updatePrefs({ theme_mode: mode })}
-                        className={`flex flex-col gap-1.5 rounded-[14px] border p-1.5 text-left transition-[transform,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] active:scale-[0.98] cursor-pointer ${
+                        className={`flex flex-col gap-1.5 rounded-[14px] border p-1.5 text-left transition-[scale,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] active:scale-[0.975] cursor-pointer ${
                           selected
-                            ? 'border-[var(--mote-accent)] bg-[var(--mote-accent)]/[0.06] ring-2 ring-[var(--mote-accent)]/20'
-                            : 'border-[var(--mote-border)] hover:border-[var(--mote-border-strong)]'
+                            ? 'border-[var(--mote-accent)] bg-[var(--mote-accent)]/[0.06] shadow-[0_0_0_2.5px_rgba(0,122,255,0.20)]'
+                            : 'border-[var(--mote-border)] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:border-[var(--mote-border-strong)]'
                         }`}
                       >
                         <OnboardingThemePreview mode={mode} />
                         <div className="flex items-center justify-between px-1 pb-0.5">
                           <span className="text-[12px] font-medium text-[var(--mote-fg)]">{label}</span>
                           {selected && (
-                            <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--mote-accent)] text-white">
+                            <span className="mote-icon-pop inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--mote-accent)] text-white">
                               <Check className="h-2.5 w-2.5" strokeWidth={3} />
                             </span>
                           )}
@@ -490,7 +491,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
               </div>
             </div>
           ) : (
-            <div className="space-y-5">
+            <div key="step-2" className="mote-view-in space-y-5">
               {/* Centered 44×44 logo + Step 2 heading */}
               <div className="text-center">
                 <MoteLogoMark size={44} />

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { MoteApiClient } from '../api/client';
 import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { Database, FolderInfo, TagInfo } from '../types/mote';
 import { modKey, tagColorClass } from '../utils/format';
@@ -362,13 +363,16 @@ export default function QuickNoteView() {
               <Home className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
             )}
             <span className="truncate">{destDisplay.label}</span>
-            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+            <ChevronDown className={`h-3 w-3 shrink-0 opacity-60 transition-transform ${destOpen ? 'rotate-180' : ''}`} />
           </button>
 
-          {destOpen && (
-            <div className="mote-glass-popover mote-pop-in absolute top-full left-0 z-40 mt-1.5 w-[236px] overflow-hidden rounded-[16px] p-1.5 text-[12px]">
-              <div className="mb-1 flex items-center gap-1.5 rounded-[10px] bg-black/[0.04] px-2 py-1 dark:bg-white/[0.06]">
-                <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+          <AnimatedOverlay
+            open={destOpen}
+            variant="pop-in"
+            className="mote-glass-popover absolute top-full left-0 z-40 mt-1.5 w-[236px] overflow-hidden rounded-[16px] p-1.5 text-[12px]"
+          >
+              <div className="mote-field mb-1.5 flex items-center gap-1.5 px-2 py-1">
+                <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
                 <input
                   autoFocus
                   value={destQuery}
@@ -507,8 +511,7 @@ export default function QuickNoteView() {
                   </div>
                 )}
               </div>
-            </div>
-          )}
+          </AnimatedOverlay>
         </div>
 
         {/* Circular 26×26 Star & Pin buttons */}
@@ -521,7 +524,10 @@ export default function QuickNoteView() {
               favorite ? 'text-amber-500' : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
-            <Star className={`h-[13px] w-[13px] ${favorite ? 'fill-amber-400' : ''}`} />
+            <Star
+              key={favorite ? 'fav' : 'unfav'}
+              className={`h-[13px] w-[13px] ${favorite ? 'mote-icon-pop fill-amber-400' : ''}`}
+            />
           </button>
           <button
             type="button"
@@ -539,7 +545,7 @@ export default function QuickNoteView() {
       {/* Frameless Writing Area */}
       <div className="flex min-h-0 flex-1 flex-col px-5 pt-2 pb-3">
         {discardedDraft && (
-          <div className="mote-glass-pill mb-2.5 flex items-center justify-between rounded-full px-3.5 py-1.5 text-xs">
+          <div className="mote-glass-pill mote-pop-in mb-2.5 flex items-center justify-between rounded-full px-3.5 py-1.5 text-xs">
             <span className="text-[var(--mote-muted)]">Draft discarded</span>
             <div className="flex items-center gap-2">
               <button
@@ -560,18 +566,20 @@ export default function QuickNoteView() {
           </div>
         )}
 
-        {/* Frameless 22px Bold "Untitled" Title */}
-        <input
-          ref={titleInputRef}
-          autoFocus
-          value={title}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            if (discardedDraft) setDiscardedDraft(null);
-          }}
-          placeholder="Untitled"
-          className="mb-2 bg-transparent text-[22px] font-bold tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/45"
-        />
+        {/* Frameless 22px Bold "Untitled" Title with quiet accent focus underline */}
+        <div className="mote-focus-underline mb-2 pb-0.5">
+          <input
+            ref={titleInputRef}
+            autoFocus
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              if (discardedDraft) setDiscardedDraft(null);
+            }}
+            placeholder="Untitled"
+            className="w-full bg-transparent text-[22px] font-bold tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/45"
+          />
+        </div>
 
         {/* Borderless Writing Canvas */}
         <textarea

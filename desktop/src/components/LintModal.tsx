@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, RefreshCw, Wrench, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { SegmentedGlassPill } from './SegmentedGlassPill';
 import type { LintReport } from '../types/mote';
 
 const SCOPES = ['all', 'links', 'structure', 'hygiene', 'inbox', 'memory'] as const;
@@ -71,7 +73,9 @@ export function LintModal() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [lintModalOpen, setLintModalOpen]);
 
-  if (!lintModalOpen) return null;
+  const { mounted, closing } = useAnimatedPresence(lintModalOpen, 170);
+
+  if (!mounted) return null;
 
   const handleAutoFix = async () => {
     setFixing(true);
@@ -88,7 +92,10 @@ export function LintModal() {
 
   return (
     <div
-      className="mote-scrim mote-fade-in fixed inset-0 z-50 flex items-center justify-center p-4"
+      inert={closing || undefined}
+      className={`mote-scrim fixed inset-0 z-50 flex items-center justify-center p-4 ${
+        closing ? 'mote-scrim-out' : 'mote-fade-in'
+      }`}
       onClick={() => setLintModalOpen(false)}
     >
       <div
@@ -97,7 +104,9 @@ export function LintModal() {
         aria-label="Workspace Lint"
         data-testid="lint-modal"
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-sheet-in flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[26px]"
+        className={`mote-glass-sheet flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[26px] ${
+          closing ? 'mote-sheet-out' : 'mote-sheet-in'
+        }`}
       >
         <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-5 py-3.5">
           <div className="flex items-center gap-2">
@@ -120,24 +129,17 @@ export function LintModal() {
           </button>
         </div>
 
-        {/* Scope pills & Fix button */}
+        {/* Gliding Scope pills & Fix button */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--mote-border)]/70 px-5 py-2.5">
-          <div className="flex flex-wrap items-center gap-1">
-            {SCOPES.map((sc) => (
-              <button
-                key={sc}
-                type="button"
-                onClick={() => setScope(sc)}
-                className={`rounded-full px-2.5 py-1 text-[11.5px] font-medium capitalize transition-colors cursor-pointer ${
-                  scope === sc
-                    ? 'bg-[var(--mote-accent)] text-white'
-                    : 'bg-[var(--mote-wash-hover)] text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
-                }`}
-              >
-                {sc}
-              </button>
-            ))}
-          </div>
+          <SegmentedGlassPill
+            ariaLabel="Lint scope"
+            value={scope}
+            onChange={(next) => setScope(next)}
+            surfaceClassName="mote-segment-track"
+            heightClass="h-[30px]"
+            defaultButtonClass="px-2.5 text-[11.5px] capitalize"
+            options={SCOPES.map((sc) => ({ id: sc, label: sc }))}
+          />
           <div className="flex items-center gap-1.5">
             {report && report.summary.auto_fixable > 0 && (
               <button
@@ -189,7 +191,7 @@ export function LintModal() {
               </div>
             </div>
           ) : (
-            <div className="space-y-1.5">
+            <div key={scope} className="mote-view-in space-y-1.5">
               {report.findings.map((f) => (
                 <div
                   key={f.id}

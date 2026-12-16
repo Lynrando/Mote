@@ -29,6 +29,7 @@ export function HistoryDrawer({
   noteId,
   currentPlainText,
   previewingRevisionId,
+  closing = false,
   onPreviewRevision,
   onSaveSnapshot,
   onClose,
@@ -36,6 +37,7 @@ export function HistoryDrawer({
   noteId: string;
   currentPlainText: string;
   previewingRevisionId?: string | null;
+  closing?: boolean;
   onPreviewRevision?: (rev: RevisionSummary | null) => void;
   onSaveSnapshot: () => Promise<void>;
   onRestored?: () => Promise<void>;
@@ -121,7 +123,12 @@ export function HistoryDrawer({
   }, [revisions]);
 
   return (
-    <aside className="mote-glass-drawer mote-slide-in-right fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px]">
+    <aside
+      inert={closing || undefined}
+      className={`mote-glass-drawer fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px] ${
+        closing ? 'mote-slide-out-right' : 'mote-slide-in-right'
+      }`}
+    >
       <div className="flex items-center justify-between border-b border-[var(--mote-border)] py-[10px] pr-[12px] pl-[14px]">
         <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--mote-fg)]">
           <History className="h-[15px] w-[15px]" />

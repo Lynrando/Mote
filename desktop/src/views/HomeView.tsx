@@ -39,6 +39,7 @@ import { QuickCreateMenu } from '../components/QuickCreateMenu';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { Checkbox } from '../components/Checkbox';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
+import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { MiniNotePreview, useNotePreviews, type PreviewTarget } from '../components/MiniNotePreview';
 import { parsePropertyConfig, resolveOption, resolveOptionDotClass } from './collections/collectionQuery';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
@@ -765,54 +766,56 @@ export default function HomeView({
             )}
             <span>{sortLabel}</span>
           </button>
-          {sortOpen && (
-            <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-2 w-[224px] rounded-[18px] p-[4px] text-[13px]">
-              {(
-                [
-                  ['updated', 'Last edited'],
-                  ['created', 'Date created'],
-                  ['title', 'Title'],
-                ] as const
-              ).map(([field, label]) => (
-                <button
-                  key={field}
-                  type="button"
-                  onClick={() => chooseSortField(field)}
-                  className="flex h-[32px] w-full items-center justify-between rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                >
-                  <span>{label}</span>
-                  {sortField === field && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
-                </button>
-              ))}
-              <div className="my-1 border-t border-[var(--mote-border)]" />
+          <AnimatedOverlay
+            open={sortOpen}
+            variant="pop-in"
+            className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-[224px] rounded-[18px] p-[4px] text-[13px]"
+          >
+            {(
+              [
+                ['updated', 'Last edited'],
+                ['created', 'Date created'],
+                ['title', 'Title'],
+              ] as const
+            ).map(([field, label]) => (
               <button
+                key={field}
                 type="button"
-                onClick={() => {
-                  setSortDir(sortField === 'title' ? 'asc' : 'desc');
-                  setSortOpen(false);
-                }}
-                className="flex h-[30px] w-full items-center justify-between rounded-[10px] px-2.5 text-left text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                onClick={() => chooseSortField(field)}
+                className="flex h-[32px] w-full items-center justify-between rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
               >
-                <span>{sortField === 'title' ? 'A → Z' : 'Newest first'}</span>
-                {(sortField === 'title' ? sortDir === 'asc' : sortDir === 'desc') && (
-                  <Check className="h-3 w-3 text-[var(--mote-accent)]" />
-                )}
+                <span>{label}</span>
+                {sortField === field && <Check className="mote-icon-pop h-3.5 w-3.5 text-[var(--mote-accent)]" />}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSortDir(sortField === 'title' ? 'desc' : 'asc');
-                  setSortOpen(false);
-                }}
-                className="flex h-[30px] w-full items-center justify-between rounded-[10px] px-2.5 text-left text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <span>{sortField === 'title' ? 'Z → A' : 'Oldest first'}</span>
-                {(sortField === 'title' ? sortDir === 'desc' : sortDir === 'asc') && (
-                  <Check className="h-3 w-3 text-[var(--mote-accent)]" />
-                )}
-              </button>
-            </div>
-          )}
+            ))}
+            <div className="my-1 border-t border-[var(--mote-border)]" />
+            <button
+              type="button"
+              onClick={() => {
+                setSortDir(sortField === 'title' ? 'asc' : 'desc');
+                setSortOpen(false);
+              }}
+              className="flex h-[30px] w-full items-center justify-between rounded-[10px] px-2.5 text-left text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <span>{sortField === 'title' ? 'A → Z' : 'Newest first'}</span>
+              {(sortField === 'title' ? sortDir === 'asc' : sortDir === 'desc') && (
+                <Check className="mote-icon-pop h-3 w-3 text-[var(--mote-accent)]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSortDir(sortField === 'title' ? 'desc' : 'asc');
+                setSortOpen(false);
+              }}
+              className="flex h-[30px] w-full items-center justify-between rounded-[10px] px-2.5 text-left text-[12.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <span>{sortField === 'title' ? 'Z → A' : 'Oldest first'}</span>
+              {(sortField === 'title' ? sortDir === 'desc' : sortDir === 'asc') && (
+                <Check className="mote-icon-pop h-3 w-3 text-[var(--mote-accent)]" />
+              )}
+            </button>
+          </AnimatedOverlay>
         </div>
       )}
 
@@ -860,7 +863,7 @@ export default function HomeView({
         >
           <Plus className="h-[14px] w-[14px]" />
           <span>New</span>
-          <ChevronDown className={`h-3 w-3 opacity-80 transition-transform duration-150 ${createMenuOpen ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`h-3 w-3 opacity-80 transition-transform ${createMenuOpen ? 'rotate-180' : ''}`} />
         </button>
         {createMenuOpen && (
           <QuickCreateMenu
@@ -1156,7 +1159,7 @@ export default function HomeView({
               }
             };
             return (
-              <div className="mote-card mb-4 flex items-center gap-2 rounded-[16px] !border-[var(--mote-accent)]/65 px-3.5 py-2 text-[13px] ring-2 ring-[var(--mote-accent)]/15">
+              <div className="mote-card mote-focus-card mote-pop-in mb-4 flex items-center gap-2 rounded-[16px] px-3.5 py-2 text-[13px]">
                 <Hash className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
                 <input
                   autoFocus
@@ -1221,7 +1224,7 @@ export default function HomeView({
 
           {/* Inline zero-persistence folder draft (single unified focused surface) */}
           {creatingFolder && (
-            <div className="mote-card mb-4 flex items-center gap-2 rounded-[16px] !border-[var(--mote-accent)]/65 px-3.5 py-2 ring-2 ring-[var(--mote-accent)]/15">
+            <div className="mote-card mote-focus-card mote-pop-in mb-4 flex items-center gap-2 rounded-[16px] px-3.5 py-2">
               <Folder className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" />
               <input
                 autoFocus
@@ -1365,7 +1368,7 @@ export default function HomeView({
             </div>
           ) : viewMode === 'list' ? (
             /* Frameless Transparent List View directly on Aurora (1:1 backup/mygo-0.1.1/home_view.go: Name | Updated | Created | Actions) */
-            <div>
+            <div key={`list:${folderId || ''}:${tag || ''}:${filter}`} className="mote-view-in">
               <div className="flex h-[34px] items-center gap-3 border-b-[0.5px] border-[var(--mote-border)] px-[12px] text-[12px] text-[var(--mote-muted)]">
                 <div className="flex min-w-0 flex-[3] items-center gap-2.5">
                   {batchMode && (
@@ -1443,7 +1446,7 @@ export default function HomeView({
                                 setRenamingItem(null);
                               }
                             }}
-                            className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                            className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)]"
                           />
                         ) : (
                           <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{f.name}</span>
@@ -1519,7 +1522,7 @@ export default function HomeView({
                                 setRenamingItem(null);
                               }
                             }}
-                            className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                            className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)]"
                           />
                         ) : (
                           <span className="truncate text-[14px] font-medium text-[var(--mote-fg)]">{it.title}</span>
@@ -1567,7 +1570,11 @@ export default function HomeView({
                                 : 'text-[var(--mote-muted)] opacity-0 group-hover:opacity-100 hover:text-amber-500'
                             }`}
                           >
-                            <Star className="h-3.5 w-3.5" fill={pinned ? 'currentColor' : 'none'} />
+                            <Star
+                              key={pinned ? 'starred' : 'unstarred'}
+                              className={`h-3.5 w-3.5 ${pinned ? 'mote-icon-pop' : ''}`}
+                              fill={pinned ? 'currentColor' : 'none'}
+                            />
                           </button>
                         )}
                         <button
@@ -1585,7 +1592,10 @@ export default function HomeView({
             </div>
           ) : (
             /* Exact 1:1 Craft 5:6 Gallery Grid with Container-Width Responsive Breakpoints (>=820:4, >=580:3, >=360:2, <360:1) */
-            <div className="grid grid-cols-1 gap-[20px] @[360px]:grid-cols-2 @[580px]:grid-cols-3 @[820px]:grid-cols-4">
+            <div
+              key={`grid:${folderId || ''}:${tag || ''}:${filter}`}
+              className="mote-view-in grid grid-cols-1 gap-[20px] @[360px]:grid-cols-2 @[580px]:grid-cols-3 @[820px]:grid-cols-4"
+            >
               {/* 1. 6-Tone Deterministic Pastel Liquid Glass Folder Pockets (1:1 backup/mygo-0.1.1 folder_card.go) */}
               {subfolders.map((f) => {
                 const stats = folderItemStats(f.id);
@@ -1799,7 +1809,7 @@ export default function HomeView({
                                   setRenamingItem(null);
                                 }
                               }}
-                              className="w-full rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                              className="mote-inline-input w-full rounded-[6px] px-1.5 -mx-1.5 text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)]"
                             />
                           ) : (
                             <div className="truncate text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)]">
@@ -1897,7 +1907,7 @@ export default function HomeView({
                                     setRenamingItem(null);
                                   }
                                 }}
-                                className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                                className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]"
                               />
                             ) : (
                               <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
@@ -2020,7 +2030,7 @@ export default function HomeView({
                                 setRenamingItem(null);
                               }
                             }}
-                            className="min-w-0 flex-1 rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                            className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]"
                           />
                         ) : (
                           <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
@@ -2123,7 +2133,7 @@ export default function HomeView({
                                 setRenamingItem(null);
                               }
                             }}
-                            className="w-full rounded-[6px] bg-[var(--mote-accent-soft)]/65 px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)] outline-none ring-1 ring-[var(--mote-accent)]/50"
+                            className="mote-inline-input w-full rounded-[6px] px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]"
                           />
                         ) : (
                           <h3 className="line-clamp-2 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
@@ -2218,65 +2228,68 @@ export default function HomeView({
         </div>
       )}
 
-      {/* Floating Bottom-Center Batch Select Glass Bar (1:1 main/home_actions.go) */}
-      {batchMode &&
-        createPortal(
-          <div className="mote-glass-popover mote-pop-up fixed bottom-[20px] left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px]">
-            <span className="font-semibold tabular-nums text-[var(--mote-fg)]">{selectedKeys.size} selected</span>
-            <div className="h-3.5 w-px bg-[var(--mote-border)]" />
-            <button
-              type="button"
-              disabled={selectedKeys.size === 0}
-              onClick={() => void handleBatchFavorite()}
-              className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
-            >
-              <Star className="h-3.5 w-3.5" /> Add to Favorites
-            </button>
-            <button
-              type="button"
-              disabled={selectedKeys.size === 0}
-              onClick={() => setMoveModal({ items: parseBatchKeys(), title: `Move ${selectedKeys.size} item(s)` })}
-              className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
-            >
-              <FolderInput className="h-3.5 w-3.5" /> Move
-            </button>
-            <button
-              type="button"
-              disabled={selectedKeys.size === 0}
-              onClick={() => void handleBatchHide()}
-              className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
-            >
-              <EyeOff className="h-3.5 w-3.5" /> Hide
-            </button>
-            <button
-              type="button"
-              disabled={selectedKeys.size === 0}
-              onClick={() => void handleBatchDelete()}
-              className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 font-medium text-[var(--mote-danger)] hover:bg-red-500/12 disabled:opacity-35 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" /> Move to Trash
-            </button>
-            <div className="h-3.5 w-px bg-[var(--mote-border)]" />
-            <button
-              type="button"
-              onClick={selectAllVisible}
-              className="inline-flex h-[28px] items-center rounded-full px-2 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              Select all
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedKeys(new Set());
-                setBatchMode(false);
-              }}
-              className="inline-flex h-[28px] items-center rounded-full border border-[var(--mote-border-strong)] px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>,
-          document.body,
-        )}
+      {/* Floating Bottom-Center Batch Select Glass Bar with smooth enter & exit */}
+      {createPortal(
+        <AnimatedOverlay
+          open={batchMode}
+          variant="pop-up"
+          className="mote-glass-popover fixed bottom-[20px] left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px]"
+        >
+          <span className="font-semibold tabular-nums text-[var(--mote-fg)]">{selectedKeys.size} selected</span>
+          <div className="h-3.5 w-px bg-[var(--mote-border)]" />
+          <button
+            type="button"
+            disabled={selectedKeys.size === 0}
+            onClick={() => void handleBatchFavorite()}
+            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
+          >
+            <Star className="h-3.5 w-3.5" /> Add to Favorites
+          </button>
+          <button
+            type="button"
+            disabled={selectedKeys.size === 0}
+            onClick={() => setMoveModal({ items: parseBatchKeys(), title: `Move ${selectedKeys.size} item(s)` })}
+            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
+          >
+            <FolderInput className="h-3.5 w-3.5" /> Move
+          </button>
+          <button
+            type="button"
+            disabled={selectedKeys.size === 0}
+            onClick={() => void handleBatchHide()}
+            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
+          >
+            <EyeOff className="h-3.5 w-3.5" /> Hide
+          </button>
+          <button
+            type="button"
+            disabled={selectedKeys.size === 0}
+            onClick={() => void handleBatchDelete()}
+            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 font-medium text-[var(--mote-danger)] hover:bg-red-500/12 disabled:opacity-35 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+          </button>
+          <div className="h-3.5 w-px bg-[var(--mote-border)]" />
+          <button
+            type="button"
+            onClick={selectAllVisible}
+            className="inline-flex h-[28px] items-center rounded-full px-2 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            Select all
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedKeys(new Set());
+              setBatchMode(false);
+            }}
+            className="inline-flex h-[28px] items-center rounded-full border border-[var(--mote-border-strong)] px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+          >
+            Cancel
+          </button>
+        </AnimatedOverlay>,
+        document.body,
+      )}
 
       {/* Anchored Card ⋯ Overflow Popover (w=224px, r=18px, with inline Rename — 1:1 main) */}
       {cardMenu &&
