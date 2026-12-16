@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MoteApiClient } from '../api/client';
-import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
+import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type {
   AppRoute,
   ChangeEvent,
@@ -294,7 +294,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [pushToast],
   );
 
-  const navigate = useCallback((next: AppRoute, opts?: { split?: boolean }) => {
+  const navigate = useCallback((rawNext: AppRoute, opts?: { split?: boolean }) => {
+    const next: AppRoute =
+      rawNext.kind === 'home' && rawNext.folderId === SYS_FOLDER_SKILLS_ID
+        ? { kind: 'skills' }
+        : rawNext.kind === 'home' && rawNext.folderId === SYS_FOLDER_INBOX_ID
+          ? { kind: 'inbox' }
+          : rawNext;
     if (opts?.split) {
       setSplitRoute(next);
       return;

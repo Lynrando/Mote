@@ -210,7 +210,7 @@ export default function WhiteboardView({
   // Smooth 120fps direct-DOM camera glide for zoom buttons, Fit-to-Canvas & Presentation slides;
   // immediately interruptible by any trackpad wheel or drag gesture (0ms lag).
   const animateViewportTo = useCallback(
-    (target: { x: number; y: number; zoom: number }, durationMs = 190) => {
+    (target: { x: number; y: number; zoom: number }, durationMs = 280) => {
       cancelViewportAnim();
       const reduceMotion =
         typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -224,8 +224,8 @@ export default function WhiteboardView({
       const start = performance.now();
       const step = (now: number) => {
         const t = Math.min(1, (now - start) / durationMs);
-        // Apple deceleration spring approximation: 1 - (1 - t)^3
-        const ease = 1 - Math.pow(1 - t, 3);
+        // Apple exponential deceleration spring: 73% travel in first 70ms, silky asymptotic settle tail
+        const ease = 1 - Math.pow(1 - t, 4.5);
         viewportRef.current = {
           x: from.x + (target.x - from.x) * ease,
           y: from.y + (target.y - from.y) * ease,
@@ -1144,7 +1144,7 @@ export default function WhiteboardView({
             setScene(parsed);
             sceneRef.current = parsed;
             dirtyRef.current = false;
-            requestAnimationFrame(() => fitToCanvas(220));
+            requestAnimationFrame(() => fitToCanvas(300));
             pushToast({ kind: 'success', message: 'Inserted Mermaid diagram from clipboard' });
           } catch (err) {
             pushToast({ kind: 'error', message: `Mermaid paste failed: ${err instanceof Error ? err.message : String(err)}` });
@@ -2793,7 +2793,7 @@ export default function WhiteboardView({
             setScene(parsed);
             sceneRef.current = parsed;
             dirtyRef.current = false;
-            requestAnimationFrame(() => fitToCanvas(220));
+            requestAnimationFrame(() => fitToCanvas(300));
             pushToast({ kind: 'success', message: replace ? 'Replaced canvas with Mermaid diagram' : 'Merged Mermaid diagram into canvas' });
           }}
           onClose={() => setMermaidModalOpen(false)}

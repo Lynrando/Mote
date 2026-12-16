@@ -48,6 +48,49 @@ function run(cmd, args, cwd = desktopDir, env = process.env) {
   execFileSync(cmd, args, { cwd, stdio: 'inherit', env });
 }
 
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function detachStaleMoteVolumes() {
+  try {
+    for (const entry of fs.readdirSync('/Volumes')) {
+      if (entry === 'Mote' || entry.startsWith('Mote ')) {
+        try {
+          execFileSync('hdiutil', ['detach', path.join('/Volumes', entry), '-force'], { stdio: 'ignore' });
+        } catch {
+          // ignore already-detached volume
+        }
+      }
+    }
+  } catch {
+    // ignore /Volumes read errors
+  }
+}
+
+function runHdiutilWithRetry(args, { attempts = 5, baseDelayMs = 2000, cleanupPath = '' } = {}) {
+  let lastErr;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      if (cleanupPath && fs.existsSync(cleanupPath)) {
+        fs.unlinkSync(cleanupPath);
+      }
+      run('hdiutil', args);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === attempts) break;
+      const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
+      console.warn(
+        `[package-macos] hdiutil attempt ${attempt}/${attempts} failed (transient macOS diskimages-helper/Spotlight race); detaching stale volumes and retrying in ${delayMs}ms...`,
+      );
+      detachStaleMoteVolumes();
+      sleepSync(delayMs);
+    }
+  }
+  throw lastErr;
+}
+
 function dirSizeBytes(target) {
   if (!fs.existsSync(target)) return 0;
   const st = fs.lstatSync(target);
@@ -144,18 +187,20 @@ fs.mkdirSync(dmgStage, { recursive: true });
 execFileSync('cp', ['-a', builtAppPath, path.join(dmgStage, 'Mote.app')]);
 fs.symlinkSync('/Applications', path.join(dmgStage, 'Applications'));
 
-if (fs.existsSync(dmgPath)) fs.unlinkSync(dmgPath);
-run('hdiutil', [
-  'create',
-  '-volname',
-  'Mote',
-  '-srcfolder',
-  dmgStage,
-  '-ov',
-  '-format',
-  'ULMO', // LZMA maximum compression on macOS
-  dmgPath,
-]);
+runHdiutilWithRetry(
+  [
+    'create',
+    '-volname',
+    'Mote',
+    '-srcfolder',
+    dmgStage,
+    '-ov',
+    '-format',
+    'ULMO', // LZMA maximum compression on macOS
+    dmgPath,
+  ],
+  { attempts: 5, baseDelayMs: 2000, cleanupPath: dmgPath },
+);
 fs.rmSync(dmgStage, { recursive: true, force: true });
 
 // Optional Apple notarization if all credentials are set

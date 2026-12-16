@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
@@ -11,12 +12,17 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
 import {
+  Blocks,
+  Check,
   ChevronDown,
   ChevronRight,
   Columns2,
   FilePlus2,
+  FileText,
+  FolderOpen,
   Hash,
   History,
+  Inbox,
   Layers,
   List,
   MessageSquare,
@@ -1410,6 +1416,75 @@ export default function NoteEditor({
     () => folderBreadcrumbs.some((f) => f.id === SYS_FOLDER_SKILLS_ID),
     [folderBreadcrumbs],
   );
+  const skillBundleFolder = useMemo(() => {
+    const idx = folderBreadcrumbs.findIndex((f) => f.id === SYS_FOLDER_SKILLS_ID);
+    return idx >= 0 && folderBreadcrumbs.length > idx + 1 ? folderBreadcrumbs[idx + 1] : null;
+  }, [folderBreadcrumbs]);
+
+  const skillBundleFiles = useMemo(() => {
+    if (!skillBundleFolder || !workspace?.notes || !workspace?.folders) {
+      return [] as Array<{ id: string; relPath: string; title: string }>;
+    }
+    const prefixByFolder = new Map<string, string>([[skillBundleFolder.id, '']]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of workspace.folders) {
+        if (f.deleted_at || !f.parent_id) continue;
+        if (prefixByFolder.has(f.parent_id) && !prefixByFolder.has(f.id)) {
+          const parentPrefix = prefixByFolder.get(f.parent_id) || '';
+          prefixByFolder.set(f.id, `${parentPrefix}${f.name}/`);
+          grew = true;
+        }
+      }
+    }
+    const list: Array<{ id: string; relPath: string; title: string }> = [];
+    for (const n of workspace.notes) {
+      if (n.deleted_at || n.database_id || !n.folder_id) continue;
+      const prefix = prefixByFolder.get(n.folder_id);
+      if (prefix === undefined) continue;
+      const name = n.title || 'Untitled';
+      list.push({ id: n.id, relPath: `${prefix}${name}`, title: name });
+    }
+    list.sort((a, b) => {
+      const aMain = a.relPath.toLowerCase() === 'skill.md';
+      const bMain = b.relPath.toLowerCase() === 'skill.md';
+      if (aMain !== bMain) return aMain ? -1 : 1;
+      return a.relPath.localeCompare(b.relPath);
+    });
+    return list;
+  }, [skillBundleFolder, workspace?.folders, workspace?.notes]);
+
+  const [bundleMenuPos, setBundleMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const bundleMenuRef = useRef<HTMLDivElement | null>(null);
+  const bundleTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setBundleMenuPos(null);
+  }, [noteId]);
+
+  useEffect(() => {
+    if (!bundleMenuPos) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (bundleMenuRef.current?.contains(t) || bundleTriggerRef.current?.contains(t)) return;
+      setBundleMenuPos(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setBundleMenuPos(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [bundleMenuPos]);
+
   const [syncingSkill, setSyncingSkill] = useState(false);
 
   const handleSyncSkillFromEditor = async () => {
@@ -1439,38 +1514,73 @@ export default function NoteEditor({
   );
 
   const noteHeaderLeft = (
-    <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-[var(--mote-muted)]">
-      {folderBreadcrumbs.map((f, idx) => (
-        <React.Fragment key={f.id}>
-          {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />}
-          <button
-            type="button"
-            onClick={() => {
-              if (f.id === SYS_FOLDER_INBOX_ID) navigate({ kind: 'inbox' });
-              else if (f.id === SYS_FOLDER_SKILLS_ID) navigate({ kind: 'skills' });
-              else navigate({ kind: 'home', folderId: f.id });
-            }}
-            className="max-w-[130px] truncate rounded-full px-1 py-0.5 hover:text-[var(--mote-fg)] cursor-pointer"
-          >
-            {f.name}
-          </button>
-        </React.Fragment>
-      ))}
-      {folderBreadcrumbs.length > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />}
+    <div className="flex min-w-0 items-center gap-1 text-[12.5px] text-[var(--mote-muted)]">
+      {folderBreadcrumbs.map((f, idx) => {
+        const isBundleTrigger = skillBundleFolder && f.id === skillBundleFolder.id && skillBundleFiles.length > 0;
+        return (
+          <React.Fragment key={f.id}>
+            {idx > 0 && <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />}
+            {isBundleTrigger ? (
+              <button
+                ref={bundleTriggerRef}
+                type="button"
+                data-testid="skill-bundle-switcher"
+                title={`Switch files in ${f.name} skill bundle`}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setBundleMenuPos((prev) =>
+                    prev
+                      ? null
+                      : {
+                          top: rect.bottom + 8,
+                          left: Math.max(12, Math.min(rect.left, window.innerWidth - 260)),
+                        },
+                  );
+                }}
+                className={`inline-flex max-w-[140px] items-center gap-1 rounded-full px-1.5 py-0.5 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer ${
+                  bundleMenuPos ? 'bg-[var(--mote-wash-hover)] text-[var(--mote-fg)]' : ''
+                }`}
+              >
+                <span className="truncate">{f.name}</span>
+                <ChevronDown className={`h-3 w-3 shrink-0 opacity-65 transition-transform ${bundleMenuPos ? 'rotate-180' : ''}`} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (f.id === SYS_FOLDER_INBOX_ID) navigate({ kind: 'inbox' });
+                  else if (f.id === SYS_FOLDER_SKILLS_ID) navigate({ kind: 'skills' });
+                  else navigate({ kind: 'home', folderId: f.id });
+                }}
+                className="inline-flex max-w-[140px] items-center gap-1 rounded-full px-1.5 py-0.5 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                {f.id === SYS_FOLDER_SKILLS_ID && (
+                  <Blocks className="h-[13px] w-[13px] shrink-0 text-[var(--mote-accent)]" />
+                )}
+                {f.id === SYS_FOLDER_INBOX_ID && (
+                  <Inbox className="h-[13px] w-[13px] shrink-0 text-[var(--mote-accent)]" />
+                )}
+                <span className="truncate">{f.name}</span>
+              </button>
+            )}
+          </React.Fragment>
+        );
+      })}
+      {folderBreadcrumbs.length > 0 && <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />}
       {parentCollection && (
         <>
           <button
             type="button"
             onClick={() => navigate({ kind: 'collection', collectionId: parentCollection.id })}
-            className="max-w-[140px] truncate rounded-full px-1 py-0.5 hover:text-[var(--mote-fg)] cursor-pointer"
+            className="max-w-[140px] truncate rounded-full px-1.5 py-0.5 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             {parentCollection.name}
           </button>
-          <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />
+          <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
         </>
       )}
       {useGlobalTopbar && (
-        <span className="truncate font-semibold text-[var(--mote-fg)]">{title || 'Untitled'}</span>
+        <span className="truncate px-1 font-semibold text-[var(--mote-fg)]">{title || 'Untitled'}</span>
       )}
       {savingState === 'error' && (
         <span className="shrink-0 text-[11px] font-medium text-[var(--mote-danger)]">· Save failed</span>
@@ -1484,6 +1594,60 @@ export default function NoteEditor({
           Exit focus
         </button>
       )}
+      {bundleMenuPos &&
+        skillBundleFolder &&
+        createPortal(
+          <div
+            ref={bundleMenuRef}
+            data-testid="skill-bundle-menu"
+            style={{ top: bundleMenuPos.top, left: bundleMenuPos.left }}
+            className="mote-glass-popover mote-pop-in fixed z-[80] w-[248px] rounded-[16px] p-1.5 text-[12.5px] text-[var(--mote-fg)]"
+          >
+            <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-medium text-[var(--mote-muted)]">
+              <span className="truncate">{skillBundleFolder.name}</span>
+              <span className="shrink-0 tabular-nums">{skillBundleFiles.length} files</span>
+            </div>
+            <div className="max-h-[240px] space-y-0.5 overflow-y-auto py-0.5">
+              {skillBundleFiles.map((bf) => {
+                const active = bf.id === noteId;
+                return (
+                  <button
+                    key={bf.id}
+                    type="button"
+                    onClick={() => {
+                      setBundleMenuPos(null);
+                      if (!active) navigate({ kind: 'note', noteId: bf.id });
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                        : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                    }`}
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                    <span className="min-w-0 flex-1 truncate">{bf.relPath}</span>
+                    {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-1 border-t border-[var(--mote-border)] pt-1">
+              <button
+                type="button"
+                data-testid="skill-bundle-open-folder"
+                onClick={() => {
+                  setBundleMenuPos(null);
+                  navigate({ kind: 'home', folderId: skillBundleFolder.id });
+                }}
+                className="flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>Open bundle folder</span>
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 
@@ -1621,15 +1785,15 @@ export default function NoteEditor({
     <div data-active-note-id={note?.id || ''} className="relative flex h-full min-h-0 flex-1 overflow-hidden">
       {/* Floating Liquid Glass Topbar Capsules for Primary Non-Split Note (1:1 main/topbar.go) */}
       <TopbarLeft enabled={useGlobalTopbar && !compact}>
-        <div className="mote-glass-pill inline-flex h-[34px] max-w-[460px] items-center gap-1 rounded-full px-[12px]">
+        <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] max-w-[520px] items-center gap-1 rounded-full px-[12px] text-[12.5px] text-[var(--mote-muted)]">
           <button
             type="button"
             onClick={() => navigate({ kind: 'home' })}
-            className="shrink-0 rounded-full px-1 py-0.5 text-[12.5px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             Workspace
           </button>
-          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--mote-muted)] opacity-45" />
+          <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
           {noteHeaderLeft}
         </div>
       </TopbarLeft>

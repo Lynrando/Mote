@@ -618,6 +618,27 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.getByTestId('skill-card-mote-workspace-lint')).toBeVisible();
     await expect(page.getByTestId('skill-card-mote-agent-memory')).toBeVisible();
 
+    // Open multi-file built-in `mote` bundle -> verify breadcrumb file switcher + non-empty bundle folder navigation
+    await page.getByTestId('skill-card-mote').click();
+    await expect(page.locator('.mote-prose')).toBeVisible();
+    await expect(page.getByTestId('skill-bundle-switcher')).toBeVisible();
+    await page.getByTestId('skill-bundle-switcher').click();
+    const bundleMenu = page.getByTestId('skill-bundle-menu');
+    await expect(bundleMenu).toBeVisible();
+    await expect(bundleMenu.getByText('SKILL.md', { exact: true })).toBeVisible();
+    await expect(bundleMenu.getByText('references/commands.md', { exact: true })).toBeVisible();
+    await bundleMenu.getByText('references/commands.md', { exact: true }).click();
+    await expect(page.locator('header').getByText('commands.md', { exact: true })).toBeVisible();
+
+    // Open bundle folder from switcher -> must show SKILL.md & references (never an empty dead-end folder!)
+    await page.getByTestId('skill-bundle-switcher').click();
+    await page.getByTestId('skill-bundle-open-folder').click();
+    await expect(page.locator('main').getByText('SKILL.md').first()).toBeVisible();
+    await expect(page.locator('main').getByText('references').first()).toBeVisible();
+    // Clicking Skills in HomeView's breadcrumb must return straight to Skills Hub
+    await page.locator('header').getByRole('button', { name: 'Skills', exact: true }).click();
+    await expect(page.getByTestId('skill-card-mote')).toBeVisible();
+
     // Create a custom skill -> opens in NoteEditor -> return via Skills breadcrumb
     await page.getByTestId('skills-new-btn').click();
     await page.getByTestId('skill-slug-input').fill('e2e-custom-skill');
@@ -858,8 +879,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
       await expect(indicator).toBeVisible();
       const btn = group.getByRole('button', { name: activeButtonName }).first();
       await expect(btn).toHaveAttribute('aria-pressed', 'true');
-      // Wait for spring transition (200ms) to settle before measuring exact alignment
-      await page.waitForTimeout(260);
+      // Wait for exponential spring tail (290ms) to settle before measuring exact alignment
+      await page.waitForTimeout(350);
       const indBox = await indicator.boundingBox();
       const btnBox = await btn.boundingBox();
       expect(indBox).not.toBeNull();
@@ -881,9 +902,9 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     });
     expect(motionTokens.spring).toContain('cubic-bezier');
     expect(motionTokens.snappy).toContain('cubic-bezier');
-    expect(motionTokens.durHover).toMatch(/^(105ms|0?\.105s)$/);
-    expect(motionTokens.durNormal).toMatch(/^(190ms|0?\.19s)$/);
-    expect(motionTokens.durSheet).toMatch(/^(225ms|0?\.225s)$/);
+    expect(motionTokens.durHover).toMatch(/^(220ms|0?\.22s)$/);
+    expect(motionTokens.durNormal).toMatch(/^(290ms|0?\.29s)$/);
+    expect(motionTokens.durSheet).toMatch(/^(340ms|0?\.34s)$/);
 
     // 2. Home SegmentedGlassPill glide: All <-> Favorites and Grid <-> List
     await page.getByRole('button', { name: 'Workspace' }).first().click();
@@ -1000,14 +1021,14 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
       el.scrollTop = 120;
       el.dispatchEvent(new Event('scroll', { bubbles: true }));
     });
-    await page.waitForTimeout(220);
+    await page.waitForTimeout(340);
     const scrollEdgeOpacity = await page.locator('.mote-topbar-scroll-edge').evaluate((el) => Number(getComputedStyle(el).opacity));
     expect(scrollEdgeOpacity).toBeGreaterThan(0.9);
     await settingsScroll.evaluate((el) => {
       el.scrollTop = 0;
       el.dispatchEvent(new Event('scroll', { bubbles: true }));
     });
-    await page.waitForTimeout(220);
+    await page.waitForTimeout(340);
     const scrollEdgeTopOpacity = await page.locator('.mote-topbar-scroll-edge').evaluate((el) => Number(getComputedStyle(el).opacity));
     expect(scrollEdgeTopOpacity).toBeLessThan(0.1);
 
@@ -1026,11 +1047,11 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const zoomInBtn = page.locator('button[title="Zoom in"]').first();
     await expect(zoomInBtn).toBeVisible();
     await zoomInBtn.click();
-    await page.waitForTimeout(240);
+    await page.waitForTimeout(340);
     const zoomResetBtn = page.locator('button[title^="Reset to 100%"]').first();
     await expect(zoomResetBtn).not.toHaveText('100%');
     await zoomResetBtn.click();
-    await page.waitForTimeout(240);
+    await page.waitForTimeout(340);
     await expect(zoomResetBtn).toHaveText('100%');
 
     // Final global invariants: zero page errors & zero console errors across all 16 E2E tests!

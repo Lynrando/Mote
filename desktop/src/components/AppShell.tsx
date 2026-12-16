@@ -137,7 +137,7 @@ function AppShellInner() {
       return () => cancelAnimationFrame(raf);
     }
     setHoverSidebarVisible(false);
-    const timer = window.setTimeout(() => setHoverSidebarMounted(false), 230);
+    const timer = window.setTimeout(() => setHoverSidebarMounted(false), 360);
     return () => window.clearTimeout(timer);
   }, [hoverSidebar]);
 

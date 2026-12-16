@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
+  Blocks,
   Check,
   CheckSquare,
   ChevronDown,
@@ -169,6 +170,11 @@ export default function HomeView({
     return set;
   }, [workspace?.folders]);
 
+  const inSkillSubtreeFolder = useMemo(
+    () => Boolean(folderId && folderId !== SYS_FOLDER_SKILLS_ID && skillSubtreeIds.has(folderId)),
+    [folderId, skillSubtreeIds],
+  );
+
   const subfolders = useMemo(() => {
     if (filter !== 'all' || tag) return [];
     const list = (workspace?.folders || []).filter(
@@ -176,7 +182,7 @@ export default function HomeView({
         !f.deleted_at &&
         !f.effective_hidden &&
         f.id !== SYS_FOLDER_INBOX_ID &&
-        !skillSubtreeIds.has(f.id) &&
+        (inSkillSubtreeFolder || !skillSubtreeIds.has(f.id)) &&
         (f.parent_id ?? null) === (folderId ?? null),
     );
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -188,7 +194,7 @@ export default function HomeView({
       if (sortField === 'created') return ((a.created_at || 0) - (b.created_at || 0)) * dir;
       return ((a.updated_at || a.created_at || 0) - (b.updated_at || b.created_at || 0)) * dir;
     });
-  }, [filter, folderId, skillSubtreeIds, sortDir, sortField, tag, workspace?.folders]);
+  }, [filter, folderId, inSkillSubtreeFolder, skillSubtreeIds, sortDir, sortField, tag, workspace?.folders]);
 
   const collections = useMemo(() => {
     if (filter !== 'all' || tag) return [];
@@ -214,14 +220,14 @@ export default function HomeView({
   const notes = useMemo(() => {
     return (workspace?.notes || []).filter((n) => {
       if (n.deleted_at || n.effective_hidden || n.database_id) return false;
-      if (n.folder_id && skillSubtreeIds.has(n.folder_id)) return false;
+      if (n.folder_id && skillSubtreeIds.has(n.folder_id) && !inSkillSubtreeFolder) return false;
       if (!tag && filter === 'all' && !folderId && n.folder_id === SYS_FOLDER_INBOX_ID) return false;
       if (tag) return n.tags?.includes(tag);
       if (filter === 'favorites') return Boolean(n.pinned);
       if (filter === 'tags') return false;
       return (n.folder_id ?? null) === (folderId ?? null);
     });
-  }, [filter, folderId, skillSubtreeIds, tag, workspace?.notes]);
+  }, [filter, folderId, inSkillSubtreeFolder, skillSubtreeIds, tag, workspace?.notes]);
 
   // Interleave Collections + Canvases + Notes sorted together by active sort field & direction (1:1 main)
   const interleavedItems = useMemo<UnifiedGalleryItem[]>(() => {
@@ -925,14 +931,21 @@ export default function HomeView({
                   <ChevronRight className="h-[12px] w-[12px] shrink-0 text-[var(--mote-muted)]" />
                   <button
                     type="button"
-                    onClick={() => navigate({ kind: 'home', folderId: f.id })}
-                    className={`max-w-[180px] truncate rounded-full px-1.5 py-0.5 cursor-pointer ${
+                    onClick={() => {
+                      if (f.id === SYS_FOLDER_SKILLS_ID) navigate({ kind: 'skills' });
+                      else if (f.id === SYS_FOLDER_INBOX_ID) navigate({ kind: 'inbox' });
+                      else navigate({ kind: 'home', folderId: f.id });
+                    }}
+                    className={`inline-flex max-w-[180px] items-center gap-1 truncate rounded-full px-1.5 py-0.5 cursor-pointer ${
                       idx === folderChain.length - 1
                         ? 'font-semibold text-[var(--mote-fg)]'
                         : 'hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
                     }`}
                   >
-                    {f.name}
+                    {f.id === SYS_FOLDER_SKILLS_ID && (
+                      <Blocks className="h-[13px] w-[13px] shrink-0 text-[var(--mote-accent)]" />
+                    )}
+                    <span className="truncate">{f.name}</span>
                   </button>
                 </React.Fragment>
               ))}
@@ -1583,8 +1596,8 @@ export default function HomeView({
                   <div
                     key={f.id}
                     onClick={() => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'home', folderId: f.id }))}
-                    className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[var(--mote-dur-hover)] ease-[var(--mote-ease-snappy)] ${
-                      checked ? '' : 'hover:-translate-y-[3px] active:-translate-y-[1px] active:scale-[0.988] active:duration-[75ms]'
+                    className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] ${
+                      checked ? '' : 'hover:-translate-y-[3px] active:-translate-y-[1px] active:scale-[0.988] active:duration-[90ms]'
                     }`}
                   >
                     {cardCheckbox(bKey, checked, 'top-[28px] left-[12px]')}
@@ -1614,7 +1627,7 @@ export default function HomeView({
                       <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
                         {stats.sheetCount >= 3 && (
                           <div
-                            className="absolute left-[10%] top-[10.5%] h-[70%] w-[80%] -translate-x-[3%] -rotate-[2.6deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.84] p-[11px] transition-transform duration-[130ms] ease-[var(--mote-ease-snappy)] group-hover:-translate-x-[5.4%] group-hover:-translate-y-[4.5%] group-hover:-rotate-[4.6deg] dark:border-white/[0.08] dark:bg-[#1c263b]/[0.76]"
+                            className="absolute left-[10%] top-[10.5%] h-[70%] w-[80%] -translate-x-[3%] -rotate-[2.6deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.84] p-[11px] transition-transform duration-[360ms] ease-[var(--mote-ease-spring)] group-hover:-translate-x-[5.4%] group-hover:-translate-y-[4.5%] group-hover:-rotate-[4.6deg] dark:border-white/[0.08] dark:bg-[#1c263b]/[0.76]"
                           >
                             <div className="h-[4px] w-[52%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
                             <div className="mt-[6px] space-y-[5px]">
@@ -1625,7 +1638,7 @@ export default function HomeView({
                         )}
                         {stats.sheetCount >= 2 && (
                           <div
-                            className="absolute left-[10%] top-[12.5%] h-[70%] w-[80%] translate-x-[2.6%] rotate-[2.1deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.88] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.06)] transition-transform duration-[115ms] ease-[var(--mote-ease-snappy)] group-hover:translate-x-[5%] group-hover:-translate-y-[5%] group-hover:rotate-[3.9deg] dark:border-white/[0.09] dark:bg-[#1d273d]/[0.84] dark:shadow-[0_4px_12px_rgba(0,0,0,0.34)]"
+                            className="absolute left-[10%] top-[12.5%] h-[70%] w-[80%] translate-x-[2.6%] rotate-[2.1deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.88] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.06)] transition-transform duration-[320ms] ease-[var(--mote-ease-spring)] group-hover:translate-x-[5%] group-hover:-translate-y-[5%] group-hover:rotate-[3.9deg] dark:border-white/[0.09] dark:bg-[#1d273d]/[0.84] dark:shadow-[0_4px_12px_rgba(0,0,0,0.34)]"
                           >
                             <div className="h-[4px] w-[58%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
                             <div className="mt-[6px] space-y-[5px]">
@@ -1636,7 +1649,7 @@ export default function HomeView({
                         )}
 
                         {/* Front Paper Sheet: 4 Live Recursive Preview Modes with soft bottom fade into frosted pocket */}
-                        <div className="absolute left-[10%] top-[14.8%] h-[72%] w-[80%] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.07] bg-white/[0.95] px-[12px] py-[11px] shadow-[0_4px_12px_rgba(15,23,42,0.07)] transition-transform duration-[105ms] ease-[var(--mote-ease-snappy)] group-hover:-translate-y-[6%] dark:border-white/[0.10] dark:bg-[#192236]/[0.93] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38)]">
+                        <div className="absolute left-[10%] top-[14.8%] h-[72%] w-[80%] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.07] bg-white/[0.95] px-[12px] py-[11px] shadow-[0_4px_12px_rgba(15,23,42,0.07)] transition-transform duration-[280ms] ease-[var(--mote-ease-spring)] group-hover:-translate-y-[6%] dark:border-white/[0.10] dark:bg-[#192236]/[0.93] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38)]">
                           <div className="mote-paper-fade h-full overflow-hidden">
                             {stats.previewKind === 'note' && (
                               <>
@@ -1745,7 +1758,7 @@ export default function HomeView({
 
                     {/* Lower 32% Refined Frosted Acrylic Pocket (low silhouette, soft hairline specular, zero glaring white rim) */}
                     <div
-                      className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[var(--mote-dur-hover)] ease-[var(--mote-ease-snappy)] group-hover:translate-y-[1.5px]"
+                      className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] group-hover:translate-y-[1.5px]"
                       style={{
                         background: `linear-gradient(180deg, ${tone.pocketRawTop} 0%, ${tone.pocketRawMid} 52%, ${tone.pocketRawBottom} 100%)`,
                         WebkitBackdropFilter: 'blur(16px) saturate(165%)',
@@ -1845,7 +1858,7 @@ export default function HomeView({
                       {/* Signature Peeking Offset Lavender-Glass Ledger Back-Sheet (1:1 home_cards.go: 0.75px border, -1px hover) */}
                       <div
                         aria-hidden
-                        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-[var(--mote-dur-hover)] ease-[var(--mote-ease-snappy)] group-hover:-translate-y-[1px]"
+                        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] group-hover:-translate-y-[1px]"
                         style={{
                           background: isDark ? 'rgba(114, 92, 184, 0.24)' : 'rgba(164, 146, 228, 0.24)',
                           borderColor: isDark ? 'rgba(196, 181, 253, 0.16)' : 'rgba(124, 104, 198, 0.16)',

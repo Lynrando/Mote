@@ -260,18 +260,37 @@ jobs:
             grep -Fq "${COMMIT}" <<< "${VER_OUT}"
           fi
 
-          hdiutil verify "${DMG}"
+          retry_hdiutil() {
+            local max_attempts=5
+            local delay=2
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if (( attempt >= max_attempts )); then
+                echo "hdiutil command failed after ${max_attempts} attempts: $*" >&2
+                return 1
+              fi
+              echo "hdiutil attempt ${attempt}/${max_attempts} failed (transient macOS runner lock); retrying in ${delay}s..." >&2
+              sleep "${delay}"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+
+          retry_hdiutil hdiutil verify "${DMG}"
           MOUNT_DIR="$(mktemp -d "${RUNNER_TEMP}/mote-dmg-mount.XXXXXX")"
           cleanup_mount() {
             hdiutil detach "${MOUNT_DIR}" -force >/dev/null 2>&1 || true
             rm -rf "${MOUNT_DIR}"
           }
           trap cleanup_mount EXIT
-          hdiutil attach "${DMG}" -readonly -nobrowse -mountpoint "${MOUNT_DIR}"
+          retry_hdiutil hdiutil attach "${DMG}" -readonly -nobrowse -mountpoint "${MOUNT_DIR}"
           test -d "${MOUNT_DIR}/Mote.app"
           test -L "${MOUNT_DIR}/Applications"
           test "$(readlink "${MOUNT_DIR}/Applications")" = "/Applications"
-          hdiutil detach "${MOUNT_DIR}"
+          retry_hdiutil hdiutil detach "${MOUNT_DIR}" || hdiutil detach "${MOUNT_DIR}" -force
           trap - EXIT
           rm -rf "${MOUNT_DIR}"
 
