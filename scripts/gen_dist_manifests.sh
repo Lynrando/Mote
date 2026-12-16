@@ -278,7 +278,7 @@ PublisherSupportUrl: https://github.com/${REPO}/issues
 Author: Lynran
 PackageName: Mote
 PackageUrl: https://github.com/${REPO}
-License: MIT
+License: AGPL-3.0-only
 LicenseUrl: https://github.com/${REPO}/blob/main/LICENSE
 ShortDescription: Local-first Markdown notes, Agent Skills, Memory, Collections, and infinite vector Canvas.
 Moniker: mote

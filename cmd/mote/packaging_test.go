@@ -894,7 +894,7 @@ func TestPackagingDistManifestsGenerator(t *testing.T) {
 		"PackageVersion: 0.6.1",
 		"PackageLocale: en-US",
 		"PackageName: Mote",
-		"License: MIT",
+		"License: AGPL-3.0-only",
 		"ManifestType: defaultLocale",
 	} {
 		if !strings.Contains(string(localeYAMLBytes), want) {

@@ -149,14 +149,16 @@ jobs:
   package-macos:
     name: Package macOS Desktop (${{ matrix.arch }})
     needs: verify
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - arm64
-          - amd64
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

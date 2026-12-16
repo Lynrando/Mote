@@ -473,4 +473,4 @@ make bench
 
 ## License
 
-[MIT](LICENSE) © 2026 Lynran
+[GNU AGPL v3.0](LICENSE) © 2026 Lynran. Free and open-source for local, personal, and internal use under AGPL-3.0; proprietary cloud/commercial licensing reserved by the copyright holder.
