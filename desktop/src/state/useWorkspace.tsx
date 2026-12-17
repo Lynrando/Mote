@@ -13,6 +13,51 @@ import type {
   WorkspaceSnapshot,
 } from '../types/mote';
 import type { ToastItem } from '../components/ToastHost';
+import {
+  clearNotePreviewCache,
+  clearWarmCollectionTemplatesCache,
+  clearWarmGraphCache,
+  clearWarmInboxCache,
+  clearWarmNoteRefsCache,
+  clearWarmSkillsCache,
+  clearWarmWhiteboardCache,
+} from './viewWarmCaches';
+
+export function clearAllViewWarmCaches(): void {
+  clearWarmInboxCache();
+  clearWarmSkillsCache();
+  clearWarmCollectionTemplatesCache();
+  clearWarmWhiteboardCache();
+  clearWarmNoteRefsCache();
+  clearWarmGraphCache();
+  clearNotePreviewCache(true);
+}
+
+function isNonElectronHost(): boolean {
+  return typeof window !== 'undefined' && (window.moteDesktop?.isElectron as boolean | undefined) === false;
+}
+
+export interface WorkspaceInitialHydration {
+  workspace: WorkspaceSnapshot;
+  prefs?: Partial<UIPrefs>;
+  version?: string;
+  revalidate?: Promise<{
+    workspace: WorkspaceSnapshot;
+    prefs?: Partial<UIPrefs>;
+    version?: string;
+  } | null>;
+}
+
+export interface WorkspaceProviderProps {
+  children: React.ReactNode;
+  initialRoute?: AppRoute;
+  initialHydration?: WorkspaceInitialHydration | null;
+  onSnapshotChange?: (snapshot: {
+    workspace: WorkspaceSnapshot;
+    prefs: UIPrefs;
+    version: string;
+  }) => void;
+}
 
 const DEFAULT_PREFS: UIPrefs = {
   theme_mode: 'system',
@@ -164,17 +209,28 @@ export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boo
   }
 }
 
-export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
+export function WorkspaceProvider({
+  children,
+  initialRoute,
+  initialHydration = null,
+  onSnapshotChange,
+}: WorkspaceProviderProps) {
   const apiRef = useRef<MoteApiClient>(new MoteApiClient());
   const noteCacheRef = useRef<Map<string, NoteDetail>>(new Map());
   const inflightNoteRef = useRef<Map<string, Promise<NoteDetail | null>>>(new Map());
-  const [ready, setReady] = useState(false);
+  const initialHydrationRef = useRef(initialHydration);
+  const onSnapshotChangeRef = useRef(onSnapshotChange);
+  onSnapshotChangeRef.current = onSnapshotChange;
+
+  const [ready, setReady] = useState(() => Boolean(initialHydration));
   const [dataDir, setDataDir] = useState('');
-  const [version, setVersion] = useState('0.1.0');
-  const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
+  const [version, setVersion] = useState(() => initialHydration?.version || '0.1.0');
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(() => initialHydration?.workspace ?? null);
   const workspaceRef = useRef<WorkspaceSnapshot | null>(null);
   workspaceRef.current = workspace;
-  const [prefs, setPrefs] = useState<UIPrefs>(DEFAULT_PREFS);
+  const [prefs, setPrefs] = useState<UIPrefs>(() =>
+    initialHydration?.prefs ? { ...DEFAULT_PREFS, ...initialHydration.prefs } : DEFAULT_PREFS,
+  );
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>(DEFAULT_DESKTOP_SETTINGS);
   const [vaults, setVaults] = useState<VaultsInfo | null>(null);
   const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
@@ -183,10 +239,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
 
-  const [nav, setNav] = useState<{ history: AppRoute[]; idx: number }>({
-    history: [{ kind: 'home' }],
+  const [nav, setNav] = useState<{ history: AppRoute[]; idx: number }>(() => ({
+    history: [initialRoute ?? { kind: 'home' }],
     idx: 0,
-  });
+  }));
   const recentSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [splitRoute, setSplitRoute] = useState<AppRoute | null>(null);
   const [commandPaletteOpen, setPaletteOpenRaw] = useState(false);
@@ -505,18 +561,21 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const loadAllFromSidecar = useCallback(async () => {
     const api = apiRef.current;
+    const skipDesktopOnly = isNonElectronHost();
     const [ws, loadedPrefs, ds, vaultsRes, meta, relayRes] = await Promise.all([
       api.getWorkspace(),
       api.getUIPrefs().catch(() => DEFAULT_PREFS),
-      api.getDesktopSettings().catch(() => DEFAULT_DESKTOP_SETTINGS),
-      api.getVaults().catch(() => null),
+      skipDesktopOnly ? Promise.resolve(DEFAULT_DESKTOP_SETTINGS) : api.getDesktopSettings().catch(() => DEFAULT_DESKTOP_SETTINGS),
+      skipDesktopOnly ? Promise.resolve(null) : api.getVaults().catch(() => null),
       api.getMeta().catch(() => null),
       api.getRelayStatus().catch(() => null),
     ]);
     setWorkspace(ws);
     setPrefs({ ...DEFAULT_PREFS, ...loadedPrefs });
-    setDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...ds });
-    if (vaultsRes) setVaults(vaultsRes);
+    if (!skipDesktopOnly) {
+      setDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...ds });
+      if (vaultsRes) setVaults(vaultsRes);
+    }
     setRelayStatus(relayRes);
     if (meta) {
       setDataDir(meta.data_dir);
@@ -524,6 +583,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
     setReady(true);
   }, []);
+
+  useEffect(() => {
+    if (!workspace) return;
+    onSnapshotChangeRef.current?.({ workspace, prefs, version });
+  }, [prefs, version, workspace]);
 
   const switchVault = useCallback(
     async (dir: string) => {
@@ -535,6 +599,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           if (res.apiToken) apiRef.current.setToken(res.apiToken);
           setDataDir(res.dataDir);
         }
+        noteCacheRef.current.clear();
+        inflightNoteRef.current.clear();
+        clearAllViewWarmCaches();
         setNav({ history: [{ kind: 'home' }], idx: 0 });
         setSplitRoute(null);
         await loadAllFromSidecar();
@@ -577,7 +644,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (ev.entity === 'desktop_settings') {
-          void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
+          if (!isNonElectronHost()) {
+            void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
+          }
           return;
         }
         if (ev.entity === 'relay') {
@@ -606,15 +675,38 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           setDataDir(boot.dataDir);
           setVersion(boot.version);
         }
-        await loadAllFromSidecar();
-        if (!cancelled) {
-          connectSSE();
-          requestAnimationFrame(() => {
-            window.moteDesktop?.reportRendererReady({
-              firstPaintMs: Math.round(performance.now()),
-              route: 'main',
+        const hydrated = initialHydrationRef.current;
+        if (hydrated) {
+          if (!cancelled) {
+            connectSSE();
+            requestAnimationFrame(() => {
+              window.moteDesktop?.reportRendererReady({
+                firstPaintMs: Math.round(performance.now()),
+                route: 'main',
+              });
             });
-          });
+          }
+          if (hydrated.revalidate) {
+            const fresh = await hydrated.revalidate.catch(() => null);
+            if (!cancelled && fresh) {
+              setWorkspace(fresh.workspace);
+              if (fresh.prefs) setPrefs((cur) => ({ ...cur, ...fresh.prefs }));
+              if (fresh.version) setVersion(fresh.version);
+            }
+          } else {
+            await loadAllFromSidecar();
+          }
+        } else {
+          await loadAllFromSidecar();
+          if (!cancelled) {
+            connectSSE();
+            requestAnimationFrame(() => {
+              window.moteDesktop?.reportRendererReady({
+                firstPaintMs: Math.round(performance.now()),
+                route: 'main',
+              });
+            });
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -632,6 +724,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       apiRef.current.setBaseUrl(apiBaseUrl);
       if (apiToken) apiRef.current.setToken(apiToken);
       setDataDir(nextDir);
+      noteCacheRef.current.clear();
+      inflightNoteRef.current.clear();
+      clearAllViewWarmCaches();
       connectSSE();
       void loadAllFromSidecar();
     });

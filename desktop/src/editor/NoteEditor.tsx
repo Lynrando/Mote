@@ -36,6 +36,13 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import {
+  clearWarmNoteRefsCache,
+  getWarmNoteRefs,
+  setWarmNoteRefs,
+} from '../state/viewWarmCaches';
+
+export { clearWarmNoteRefsCache };
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
 import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
@@ -143,13 +150,15 @@ export default function NoteEditor({
     setNoteCached,
   } = useWorkspace();
 
-  const [note, setNote] = useState<NoteDetail | null>(null);
-  const [title, setTitle] = useState('');
-  const [tags, setTags] = useState<string[]>([]);
+  const initialCachedNote = getNoteCached(noteId);
+  const initialNoteSummary = !initialCachedNote ? workspace?.notes.find((n) => n.id === noteId) : undefined;
+  const [note, setNote] = useState<NoteDetail | null>(() => initialCachedNote ?? null);
+  const [title, setTitle] = useState(() => initialCachedNote?.title ?? initialNoteSummary?.title ?? '');
+  const [tags, setTags] = useState<string[]>(() => initialCachedNote?.tags ?? initialNoteSummary?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
   const [addingTag, setAddingTag] = useState(false);
   const [tagSel, setTagSel] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCachedNote);
   const [savingState, setSavingState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [showSavedBriefly, setShowSavedBriefly] = useState(false);
   const [refsTab, setRefsTab] = useState<'backlinks' | 'references' | 'unlinked'>('backlinks');
@@ -661,6 +670,21 @@ export default function NoteEditor({
     [editor, heading],
   );
 
+  const workspaceNotesSig = useMemo(() => {
+    const list = workspace?.notes || [];
+    let count = 0;
+    let maxUpdated = 0;
+    for (const n of list) {
+      if (n.deleted_at) continue;
+      count++;
+      if ((n.updated_at || 0) > maxUpdated) maxUpdated = n.updated_at || 0;
+    }
+    return `${count}:${maxUpdated}`;
+  }, [workspace?.notes]);
+
+  const workspaceNotesRef = useRef(workspace?.notes);
+  workspaceNotesRef.current = workspace?.notes;
+
   // Load note content when noteId changes (instant from LRU cache; flush previous dirty note first)
   const loadNote = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -677,6 +701,11 @@ export default function NoteEditor({
     if (cached) {
       applyDetailToEditor(cached);
     } else {
+      const summary = workspaceNotesRef.current?.find((n) => n.id === noteId);
+      if (summary) {
+        setTitle(summary.title || '');
+        setTags(summary.tags || []);
+      }
       if (!loadedNoteIdRef.current) setLoading(true);
       try {
         const detail = await api.getNote(noteId);
@@ -690,14 +719,35 @@ export default function NoteEditor({
         return;
       }
     }
+  }, [api, applyDetailToEditor, editor, getNoteCached, noteId, persistNow, pushToast, setNoteCached]);
 
-    if (!compact) {
-      void Promise.all([
-        api.getBacklinks(noteId).then((r) => setBacklinks(r.backlinks || [])).catch(() => {}),
-        api.getUnlinkedMentions(noteId).then((r) => setUnlinked(r.unlinked_mentions || [])).catch(() => {}),
-      ]);
+  // Cached & 80ms-deferred backlinks/unlinked mentions so getNote never contends and fast navigation cancels cleanly
+  useEffect(() => {
+    if (compact || !noteId) return;
+    const refsKey = `${api.getBaseUrl()}::${noteId}::${workspaceNotesSig}`;
+    const cachedRefs = getWarmNoteRefs(refsKey);
+    if (cachedRefs) {
+      setBacklinks(cachedRefs.backlinks);
+      setUnlinked(cachedRefs.unlinked);
+      return;
     }
-  }, [api, applyDetailToEditor, compact, editor, getNoteCached, noteId, persistNow, pushToast, setNoteCached]);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void Promise.all([
+        api.getBacklinks(noteId).then((r) => r.backlinks || []).catch(() => [] as BacklinkItem[]),
+        api.getUnlinkedMentions(noteId).then((r) => r.unlinked_mentions || []).catch(() => [] as UnlinkedMention[]),
+      ]).then(([nextBacklinks, nextUnlinked]) => {
+        if (cancelled) return;
+        setWarmNoteRefs(refsKey, { backlinks: nextBacklinks, unlinked: nextUnlinked });
+        setBacklinks(nextBacklinks);
+        setUnlinked(nextUnlinked);
+      });
+    }, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, compact, noteId, workspaceNotesSig]);
 
   useEffect(() => {
     void loadNote();

@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, FileText, Lock, Maximize2, Minimize2 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import {
+  clearWarmWhiteboardCache,
+  getWarmWhiteboard,
+  prefetchWhiteboard,
+  setWarmWhiteboard,
+} from '../state/viewWarmCaches';
+
+export { clearWarmWhiteboardCache, prefetchWhiteboard };
 import type { WhiteboardArrowBinding, WhiteboardElement, WhiteboardPoint, WhiteboardScene } from '../types/mote';
 import {
   EMPTY_SCENE,
@@ -63,10 +71,34 @@ export default function WhiteboardView({
   flushRef?: React.MutableRefObject<(() => Promise<void>) | null>;
 }) {
   const { api, workspace, isDark, pushToast, navigate, refreshWorkspace } = useWorkspace();
-  const [title, setTitle] = useState('Untitled Canvas');
-  const [pinned, setPinned] = useState(false);
-  const [hiddenAt, setHiddenAt] = useState<number | null>(null);
-  const [scene, setScene] = useState<WhiteboardScene>(EMPTY_SCENE);
+  const apiBase = api.getBaseUrl();
+  const initialWb = useMemo(() => {
+    const cached = getWarmWhiteboard(apiBase, whiteboardId);
+    if (cached) {
+      return {
+        title: cached.title || 'Untitled Canvas',
+        pinned: Boolean(cached.pinned),
+        hiddenAt: cached.hidden_at ?? null,
+        scene: parseScene(cached.scene_json),
+        fromCache: true,
+      };
+    }
+    const summary = workspace?.whiteboards.find((w) => w.id === whiteboardId);
+    return {
+      title: summary?.title || 'Untitled Canvas',
+      pinned: Boolean(summary?.pinned),
+      hiddenAt: summary?.hidden_at ?? null,
+      scene: EMPTY_SCENE,
+      fromCache: false,
+    };
+    // Hydrate initial state synchronously on mount for this whiteboardId
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [whiteboardId]);
+
+  const [title, setTitle] = useState(() => initialWb.title);
+  const [pinned, setPinned] = useState(() => initialWb.pinned);
+  const [hiddenAt, setHiddenAt] = useState<number | null>(() => initialWb.hiddenAt);
+  const [scene, setScene] = useState<WhiteboardScene>(() => initialWb.scene);
   const [tool, setTool] = useState<CanvasTool>('select');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -101,7 +133,13 @@ export default function WhiteboardView({
   const titleRef = useRef(title);
   titleRef.current = title;
   const dirtyRef = useRef(false);
-  const needsInitialFitRef = useRef(false);
+  const needsInitialFitRef = useRef(
+    initialWb.fromCache &&
+      initialWb.scene.elements.length > 0 &&
+      initialWb.scene.viewport.x === 0 &&
+      initialWb.scene.viewport.y === 0 &&
+      initialWb.scene.viewport.zoom === 1,
+  );
   const preDragSceneRef = useRef<WhiteboardScene | null>(null);
   const erasedAnyRef = useRef(false);
 
@@ -316,15 +354,16 @@ export default function WhiteboardView({
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
     try {
-      await api.updateWhiteboard(whiteboardId, {
+      const saved = await api.updateWhiteboard(whiteboardId, {
         title: titleRef.current,
         scene_json: sceneRef.current,
       });
+      setWarmWhiteboard(apiBase, saved);
     } catch (err) {
       dirtyRef.current = true;
       pushToast({ kind: 'error', message: `Couldn't save canvas: ${err instanceof Error ? err.message : String(err)}` });
     }
-  }, [api, pushToast, whiteboardId]);
+  }, [api, apiBase, pushToast, whiteboardId]);
 
   useEffect(() => {
     if (!flushRef) return;
@@ -337,6 +376,8 @@ export default function WhiteboardView({
   const loadWhiteboard = useCallback(async () => {
     try {
       const wb = await api.getWhiteboard(whiteboardId);
+      setWarmWhiteboard(apiBase, wb);
+      if (dirtyRef.current) return;
       setTitle(wb.title || 'Untitled Canvas');
       setPinned(Boolean(wb.pinned));
       setHiddenAt(wb.hidden_at ?? null);
@@ -351,9 +392,11 @@ export default function WhiteboardView({
         parsed.viewport.y === 0 &&
         parsed.viewport.zoom === 1;
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load canvas');
+      if (!getWarmWhiteboard(apiBase, whiteboardId)) {
+        setLoadError(err instanceof Error ? err.message : 'Failed to load canvas');
+      }
     }
-  }, [api, whiteboardId]);
+  }, [api, apiBase, whiteboardId]);
 
   useEffect(() => {
     void loadWhiteboard();

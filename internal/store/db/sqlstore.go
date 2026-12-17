@@ -332,6 +332,10 @@ func (s *SQLStore) GetNote(ctx context.Context, id string) (*model.Note, error) 
 	return getNote(ctx, s.readDB(ctx), id)
 }
 
+func (s *SQLStore) ListNotePreviewRows(ctx context.Context, ids []string) (map[string]PreviewNoteRow, error) {
+	return listNotePreviewRows(ctx, s.readDB(ctx), ids)
+}
+
 func (s *SQLStore) ListNotePropertyValues(ctx context.Context) ([]model.NotePropertyValue, error) {
 	return listNotePropertyValues(ctx, s.readDB(ctx))
 }
@@ -1597,6 +1601,10 @@ func (t *sqlTx) GetNote(ctx context.Context, id string) (*model.Note, error) {
 	return getNote(ctx, t.tx, id)
 }
 
+func (t *sqlTx) ListNotePreviewRows(ctx context.Context, ids []string) (map[string]PreviewNoteRow, error) {
+	return listNotePreviewRows(ctx, t.tx, ids)
+}
+
 func (t *sqlTx) UpsertNote(ctx context.Context, n model.Note) error {
 	contentStr := string(n.ContentJSON)
 	if contentStr == "" {
@@ -2842,6 +2850,51 @@ func getNote(ctx context.Context, q queryable, id string) (*model.Note, error) {
 	n.HiddenAt = nullInt64Ptr(hidAt)
 	n.DeletedAt = nullInt64Ptr(delAt)
 	return &n, nil
+}
+
+func listNotePreviewRows(ctx context.Context, q queryable, ids []string) (map[string]PreviewNoteRow, error) {
+	out := make(map[string]PreviewNoteRow, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		var sb strings.Builder
+		sb.WriteString(`SELECT id, updated_at, COALESCE(cover_blob_hash, ''), content_json FROM notes WHERE deleted_at IS NULL AND id IN (`)
+		for i, id := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := q.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var (
+				row        PreviewNoteRow
+				contentStr string
+			)
+			if err := rows.Scan(&row.ID, &row.UpdatedAt, &row.CoverBlobHash, &contentStr); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			row.ContentJSON = json.RawMessage(contentStr)
+			out[row.ID] = row
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }
 
 func scanNoteRow(rows *sql.Rows) (model.Note, error) {

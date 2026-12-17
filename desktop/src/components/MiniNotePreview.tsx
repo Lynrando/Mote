@@ -3,47 +3,25 @@ import { Check, Code2, FileText, GitBranch, Image as ImageIcon, Layers, Papercli
 import type { MoteApiClient } from '../api/client';
 import { useRenderedLatex } from '../utils/katex';
 import type { NotePreview, PreviewBlock, PreviewInlineSeg } from '../types/mote';
+import {
+  clearNotePreviewCache,
+  ensureNotePreviewsHydrated,
+  getNotePreviewCached,
+  notePreviewCacheMap,
+  notePreviewInFlightKeys,
+  notePreviewListeners,
+  notifyNotePreviewListeners,
+  setNotePreviewCached,
+} from '../state/viewWarmCaches';
+
+export { clearNotePreviewCache };
 
 export interface PreviewTarget {
   id: string;
   updated_at: number;
 }
 
-const MAX_PREVIEW_CACHE = 240;
 const BATCH_CHUNK_SIZE = 100;
-
-const previewCache = new Map<string, NotePreview>();
-const inFlightKeys = new Set<string>();
-const listeners = new Set<() => void>();
-
-function cacheGet(id: string): NotePreview | undefined {
-  const hit = previewCache.get(id);
-  if (!hit) return undefined;
-  // Refresh LRU recency.
-  previewCache.delete(id);
-  previewCache.set(id, hit);
-  return hit;
-}
-
-function cacheSet(id: string, preview: NotePreview): void {
-  if (previewCache.has(id)) {
-    previewCache.delete(id);
-  } else if (previewCache.size >= MAX_PREVIEW_CACHE) {
-    const oldest = previewCache.keys().next().value;
-    if (oldest !== undefined) previewCache.delete(oldest);
-  }
-  previewCache.set(id, preview);
-}
-
-function notifyListeners(): void {
-  for (const fn of listeners) fn();
-}
-
-export function clearNotePreviewCache(): void {
-  previewCache.clear();
-  inFlightKeys.clear();
-  notifyListeners();
-}
 
 /**
  * Batched LRU hook for structured note previews rendered inside Home cards
@@ -60,9 +38,9 @@ export function useNotePreviews(
 
   useEffect(() => {
     const cb = () => setRev((r) => r + 1);
-    listeners.add(cb);
+    notePreviewListeners.add(cb);
     return () => {
-      listeners.delete(cb);
+      notePreviewListeners.delete(cb);
     };
   }, []);
 
@@ -73,16 +51,17 @@ export function useNotePreviews(
 
   useEffect(() => {
     if (targets.length === 0) return;
+    ensureNotePreviewsHydrated();
     const missing: PreviewTarget[] = [];
     const seen = new Set<string>();
     for (const t of targets) {
       if (!t.id || seen.has(t.id)) continue;
       seen.add(t.id);
       const key = `${baseUrl}#${t.id}`;
-      const cached = previewCache.get(key);
+      const cached = notePreviewCacheMap.get(key);
       if (cached && cached.updated_at >= t.updated_at) continue;
       const flightKey = `${key}:${t.updated_at}`;
-      if (inFlightKeys.has(flightKey)) continue;
+      if (notePreviewInFlightKeys.has(flightKey)) continue;
       missing.push(t);
     }
     if (missing.length === 0) return;
@@ -95,7 +74,7 @@ export function useNotePreviews(
 
     for (const chunk of chunks) {
       const flightKeys = chunk.map((t) => `${baseUrl}#${t.id}:${t.updated_at}`);
-      for (const fk of flightKeys) inFlightKeys.add(fk);
+      for (const fk of flightKeys) notePreviewInFlightKeys.add(fk);
 
       void api
         .getNotePreviews(
@@ -109,25 +88,25 @@ export function useNotePreviews(
             const key = `${baseUrl}#${t.id}`;
             const p = map[t.id];
             if (p) {
-              cacheSet(key, {
+              setNotePreviewCached(key, {
                 updated_at: Math.max(p.updated_at || 0, t.updated_at),
                 cover_blob_hash: p.cover_blob_hash || '',
                 blocks: Array.isArray(p.blocks) ? p.blocks : [],
               });
               changed = true;
-            } else if (!previewCache.has(key)) {
+            } else if (!notePreviewCacheMap.has(key)) {
               // Cache empty result for missing/empty notes to avoid retry loops.
-              cacheSet(key, { updated_at: t.updated_at, blocks: [] });
+              setNotePreviewCached(key, { updated_at: t.updated_at, blocks: [] });
               changed = true;
             }
           }
-          if (changed && !cancelled) notifyListeners();
+          if (changed && !cancelled) notifyNotePreviewListeners();
         })
         .catch(() => {
           // Graceful fallback to plain excerpt if sidecar is restarting.
         })
         .finally(() => {
-          for (const fk of flightKeys) inFlightKeys.delete(fk);
+          for (const fk of flightKeys) notePreviewInFlightKeys.delete(fk);
         });
     }
 
@@ -142,7 +121,7 @@ export function useNotePreviews(
     const out: Record<string, NotePreview> = {};
     for (const t of targets) {
       if (!t.id) continue;
-      const hit = cacheGet(`${baseUrl}#${t.id}`);
+      const hit = getNotePreviewCached(`${baseUrl}#${t.id}`);
       if (hit) out[t.id] = hit;
     }
     return out;

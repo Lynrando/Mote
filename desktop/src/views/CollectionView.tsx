@@ -28,6 +28,12 @@ import {
 } from 'lucide-react';
 import { DndContext, DragOverlay, closestCorners, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
+import {
+  clearWarmCollectionTemplatesCache,
+  warmCollectionTemplatesCache,
+} from '../state/viewWarmCaches';
+
+export { clearWarmCollectionTemplatesCache };
 import { useVirtualRows } from '../hooks/useVirtualRows';
 import { useGlidingIndicator } from '../hooks/useGlidingIndicator';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from '../components/DndPrimitives';
@@ -152,21 +158,40 @@ export default function CollectionView({
     [workspace?.folders],
   );
 
-  // Collection Templates (fetched fresh so full default properties & is_default are accurate)
-  const [templates, setTemplates] = useState<Template[]>([]);
+  // Collection Templates (Frame-0 warm cache + skip redundant listCollectionTemplates when unchanged)
+  const apiBase = api.getBaseUrl();
+  const tplCacheKey = `${apiBase}::${collectionId}`;
+  const wsTemplates = useMemo(
+    () => (workspace?.templates || []).filter((t) => !t.deleted_at && t.database_id === collectionId),
+    [collectionId, workspace?.templates],
+  );
+  const wsTemplatesSig = useMemo(
+    () => wsTemplates.map((t) => `${t.id}:${t.updated_at}:${t.is_default ? 1 : 0}`).join('|'),
+    [wsTemplates],
+  );
+
+  const [templates, setTemplates] = useState<Template[]>(
+    () => warmCollectionTemplatesCache.get(tplCacheKey)?.templates ?? wsTemplates,
+  );
   const reloadTemplates = useCallback(async () => {
     try {
       const res = await api.listCollectionTemplates(collectionId);
-      setTemplates(res.templates || []);
+      const next = res.templates || [];
+      warmCollectionTemplatesCache.set(tplCacheKey, { sig: wsTemplatesSig, templates: next });
+      setTemplates(next);
     } catch {
-      const fallback = (workspace?.templates || []).filter((t) => !t.deleted_at && t.database_id === collectionId);
-      setTemplates(fallback);
+      setTemplates(wsTemplates);
     }
-  }, [api, collectionId, workspace?.templates]);
+  }, [api, collectionId, tplCacheKey, wsTemplates, wsTemplatesSig]);
 
   useEffect(() => {
+    const cached = warmCollectionTemplatesCache.get(tplCacheKey);
+    if (cached && cached.sig === wsTemplatesSig) {
+      setTemplates(cached.templates);
+      return;
+    }
     void reloadTemplates();
-  }, [reloadTemplates]);
+  }, [reloadTemplates, tplCacheKey, wsTemplatesSig]);
 
   const propValueMap = useMemo(() => {
     const m = new Map<string, Map<string, unknown>>();

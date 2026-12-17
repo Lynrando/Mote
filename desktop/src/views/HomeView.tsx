@@ -32,18 +32,38 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import { folderToneForID, formatHumanDate, formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
-import { adaptSvgForDarkMode } from './whiteboard/canvasEngine';
+import { prefetchWhiteboard } from '../state/viewWarmCaches';
+import { preloadRouteChunk } from '../components/routePreload';
+import { formatRelativeTime, tagColorClass } from '../utils/format';
+import {
+  buildFolderChain,
+  computeSkillSubtreeIds,
+  deleteWorkspaceEntity,
+  moveWorkspaceEntityToFolder,
+  renameWorkspaceEntity,
+  restoreWorkspaceEntity,
+  setWorkspaceEntityHidden,
+  type WorkspaceEntityKind,
+} from '../utils/workspaceSelectors';
 import { MoveToFolderModal } from '../components/MoveToFolderModal';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { Checkbox } from '../components/Checkbox';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
-import { MiniNotePreview, useNotePreviews, type PreviewTarget } from '../components/MiniNotePreview';
-import { parsePropertyConfig, resolveOption, resolveOptionDotClass } from './collections/collectionQuery';
+import { useNotePreviews, type PreviewTarget } from '../components/MiniNotePreview';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type { Database, NotePropertyValue, NoteSummary, WhiteboardSummary } from '../types/mote';
+import { computeFolderStatsById, EMPTY_FOLDER_STATS } from './home/homeFolderStats';
+import {
+  HomeCanvasCard,
+  HomeCollectionCard,
+  HomeFolderCard,
+  HomeNoteCard,
+  InlineCardRenameInput,
+  type HomeCardMenuTarget,
+  type HomeItemKind,
+} from './home/HomeCards';
 
 type BatchItemKey = `note:${string}` | `board:${string}` | `col:${string}` | `folder:${string}`;
 type SortField = 'updated' | 'created' | 'title';
@@ -54,13 +74,15 @@ type UnifiedGalleryItem =
   | { kind: 'board'; id: string; title: string; updatedAt: number; createdAt: number; data: WhiteboardSummary }
   | { kind: 'note'; id: string; title: string; updatedAt: number; createdAt: number; data: NoteSummary };
 
-interface CardMenuState {
-  kind: 'note' | 'board' | 'col' | 'folder';
-  id: string;
-  label: string;
-  pinned?: boolean;
+interface CardMenuState extends HomeCardMenuTarget {
   x: number;
   y: number;
+}
+
+function toEntityKind(kind: HomeItemKind): WorkspaceEntityKind {
+  if (kind === 'col') return 'collection';
+  if (kind === 'board') return 'whiteboard';
+  return kind;
 }
 
 export default function HomeView({
@@ -98,9 +120,9 @@ export default function HomeView({
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [tagFilterQuery, setTagFilterQuery] = useState('');
   const [renamingTag, setRenamingTag] = useState<{ from: string; draft: string } | null>(null);
-  const [renamingItem, setRenamingItem] = useState<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string; draft: string } | null>(null);
+  const [renamingItem, setRenamingItem] = useState<{ kind: HomeItemKind; id: string; draft: string } | null>(null);
   const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
-  const [moveModal, setMoveModal] = useState<{ items: Array<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string }>; title: string } | null>(null);
+  const [moveModal, setMoveModal] = useState<{ items: Array<{ kind: HomeItemKind; id: string }>; title: string } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const sortRef = useRef<HTMLDivElement | null>(null);
   const createRef = useRef<HTMLDivElement | null>(null);
@@ -155,21 +177,7 @@ export default function HomeView({
     [filter, folderId, prefs.home_note_id, tag, workspace?.notes],
   );
 
-  const skillSubtreeIds = useMemo(() => {
-    const set = new Set<string>([SYS_FOLDER_SKILLS_ID]);
-    let grew = true;
-    const rawFolders = workspace?.folders || [];
-    while (grew) {
-      grew = false;
-      for (const f of rawFolders) {
-        if (f.parent_id && set.has(f.parent_id) && !set.has(f.id)) {
-          set.add(f.id);
-          grew = true;
-        }
-      }
-    }
-    return set;
-  }, [workspace?.folders]);
+  const skillSubtreeIds = useMemo(() => computeSkillSubtreeIds(workspace?.folders), [workspace?.folders]);
 
   const inSkillSubtreeFolder = useMemo(
     () => Boolean(folderId && folderId !== SYS_FOLDER_SKILLS_ID && skillSubtreeIds.has(folderId)),
@@ -284,204 +292,11 @@ export default function HomeView({
     return map;
   }, [workspace?.property_values]);
 
-  const folderStatsById = useMemo(() => {
-    type FolderPreviewStats = {
-      total: number;
-      countLabel: string;
-      hasFolders: boolean;
-      hasCols: boolean;
-      hasBoards: boolean;
-      sheetCount: number;
-      previewKind: 'note' | 'col' | 'board' | 'subfolders' | 'empty';
-      previewTitle: string;
-      previewExcerpt: string;
-      previewNoteId: string | null;
-      previewNoteUpdatedAt: number;
-      previewColRows: string[];
-      previewBoardSvg: string;
-      previewSubfolders: Array<{ name: string; count: number }>;
-    };
-    const out = new Map<string, FolderPreviewStats>();
-    const allNotes = (workspace?.notes || []).filter((n) => !n.deleted_at && !n.effective_hidden && !n.database_id);
-    const allColNotes = (workspace?.notes || []).filter((n) => !n.deleted_at && Boolean(n.database_id));
-    const allBoards = (workspace?.whiteboards || []).filter((w) => !w.deleted_at && !w.is_embedded && !w.hidden_at);
-    const allCols = (workspace?.databases || []).filter((d) => !d.deleted_at && !d.hidden_at);
-    const allFolders = (workspace?.folders || []).filter((f) => !f.deleted_at && !f.effective_hidden);
-
-    const collectSubtreeIds = (rootId: string): Set<string> => {
-      const set = new Set<string>([rootId]);
-      let grew = true;
-      while (grew) {
-        grew = false;
-        for (const cf of allFolders) {
-          if (cf.parent_id && set.has(cf.parent_id) && !set.has(cf.id)) {
-            set.add(cf.id);
-            grew = true;
-          }
-        }
-      }
-      return set;
-    };
-
-    const countDocsRecursive = (rootId: string): number => {
-      const ids = collectSubtreeIds(rootId);
-      let c = 0;
-      for (const n of allNotes) if (n.folder_id && ids.has(n.folder_id)) c++;
-      for (const b of allBoards) if (b.folder_id && ids.has(b.folder_id)) c++;
-      for (const d of allCols) if (d.folder_id && ids.has(d.folder_id)) c++;
-      return c;
-    };
-
-    for (const f of subfolders) {
-      const fid = f.id;
-      const subtreeIds = collectSubtreeIds(fid);
-      const subNotes = allNotes.filter((n) => n.folder_id && subtreeIds.has(n.folder_id));
-      const subBoards = allBoards.filter((w) => w.folder_id && subtreeIds.has(w.folder_id));
-      const subCols = allCols.filter((d) => d.folder_id && subtreeIds.has(d.folder_id));
-      const directFolders = allFolders.filter((cf) => cf.parent_id === fid);
-
-      const docTotal = subNotes.length + subBoards.length + subCols.length;
-      const total = docTotal > 0 ? docTotal : directFolders.length;
-      const countLabel =
-        docTotal > 0
-          ? `${docTotal} ${docTotal === 1 ? 'item' : 'items'}`
-          : directFolders.length > 0
-            ? `${directFolders.length} ${directFolders.length === 1 ? 'folder' : 'folders'}`
-            : '0 items';
-
-      const directNotes = allNotes.filter((n) => n.folder_id === fid);
-      const directBoards = allBoards.filter((w) => w.folder_id === fid);
-      const directCols = allCols.filter((d) => d.folder_id === fid);
-
-      // Pick newest candidate across direct children first, falling back to recursive descendants (1:1 folder_card.go)
-      type Cand =
-        | { kind: 'note'; ts: number; note: NoteSummary }
-        | { kind: 'col'; ts: number; col: Database }
-        | { kind: 'board'; ts: number; board: WhiteboardSummary };
-      const buildCands = (ns: NoteSummary[], cs: Database[], bs: WhiteboardSummary[]): Cand[] => [
-        ...ns.map((note) => ({ kind: 'note' as const, ts: note.updated_at || note.created_at || 0, note })),
-        ...cs.map((col) => ({ kind: 'col' as const, ts: col.updated_at || col.created_at || 0, col })),
-        ...bs.map((board) => ({ kind: 'board' as const, ts: board.updated_at || board.created_at || 0, board })),
-      ];
-      const directCands = buildCands(directNotes, directCols, directBoards);
-      const pool = directCands.length > 0 ? directCands : buildCands(subNotes, subCols, subBoards);
-      pool.sort((a, b) => b.ts - a.ts);
-      const best = pool[0];
-
-      if (best?.kind === 'note') {
-        out.set(fid, {
-          total,
-          countLabel,
-          hasFolders: directFolders.length > 0,
-          hasCols: subCols.length > 0,
-          hasBoards: subBoards.length > 0,
-          sheetCount: Math.min(3, Math.max(1, total)),
-          previewKind: 'note',
-          previewTitle: best.note.title || 'Untitled',
-          previewExcerpt: best.note.excerpt || '',
-          previewNoteId: best.note.id,
-          previewNoteUpdatedAt: best.note.updated_at || best.note.created_at || 0,
-          previewColRows: [],
-          previewBoardSvg: '',
-          previewSubfolders: [],
-        });
-      } else if (best?.kind === 'col') {
-        const rows = allColNotes
-          .filter((n) => n.database_id === best.col.id)
-          .slice(0, 3)
-          .map((n) => n.title || 'Untitled');
-        out.set(fid, {
-          total,
-          countLabel,
-          hasFolders: directFolders.length > 0,
-          hasCols: subCols.length > 0,
-          hasBoards: subBoards.length > 0,
-          sheetCount: Math.min(3, Math.max(1, total)),
-          previewKind: 'col',
-          previewTitle: best.col.name,
-          previewExcerpt: '',
-          previewNoteId: null,
-          previewNoteUpdatedAt: 0,
-          previewColRows: rows,
-          previewBoardSvg: '',
-          previewSubfolders: [],
-        });
-      } else if (best?.kind === 'board') {
-        out.set(fid, {
-          total,
-          countLabel,
-          hasFolders: directFolders.length > 0,
-          hasCols: subCols.length > 0,
-          hasBoards: subBoards.length > 0,
-          sheetCount: Math.min(3, Math.max(1, total)),
-          previewKind: 'board',
-          previewTitle: best.board.title || 'Untitled Canvas',
-          previewExcerpt: '',
-          previewNoteId: null,
-          previewNoteUpdatedAt: 0,
-          previewColRows: [],
-          previewBoardSvg: best.board.thumbnail_svg || '',
-          previewSubfolders: [],
-        });
-      } else if (directFolders.length > 0) {
-        out.set(fid, {
-          total,
-          countLabel,
-          hasFolders: true,
-          hasCols: false,
-          hasBoards: false,
-          sheetCount: Math.min(3, directFolders.length),
-          previewKind: 'subfolders',
-          previewTitle: directFolders[0].name,
-          previewExcerpt: '',
-          previewNoteId: null,
-          previewNoteUpdatedAt: 0,
-          previewColRows: [],
-          previewBoardSvg: '',
-          previewSubfolders: directFolders.slice(0, 3).map((sf) => ({
-            name: sf.name,
-            count: countDocsRecursive(sf.id),
-          })),
-        });
-      } else {
-        out.set(fid, {
-          total: 0,
-          countLabel: '0 items',
-          hasFolders: false,
-          hasCols: false,
-          hasBoards: false,
-          sheetCount: 0,
-          previewKind: 'empty',
-          previewTitle: '',
-          previewExcerpt: '',
-          previewNoteId: null,
-          previewNoteUpdatedAt: 0,
-          previewColRows: [],
-          previewBoardSvg: '',
-          previewSubfolders: [],
-        });
-      }
-    }
-    return out;
-  }, [subfolders, workspace?.databases, workspace?.folders, workspace?.notes, workspace?.whiteboards]);
-
-  const folderItemStats = (fid: string) =>
-    folderStatsById.get(fid) || {
-      total: 0,
-      countLabel: '0 items',
-      hasFolders: false,
-      hasCols: false,
-      hasBoards: false,
-      sheetCount: 0,
-      previewKind: 'empty' as const,
-      previewTitle: '',
-      previewExcerpt: '',
-      previewNoteId: null,
-      previewNoteUpdatedAt: 0,
-      previewColRows: [] as string[],
-      previewBoardSvg: '',
-      previewSubfolders: [] as Array<{ name: string; count: number }>,
-    };
+  const folderStatsById = useMemo(
+    () => computeFolderStatsById(subfolders, workspace),
+    [subfolders, workspace],
+  );
+  const folderItemStats = (fid: string) => folderStatsById.get(fid) || EMPTY_FOLDER_STATS;
 
   const folderNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -529,10 +344,7 @@ export default function HomeView({
     const trimmed = draft.trim();
     if (!trimmed) return;
     try {
-      if (kind === 'folder') await api.updateFolder(id, { name: trimmed });
-      else if (kind === 'note') await api.updateNote(id, { title: trimmed });
-      else if (kind === 'col') await api.updateCollection(id, { name: trimmed });
-      else await api.updateWhiteboard(id, { title: trimmed });
+      await renameWorkspaceEntity(api, toEntityKind(kind), id, trimmed);
       await refreshWorkspace();
     } catch (err) {
       pushToast({ kind: 'error', message: `Rename failed: ${err instanceof Error ? err.message : String(err)}` });
@@ -550,7 +362,7 @@ export default function HomeView({
 
   const parseBatchKeys = () =>
     Array.from(selectedKeys).map((k) => {
-      const [kind, id] = k.split(':') as ['note' | 'board' | 'col' | 'folder', string];
+      const [kind, id] = k.split(':') as [HomeItemKind, string];
       return { kind, id };
     });
 
@@ -569,10 +381,7 @@ export default function HomeView({
     let failed = 0;
     for (const it of items) {
       try {
-        if (it.kind === 'note') await api.deleteNote(it.id);
-        else if (it.kind === 'board') await api.deleteWhiteboard(it.id);
-        else if (it.kind === 'col') await api.deleteCollection(it.id);
-        else await api.deleteFolder(it.id);
+        await deleteWorkspaceEntity(api, toEntityKind(it.kind), it.id);
         succeeded.push(it);
       } catch {
         failed++;
@@ -595,10 +404,7 @@ export default function HomeView({
         let undoFailed = 0;
         for (const it of succeeded) {
           try {
-            if (it.kind === 'note') await api.restoreNote(it.id);
-            else if (it.kind === 'board') await api.restoreWhiteboard(it.id);
-            else if (it.kind === 'col') await api.restoreCollection(it.id);
-            else await api.restoreFolder(it.id);
+            await restoreWorkspaceEntity(api, toEntityKind(it.kind), it.id);
           } catch {
             undoFailed++;
           }
@@ -642,10 +448,7 @@ export default function HomeView({
     let failed = 0;
     for (const it of items) {
       try {
-        if (it.kind === 'note') await api.updateNote(it.id, { hidden: true });
-        else if (it.kind === 'board') await api.updateWhiteboard(it.id, { hidden: true });
-        else if (it.kind === 'col') await api.updateCollection(it.id, { hidden: true });
-        else await api.updateFolder(it.id, { hidden: true });
+        await setWorkspaceEntityHidden(api, toEntityKind(it.kind), it.id, true);
         succeeded.push(it);
       } catch {
         failed++;
@@ -668,10 +471,7 @@ export default function HomeView({
         let undoFailed = 0;
         for (const it of succeeded) {
           try {
-            if (it.kind === 'note') await api.updateNote(it.id, { hidden: false });
-            else if (it.kind === 'board') await api.updateWhiteboard(it.id, { hidden: false });
-            else if (it.kind === 'col') await api.updateCollection(it.id, { hidden: false });
-            else await api.updateFolder(it.id, { hidden: false });
+            await setWorkspaceEntityHidden(api, toEntityKind(it.kind), it.id, false);
           } catch {
             undoFailed++;
           }
@@ -684,16 +484,13 @@ export default function HomeView({
     });
   };
 
-  const handleMoveItems = async (items: Array<{ kind: 'note' | 'board' | 'col' | 'folder'; id: string }>, targetFolderId: string | null) => {
+  const handleMoveItems = async (items: Array<{ kind: HomeItemKind; id: string }>, targetFolderId: string | null) => {
     let ok = 0;
     let failed = 0;
     for (const it of items) {
       if (it.kind === 'folder' && it.id === targetFolderId) continue;
       try {
-        if (it.kind === 'note') await api.updateNote(it.id, targetFolderId ? { folder_id: targetFolderId } : { clear_folder: true });
-        else if (it.kind === 'board') await api.updateWhiteboard(it.id, { folder_id: targetFolderId });
-        else if (it.kind === 'col') await api.updateCollection(it.id, { folder_id: targetFolderId });
-        else await api.updateFolder(it.id, targetFolderId ? { parent_id: targetFolderId } : { clear_parent: true });
+        await moveWorkspaceEntityToFolder(api, toEntityKind(it.kind), it.id, targetFolderId);
         ok++;
       } catch {
         failed++;
@@ -711,7 +508,7 @@ export default function HomeView({
     }
   };
 
-  const openCardMenuAt = (e: React.MouseEvent, item: Omit<CardMenuState, 'x' | 'y'>) => {
+  const openCardMenuAt = (e: React.MouseEvent, item: HomeCardMenuTarget) => {
     e.stopPropagation();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setCardMenu({
@@ -721,18 +518,10 @@ export default function HomeView({
     });
   };
 
-  const folderChain = useMemo(() => {
-    if (!currentFolder || !workspace) return [];
-    const chain: typeof workspace.folders = [];
-    let cur: (typeof workspace.folders)[number] | undefined = currentFolder;
-    const seen = new Set<string>();
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id);
-      chain.unshift(cur);
-      cur = cur.parent_id ? workspace.folders.find((f) => f.id === cur!.parent_id && !f.deleted_at) : undefined;
-    }
-    return chain;
-  }, [currentFolder, workspace]);
+  const folderChain = useMemo(
+    () => (currentFolder ? buildFolderChain(currentFolder.id, workspace?.folders) : []),
+    [currentFolder, workspace?.folders],
+  );
 
   const totalBrowseItems = subfolders.length + interleavedItems.length;
   const sortLabel = sortField === 'created' ? 'Date created' : sortField === 'title' ? 'Title' : 'Last edited';
@@ -882,22 +671,7 @@ export default function HomeView({
     return q ? raw.filter((t) => t.label.toLowerCase().includes(q)) : raw;
   }, [tagFilterQuery, workspace?.tags]);
 
-  const cardCheckbox = (key: BatchItemKey, checked: boolean, posClass: string) =>
-    batchMode ? (
-      <span
-        onClick={(e) => {
-          e.stopPropagation();
-          toggleSelectKey(key);
-        }}
-        className={`absolute z-30 inline-flex h-[16px] w-[16px] items-center justify-center rounded-[5px] border transition-colors ${posClass} ${
-          checked
-            ? 'border-[var(--mote-accent)] bg-[var(--mote-accent)] text-white'
-            : 'border-[var(--mote-border-strong)] bg-white/85 dark:bg-slate-900/75'
-        }`}
-      >
-        {checked && <Check className="h-3 w-3 stroke-[2.5]" />}
-      </span>
-    ) : null;
+  const blobUrl = (sha: string, width?: number) => api.blobUrl(sha, width);
 
   return (
     <div
@@ -1430,22 +1204,11 @@ export default function HomeView({
                         {batchMode && <Checkbox checked={checked} onChange={() => toggleSelectKey(bKey)} onClick={(e) => e.stopPropagation()} />}
                         <Folder className="h-[18px] w-[18px] shrink-0 text-[var(--mote-fg)] opacity-80" />
                         {renamingItem?.kind === 'folder' && renamingItem.id === f.id ? (
-                          <input
-                            autoFocus
+                          <InlineCardRenameInput
                             value={renamingItem.draft}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
-                            onBlur={() => void commitRenameItem()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void commitRenameItem();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setRenamingItem(null);
-                              }
-                            }}
+                            onChange={(draft) => setRenamingItem({ ...renamingItem, draft })}
+                            onCommit={() => void commitRenameItem()}
+                            onCancel={() => setRenamingItem(null)}
                             className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)]"
                           />
                         ) : (
@@ -1485,7 +1248,17 @@ export default function HomeView({
                   return (
                     <div
                       key={bKey}
-                      onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
+                      onMouseEnter={() => {
+                        if (it.kind === 'note') {
+                          preloadRouteChunk('note');
+                          void prefetchNote(it.id);
+                        } else if (it.kind === 'board') {
+                          preloadRouteChunk('whiteboard');
+                          void prefetchWhiteboard(api, it.id);
+                        } else {
+                          preloadRouteChunk('collection');
+                        }
+                      }}
                       onClick={(e) => {
                         if (batchMode) return toggleSelectKey(bKey);
                         if (it.kind === 'col') navigate({ kind: 'collection', collectionId: it.id }, { split: e.metaKey || e.ctrlKey });
@@ -1506,22 +1279,11 @@ export default function HomeView({
                           <FileText className="h-[18px] w-[18px] shrink-0 text-[var(--mote-muted)]" />
                         )}
                         {renamingItem?.kind === it.kind && renamingItem.id === it.id ? (
-                          <input
-                            autoFocus
+                          <InlineCardRenameInput
                             value={renamingItem.draft}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
-                            onBlur={() => void commitRenameItem()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void commitRenameItem();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setRenamingItem(null);
-                              }
-                            }}
+                            onChange={(draft) => setRenamingItem({ ...renamingItem, draft })}
+                            onCommit={() => void commitRenameItem()}
+                            onCancel={() => setRenamingItem(null)}
                             className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[14px] font-medium leading-[20px] text-[var(--mote-fg)]"
                           />
                         ) : (
@@ -1598,629 +1360,117 @@ export default function HomeView({
             >
               {/* 1. 6-Tone Deterministic Pastel Liquid Glass Folder Pockets (1:1 backup/mygo-0.1.1 folder_card.go) */}
               {subfolders.map((f) => {
-                const stats = folderItemStats(f.id);
-                const tone = folderToneForID(f.id, isDark);
                 const bKey: BatchItemKey = `folder:${f.id}`;
-                const checked = selectedKeys.has(bKey);
                 return (
-                  <div
+                  <HomeFolderCard
                     key={f.id}
+                    folder={f}
+                    stats={folderItemStats(f.id)}
+                    isDark={isDark}
+                    batchMode={batchMode}
+                    checked={selectedKeys.has(bKey)}
+                    renamingDraft={renamingItem?.kind === 'folder' && renamingItem.id === f.id ? renamingItem.draft : null}
+                    notePreviews={notePreviews}
+                    blobUrl={blobUrl}
                     onClick={() => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'home', folderId: f.id }))}
-                    className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] ${
-                      checked ? '' : 'hover:-translate-y-[3px] active:-translate-y-[1px] active:scale-[0.988] active:duration-[90ms]'
-                    }`}
-                  >
-                    {cardCheckbox(bKey, checked, 'top-[28px] left-[12px]')}
-
-                    {/* Refined 6-Tone Ear-Tab Back-Plate (r=20, soft calibrated glass stroke) */}
-                    <svg
-                      aria-hidden
-                      viewBox="0 0 250 300"
-                      className="pointer-events-none absolute inset-0 h-full w-full"
-                    >
-                      <defs>
-                        <linearGradient id={`folder-bg-${f.id}`} x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={tone.backTop} />
-                          <stop offset="100%" stopColor={tone.backBottom} />
-                        </linearGradient>
-                      </defs>
-                      <path
-                        d="M 20 1 H 80 C 95 1 99 17 114 17 H 230 C 240.5 17 249 25.5 249 36 V 280 C 249 290.5 240.5 299 230 299 H 20 C 9.5 299 1 290.5 1 280 V 20 C 1 9.5 9.5 1 20 1 Z"
-                        fill={`url(#folder-bg-${f.id})`}
-                        stroke={checked ? 'var(--mote-accent)' : tone.backStroke}
-                        strokeWidth={checked ? '1.5' : '0.75'}
-                      />
-                    </svg>
-
-                    {/* Dynamic 0..3 Peeking Paper Sheets (taller 72% height + soft bottom optical fade — never hard-chopped) */}
-                    {stats.sheetCount > 0 ? (
-                      <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
-                        {stats.sheetCount >= 3 && (
-                          <div
-                            className="absolute left-[10%] top-[10.5%] h-[70%] w-[80%] -translate-x-[3%] -rotate-[2.6deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.84] p-[11px] transition-transform duration-[360ms] ease-[var(--mote-ease-spring)] group-hover:-translate-x-[5.4%] group-hover:-translate-y-[4.5%] group-hover:-rotate-[4.6deg] dark:border-white/[0.08] dark:bg-[#1c263b]/[0.76]"
-                          >
-                            <div className="h-[4px] w-[52%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
-                            <div className="mt-[6px] space-y-[5px]">
-                              <div className="h-[3px] w-[84%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
-                              <div className="h-[3px] w-[72%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
-                            </div>
-                          </div>
-                        )}
-                        {stats.sheetCount >= 2 && (
-                          <div
-                            className="absolute left-[10%] top-[12.5%] h-[70%] w-[80%] translate-x-[2.6%] rotate-[2.1deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.88] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.06)] transition-transform duration-[320ms] ease-[var(--mote-ease-spring)] group-hover:translate-x-[5%] group-hover:-translate-y-[5%] group-hover:rotate-[3.9deg] dark:border-white/[0.09] dark:bg-[#1d273d]/[0.84] dark:shadow-[0_4px_12px_rgba(0,0,0,0.34)]"
-                          >
-                            <div className="h-[4px] w-[58%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
-                            <div className="mt-[6px] space-y-[5px]">
-                              <div className="h-[3px] w-[88%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
-                              <div className="h-[3px] w-[74%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Front Paper Sheet: 4 Live Recursive Preview Modes with soft bottom fade into frosted pocket */}
-                        <div className="absolute left-[10%] top-[14.8%] h-[72%] w-[80%] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.07] bg-white/[0.95] px-[12px] py-[11px] shadow-[0_4px_12px_rgba(15,23,42,0.07)] transition-transform duration-[280ms] ease-[var(--mote-ease-spring)] group-hover:-translate-y-[6%] dark:border-white/[0.10] dark:bg-[#192236]/[0.93] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38)]">
-                          <div className="mote-paper-fade h-full overflow-hidden">
-                            {stats.previewKind === 'note' && (
-                              <>
-                                <div className="truncate text-[11.5px] font-semibold leading-[15px] text-[var(--mote-fg)]">
-                                  {stats.previewTitle}
-                                </div>
-                                {stats.previewNoteId && (notePreviews[stats.previewNoteId]?.blocks.length || 0) > 0 ? (
-                                  <div className="mt-[4px] overflow-hidden">
-                                    <MiniNotePreview
-                                      blocks={notePreviews[stats.previewNoteId].blocks}
-                                      maxBlocks={6}
-                                      compact
-                                      isDark={isDark}
-                                      blobUrl={(sha) => api.blobUrl(sha, 240)}
-                                    />
-                                  </div>
-                                ) : stats.previewExcerpt ? (
-                                  <p className="mt-[4px] line-clamp-5 text-[8.5px] leading-[12.5px] text-[var(--mote-muted)]">
-                                    {stats.previewExcerpt}
-                                  </p>
-                                ) : (
-                                  <div className="mt-2 space-y-1.5 opacity-50">
-                                    <div className="h-1.5 w-4/5 rounded-full bg-[var(--mote-muted)]/35" />
-                                    <div className="h-1.5 w-3/5 rounded-full bg-[var(--mote-muted)]/25" />
-                                  </div>
-                                )}
-                              </>
-                            )}
-
-                            {stats.previewKind === 'col' && (
-                              <div className="flex flex-col gap-[4px]">
-                                <div className="flex items-center gap-[4px]">
-                                  <Layers className="h-[11px] w-[11px] shrink-0 text-[var(--mote-accent)]" />
-                                  <span className="truncate text-[11px] font-semibold leading-[14px] text-[var(--mote-fg)]">
-                                    {stats.previewTitle}
-                                  </span>
-                                </div>
-                                <div className="overflow-hidden rounded-[6px] border-[0.5px] border-[var(--mote-border)]">
-                                  <div className="bg-[var(--mote-surface-subtle)] px-[6px] py-[2.5px] text-[7.5px] text-[var(--mote-placeholder)]">
-                                    Name
-                                  </div>
-                                  {stats.previewColRows.length > 0 ? (
-                                    stats.previewColRows.map((rowTitle, ri) => (
-                                      <div
-                                        key={ri}
-                                        className="truncate border-t-[0.5px] border-[var(--mote-border)] px-[6px] py-[3px] text-[8px] font-medium text-[var(--mote-fg)]"
-                                      >
-                                        {rowTitle}
-                                      </div>
-                                    ))
-                                  ) : (
-                                    <div className="border-t-[0.5px] border-[var(--mote-border)] px-[6px] py-[3px] text-[8px] text-[var(--mote-placeholder)]">
-                                      Empty
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {stats.previewKind === 'board' && (
-                              <div className="flex flex-col gap-[5px]">
-                                <div className="flex items-center gap-[4px]">
-                                  <Shapes className="h-[11px] w-[11px] shrink-0 text-[var(--mote-muted)]" />
-                                  <span className="truncate text-[11px] font-semibold leading-[14px] text-[var(--mote-fg)]">
-                                    {stats.previewTitle}
-                                  </span>
-                                </div>
-                                <div className="flex h-[92px] w-full items-center justify-center overflow-hidden rounded-[8px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-[5px]">
-                                  {stats.previewBoardSvg ? (
-                                    <div
-                                      className="h-full w-full [&>svg]:h-full [&>svg]:w-full"
-                                      dangerouslySetInnerHTML={{ __html: adaptSvgForDarkMode(stats.previewBoardSvg, isDark) }}
-                                    />
-                                  ) : (
-                                    <Shapes className="h-4 w-4 text-[var(--mote-muted)]/60" />
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
-                            {stats.previewKind === 'subfolders' && (
-                              <div className="space-y-[6px]">
-                                {stats.previewSubfolders.map((sf, sfi) => (
-                                  <div key={sfi} className="flex items-center gap-[5px]">
-                                    <Folder className="h-[10.5px] w-[10.5px] shrink-0" style={{ color: tone.accent }} />
-                                    <span className="min-w-0 flex-1 truncate text-[9.5px] font-medium text-[var(--mote-fg)]">
-                                      {sf.name}
-                                    </span>
-                                    <span className="shrink-0 text-[8px] tabular-nums text-[var(--mote-muted)]">
-                                      {sf.count}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="pointer-events-none absolute inset-0 z-10">
-                        <div className="absolute left-[13%] top-[20%] flex h-[44%] w-[74%] items-center justify-center rounded-[12px] border border-dashed border-black/[0.08] dark:border-white/[0.10]">
-                          <span className="text-[10px] font-medium text-[var(--mote-muted)]/65">Empty</span>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Lower 32% Refined Frosted Acrylic Pocket (low silhouette, soft hairline specular, zero glaring white rim) */}
-                    <div
-                      className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] group-hover:translate-y-[1.5px]"
-                      style={{
-                        background: `linear-gradient(180deg, ${tone.pocketRawTop} 0%, ${tone.pocketRawMid} 52%, ${tone.pocketRawBottom} 100%)`,
-                        WebkitBackdropFilter: 'blur(16px) saturate(165%)',
-                        backdropFilter: 'blur(16px) saturate(165%)',
-                        border: checked ? '1.6px solid var(--mote-accent)' : `0.75px solid ${tone.rim}`,
-                        boxShadow: isDark
-                          ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 10px 24px -6px rgba(0,0,0,0.42)'
-                          : 'inset 0 1.25px 0 rgba(255,255,255,0.92), 0 8px 20px -6px rgba(15,23,42,0.09)',
-                      }}
-                    >
-                      {/* Whisper-soft diagonal optical sheen */}
-                      <div
-                        aria-hidden
-                        className="pointer-events-none absolute inset-0"
-                        style={{
-                          background: isDark
-                            ? 'linear-gradient(135deg, rgba(255,255,255,0.07) 0%, transparent 48%, rgba(255,255,255,0.03) 100%)'
-                            : 'linear-gradient(135deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.18) 100%)',
-                        }}
-                      />
-
-                      <div className="relative flex items-end justify-between gap-2">
-                        <div className="min-w-0">
-                          {renamingItem?.kind === 'folder' && renamingItem.id === f.id ? (
-                            <input
-                              autoFocus
-                              value={renamingItem.draft}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
-                              onBlur={() => void commitRenameItem()}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  void commitRenameItem();
-                                } else if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setRenamingItem(null);
-                                }
-                              }}
-                              className="mote-inline-input w-full rounded-[6px] px-1.5 -mx-1.5 text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)]"
-                            />
-                          ) : (
-                            <div className="truncate text-[14.5px] font-semibold leading-[19px] text-[var(--mote-fg)]">
-                              {f.name}
-                            </div>
-                          )}
-                          <div className="mt-0.5 flex items-center gap-[6px] text-[11.5px] leading-[15px] text-[var(--mote-muted)]">
-                            <span>{stats.countLabel}</span>
-                            {(stats.hasFolders || stats.hasCols || stats.hasBoards) && (
-                              <span className="inline-flex items-center gap-[3.5px] opacity-72">
-                                {stats.hasFolders && <Folder className="h-[10px] w-[10px]" />}
-                                {stats.hasCols && <Layers className="h-[10px] w-[10px]" />}
-                                {stats.hasBoards && <Shapes className="h-[10px] w-[10px]" />}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {!batchMode && (
-                          <button
-                            type="button"
-                            onClick={(e) => openCardMenuAt(e, { kind: 'folder', id: f.id, label: f.name })}
-                            className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/8 hover:text-[var(--mote-fg)] dark:hover:bg-white/12 cursor-pointer"
-                          >
-                            <MoreHorizontal className="h-[15px] w-[15px]" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                    onToggleSelect={() => toggleSelectKey(bKey)}
+                    onRenameChange={(draft) => setRenamingItem((prev) => (prev ? { ...prev, draft } : null))}
+                    onRenameCommit={() => void commitRenameItem()}
+                    onRenameCancel={() => setRenamingItem(null)}
+                    onOpenMenu={openCardMenuAt}
+                  />
                 );
               })}
 
               {/* 2. Interleaved Collections, Canvases & Notes (all 5:6 aspect ratio) */}
               {interleavedItems.map((it) => {
+                const bKey: BatchItemKey = `${it.kind}:${it.id}`;
+                const checked = selectedKeys.has(bKey);
+                const renamingDraft = renamingItem?.kind === it.kind && renamingItem.id === it.id ? renamingItem.draft : null;
+
                 if (it.kind === 'col') {
                   const c = it.data;
-                  const colRecords = (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === c.id);
-                  const colProps = (workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id);
-                  const badgeProp = colProps.find((p) => p.type === 'select' || p.type === 'status') ?? null;
-                  const dateProp = colProps.find((p) => p.type === 'date') ?? null;
-                  const badgeOpts = badgeProp ? parsePropertyConfig(badgeProp.config_json).options : [];
-                  const bKey: BatchItemKey = `col:${c.id}`;
-                  const checked = selectedKeys.has(bKey);
-
                   return (
-                    <div
+                    <HomeCollectionCard
                       key={bKey}
+                      collection={c}
+                      records={(workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === c.id)}
+                      properties={(workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id)}
+                      propValByNote={propValByNote}
+                      isDark={isDark}
+                      batchMode={batchMode}
+                      checked={checked}
+                      renamingDraft={renamingDraft}
                       onClick={(e) =>
                         batchMode
                           ? toggleSelectKey(bKey)
                           : navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })
                       }
-                      className="group relative aspect-[5/6] cursor-pointer pt-[7px]"
-                    >
-                      {/* Signature Peeking Offset Lavender-Glass Ledger Back-Sheet (1:1 home_cards.go: 0.75px border, -1px hover) */}
-                      <div
-                        aria-hidden
-                        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] group-hover:-translate-y-[1px]"
-                        style={{
-                          background: isDark ? 'rgba(114, 92, 184, 0.24)' : 'rgba(164, 146, 228, 0.24)',
-                          borderColor: isDark ? 'rgba(196, 181, 253, 0.16)' : 'rgba(124, 104, 198, 0.16)',
-                        }}
-                      />
-
-                      <div
-                        className={`mote-card relative flex h-full flex-col overflow-hidden rounded-[22px] ${
-                          checked
-                            ? 'shadow-[0_0_0_1.6px_var(--mote-accent),0_0_0_3.5px_var(--mote-accent-soft)]'
-                            : 'mote-card-interactive'
-                        }`}
-                      >
-                        {cardCheckbox(bKey, checked, 'top-[12px] left-[12px]')}
-
-                        {/* Full-Bleed Subtle Top Header Band (0.5px bottom border, 1:1 home_cards.go) */}
-                        <div className="relative flex items-center justify-between gap-2 border-b-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] py-[10px] pr-[12px] pl-[14px]">
-                          <div className={`flex min-w-0 items-center gap-[8px] ${batchMode ? 'pl-[22px]' : ''}`}>
-                            <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--mote-accent-soft)] text-[#007aff] dark:text-[#93c5fd]">
-                              <Layers className="h-[12.5px] w-[12.5px]" />
-                            </span>
-                            {renamingItem?.kind === 'col' && renamingItem.id === c.id ? (
-                              <input
-                                autoFocus
-                                value={renamingItem.draft}
-                                onClick={(e) => e.stopPropagation()}
-                                onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
-                                onBlur={() => void commitRenameItem()}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    void commitRenameItem();
-                                  } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setRenamingItem(null);
-                                  }
-                                }}
-                                className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]"
-                              />
-                            ) : (
-                              <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
-                                {c.name}
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`inline-flex h-[20px] w-[24px] shrink-0 items-center justify-end text-[11px] tabular-nums text-[var(--mote-muted)] transition-opacity ${
-                              batchMode ? '' : 'group-hover:opacity-0'
-                            }`}
-                          >
-                            {colRecords.length}
-                          </span>
-                          {!batchMode && (
-                            <button
-                              type="button"
-                              onClick={(e) => openCardMenuAt(e, { kind: 'col', id: c.id, label: c.name })}
-                              className="absolute top-[8px] right-[8px] inline-flex h-[24px] w-[24px] items-center justify-center rounded-full border-[0.75px] border-[rgba(15,23,42,0.10)] bg-white/88 text-[var(--mote-muted)] opacity-0 shadow-[0_1px_3px_rgba(15,23,42,0.08)] transition-opacity group-hover:opacity-100 hover:text-[var(--mote-fg)] dark:border-[rgba(226,232,240,0.14)] dark:bg-[#1e2a42]/86 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)] cursor-pointer"
-                            >
-                              <MoreHorizontal className="h-[15px] w-[15px]" />
-                            </button>
-                          )}
-                        </div>
-
-                        {/* 3-Column Miniature Table Preview (1:1 home_cards.go: 8px normal-case header, 3.5px row pad, 8.5px titles) */}
-                        <div className="flex min-h-0 flex-1 flex-col gap-[3px] px-[12px] py-[8px]">
-                          <div className="flex items-center gap-[4px] border-b-[0.5px] border-[var(--mote-border)] pb-[4px] text-[8px] font-normal text-[var(--mote-placeholder)]">
-                            <span className="min-w-0 flex-1 truncate">Name</span>
-                            {badgeProp && <span className="w-[46px] shrink-0 truncate">{badgeProp.name}</span>}
-                            <span className="shrink-0 truncate text-right">{dateProp ? dateProp.name : 'Updated'}</span>
-                          </div>
-                          {colRecords.length === 0 ? (
-                            <div className="py-[10px] text-[9px] leading-[13px] text-[var(--mote-placeholder)]">
-                              No records yet
-                            </div>
-                          ) : (
-                            <div className="flex flex-col">
-                              {colRecords.slice(0, 5).map((rec) => {
-                                const recProps = propValByNote.get(rec.id);
-                                const rawBadge = badgeProp ? unwrapPropValue(recProps?.[badgeProp.id]?.value_json) : null;
-                                const opt = badgeProp ? resolveOption(badgeOpts, rawBadge) : null;
-                                const dotCls = opt ? resolveOptionDotClass(opt.color, opt.label) : 'bg-[var(--mote-muted)]/40';
-                                const rawDate = dateProp ? unwrapPropValue(recProps?.[dateProp.id]?.value_json) : null;
-                                const dateLabel = rawDate
-                                  ? formatHumanDate(String(rawDate)).label
-                                  : formatRelativeTime(rec.updated_at);
-                                return (
-                                  <div key={rec.id} className="flex items-center gap-[4px] border-b-[0.5px] border-[var(--mote-border)]/75 py-[3.5px] last:border-b-0">
-                                    <span className="min-w-0 flex-1 truncate text-[8.5px] font-medium text-[var(--mote-fg)]">
-                                      {rec.title || 'Untitled'}
-                                    </span>
-                                    {badgeProp && (
-                                      <span className="inline-flex w-[46px] shrink-0 items-center gap-[3px] truncate text-[8px] text-[var(--mote-muted)]">
-                                        {opt && <span className={`h-[5px] w-[5px] shrink-0 rounded-full ${dotCls}`} />}
-                                        <span className="truncate">{opt?.label || '—'}</span>
-                                      </span>
-                                    )}
-                                    <span className="shrink-0 truncate text-right text-[8px] tabular-nums text-[var(--mote-placeholder)]">
-                                      {dateLabel}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
+                      onToggleSelect={() => toggleSelectKey(bKey)}
+                      onRenameChange={(draft) => setRenamingItem((prev) => (prev ? { ...prev, draft } : null))}
+                      onRenameCommit={() => void commitRenameItem()}
+                      onRenameCancel={() => setRenamingItem(null)}
+                      onOpenMenu={openCardMenuAt}
+                    />
                   );
                 }
 
                 if (it.kind === 'board') {
                   const w = it.data;
-                  const bKey: BatchItemKey = `board:${w.id}`;
-                  const checked = selectedKeys.has(bKey);
-                  const adapted = w.thumbnail_svg ? adaptSvgForDarkMode(w.thumbnail_svg, isDark) : '';
                   return (
-                    <div
+                    <HomeCanvasCard
                       key={bKey}
+                      whiteboard={w}
+                      isDark={isDark}
+                      batchMode={batchMode}
+                      checked={checked}
+                      renamingDraft={renamingDraft}
+                      onHover={() => {
+                        preloadRouteChunk('whiteboard');
+                        void prefetchWhiteboard(api, w.id);
+                      }}
                       onClick={(e) =>
                         batchMode
                           ? toggleSelectKey(bKey)
                           : navigate({ kind: 'whiteboard', whiteboardId: w.id }, { split: e.metaKey || e.ctrlKey })
                       }
-                      className={`mote-card group relative flex aspect-[5/6] cursor-pointer flex-col gap-[6px] overflow-hidden rounded-[22px] pt-[13px] pr-[13px] pb-[8px] pl-[13px] ${
-                        checked
-                          ? 'shadow-[0_0_0_1.6px_var(--mote-accent),0_0_0_3.5px_var(--mote-accent-soft)]'
-                          : 'mote-card-interactive'
-                      }`}
-                    >
-                      {cardCheckbox(bKey, checked, 'top-[16px] left-[14px]')}
-
-                      {!batchMode && (
-                        <button
-                          type="button"
-                          onClick={(e) => openCardMenuAt(e, { kind: 'board', id: w.id, label: w.title, pinned: Boolean(w.pinned) })}
-                          className="absolute top-[8px] right-[8px] z-20 inline-flex h-[24px] w-[24px] items-center justify-center rounded-full border-[0.75px] border-[rgba(15,23,42,0.10)] bg-white/88 text-[var(--mote-muted)] opacity-0 shadow-[0_1px_3px_rgba(15,23,42,0.08)] transition-opacity group-hover:opacity-100 hover:text-[var(--mote-fg)] dark:border-[rgba(226,232,240,0.14)] dark:bg-[#1e2a42]/86 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)] cursor-pointer"
-                        >
-                          <MoreHorizontal className="h-[15px] w-[15px]" />
-                        </button>
-                      )}
-
-                      {/* 1. Top Header Row: Title (left), Shapes icon cross-fades cleanly with hover ⋯ button (0pt reflow) */}
-                      <div className={`flex items-center justify-between gap-1.5 ${batchMode ? 'pl-[24px]' : ''}`}>
-                        {renamingItem?.kind === 'board' && renamingItem.id === w.id ? (
-                          <input
-                            autoFocus
-                            value={renamingItem.draft}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
-                            onBlur={() => void commitRenameItem()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void commitRenameItem();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setRenamingItem(null);
-                              }
-                            }}
-                            className="mote-inline-input min-w-0 flex-1 rounded-[6px] px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]"
-                          />
-                        ) : (
-                          <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
-                            {w.title}
-                          </span>
-                        )}
-                        <Shapes
-                          className={`h-[13px] w-[13px] shrink-0 text-[var(--mote-muted)] transition-opacity ${
-                            batchMode ? '' : 'group-hover:opacity-0'
-                          }`}
-                        />
-                      </div>
-
-                      {/* 2. Inset Studio Artboard Frame (p=3px, 4px crop marks, transparent empty placeholder) */}
-                      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[16px] bg-[var(--mote-surface-subtle)] p-[3px]">
-                        <span aria-hidden className="pointer-events-none absolute top-[4px] left-[4px] h-[5px] w-[5px] border-t border-l border-[var(--mote-muted)]/45" />
-                        <span aria-hidden className="pointer-events-none absolute top-[4px] right-[4px] h-[5px] w-[5px] border-t border-r border-[var(--mote-muted)]/45" />
-                        <span aria-hidden className="pointer-events-none absolute bottom-[4px] left-[4px] h-[5px] w-[5px] border-b border-l border-[var(--mote-muted)]/45" />
-                        <span aria-hidden className="pointer-events-none absolute right-[4px] bottom-[4px] h-[5px] w-[5px] border-r border-b border-[var(--mote-muted)]/45" />
-
-                        {adapted ? (
-                          <div className="h-full w-full [&>svg]:h-full [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: adapted }} />
-                        ) : (
-                          <div className="flex flex-col items-center gap-1.5">
-                            <div className="flex h-[46px] w-[68px] items-center justify-center rounded-[8px] border-[0.75px] border-[var(--mote-border)]">
-                              <Shapes className="h-[18px] w-[18px] text-[var(--mote-muted)]" />
-                            </div>
-                            <span className="text-[9.5px] text-[var(--mote-muted)]">Empty canvas</span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* 3. 18px Bottom Footer Strip */}
-                      <div className="flex h-[18px] items-center justify-between gap-2">
-                        <span className="truncate text-[10px] text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100">
-                          Edited {formatRelativeTime(w.updated_at)}
-                        </span>
-                        {w.pinned && (
-                          <span className="inline-flex h-[18px] w-[20px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-amber-soft)] text-[#f59e0b] dark:text-[#fbbf24]">
-                            <Star className="h-[11px] w-[11px]" fill="currentColor" />
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                      onToggleSelect={() => toggleSelectKey(bKey)}
+                      onRenameChange={(draft) => setRenamingItem((prev) => (prev ? { ...prev, draft } : null))}
+                      onRenameCommit={() => void commitRenameItem()}
+                      onRenameCancel={() => setRenamingItem(null)}
+                      onOpenMenu={openCardMenuAt}
+                    />
                   );
                 }
 
-                // 3. Borderless Craft Miniature Note Card (1:1 home_cards.go)
                 const n = it.data;
-                const bKey: BatchItemKey = `note:${n.id}`;
-                const checked = selectedKeys.has(bKey);
-                const visibleTags = (n.tags || []).slice(0, 2);
-                const extraTags = Math.max(0, (n.tags || []).length - 2);
-                const noteFolderName = n.folder_id ? folderNameById.get(n.folder_id) || '' : '';
                 return (
-                  <div
+                  <HomeNoteCard
                     key={bKey}
-                    onMouseEnter={() => void prefetchNote(n.id)}
+                    note={n}
+                    preview={notePreviews[n.id]}
+                    activeTag={tag}
+                    folderName={n.folder_id ? folderNameById.get(n.folder_id) || '' : ''}
+                    isDark={isDark}
+                    batchMode={batchMode}
+                    checked={checked}
+                    renamingDraft={renamingDraft}
+                    blobUrl={blobUrl}
+                    onHover={() => {
+                      preloadRouteChunk('note');
+                      void prefetchNote(n.id);
+                    }}
                     onClick={(e) => {
                       if (batchMode) toggleSelectKey(bKey);
                       else navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
                     }}
-                    style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }}
-                    className={`mote-card group relative flex aspect-[5/6] cursor-pointer flex-col justify-between gap-[5px] overflow-hidden rounded-[22px] pt-[14px] pr-[15px] pb-[8px] pl-[15px] ${
-                      checked
-                        ? 'shadow-[0_0_0_1.6px_var(--mote-accent),0_0_0_3.5px_var(--mote-accent-soft)]'
-                        : 'mote-card-interactive'
-                    }`}
-                  >
-                    {cardCheckbox(bKey, checked, 'top-[16px] left-[14px]')}
-
-                    {!batchMode && (
-                      <button
-                        type="button"
-                        onClick={(e) =>
-                          openCardMenuAt(e, { kind: 'note', id: n.id, label: n.title || 'Untitled', pinned: n.pinned })
-                        }
-                        className="absolute top-[8px] right-[8px] z-20 inline-flex h-[24px] w-[24px] items-center justify-center rounded-full border-[0.75px] border-[rgba(15,23,42,0.10)] bg-white/88 text-[var(--mote-muted)] opacity-0 shadow-[0_1px_3px_rgba(15,23,42,0.08)] transition-opacity group-hover:opacity-100 hover:text-[var(--mote-fg)] dark:border-[rgba(226,232,240,0.14)] dark:bg-[#1e2a42]/86 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)] cursor-pointer"
-                      >
-                        <MoreHorizontal className="h-[15px] w-[15px]" />
-                      </button>
-                    )}
-
-                    <div className="flex min-h-0 flex-1 flex-col gap-[5px] overflow-hidden">
-                      <div className={`${batchMode ? 'pl-[24px]' : 'pr-[22px]'}`}>
-                        {renamingItem?.kind === 'note' && renamingItem.id === n.id ? (
-                          <input
-                            autoFocus
-                            value={renamingItem.draft}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setRenamingItem({ ...renamingItem, draft: e.target.value })}
-                            onBlur={() => void commitRenameItem()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void commitRenameItem();
-                              } else if (e.key === 'Escape') {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setRenamingItem(null);
-                              }
-                            }}
-                            className="mote-inline-input w-full rounded-[6px] px-1.5 -mx-1.5 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]"
-                          />
-                        ) : (
-                          <h3 className="line-clamp-2 text-[13.5px] font-semibold leading-[18px] text-[var(--mote-fg)]">
-                            {n.title || 'Untitled'}
-                          </h3>
-                        )}
-                      </div>
-
-                      {(() => {
-                        const preview = notePreviews[n.id];
-                        const previewBlocks = preview?.blocks || [];
-                        const coverHash = n.cover_blob_hash || preview?.cover_blob_hash || '';
-                        const coverAlreadyInBlocks =
-                          Boolean(coverHash) && previewBlocks.some((b) => b.kind === 'image' && b.blob_hash === coverHash);
-                        const showCover = Boolean(coverHash && !coverAlreadyInBlocks);
-                        return (
-                          <>
-                            {showCover && (
-                              <img
-                                src={api.blobUrl(coverHash, 320)}
-                                alt=""
-                                loading="lazy"
-                                className="h-[54px] w-full shrink-0 rounded-[6px] border-[0.5px] border-[var(--mote-border)] object-cover"
-                              />
-                            )}
-                            <div data-mote-card-preview className="mote-card-fade min-h-0 flex-1 overflow-hidden">
-                              {previewBlocks.length > 0 ? (
-                                <MiniNotePreview
-                                  blocks={previewBlocks}
-                                  maxBlocks={9}
-                                  compact={false}
-                                  isDark={isDark}
-                                  blobUrl={(sha) => api.blobUrl(sha, 320)}
-                                />
-                              ) : n.excerpt ? (
-                                <p className="m-0 text-[9px] leading-[13.5px] text-[var(--mote-muted)]">
-                                  {n.excerpt}
-                                </p>
-                              ) : (
-                                <p className="m-0 text-[9px] leading-[13px] text-[var(--mote-placeholder)]">Empty note</p>
-                              )}
-                            </div>
-                          </>
-                        );
-                      })()}
-                    </div>
-
-                    {/* Borderless 18px Footer: Folder path on Tag view, OR #tag pills / hover "Edited …" + star pill */}
-                    <div className="flex h-[18px] shrink-0 items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-[4px] overflow-hidden">
-                        {tag && noteFolderName ? (
-                          <span className="inline-flex min-w-0 items-center gap-1 text-[10px] text-[var(--mote-muted)]">
-                            <Folder className="h-[10.5px] w-[10.5px] shrink-0" />
-                            <span className="truncate">{noteFolderName}</span>
-                          </span>
-                        ) : visibleTags.length > 0 ? (
-                          <>
-                            {visibleTags.map((t) => (
-                              <button
-                                key={t}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  navigate({ kind: 'home', tag: t });
-                                }}
-                                className={`inline-flex h-[17px] shrink-0 items-center rounded-full border-0 px-[6px] text-[10px] font-medium whitespace-nowrap cursor-pointer ${tagColorClass(t)}`}
-                              >
-                                #{t}
-                              </button>
-                            ))}
-                            {extraTags > 0 && (
-                              <span className="text-[10px] text-[var(--mote-muted)]">+{extraTags}</span>
-                            )}
-                          </>
-                        ) : (
-                          <span className="truncate text-[10px] text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100">
-                            Edited {formatRelativeTime(n.updated_at)}
-                          </span>
-                        )}
-                      </div>
-                      {n.pinned && (
-                        <span className="inline-flex h-[18px] w-[20px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-amber-soft)] text-[#f59e0b] dark:text-[#fbbf24]">
-                          <Star className="h-[11px] w-[11px]" fill="currentColor" />
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                    onToggleSelect={() => toggleSelectKey(bKey)}
+                    onRenameChange={(draft) => setRenamingItem((prev) => (prev ? { ...prev, draft } : null))}
+                    onRenameCommit={() => void commitRenameItem()}
+                    onRenameCancel={() => setRenamingItem(null)}
+                    onOpenMenu={openCardMenuAt}
+                    onSelectTag={(t) => navigate({ kind: 'home', tag: t })}
+                  />
                 );
               })}
             </div>
@@ -2388,10 +1638,7 @@ export default function HomeView({
               onClick={async () => {
                 const { kind, id, label } = cardMenu;
                 setCardMenu(null);
-                if (kind === 'note') await api.updateNote(id, { hidden: true });
-                else if (kind === 'board') await api.updateWhiteboard(id, { hidden: true });
-                else if (kind === 'col') await api.updateCollection(id, { hidden: true });
-                else await api.updateFolder(id, { hidden: true });
+                await setWorkspaceEntityHidden(api, toEntityKind(kind), id, true);
                 await refreshWorkspace();
                 pushToast({ kind: 'info', message: `Moved "${label}" to Hidden` });
               }}
@@ -2405,19 +1652,13 @@ export default function HomeView({
               onClick={async () => {
                 const { kind, id, label } = cardMenu;
                 setCardMenu(null);
-                if (kind === 'note') await api.deleteNote(id);
-                else if (kind === 'board') await api.deleteWhiteboard(id);
-                else if (kind === 'col') await api.deleteCollection(id);
-                else await api.deleteFolder(id);
+                await deleteWorkspaceEntity(api, toEntityKind(kind), id);
                 await refreshWorkspace();
                 pushToast({
                   kind: 'undo',
                   message: `Moved "${label}" to Trash`,
                   onUndo: async () => {
-                    if (kind === 'note') await api.restoreNote(id);
-                    else if (kind === 'board') await api.restoreWhiteboard(id);
-                    else if (kind === 'col') await api.restoreCollection(id);
-                    else await api.restoreFolder(id);
+                    await restoreWorkspaceEntity(api, toEntityKind(kind), id);
                     await refreshWorkspace();
                   },
                 });

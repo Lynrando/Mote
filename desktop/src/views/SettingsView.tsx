@@ -2,23 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Check,
   ChevronRight,
   Code2,
-  Copy,
   ExternalLink,
-  Eye,
   EyeOff,
   FileText,
   Folder,
   FolderOpen,
   History,
-  Layers,
   Lock,
   MoreHorizontal,
   Pencil,
   RotateCw,
-  Shapes,
   Terminal,
   X,
 } from 'lucide-react';
@@ -29,20 +24,20 @@ import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AlertDialog } from '../components/AlertDialog';
 import { Collapsible } from '../components/Collapsible';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
-import { KbdCap, ShortcutKeyGroups } from '../components/ShortcutKeycaps';
 import type { SyncStatus, UpdateStatus } from '../types/mote';
 import { formatRelativeTime, modKey } from '../utils/format';
+import { compactHomePath, friendlySyncError } from '../utils/shortcuts';
 import {
-  DEFAULT_QUICKNOTE_HOTKEY,
-  DEFAULT_SHORTCUTS,
-  SHORTCUT_LABELS,
-  type ShortcutActionId,
-  buildUnifiedShortcutGroups,
-  collectActiveShortcuts,
-  compactHomePath,
-  friendlySyncError,
-  parseRecordedShortcut,
-} from '../utils/shortcuts';
+  BTN_GHOST_SM,
+  BTN_OUTLINE_SM,
+  BTN_OUTLINE_XS,
+  BTN_PRIMARY_SM,
+  DevSnippetBox,
+  PasswordField,
+} from './settings/SettingsPrimitives';
+import { AppearanceTab } from './settings/AppearanceTab';
+import { ShortcutsTab } from './settings/ShortcutsTab';
+import { TrashTab, collectTrashedWorkspaceItems } from './settings/TrashTab';
 
 type LegacyTab = 'appearance' | 'workspace' | 'sync' | 'shortcuts' | 'trash' | 'data' | 'about' | 'sync-data';
 type SettingsTab = 'appearance' | 'sync-data' | 'shortcuts' | 'trash';
@@ -53,221 +48,6 @@ function normalizeTab(t?: LegacyTab): SettingsTab {
   if (t === 'trash') return 'trash';
   if (t === 'workspace' || t === 'sync' || t === 'data' || t === 'about' || t === 'sync-data') return 'sync-data';
   return 'appearance';
-}
-
-/* -------------------------------------------------------------------------- */
-/* Reusable MyGo 0.1.1 Button & Password Field Primitives                     */
-/* -------------------------------------------------------------------------- */
-
-const BTN_OUTLINE_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] bg-white/75 px-[10px] text-[13px] font-medium text-[var(--mote-fg)] shadow-[0_1px_2px_rgba(15,28,56,0.05)] transition-[background-color,border-color,box-shadow,scale] hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
-
-const BTN_OUTLINE_XS =
-  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] border border-[var(--mote-border-strong)] bg-white/75 px-[8px] text-[12px] font-medium text-[var(--mote-fg)] transition-[background-color,border-color,scale] hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
-
-const BTN_PRIMARY_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-[#171717] px-[12px] text-[13px] font-medium text-[#fafafa] transition-[filter,scale,opacity] hover:brightness-115 dark:bg-[#e5e5e5] dark:text-[#171717] dark:hover:brightness-95 active:scale-[0.965] disabled:opacity-50 cursor-pointer';
-
-const BTN_GHOST_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] px-[10px] text-[13px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
-
-const BTN_GHOST_XS =
-  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] px-[8px] text-[12px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
-
-function PasswordField({
-  value,
-  onChange,
-  placeholder,
-  autoFocus,
-  inputRef,
-  onEnter,
-  invalid,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder: string;
-  autoFocus?: boolean;
-  inputRef?: React.RefObject<HTMLInputElement | null>;
-  onEnter?: () => void;
-  invalid?: boolean;
-}) {
-  const [visible, setVisible] = useState(false);
-  return (
-    <div
-      className={`mote-field relative flex h-[32px] w-full items-center rounded-[8px] ${
-        invalid ? 'mote-field-invalid' : ''
-      }`}
-    >
-      <input
-        ref={inputRef}
-        autoFocus={autoFocus}
-        type={visible ? 'text' : 'password'}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && onEnter) {
-            e.preventDefault();
-            onEnter();
-          }
-        }}
-        placeholder={placeholder}
-        className="h-full min-w-0 flex-1 bg-transparent pl-[10px] pr-[30px] text-[12.5px] text-[var(--mote-fg)] placeholder:text-[var(--mote-placeholder)] outline-none"
-      />
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={visible ? 'Hide passphrase' : 'Show passphrase'}
-        onClick={() => setVisible((v) => !v)}
-        className="absolute right-[5px] inline-flex h-[22px] w-[22px] items-center justify-center rounded-[6px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-      >
-        {visible ? <EyeOff className="h-[13px] w-[13px]" /> : <Eye className="h-[13px] w-[13px]" />}
-      </button>
-    </div>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* 1:1 MyGo Appearance Preview Cards (56%->44% diagonal split, no checkmark)  */
-/* -------------------------------------------------------------------------- */
-
-function MiniWindowThemePreview({ mode }: { mode: 'system' | 'light' | 'dark' }) {
-  const renderDesktopMock = (dark: boolean) => (
-    <div
-      className={`absolute inset-0 flex gap-[5px] p-[7px] ${
-        dark
-          ? 'bg-gradient-to-br from-[#0e1526] via-[#121928] to-[#1a1628]'
-          : 'bg-gradient-to-br from-[#eef4fc] via-[#f4f7fc] to-[#f7eff9]'
-      }`}
-    >
-      <div
-        className={`flex w-[32%] flex-col gap-[4px] rounded-[6px] p-[5px] ${
-          dark
-            ? 'bg-white/[0.08] ring-1 ring-inset ring-white/[0.10]'
-            : 'bg-white/75 ring-1 ring-inset ring-black/[0.06]'
-        }`}
-      >
-        <div className="flex items-center gap-[2.5px] pb-[2px]">
-          <span className="h-[4px] w-[4px] rounded-full bg-[#ff5f57]" />
-          <span className="h-[4px] w-[4px] rounded-full bg-[#febc2e]" />
-          <span className="h-[4px] w-[4px] rounded-full bg-[#28c840]" />
-        </div>
-        <div className={`h-[4px] w-full rounded-full ${dark ? 'bg-white/22' : 'bg-black/14'}`} />
-        <div className={`h-[3.5px] w-4/5 rounded-full ${dark ? 'bg-white/12' : 'bg-black/8'}`} />
-        <div className={`h-[3.5px] w-3/4 rounded-full ${dark ? 'bg-white/12' : 'bg-black/8'}`} />
-        <div className={`mt-auto h-[3.5px] w-2/3 rounded-full ${dark ? 'bg-white/10' : 'bg-black/7'}`} />
-      </div>
-
-      <div className="flex flex-1 flex-col gap-[5px] pt-[2px]">
-        <div className="flex items-center justify-between">
-          <div className={`h-[7px] w-[42%] rounded-full ${dark ? 'bg-white/12' : 'bg-white/80'}`} />
-          <div className={`h-[7px] w-[22%] rounded-full ${dark ? 'bg-white/12' : 'bg-white/80'}`} />
-        </div>
-        <div
-          className={`flex flex-1 flex-col gap-[4.5px] rounded-[6px] p-[7px] ${
-            dark
-              ? 'bg-white/[0.06] ring-1 ring-inset ring-white/[0.08]'
-              : 'bg-white/88 ring-1 ring-inset ring-black/[0.05]'
-          }`}
-        >
-          <div className={`h-[5px] w-[58%] rounded-full ${dark ? 'bg-white/45' : 'bg-black/32'}`} />
-          <div className={`h-[3.5px] w-[92%] rounded-full ${dark ? 'bg-white/18' : 'bg-black/12'}`} />
-          <div className={`h-[3.5px] w-[84%] rounded-full ${dark ? 'bg-white/18' : 'bg-black/12'}`} />
-          <div className={`h-[3.5px] w-[66%] rounded-full ${dark ? 'bg-white/14' : 'bg-black/9'}`} />
-        </div>
-      </div>
-    </div>
-  );
-
-  return (
-    <div className="relative h-[104px] w-full overflow-hidden rounded-[8px] border-[0.75px] border-black/10 dark:border-white/12">
-      {mode === 'system' ? (
-        <>
-          {renderDesktopMock(false)}
-          <div
-            className="absolute inset-0"
-            style={{ clipPath: 'polygon(56% 0, 100% 0, 100% 100%, 44% 100%)' }}
-          >
-            {renderDesktopMock(true)}
-          </div>
-          <svg aria-hidden viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full">
-            <line x1="56" y1="0" x2="44" y2="100" stroke="rgba(148,163,184,0.45)" strokeWidth="0.9" vectorEffect="non-scaling-stroke" />
-          </svg>
-        </>
-      ) : (
-        renderDesktopMock(mode === 'dark')
-      )}
-    </div>
-  );
-}
-
-function MiniWindowWidthPreview({ width }: { width: 'standard' | 'wide' | 'full' }) {
-  const colPct = width === 'standard' ? 'w-[46%]' : width === 'wide' ? 'w-[72%]' : 'w-[88%]';
-  const showGuides = width !== 'full';
-  return (
-    <div className="relative flex h-[104px] w-full flex-col overflow-hidden rounded-[8px] border-[0.75px] border-[var(--mote-border)] bg-[var(--mote-surface-solid)]">
-      {/* Subtle window header bar */}
-      <div className="flex h-[16px] shrink-0 items-center gap-[3px] border-b border-[var(--mote-border)]/70 px-[7px]">
-        <span className="h-[4px] w-[4px] rounded-full bg-[#ff5f57]/80" />
-        <span className="h-[4px] w-[4px] rounded-full bg-[#febc2e]/80" />
-        <span className="h-[4px] w-[4px] rounded-full bg-[#28c840]/80" />
-      </div>
-      <div className="relative flex flex-1 flex-col items-center justify-center px-2 py-2">
-        <div
-          className={`flex h-full flex-col justify-center gap-[4.5px] transition-[width] duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-spring)] ${colPct} ${
-            showGuides ? 'border-x border-dashed border-[var(--mote-border)]/80 px-[6px]' : 'px-[4px]'
-          }`}
-        >
-          <div className="h-[5px] w-[52%] rounded-full bg-[var(--mote-fg)]/35" />
-          <div className="h-[3px] w-full rounded-full bg-[var(--mote-fg)]/16" />
-          <div className="h-[3px] w-[92%] rounded-full bg-[var(--mote-fg)]/16" />
-          <div className="h-[3px] w-[78%] rounded-full bg-[var(--mote-fg)]/14" />
-          <div className="mt-[2px] flex h-[14px] w-full items-center gap-[4px] rounded-[4px] border border-[var(--mote-accent)]/25 bg-[var(--mote-accent-soft)]/70 px-[4px]">
-            <span className="h-[7px] w-[2px] rounded-full bg-[var(--mote-accent)]" />
-            <span className="h-[2.5px] w-[62%] rounded-full bg-[var(--mote-accent)]/55" />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* Developer Snippet Box                                                      */
-/* -------------------------------------------------------------------------- */
-
-function DevSnippetBox({
-  label,
-  code,
-  onCopied,
-}: {
-  label: string;
-  code: string;
-  onCopied: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="space-y-[5px]">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px] font-medium text-[var(--mote-muted)]">{label}</span>
-        <button
-          type="button"
-          onClick={async () => {
-            await navigator.clipboard.writeText(code);
-            setCopied(true);
-            onCopied();
-            window.setTimeout(() => setCopied(false), 1500);
-          }}
-          className={`${BTN_GHOST_XS} ${copied ? '!text-emerald-600 dark:!text-emerald-400' : ''}`}
-        >
-          {copied ? <Check key="check" className="mote-icon-pop h-3 w-3 text-emerald-500" /> : <Copy key="copy" className="h-3 w-3" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
-      </div>
-      <pre className="m-0 overflow-x-auto rounded-[12px] border-[0.75px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[9px] font-mono text-[11.5px] leading-[17px] text-[var(--mote-fg)] select-all">
-        {code}
-      </pre>
-    </div>
-  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -325,6 +105,10 @@ export default function SettingsView({
   const syncMenuRef = useRef<HTMLDivElement | null>(null);
   const pass2Ref = useRef<HTMLInputElement | null>(null);
 
+  // Child tab Escape-suppression flags
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [trashDialogOpen, setTrashDialogOpen] = useState(false);
+
   // Recent vaults local list (syncs with context + immediate removal feedback)
   const [recentVaults, setRecentVaults] = useState(vaults?.recent || []);
   useEffect(() => {
@@ -340,44 +124,6 @@ export default function SettingsView({
   // Software updater state
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [restartingUpdate, setRestartingUpdate] = useState(false);
-
-  // Shortcuts recording state (supports editing Quick Note and all in-app shortcuts)
-  const [recordingShortcutId, setRecordingShortcutId] = useState<ShortcutActionId | null>(null);
-  const [hotkeyError, setHotkeyError] = useState<{ id: ShortcutActionId; message: string } | null>(null);
-  const hotkeyBoxRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
-  const saveShortcutBinding = async (id: ShortcutActionId, nextAcc: string, verb: 'updated' | 'disabled' | 'reset') => {
-    const label = SHORTCUT_LABELS[id];
-    if (id === 'quick_note') {
-      await updateDesktopSettings({ quicknote_hotkey: nextAcc });
-    } else {
-      const nextMap: Record<string, string> = { ...(prefs.shortcuts || {}) };
-      if (nextAcc === DEFAULT_SHORTCUTS[id]) {
-        delete nextMap[id];
-      } else {
-        nextMap[id] = nextAcc;
-      }
-      await updatePrefs({ shortcuts: nextMap });
-    }
-    pushToast({
-      kind: verb === 'disabled' ? 'info' : 'success',
-      message:
-        verb === 'disabled'
-          ? `${label} shortcut disabled`
-          : verb === 'reset'
-            ? `${label} reset to default`
-            : `${label} shortcut updated`,
-    });
-  };
-
-  // Trash confirmation AlertDialogs
-  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
-  const [confirmPermanentItem, setConfirmPermanentItem] = useState<{
-    kind: 'note' | 'folder' | 'collection' | 'whiteboard';
-    id: string;
-    label: string;
-  } | null>(null);
-  const [trashBusy, setTrashBusy] = useState(false);
 
   const loadSyncStatus = async () => {
     try {
@@ -410,68 +156,23 @@ export default function SettingsView({
     return () => window.clearInterval(timer);
   }, [api, updateStatus?.state]);
 
-  // Click-outside for Sync ⋯ menu and active shortcut recording box
+  // Click-outside for Sync ⋯ menu
   useEffect(() => {
-    if (!syncMenuOpen && !recordingShortcutId) return;
+    if (!syncMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (syncMenuOpen && syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
+      if (syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
         setSyncMenuOpen(false);
-      }
-      if (recordingShortcutId) {
-        const box = hotkeyBoxRefs.current[recordingShortcutId];
-        if (!box || !box.contains(e.target as Node)) {
-          setRecordingShortcutId(null);
-          setHotkeyError(null);
-        }
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [recordingShortcutId, syncMenuOpen]);
-
-  // Unified click-to-record handler for Quick Note and all in-app shortcuts
-  useEffect(() => {
-    if (!recordingShortcutId) return;
-    const activeBindings = collectActiveShortcuts(prefs.shortcuts, desktopSettings.quicknote_hotkey);
-    const onKey = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const res = parseRecordedShortcut(e, { editingId: recordingShortcutId, activeBindings });
-      if (res.action === 'ignore') return;
-      if (res.action === 'cancel') {
-        setRecordingShortcutId(null);
-        setHotkeyError(null);
-        return;
-      }
-      if (res.action === 'clear') {
-        const targetId = recordingShortcutId;
-        setRecordingShortcutId(null);
-        setHotkeyError(null);
-        void saveShortcutBinding(targetId, '', 'disabled');
-        return;
-      }
-      if (res.action === 'error') {
-        setHotkeyError({ id: recordingShortcutId, message: res.error || 'Invalid shortcut' });
-        return;
-      }
-      if (res.action === 'commit' && res.accelerator) {
-        const targetId = recordingShortcutId;
-        setRecordingShortcutId(null);
-        setHotkeyError(null);
-        void saveShortcutBinding(targetId, res.accelerator, 'updated');
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [desktopSettings.quicknote_hotkey, prefs.shortcuts, recordingShortcutId]);
+  }, [syncMenuOpen]);
 
   // Layered Esc dismissal (1:1 settings_view.go:90-123)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (confirmDisconnectSync || confirmEmptyTrash || confirmPermanentItem) return;
-      if (recordingShortcutId) return; // handled in capture listener above
+      if (confirmDisconnectSync || trashDialogOpen || recordingShortcut) return;
       if (syncMenuOpen) {
         e.preventDefault();
         setSyncMenuOpen(false);
@@ -491,7 +192,7 @@ export default function SettingsView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirmDisconnectSync, confirmEmptyTrash, confirmPermanentItem, goBack, recordingShortcutId, syncAuthMode, syncMenuOpen]);
+  }, [confirmDisconnectSync, goBack, recordingShortcut, syncAuthMode, syncMenuOpen, trashDialogOpen]);
 
   const pendingRecoveryKey = (syncStatus?.pending_recovery_key || syncStatus?.recovery_key || '').trim();
   const lastSyncedAt = syncStatus?.last_synced_at || syncStatus?.last_sync_at || 0;
@@ -683,50 +384,8 @@ export default function SettingsView({
     }
   };
 
-  // Trash items (unified with deleted_at timestamps for all 4 entity kinds)
-  const trashedItems = useMemo(() => {
-    const out: Array<{
-      kind: 'note' | 'folder' | 'collection' | 'whiteboard';
-      id: string;
-      label: string;
-      kindLabel: string;
-      deletedAt: number;
-    }> = [];
-    for (const n of workspace?.notes || []) {
-      if (n.deleted_at && !n.effective_hidden) {
-        out.push({ kind: 'note', id: n.id, label: n.title || 'Untitled', kindLabel: 'Note', deletedAt: n.deleted_at });
-      }
-    }
-    const seenWb = new Set<string>();
-    for (const w of [...(workspace?.deleted_whiteboards || []), ...(workspace?.whiteboards || [])]) {
-      if (!w.deleted_at || w.hidden_at || seenWb.has(w.id)) continue;
-      seenWb.add(w.id);
-      out.push({ kind: 'whiteboard', id: w.id, label: w.title || 'Untitled Canvas', kindLabel: 'Canvas', deletedAt: w.deleted_at });
-    }
-    for (const d of workspace?.databases || []) {
-      if (d.deleted_at && !d.hidden_at) {
-        out.push({ kind: 'collection', id: d.id, label: d.name || 'Untitled Collection', kindLabel: 'Collection', deletedAt: d.deleted_at });
-      }
-    }
-    for (const f of workspace?.folders || []) {
-      if (f.deleted_at && !f.effective_hidden) {
-        out.push({ kind: 'folder', id: f.id, label: f.name || 'Untitled Folder', kindLabel: 'Folder', deletedAt: f.deleted_at });
-      }
-    }
-    out.sort((a, b) => b.deletedAt - a.deletedAt);
-    return out;
-  }, [workspace]);
-
+  const trashedItems = useMemo(() => collectTrashedWorkspaceItems(workspace), [workspace]);
   const trashTotal = trashedItems.length;
-
-  const shortcutGroups = useMemo(
-    () => buildUnifiedShortcutGroups(desktopSettings.quicknote_hotkey, prefs.shortcuts),
-    [desktopSettings.quicknote_hotkey, prefs.shortcuts],
-  );
-  const hasAnyCustomShortcut = useMemo(
-    () => shortcutGroups.some((g) => g.rows.some((r) => r.isCustom)),
-    [shortcutGroups],
-  );
 
   // Sync status pill & detail text
   const syncPill = useMemo(() => {
@@ -853,110 +512,7 @@ export default function SettingsView({
         {/* ================================================================ */}
         {/* TAB 1: APPEARANCE — ONE single unified card, 4 sections (1:1)    */}
         {/* ================================================================ */}
-        {tab === 'appearance' && (
-          <div key="appearance" className="mote-card mote-view-in divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
-            {/* Section 1: Theme (NO subtitle, NO checkmark circle) */}
-            <div className="space-y-[10px] px-[20px] py-[13px]">
-              <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Theme</div>
-              <div className="grid grid-cols-3 gap-[14px]">
-                {(
-                  [
-                    ['system', 'System'],
-                    ['light', 'Light'],
-                    ['dark', 'Dark'],
-                  ] as const
-                ).map(([mode, label]) => {
-                  const selected = prefs.theme_mode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => void updatePrefs({ theme_mode: mode })}
-                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[scale,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] active:scale-[0.975] cursor-pointer ${
-                        selected
-                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2.5px_rgba(0,122,255,0.20)]'
-                          : 'border-white/70 bg-[var(--mote-surface-subtle)] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
-                      }`}
-                    >
-                      <MiniWindowThemePreview mode={mode} />
-                      <span
-                        className={`text-[12px] leading-[16px] ${
-                          selected ? 'font-semibold text-[var(--mote-fg)]' : 'font-medium text-[var(--mote-muted)]'
-                        }`}
-                      >
-                        {label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Section 2: Page width (inline subtitle, NO checkmark circle) */}
-            <div className="space-y-[10px] px-[20px] py-[13px]">
-              <div className="flex items-baseline gap-[8px]">
-                <span className="text-[13.5px] font-medium text-[var(--mote-fg)]">Page width</span>
-                <span className="text-[12px] text-[var(--mote-muted)]">Default for new notes</span>
-              </div>
-              <div className="grid grid-cols-3 gap-[14px]">
-                {(
-                  [
-                    ['standard', 'Standard'],
-                    ['wide', 'Wide'],
-                    ['full', 'Full'],
-                  ] as const
-                ).map(([w, label]) => {
-                  const selected = prefs.page_width === w;
-                  return (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => void updatePrefs({ page_width: w })}
-                      className={`flex flex-col items-center gap-[7px] rounded-[14px] border-[1.5px] p-[6px] transition-[scale,border-color,background-color,box-shadow] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] active:scale-[0.975] cursor-pointer ${
-                        selected
-                          ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)] shadow-[0_0_0_2.5px_rgba(0,122,255,0.20)]'
-                          : 'border-white/70 bg-[var(--mote-surface-subtle)] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:border-[var(--mote-border-strong)] dark:border-white/14'
-                      }`}
-                    >
-                      <MiniWindowWidthPreview width={w} />
-                      <span
-                        className={`text-[12px] leading-[16px] ${
-                          selected ? 'font-semibold text-[var(--mote-fg)]' : 'font-medium text-[var(--mote-muted)]'
-                        }`}
-                      >
-                        {label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Section 3: Text size */}
-            <div className="flex flex-wrap items-center justify-between gap-[16px] px-[20px] py-[14px]">
-              <div className="space-y-[3px]">
-                <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Text size</div>
-                <div className="text-[11.5px] text-[var(--mote-muted)]">
-                  Adjust interface controls and sidebar scale.
-                </div>
-              </div>
-              <SegmentedGlassPill
-                ariaLabel="Text size"
-                surfaceClassName="border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)]"
-                heightClass="h-[32px]"
-                defaultButtonClass="px-[12px] text-[12px]"
-                inactiveTextClass="font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]"
-                value={prefs.ui_font_scale || 'default'}
-                onChange={(sz) => void updatePrefs({ ui_font_scale: sz })}
-                options={[
-                  { id: 'small', label: 'Small' },
-                  { id: 'default', label: 'Default' },
-                  { id: 'large', label: 'Large' },
-                ]}
-              />
-            </div>
-          </div>
-        )}
+        {tab === 'appearance' && <AppearanceTab prefs={prefs} updatePrefs={updatePrefs} />}
 
         {/* ================================================================ */}
         {/* TAB 2: SYNC & DATA — ONE single unified card, 8 sections (1:1)   */}
@@ -1060,75 +616,75 @@ export default function SettingsView({
                           variant="pop-in"
                           className="mote-glass-popover absolute right-0 top-full z-50 mt-1.5 w-[224px] rounded-[18px] p-[4px] text-[13px]"
                         >
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setSyncMenuOpen(false);
-                                setSyncBusy(true);
-                                try {
-                                  const resp = await api.syncNow();
-                                  setSyncStatus(resp.status);
-                                  await refreshWorkspace();
-                                  pushToast({ kind: 'success', message: 'Sync completed' });
-                                } catch (err) {
-                                  pushToast({ kind: 'error', message: friendlySyncError(err instanceof Error ? err.message : String(err)) });
-                                } finally {
-                                  setSyncBusy(false);
-                                }
-                              }}
-                              className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                            >
-                              <RotateCw className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
-                              <span>Sync now</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSyncMenuOpen(false);
-                                setPass1('');
-                                setPass2('');
-                                setRotateRecovery(false);
-                                setSyncAuthError('');
-                                setSyncAuthMode('change_pass');
-                              }}
-                              className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                            >
-                              <Pencil className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
-                              <span>Change passphrase…</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setSyncMenuOpen(false);
-                                setSyncBusy(true);
-                                try {
-                                  const resp = await api.syncLock();
-                                  setSyncStatus(resp.status);
-                                  resetSyncAuth();
-                                  pushToast({ kind: 'info', message: 'Sync locked' });
-                                } catch (err) {
-                                  pushToast({ kind: 'error', message: friendlySyncError(err instanceof Error ? err.message : String(err)) });
-                                } finally {
-                                  setSyncBusy(false);
-                                }
-                              }}
-                              className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
-                            >
-                              <Lock className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
-                              <span>Lock sync</span>
-                            </button>
-                            <div className="my-1 border-t border-[var(--mote-border)]" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSyncMenuOpen(false);
-                                setConfirmDisconnectSync(true);
-                              }}
-                              className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-danger)] hover:bg-red-500/10 cursor-pointer"
-                            >
-                              <X className="h-[14px] w-[14px]" />
-                              <span>Disconnect…</span>
-                            </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setSyncMenuOpen(false);
+                              setSyncBusy(true);
+                              try {
+                                const resp = await api.syncNow();
+                                setSyncStatus(resp.status);
+                                await refreshWorkspace();
+                                pushToast({ kind: 'success', message: 'Sync completed' });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: friendlySyncError(err instanceof Error ? err.message : String(err)) });
+                              } finally {
+                                setSyncBusy(false);
+                              }
+                            }}
+                            className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                          >
+                            <RotateCw className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
+                            <span>Sync now</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSyncMenuOpen(false);
+                              setPass1('');
+                              setPass2('');
+                              setRotateRecovery(false);
+                              setSyncAuthError('');
+                              setSyncAuthMode('change_pass');
+                            }}
+                            className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                          >
+                            <Pencil className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
+                            <span>Change passphrase…</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setSyncMenuOpen(false);
+                              setSyncBusy(true);
+                              try {
+                                const resp = await api.syncLock();
+                                setSyncStatus(resp.status);
+                                resetSyncAuth();
+                                pushToast({ kind: 'info', message: 'Sync locked' });
+                              } catch (err) {
+                                pushToast({ kind: 'error', message: friendlySyncError(err instanceof Error ? err.message : String(err)) });
+                              } finally {
+                                setSyncBusy(false);
+                              }
+                            }}
+                            className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                          >
+                            <Lock className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
+                            <span>Lock sync</span>
+                          </button>
+                          <div className="my-1 border-t border-[var(--mote-border)]" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSyncMenuOpen(false);
+                              setConfirmDisconnectSync(true);
+                            }}
+                            className="flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[var(--mote-danger)] hover:bg-red-500/10 cursor-pointer"
+                          >
+                            <X className="h-[14px] w-[14px]" />
+                            <span>Disconnect…</span>
+                          </button>
                         </AnimatedOverlay>
                       </div>
                     </>
@@ -1913,246 +1469,31 @@ export default function SettingsView({
         {/* TAB 3: SHORTCUTS — All global & in-app shortcuts editable        */}
         {/* ================================================================ */}
         {tab === 'shortcuts' && (
-          <div key="shortcuts" className="mote-view-in space-y-[16px]">
-            {hasAnyCustomShortcut && (
-              <div className="flex items-center justify-between rounded-[16px] border border-[var(--mote-border)] bg-[var(--mote-card)] px-[16px] py-[9px] text-[12px]">
-                <span className="text-[var(--mote-muted)]">Custom keyboard shortcuts active</span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setRecordingShortcutId(null);
-                    setHotkeyError(null);
-                    await updatePrefs({ shortcuts: {} });
-                    if (desktopSettings.quicknote_hotkey !== DEFAULT_QUICKNOTE_HOTKEY) {
-                      await updateDesktopSettings({ quicknote_hotkey: DEFAULT_QUICKNOTE_HOTKEY });
-                    }
-                    pushToast({ kind: 'success', message: 'All shortcuts reset to defaults' });
-                  }}
-                  className={BTN_GHOST_XS}
-                >
-                  Reset all to defaults
-                </button>
-              </div>
-            )}
-            {shortcutGroups.map((group) => (
-              <div key={group.title} className="mote-card overflow-hidden rounded-[22px]">
-                <div className="px-[18px] pt-[12px] pb-[6px] text-[12px] font-semibold text-[var(--mote-muted)]">
-                  {group.title}
-                </div>
-                <div className="divide-y divide-[var(--mote-border)]">
-                  {group.rows.map((row) => {
-                    if (row.rebindable && row.id) {
-                      const rowId = row.id;
-                      const isRecording = recordingShortcutId === rowId;
-                      const tokens = row.chords[0] || [];
-                      const rowError = hotkeyError?.id === rowId ? hotkeyError.message : '';
-                      const testId = rowId === 'quick_note' ? 'quicknote-hotkey-input' : `shortcut-input-${rowId}`;
-                      const clearTestId = rowId === 'quick_note' ? 'quicknote-hotkey-clear' : `shortcut-clear-${rowId}`;
-                      return (
-                        <div key={rowId} className="space-y-[6px] px-[18px] py-[11px]">
-                          <div className="flex items-center justify-between gap-[16px]">
-                            <span className="text-[13px] font-medium text-[var(--mote-fg)]">{row.label}</span>
-
-                            <div className="flex shrink-0 items-center gap-[6px]">
-                              {row.isCustom && !isRecording && (
-                                <button
-                                  type="button"
-                                  title="Reset to default shortcut"
-                                  onClick={() => {
-                                    setHotkeyError(null);
-                                    void saveShortcutBinding(rowId, DEFAULT_SHORTCUTS[rowId], 'reset');
-                                  }}
-                                  className={BTN_GHOST_XS}
-                                >
-                                  Reset
-                                </button>
-                              )}
-
-                              {/* Unified Click-to-Record Shortcut Field (click to record; right × clear to disable) */}
-                              <div
-                                ref={(el) => {
-                                  hotkeyBoxRefs.current[rowId] = el;
-                                }}
-                                role="button"
-                                tabIndex={0}
-                                title={isRecording ? 'Press a shortcut combination' : 'Click to record shortcut'}
-                                data-testid={testId}
-                                data-recording={isRecording ? 'true' : 'false'}
-                                onClick={() => {
-                                  setHotkeyError(null);
-                                  setRecordingShortcutId(rowId);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (!isRecording && (e.key === 'Enter' || e.key === ' ')) {
-                                    e.preventDefault();
-                                    setHotkeyError(null);
-                                    setRecordingShortcutId(rowId);
-                                  }
-                                }}
-                                className={`mote-shortcut-field relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] cursor-pointer ${
-                                  isRecording
-                                    ? 'min-w-[122px]'
-                                    : tokens.length > 0
-                                      ? ''
-                                      : 'min-w-[116px]'
-                                }`}
-                              >
-                                {isRecording ? (
-                                  <span className="px-[10px] text-[12px] font-medium text-[var(--mote-accent)]">
-                                    Press shortcut…
-                                  </span>
-                                ) : tokens.length > 0 ? (
-                                  <>
-                                    <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[6px]">
-                                      {tokens.map((tok, i) => (
-                                        <KbdCap key={i}>{tok}</KbdCap>
-                                      ))}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      title="Disable shortcut"
-                                      aria-label={`Clear ${row.label} shortcut`}
-                                      data-testid={clearTestId}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setHotkeyError(null);
-                                        if (recordingShortcutId === rowId) setRecordingShortcutId(null);
-                                        void saveShortcutBinding(rowId, '', 'disabled');
-                                      }}
-                                      className="absolute top-1/2 right-[4px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                                    >
-                                      <X className="h-[11px] w-[11px]" />
-                                    </button>
-                                  </>
-                                ) : (
-                                  <span className="px-[10px] text-[12px] text-[var(--mote-placeholder)]">
-                                    Click to set…
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          {rowError ? (
-                            <div className="flex items-center gap-[6px] text-[12px] text-[var(--mote-danger)]">
-                              <AlertTriangle className="h-[12px] w-[12px] shrink-0" />
-                              <span>{rowError}</span>
-                            </div>
-                          ) : isRecording ? (
-                            <div className="flex flex-wrap items-center gap-[5px] text-[12px] text-[var(--mote-muted)]">
-                              <span>Press a shortcut combination,</span>
-                              <KbdCap>⌫</KbdCap>
-                              <span>to clear, or</span>
-                              <KbdCap>Esc</KbdCap>
-                              <span>to cancel</span>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={row.label} className="flex items-center justify-between gap-[16px] px-[18px] py-[11px]">
-                        <span className="text-[13px] font-normal text-[var(--mote-fg)]">{row.label}</span>
-                        <ShortcutKeyGroups chords={row.chords} />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+          <ShortcutsTab
+            prefs={prefs}
+            desktopSettings={desktopSettings}
+            updatePrefs={updatePrefs}
+            updateDesktopSettings={updateDesktopSettings}
+            pushToast={pushToast}
+            onRecordingChange={setRecordingShortcut}
+          />
         )}
 
         {/* ================================================================ */}
         {/* TAB 4: TRASH — ONE single unified card + AlertDialog confirm     */}
         {/* ================================================================ */}
         {tab === 'trash' && (
-          <div key="trash" className="mote-card mote-view-in overflow-hidden rounded-[22px]">
-            {trashTotal === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-[4px] px-[18px] py-[32px] text-center">
-                <div className="text-[14px] font-medium text-[var(--mote-fg)]">Trash is empty</div>
-                <div className="text-[12px] text-[var(--mote-muted)]">
-                  Deleted items stay here until you restore or remove them permanently.
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center justify-between gap-[12px] border-b border-[var(--mote-border)] px-[18px] py-[10px]">
-                  <span className="text-[12px] text-[var(--mote-muted)]">
-                    {trashTotal} {trashTotal === 1 ? 'item' : 'items'} · Kept until you restore or remove them permanently.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmEmptyTrash(true)}
-                    className="inline-flex h-[24px] shrink-0 items-center rounded-[8px] bg-red-500/10 px-[8px] text-[12px] font-medium text-[var(--mote-danger)] transition-colors hover:bg-red-500/18 cursor-pointer"
-                  >
-                    Empty Trash
-                  </button>
-                </div>
-
-                <div className="divide-y divide-[var(--mote-border)]">
-                  {trashedItems.map((item) => {
-                    const Icon =
-                      item.kind === 'note'
-                        ? FileText
-                        : item.kind === 'whiteboard'
-                          ? Shapes
-                          : item.kind === 'collection'
-                            ? Layers
-                            : Folder;
-                    return (
-                      <div key={`${item.kind}:${item.id}`} className="flex items-center justify-between gap-[12px] px-[18px] py-[11px]">
-                        <div className="flex min-w-0 items-center gap-[11px]">
-                          <div className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]">
-                            <Icon className="h-[14px] w-[14px]" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="truncate text-[13px] font-medium text-[var(--mote-fg)]">{item.label}</div>
-                            <div className="text-[11px] text-[var(--mote-muted)]">
-                              {item.kindLabel}
-                              {item.deletedAt ? ` · Deleted ${formatRelativeTime(item.deletedAt)}` : ''}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-[6px]">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                if (item.kind === 'note') await api.restoreNote(item.id);
-                                else if (item.kind === 'folder') await api.restoreFolder(item.id);
-                                else if (item.kind === 'collection') await api.restoreCollection(item.id);
-                                else await api.restoreWhiteboard(item.id);
-                                await refreshWorkspace();
-                                pushToast({ kind: 'success', message: `Restored "${item.label}"` });
-                              } catch (err) {
-                                pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                              }
-                            }}
-                            className={BTN_GHOST_XS}
-                          >
-                            Restore
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmPermanentItem({ kind: item.kind, id: item.id, label: item.label })}
-                            className="inline-flex h-[24px] shrink-0 items-center rounded-[8px] px-[8px] text-[12px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-red-500/10 hover:text-[var(--mote-danger)] cursor-pointer"
-                          >
-                            Delete permanently
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </div>
+          <TrashTab
+            api={api}
+            trashedItems={trashedItems}
+            refreshWorkspace={refreshWorkspace}
+            pushToast={pushToast}
+            onDialogOpenChange={setTrashDialogOpen}
+          />
         )}
       </div>
 
-      {/* Destructive AlertDialogs (1:1 dialogs.go) */}
+      {/* Destructive AlertDialog (1:1 dialogs.go) */}
       <AlertDialog
         open={confirmDisconnectSync}
         title="Disconnect sync folder?"
@@ -2172,55 +1513,6 @@ export default function SettingsView({
             pushToast({ kind: 'error', message: friendlySyncError(err instanceof Error ? err.message : String(err)) });
           } finally {
             setSyncBusy(false);
-          }
-        }}
-      />
-
-      <AlertDialog
-        open={confirmEmptyTrash}
-        title="Empty Trash?"
-        description={`Permanently delete ${trashTotal} ${trashTotal === 1 ? 'item' : 'items'} in Trash? This action cannot be undone.`}
-        confirmLabel="Delete permanently"
-        busy={trashBusy}
-        onCancel={() => setConfirmEmptyTrash(false)}
-        onConfirm={async () => {
-          setTrashBusy(true);
-          try {
-            await api.emptyTrash();
-            await refreshWorkspace();
-            setConfirmEmptyTrash(false);
-            pushToast({ kind: 'info', message: 'Trash emptied' });
-          } catch (err) {
-            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-          } finally {
-            setTrashBusy(false);
-          }
-        }}
-      />
-
-      <AlertDialog
-        open={Boolean(confirmPermanentItem)}
-        title={`Delete ${confirmPermanentItem?.kind || 'item'} permanently?`}
-        description={`"${confirmPermanentItem?.label || ''}" will be permanently removed and cannot be recovered.`}
-        confirmLabel="Delete permanently"
-        busy={trashBusy}
-        onCancel={() => setConfirmPermanentItem(null)}
-        onConfirm={async () => {
-          if (!confirmPermanentItem) return;
-          setTrashBusy(true);
-          try {
-            const { kind, id, label } = confirmPermanentItem;
-            if (kind === 'note') await api.deleteNote(id, true);
-            else if (kind === 'folder') await api.deleteFolder(id, true);
-            else if (kind === 'collection') await api.deleteCollection(id, true);
-            else await api.deleteWhiteboard(id, true);
-            await refreshWorkspace();
-            setConfirmPermanentItem(null);
-            pushToast({ kind: 'info', message: `Permanently deleted "${label}"` });
-          } catch (err) {
-            pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-          } finally {
-            setTrashBusy(false);
           }
         }}
       />

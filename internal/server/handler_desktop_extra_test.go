@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/server"
@@ -387,5 +388,112 @@ func TestNotePreviewsEndpoint(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected block kind %q in %v", want, kinds)
 		}
+	}
+}
+
+func TestNotePreviewsBatchCacheInvalidationAndDeletedExclusion(t *testing.T) {
+	h, _ := setupDesktopExtraServer(t)
+
+	createNote := func(title, content string) string {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"title": title, "content": content})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewReader(body))
+		req.Host = "127.0.0.1:5230"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+			t.Fatalf("create note %q status=%d body=%s", title, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.ID == "" {
+			t.Fatalf("decode created note failed: err=%v body=%s", err, rec.Body.String())
+		}
+		return out.ID
+	}
+
+	type previewResp struct {
+		Previews map[string]struct {
+			UpdatedAt int64 `json:"updated_at"`
+			Blocks    []struct {
+				Kind string `json:"kind"`
+				Text string `json:"text"`
+			} `json:"blocks"`
+		} `json:"previews"`
+	}
+
+	fetchPreviews := func(ids []string, limit int) previewResp {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"ids": ids, "limit": limit})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/notes/previews", bytes.NewReader(body))
+		req.Host = "127.0.0.1:5230"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/notes/previews status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp previewResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode previews response: %v", err)
+		}
+		return resp
+	}
+
+	idA := createNote("Alpha", "First version alpha body")
+	idB := createNote("Beta", "Beta note paragraph")
+
+	// 1. Batch retrieval (with duplicate ID and missing ID) populates cache.
+	first := fetchPreviews([]string{idA, idB, idA, "missing-id"}, 9)
+	if len(first.Previews) != 2 {
+		t.Fatalf("expected 2 previews, got %d (%+v)", len(first.Previews), first.Previews)
+	}
+	if len(first.Previews[idA].Blocks) == 0 || !strings.Contains(first.Previews[idA].Blocks[0].Text, "First version alpha") {
+		t.Fatalf("unexpected alpha preview: %+v", first.Previews[idA])
+	}
+	if len(first.Previews[idB].Blocks) == 0 || !strings.Contains(first.Previews[idB].Blocks[0].Text, "Beta note paragraph") {
+		t.Fatalf("unexpected beta preview: %+v", first.Previews[idB])
+	}
+
+	// 2. Repeated request hits cache and returns identical payload.
+	cached := fetchPreviews([]string{idA, idB}, 9)
+	if cached.Previews[idA].UpdatedAt != first.Previews[idA].UpdatedAt || cached.Previews[idA].Blocks[0].Text != first.Previews[idA].Blocks[0].Text {
+		t.Fatalf("expected cached preview to match first response: got %+v vs %+v", cached.Previews[idA], first.Previews[idA])
+	}
+
+	// 3. Updating note A bumps updated_at and invalidates its cached preview entry.
+	time.Sleep(2 * time.Millisecond)
+	patchBody, _ := json.Marshal(map[string]any{"content": "Second version updated alpha"})
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/notes/"+idA, bytes.NewReader(patchBody))
+	req.Host = "127.0.0.1:5230"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/notes/%s status=%d body=%s", idA, rec.Code, rec.Body.String())
+	}
+
+	afterUpdate := fetchPreviews([]string{idA, idB}, 9)
+	if len(afterUpdate.Previews[idA].Blocks) == 0 || !strings.Contains(afterUpdate.Previews[idA].Blocks[0].Text, "Second version updated alpha") {
+		t.Fatalf("expected updated preview after PATCH, got %+v", afterUpdate.Previews[idA])
+	}
+	if afterUpdate.Previews[idA].UpdatedAt <= first.Previews[idA].UpdatedAt {
+		t.Fatalf("expected updated_at to advance: before=%d after=%d", first.Previews[idA].UpdatedAt, afterUpdate.Previews[idA].UpdatedAt)
+	}
+
+	// 4. Soft-deleting note B excludes it from preview results even though it was previously cached.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/notes/"+idB, nil)
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/v1/notes/%s status=%d body=%s", idB, rec.Code, rec.Body.String())
+	}
+
+	afterDelete := fetchPreviews([]string{idA, idB}, 9)
+	if _, exists := afterDelete.Previews[idB]; exists {
+		t.Fatalf("expected soft-deleted note %s to be excluded from previews, got %+v", idB, afterDelete.Previews[idB])
+	}
+	if _, exists := afterDelete.Previews[idA]; !exists {
+		t.Fatalf("expected active note %s to remain in previews", idA)
 	}
 }

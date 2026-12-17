@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/Lynrando/Mote/internal/model"
@@ -9,6 +10,20 @@ import (
 
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("record not found")
+
+// PreviewNoteRow holds the minimal columns needed to extract note card preview blocks.
+type PreviewNoteRow struct {
+	ID            string
+	UpdatedAt     int64
+	CoverBlobHash string
+	ContentJSON   json.RawMessage
+}
+
+// NotePreviewRowLister is an optional Store capability that batch-fetches active note rows
+// for preview extraction in a single query.
+type NotePreviewRowLister interface {
+	ListNotePreviewRows(ctx context.Context, ids []string) (map[string]PreviewNoteRow, error)
+}
 
 // Store defines the persistence boundary for the local Mote SQLite database.
 type Store interface {

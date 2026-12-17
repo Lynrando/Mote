@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
-import { adaptSvgForDarkMode } from '../../views/whiteboard/canvasEngine';
+import { adaptSvgForDarkMode } from '../../utils/svg';
 import { WhiteboardModal } from '../../views/whiteboard/WhiteboardModal';
 
 /* -------------------------------------------------------------------------- */

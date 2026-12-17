@@ -14,6 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { clearWarmSkillsCache, prefetchSkills, warmSkillsCache } from '../state/viewWarmCaches';
+
+export { clearWarmSkillsCache, prefetchSkills };
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
@@ -38,15 +41,20 @@ function friendlyTargetBadge(target: string, label?: string): string {
 
 export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
   const { api, sseTick, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
+  const apiBase = api.getBaseUrl();
+  const initialCached = warmSkillsCache.get(apiBase);
 
-  const [skills, setSkills] = useState<SkillSummary[]>([]);
-  const [targets, setTargets] = useState<SkillTargetInfo[]>([]);
-  const [config, setConfig] = useState<SkillSyncConfig>({
-    enabled_targets: ['agents', 'claude', 'codex', 'cursor', 'agy'],
-    custom_dirs: [],
-    auto_sync: false,
-  });
-  const [loading, setLoading] = useState(true);
+  const [skills, setSkills] = useState<SkillSummary[]>(() => initialCached?.skills ?? []);
+  const [targets, setTargets] = useState<SkillTargetInfo[]>(() => initialCached?.targets ?? []);
+  const [config, setConfig] = useState<SkillSyncConfig>(
+    () =>
+      initialCached?.config ?? {
+        enabled_targets: ['agents', 'claude', 'codex', 'cursor', 'agy'],
+        custom_dirs: [],
+        auto_sync: false,
+      },
+  );
+  const [loading, setLoading] = useState(() => !initialCached);
 
   // Popovers & Modals
   const [syncOpen, setSyncOpen] = useState(false);
@@ -69,15 +77,22 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
   const loadSkills = useCallback(async () => {
     try {
       const res = await api.listSkills();
-      setSkills(res.skills || []);
-      setTargets(res.targets || []);
+      const nextSkills = res.skills || [];
+      const nextTargets = res.targets || [];
+      warmSkillsCache.set(apiBase, {
+        skills: nextSkills,
+        targets: nextTargets,
+        config: res.config,
+      });
+      setSkills(nextSkills);
+      setTargets(nextTargets);
       if (res.config) setConfig(res.config);
     } catch (err) {
       pushToast({ kind: 'error', message: `Failed to load Skills: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
       setLoading(false);
     }
-  }, [api, pushToast]);
+  }, [api, apiBase, pushToast]);
 
   useEffect(() => {
     void loadSkills();

@@ -13,6 +13,15 @@ import {
 } from 'd3-force';
 import { AlertCircle, ChevronRight, Columns2, FilePlus, Plus, RotateCcw, Search, Share2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import {
+  clearWarmGraphCache,
+  getWarmGraphCache,
+  graphDataFingerprint,
+  prefetchGraph,
+  setWarmGraphCache,
+} from '../state/viewWarmCaches';
+
+export { clearWarmGraphCache, prefetchGraph };
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { QuickCreateMenu } from '../components/QuickCreateMenu';
 import type { GraphData } from '../types/mote';
@@ -35,27 +44,11 @@ interface SimLink extends SimulationLinkDatum<SimNode> {
   target: string | SimNode;
 }
 
-// Module-level warm cache so revisiting Graph paints settled nodes on Frame 0 with zero blank flash.
-interface GraphWarmCache {
-  apiBase: string;
-  data: GraphData;
-  fingerprint: string;
-  positions: Map<string, { x: number; y: number }>;
-  dim: { w: number; h: number };
-}
-
-let warmGraphCache: GraphWarmCache | null = null;
-
-function graphFingerprint(g: GraphData): string {
-  const nIds = g.nodes.map((n) => `${n.id}:${n.label}:${n.degree}`).join('|');
-  const eIds = g.edges.map((e) => `${e.source}>${e.target}`).join('|');
-  return `${nIds}#${eIds}`;
-}
-
 export default function GraphView({ focusId, useGlobalTopbar = false }: { focusId?: string; useGlobalTopbar?: boolean }) {
   const { api, prefs, isDark, splitRoute, sseTick, navigate, toggleSplit, setCommandPaletteOpen, createAndOpenNote } = useWorkspace();
   const apiBase = api.getBaseUrl();
-  const initialCache = warmGraphCache && warmGraphCache.apiBase === apiBase ? warmGraphCache : null;
+  const cachedGraph = getWarmGraphCache();
+  const initialCache = cachedGraph && cachedGraph.apiBase === apiBase ? cachedGraph : null;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [data, setData] = useState<GraphData | null>(() => initialCache?.data ?? null);
@@ -93,22 +86,23 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
     void api
       .getGraph()
       .then((res) => {
-        const fp = graphFingerprint(res);
+        const fp = graphDataFingerprint(res);
         setData((prev) => {
-          if (prev && graphFingerprint(prev) === fp) return prev;
+          if (prev && graphDataFingerprint(prev) === fp) return prev;
           return res;
         });
-        if (warmGraphCache && warmGraphCache.apiBase === apiBase) {
-          warmGraphCache.data = res;
-          warmGraphCache.fingerprint = fp;
+        const curCache = getWarmGraphCache();
+        if (curCache && curCache.apiBase === apiBase) {
+          curCache.data = res;
+          curCache.fingerprint = fp;
         } else {
-          warmGraphCache = {
+          setWarmGraphCache({
             apiBase,
             data: res,
             fingerprint: fp,
             positions: new Map(),
             dim: { w: 0, h: 0 },
-          };
+          });
         }
         setLoadError(null);
       })
@@ -171,12 +165,13 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
     }
 
     const prevPos = new Map(nodesRef.current.map((n) => [n.id, { x: n.x, y: n.y }]));
-    const cachedPos = warmGraphCache && warmGraphCache.apiBase === apiBase ? warmGraphCache.positions : null;
+    const curGraphCache = getWarmGraphCache();
+    const cachedPos = curGraphCache && curGraphCache.apiBase === apiBase ? curGraphCache.positions : null;
     const cachedDimMatches =
-      warmGraphCache &&
-      warmGraphCache.apiBase === apiBase &&
-      Math.abs(warmGraphCache.dim.w - w) < 24 &&
-      Math.abs(warmGraphCache.dim.h - h) < 24;
+      curGraphCache &&
+      curGraphCache.apiBase === apiBase &&
+      Math.abs(curGraphCache.dim.w - w) < 24 &&
+      Math.abs(curGraphCache.dim.h - h) < 24;
 
     let allRestoredFromCache = subgraph.nodes.length > 0;
     const nodes: SimNode[] = subgraph.nodes.map((n, i) => {
@@ -386,13 +381,13 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
       const posMap = new Map<string, { x: number; y: number }>();
       for (const n of nodes) posMap.set(n.id, { x: n.x, y: n.y });
       if (!filter.trim()) {
-        warmGraphCache = {
+        setWarmGraphCache({
           apiBase,
           data,
-          fingerprint: graphFingerprint(data),
+          fingerprint: graphDataFingerprint(data),
           positions: posMap,
           dim: { w, h },
-        };
+        });
       }
     };
     savePositions();

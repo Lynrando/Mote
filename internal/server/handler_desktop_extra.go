@@ -13,6 +13,7 @@ import (
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/tiptap"
 )
 
@@ -591,10 +592,53 @@ func (s *Server) handleSidecarMetrics(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+const maxNotePreviewCacheEntries = 512
+
 type notePreviewPayload struct {
 	UpdatedAt     int64                 `json:"updated_at"`
 	CoverBlobHash string                `json:"cover_blob_hash,omitempty"`
 	Blocks        []tiptap.PreviewBlock `json:"blocks"`
+}
+
+type notePreviewCacheEntry struct {
+	updatedAt int64
+	payload   notePreviewPayload
+}
+
+type notePreviewCache struct {
+	mu      sync.RWMutex
+	entries map[string]notePreviewCacheEntry
+	order   []string
+}
+
+func (c *notePreviewCache) get(key string, updatedAt int64) (notePreviewPayload, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || entry.updatedAt != updatedAt {
+		return notePreviewPayload{}, false
+	}
+	return entry.payload, true
+}
+
+func (c *notePreviewCache) put(key string, updatedAt int64, payload notePreviewPayload) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]notePreviewCacheEntry, 64)
+	}
+	if _, exists := c.entries[key]; !exists {
+		if len(c.entries) >= maxNotePreviewCacheEntries && len(c.order) > 0 {
+			evict := c.order[0]
+			c.order = c.order[1:]
+			delete(c.entries, evict)
+		}
+		c.order = append(c.order, key)
+	}
+	c.entries[key] = notePreviewCacheEntry{
+		updatedAt: updatedAt,
+		payload:   payload,
+	}
 }
 
 func (s *Server) handleNotePreviews(w http.ResponseWriter, r *http.Request) {
@@ -619,9 +663,7 @@ func (s *Server) handleNotePreviews(w http.ResponseWriter, r *http.Request) {
 	}
 	const maxIDs = 120
 	seen := make(map[string]struct{}, min(len(req.IDs), maxIDs))
-	previews := make(map[string]notePreviewPayload, min(len(req.IDs), maxIDs))
-	ctx := r.Context()
-
+	ids := make([]string, 0, min(len(req.IDs), maxIDs))
 	for _, rawID := range req.IDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
@@ -631,26 +673,69 @@ func (s *Server) handleNotePreviews(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[id] = struct{}{}
-		if len(seen) > maxIDs {
+		ids = append(ids, id)
+		if len(ids) >= maxIDs {
 			break
 		}
-		n, err := s.store.GetNote(ctx, id)
-		if err != nil || n == nil || n.DeletedAt != nil {
+	}
+
+	previews := make(map[string]notePreviewPayload, len(ids))
+	if len(ids) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"previews": previews})
+		return
+	}
+
+	ctx := r.Context()
+	var rows map[string]db.PreviewNoteRow
+	if lister, ok := s.store.(db.NotePreviewRowLister); ok {
+		var err error
+		rows, err = lister.ListNotePreviewRows(ctx, ids)
+		if err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "preview_query_failed", err.Error())
+			return
+		}
+	} else {
+		rows = make(map[string]db.PreviewNoteRow, len(ids))
+		for _, id := range ids {
+			n, err := s.store.GetNote(ctx, id)
+			if err != nil || n == nil || n.DeletedAt != nil {
+				continue
+			}
+			rows[id] = db.PreviewNoteRow{
+				ID:            n.ID,
+				UpdatedAt:     n.UpdatedAt,
+				CoverBlobHash: n.CoverBlobHash,
+				ContentJSON:   n.ContentJSON,
+			}
+		}
+	}
+
+	limitSuffix := ":" + strconv.Itoa(limit)
+	for _, id := range ids {
+		row, ok := rows[id]
+		if !ok {
 			continue
 		}
-		blocks, firstImg := tiptap.ExtractPreviewBlocks(n.ContentJSON, limit)
+		cacheKey := id + limitSuffix
+		if cached, hit := s.previewCache.get(cacheKey, row.UpdatedAt); hit {
+			previews[id] = cached
+			continue
+		}
+		blocks, firstImg := tiptap.ExtractPreviewBlocks(row.ContentJSON, limit)
 		if blocks == nil {
 			blocks = []tiptap.PreviewBlock{}
 		}
-		cover := strings.TrimSpace(n.CoverBlobHash)
+		cover := strings.TrimSpace(row.CoverBlobHash)
 		if cover == "" {
 			cover = firstImg
 		}
-		previews[id] = notePreviewPayload{
-			UpdatedAt:     n.UpdatedAt,
+		payload := notePreviewPayload{
+			UpdatedAt:     row.UpdatedAt,
 			CoverBlobHash: cover,
 			Blocks:        blocks,
 		}
+		s.previewCache.put(cacheKey, row.UpdatedAt, payload)
+		previews[id] = payload
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"previews": previews,

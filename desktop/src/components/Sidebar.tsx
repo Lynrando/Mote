@@ -32,6 +32,13 @@ import {
 } from 'lucide-react';
 import { DndContext, DragOverlay, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
+import {
+  prefetchGraph,
+  prefetchInbox,
+  prefetchSkills,
+  prefetchWhiteboard,
+} from '../state/viewWarmCaches';
+import { preloadRouteChunk } from './routePreload';
 import { MoveToFolderModal } from './MoveToFolderModal';
 import { Collapsible } from './Collapsible';
 import { AnimatedOverlay } from './AnimatedOverlay';
@@ -39,6 +46,14 @@ import { DraggableSurface, DroppableZone, useMoteDndSensors } from './DndPrimiti
 import { QuickCreateMenu } from './QuickCreateMenu';
 import { IS_MAC } from '../utils/format';
 import { compactHomePath, formatShortcutDisplay } from '../utils/shortcuts';
+import {
+  computeSkillSubtreeIds,
+  deleteWorkspaceEntity,
+  moveWorkspaceEntityToFolder,
+  renameWorkspaceEntity,
+  restoreWorkspaceEntity,
+  setWorkspaceEntityHidden,
+} from '../utils/workspaceSelectors';
 import {
   SYS_COLLECTION_MEMORY_ID,
   SYS_FOLDER_INBOX_ID,
@@ -160,21 +175,7 @@ export function Sidebar({
     };
   }, [createMenu, filterOpen, renaming, rowMenu, vaultModalOpen]);
 
-  const skillSubtreeIds = useMemo(() => {
-    const set = new Set<string>([SYS_FOLDER_SKILLS_ID]);
-    let grew = true;
-    const rawFolders = workspace?.folders || [];
-    while (grew) {
-      grew = false;
-      for (const f of rawFolders) {
-        if (f.parent_id && set.has(f.parent_id) && !set.has(f.id)) {
-          set.add(f.id);
-          grew = true;
-        }
-      }
-    }
-    return set;
-  }, [workspace?.folders]);
+  const skillSubtreeIds = useMemo(() => computeSkillSubtreeIds(workspace?.folders), [workspace?.folders]);
 
   const folders = useMemo(
     () =>
@@ -362,10 +363,7 @@ export function Sidebar({
     const trimmed = draft.trim();
     if (!trimmed) return;
     try {
-      if (kind === 'folder') await api.updateFolder(id, { name: trimmed });
-      else if (kind === 'note') await api.updateNote(id, { title: trimmed });
-      else if (kind === 'collection') await api.updateCollection(id, { name: trimmed });
-      else await api.updateWhiteboard(id, { title: trimmed });
+      await renameWorkspaceEntity(api, kind, id, trimmed);
       await refreshWorkspace();
     } catch (err) {
       pushToast({ kind: 'error', message: `Rename failed: ${err instanceof Error ? err.message : String(err)}` });
@@ -374,16 +372,8 @@ export function Sidebar({
 
   const moveEntityToFolder = async (kind: 'folder' | 'note' | 'collection' | 'whiteboard', id: string, targetFolderId: string | null) => {
     try {
-      if (kind === 'folder') {
-        if (id === targetFolderId) return;
-        await api.updateFolder(id, targetFolderId ? { parent_id: targetFolderId } : { clear_parent: true });
-      } else if (kind === 'note') {
-        await api.updateNote(id, targetFolderId ? { folder_id: targetFolderId } : { clear_folder: true });
-      } else if (kind === 'collection') {
-        await api.updateCollection(id, { folder_id: targetFolderId });
-      } else {
-        await api.updateWhiteboard(id, { folder_id: targetFolderId });
-      }
+      if (kind === 'folder' && id === targetFolderId) return;
+      await moveWorkspaceEntityToFolder(api, kind, id, targetFolderId);
       await refreshWorkspace();
       pushToast({ kind: 'success', message: 'Moved item' });
     } catch (err) {
@@ -403,19 +393,13 @@ export function Sidebar({
 
   const deleteEntity = async (kind: 'folder' | 'note' | 'collection' | 'whiteboard', id: string, label: string) => {
     try {
-      if (kind === 'folder') await api.deleteFolder(id);
-      else if (kind === 'note') await api.deleteNote(id);
-      else if (kind === 'collection') await api.deleteCollection(id);
-      else await api.deleteWhiteboard(id);
+      await deleteWorkspaceEntity(api, kind, id);
       await refreshWorkspace();
       pushToast({
         kind: 'undo',
         message: `Moved "${label}" to Trash`,
         onUndo: async () => {
-          if (kind === 'folder') await api.restoreFolder(id);
-          else if (kind === 'note') await api.restoreNote(id);
-          else if (kind === 'collection') await api.restoreCollection(id);
-          else await api.restoreWhiteboard(id);
+          await restoreWorkspaceEntity(api, kind, id);
           await refreshWorkspace();
         },
       });
@@ -613,6 +597,8 @@ export function Sidebar({
               data={{ kind: 'collection', id: c.id, label: c.name }}
               data-sidebar-item="true"
               data-parent-folder-id={parentId || undefined}
+              onMouseEnter={() => preloadRouteChunk('collection')}
+              onFocus={() => preloadRouteChunk('collection')}
               style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
               onClick={(e) => navigate({ kind: 'collection', collectionId: c.id }, { split: e.metaKey || e.ctrlKey })}
               className={`mote-nav-row group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
@@ -673,6 +659,14 @@ export function Sidebar({
               data={{ kind: 'whiteboard', id: b.id, label: b.title }}
               data-sidebar-item="true"
               data-parent-folder-id={parentId || undefined}
+              onMouseEnter={() => {
+                preloadRouteChunk('whiteboard');
+                void prefetchWhiteboard(api, b.id);
+              }}
+              onFocus={() => {
+                preloadRouteChunk('whiteboard');
+                void prefetchWhiteboard(api, b.id);
+              }}
               style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
               onClick={(e) => navigate({ kind: 'whiteboard', whiteboardId: b.id }, { split: e.metaKey || e.ctrlKey })}
               className={`mote-nav-row group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
@@ -730,7 +724,14 @@ export function Sidebar({
               data={{ kind: 'note', id: n.id, label: n.title || 'Untitled' }}
               data-sidebar-item="true"
               data-parent-folder-id={parentId || undefined}
-              onMouseEnter={() => void prefetchNote(n.id)}
+              onMouseEnter={() => {
+                preloadRouteChunk('note');
+                void prefetchNote(n.id);
+              }}
+              onFocus={() => {
+                preloadRouteChunk('note');
+                void prefetchNote(n.id);
+              }}
               style={{ paddingLeft: `${baseIndent + (depth > 0 ? 24 : 10)}px` }}
               onClick={(e) => navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey })}
               className={`mote-nav-row group relative flex h-[32px] cursor-pointer items-center gap-[8px] rounded-[9px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
@@ -884,6 +885,14 @@ export function Sidebar({
             <button
               type="button"
               data-sidebar-item="true"
+              onMouseEnter={() => {
+                preloadRouteChunk('note');
+                void prefetchNote(homeNote.id);
+              }}
+              onFocus={() => {
+                preloadRouteChunk('note');
+                void prefetchNote(homeNote.id);
+              }}
               onClick={() => navigate({ kind: 'note', noteId: homeNote.id })}
               className={rowCls(route.kind === 'note' && route.noteId === homeNote.id)}
             >
@@ -895,6 +904,14 @@ export function Sidebar({
             type="button"
             data-sidebar-item="true"
             data-testid="sidebar-inbox"
+            onMouseEnter={() => {
+              preloadRouteChunk('inbox');
+              void prefetchInbox(api);
+            }}
+            onFocus={() => {
+              preloadRouteChunk('inbox');
+              void prefetchInbox(api);
+            }}
             onClick={() => navigate({ kind: 'inbox' })}
             className={rowCls(route.kind === 'inbox')}
           >
@@ -931,6 +948,14 @@ export function Sidebar({
           <button
             type="button"
             data-sidebar-item="true"
+            onMouseEnter={() => {
+              preloadRouteChunk('graph');
+              void prefetchGraph(api);
+            }}
+            onFocus={() => {
+              preloadRouteChunk('graph');
+              void prefetchGraph(api);
+            }}
             onClick={() => navigate({ kind: 'graph' })}
             className={rowCls(route.kind === 'graph')}
           >
@@ -975,7 +1000,24 @@ export function Sidebar({
                     key={`fav-${it.kind}-${it.id}`}
                     data-sidebar-item="true"
                     tabIndex={0}
-                    onMouseEnter={() => it.kind === 'note' && void prefetchNote(it.id)}
+                    onMouseEnter={() => {
+                      if (it.kind === 'note') {
+                        preloadRouteChunk('note');
+                        void prefetchNote(it.id);
+                      } else {
+                        preloadRouteChunk('whiteboard');
+                        void prefetchWhiteboard(api, it.id);
+                      }
+                    }}
+                    onFocus={() => {
+                      if (it.kind === 'note') {
+                        preloadRouteChunk('note');
+                        void prefetchNote(it.id);
+                      } else {
+                        preloadRouteChunk('whiteboard');
+                        void prefetchWhiteboard(api, it.id);
+                      }
+                    }}
                     onClick={(e) =>
                       it.kind === 'note'
                         ? navigate({ kind: 'note', noteId: it.id }, { split: e.metaKey || e.ctrlKey })
@@ -1131,6 +1173,14 @@ export function Sidebar({
                   type="button"
                   data-sidebar-item="true"
                   data-testid="sidebar-skills"
+                  onMouseEnter={() => {
+                    preloadRouteChunk('skills');
+                    void prefetchSkills(api);
+                  }}
+                  onFocus={() => {
+                    preloadRouteChunk('skills');
+                    void prefetchSkills(api);
+                  }}
                   onClick={() => navigate({ kind: 'skills' })}
                   className={rowCls(route.kind === 'skills')}
                 >
@@ -1146,6 +1196,8 @@ export function Sidebar({
                   type="button"
                   data-sidebar-item="true"
                   data-testid="sidebar-memory"
+                  onMouseEnter={() => preloadRouteChunk('collection')}
+                  onFocus={() => preloadRouteChunk('collection')}
                   onClick={() => navigate({ kind: 'collection', collectionId: SYS_COLLECTION_MEMORY_ID })}
                   className={rowCls(
                     route.kind === 'collection' && route.collectionId === SYS_COLLECTION_MEMORY_ID,
@@ -1190,6 +1242,8 @@ export function Sidebar({
             <button
               type="button"
               data-sidebar-item="true"
+              onMouseEnter={() => preloadRouteChunk('hidden')}
+              onFocus={() => preloadRouteChunk('hidden')}
               onClick={() => navigate({ kind: 'hidden' })}
               className={rowCls(route.kind === 'hidden')}
             >
@@ -1224,6 +1278,8 @@ export function Sidebar({
             type="button"
             title={`Settings${formatShortcutDisplay('open_settings', prefs.shortcuts) ? ` (${formatShortcutDisplay('open_settings', prefs.shortcuts)})` : ''}`}
             aria-label="Settings"
+            onMouseEnter={() => preloadRouteChunk('settings')}
+            onFocus={() => preloadRouteChunk('settings')}
             onClick={() => navigate({ kind: 'settings' })}
             className={`mote-nav-row inline-flex h-[32px] w-[30px] shrink-0 items-center justify-center rounded-[9px] cursor-pointer ${
               route.kind === 'settings' && route.tab !== 'trash'
@@ -1238,6 +1294,8 @@ export function Sidebar({
             type="button"
             title={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
             aria-label={trashCount > 0 ? `Trash (${trashCount})` : 'Trash'}
+            onMouseEnter={() => preloadRouteChunk('settings')}
+            onFocus={() => preloadRouteChunk('settings')}
             onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
             className={`mote-nav-row inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] cursor-pointer ${
               trashCount > 0 ? 'px-2' : 'w-[30px]'
@@ -1314,19 +1372,13 @@ export function Sidebar({
                 const { kind, id, label } = rowMenu;
                 setRowMenu(null);
                 try {
-                  if (kind === 'folder') await api.updateFolder(id, { hidden: true });
-                  else if (kind === 'note') await api.updateNote(id, { hidden: true });
-                  else if (kind === 'collection') await api.updateCollection(id, { hidden: true });
-                  else await api.updateWhiteboard(id, { hidden: true });
+                  await setWorkspaceEntityHidden(api, kind, id, true);
                   await refreshWorkspace();
                   pushToast({
                     kind: 'undo',
                     message: `Moved "${label}" to Hidden`,
                     onUndo: async () => {
-                      if (kind === 'folder') await api.updateFolder(id, { hidden: false });
-                      else if (kind === 'note') await api.updateNote(id, { hidden: false });
-                      else if (kind === 'collection') await api.updateCollection(id, { hidden: false });
-                      else await api.updateWhiteboard(id, { hidden: false });
+                      await setWorkspaceEntityHidden(api, kind, id, false);
                       await refreshWorkspace();
                     },
                   });

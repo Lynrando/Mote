@@ -62,7 +62,8 @@ type Server struct {
 	serverInfoReadyOnce sync.Once
 	serverInfoReadyCh   chan struct{}
 
-	updater serverUpdaterState
+	updater      serverUpdaterState
+	previewCache notePreviewCache
 }
 
 // New constructs a configured local Server using Go 1.22+ standard net/http ServeMux.

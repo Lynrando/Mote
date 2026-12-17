@@ -15,24 +15,34 @@ import { TopbarProvider, useTopbarTargets } from './TopbarSlot';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { IS_MAC } from '../utils/format';
 import { formatShortcutDisplay, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';
+import {
+  loadCollectionView,
+  loadCommandPalette,
+  loadGraphView,
+  loadHiddenSpaceView,
+  loadHomeView,
+  loadInboxView,
+  loadLintModal,
+  loadNoteEditor,
+  loadSettingsView,
+  loadSkillsView,
+  loadWhiteboardView,
+  preloadRouteChunk,
+} from './routePreload';
+
+export { preloadRouteChunk };
 
 // Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
 // Editor/Canvas/Mermaid/KaTeX/CommandPalette/Onboarding JS!
-const loadInboxView = () => import('../views/InboxView');
-const loadSkillsView = () => import('../views/SkillsView');
-const loadGraphView = () => import('../views/GraphView');
-const loadSettingsView = () => import('../views/SettingsView');
-const HomeView = lazy(() => import('../views/HomeView'));
+const HomeView = lazy(loadHomeView);
 const InboxView = lazy(loadInboxView);
 const SkillsView = lazy(loadSkillsView);
-const NoteEditor = lazy(() => import('../editor/NoteEditor'));
-const CollectionView = lazy(() => import('../views/CollectionView'));
-const WhiteboardView = lazy(() => import('../views/WhiteboardView'));
+const NoteEditor = lazy(loadNoteEditor);
+const CollectionView = lazy(loadCollectionView);
+const WhiteboardView = lazy(loadWhiteboardView);
 const GraphView = lazy(loadGraphView);
-const HiddenSpaceView = lazy(() => import('../views/HiddenSpaceView'));
+const HiddenSpaceView = lazy(loadHiddenSpaceView);
 const SettingsView = lazy(loadSettingsView);
-const loadCommandPalette = () => import('../views/CommandPalette').then((m) => ({ default: m.CommandPalette }));
-const loadLintModal = () => import('./LintModal').then((m) => ({ default: m.LintModal }));
 const CommandPalette = lazy(loadCommandPalette);
 const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
@@ -262,22 +272,59 @@ function AppShellInner() {
   const relayPairOpen = ready && Boolean(pendingRelayPair);
   const relayPairPresence = useAnimatedPresence(relayPairOpen, 180);
 
-  // Warm-preload core routes & overlays on idle so Inbox, Graph, Skills, Settings & Cmd+K open instantaneously with zero flash.
+  // Two-wave idle preloader (skips current route.kind so active view never contends with background chunk fetches).
+  const initialRouteKindRef = useRef(route.kind);
   useEffect(() => {
-    const warm = () => {
-      void loadCommandPalette();
-      void loadLintModal();
-      void loadInboxView();
-      void loadGraphView();
-      void loadSkillsView();
-      void loadSettingsView();
+    let cancelled = false;
+    let wave1IdleId: number | null = null;
+    let wave2IdleId: number | null = null;
+    let wave1Timer: number | null = null;
+    let wave2Timer: number | null = null;
+    const currentKind = initialRouteKindRef.current;
+
+    const scheduleIdle = (fn: () => void, timeoutMs: number, fallbackMs: number): { idleId: number | null; timer: number | null } => {
+      if (typeof window.requestIdleCallback === 'function') {
+        return { idleId: window.requestIdleCallback(fn, { timeout: timeoutMs }), timer: null };
+      }
+      return { idleId: null, timer: window.setTimeout(fn, fallbackMs) };
     };
-    if (typeof window.requestIdleCallback === 'function') {
-      const id = window.requestIdleCallback(warm, { timeout: 350 });
-      return () => window.cancelIdleCallback(id);
-    }
-    const timer = window.setTimeout(warm, 180);
-    return () => window.clearTimeout(timer);
+
+    const runWave2 = () => {
+      if (cancelled) return;
+      const tasks: Array<Promise<unknown>> = [loadLintModal()];
+      if (currentKind !== 'hidden') tasks.push(loadHiddenSpaceView());
+      if (currentKind !== 'settings') tasks.push(loadSettingsView());
+      if (currentKind !== 'skills') tasks.push(loadSkillsView());
+      if (currentKind !== 'whiteboard') tasks.push(loadWhiteboardView());
+      if (currentKind !== 'graph') tasks.push(loadGraphView());
+      void Promise.allSettled(tasks);
+    };
+
+    const runWave1 = () => {
+      if (cancelled) return;
+      const tasks: Array<Promise<unknown>> = [loadCommandPalette()];
+      if (currentKind !== 'note') tasks.push(loadNoteEditor());
+      if (currentKind !== 'inbox') tasks.push(loadInboxView());
+      if (currentKind !== 'collection') tasks.push(loadCollectionView());
+      void Promise.allSettled(tasks).finally(() => {
+        if (cancelled) return;
+        const next = scheduleIdle(runWave2, 1200, 320);
+        wave2IdleId = next.idleId;
+        wave2Timer = next.timer;
+      });
+    };
+
+    const first = scheduleIdle(runWave1, 350, 180);
+    wave1IdleId = first.idleId;
+    wave1Timer = first.timer;
+
+    return () => {
+      cancelled = true;
+      if (wave1IdleId !== null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(wave1IdleId);
+      if (wave2IdleId !== null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(wave2IdleId);
+      if (wave1Timer !== null) window.clearTimeout(wave1Timer);
+      if (wave2Timer !== null) window.clearTimeout(wave2Timer);
+    };
   }, []);
 
   useEffect(() => {

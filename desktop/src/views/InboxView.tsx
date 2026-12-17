@@ -5,6 +5,14 @@ import {
   ListTodo, MoreHorizontal, Pencil, Plus, RotateCcw, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import {
+  clearWarmInboxCache,
+  prefetchInbox,
+  warmInboxCache,
+  type InboxStreamCacheEntry as InboxStream,
+} from '../state/viewWarmCaches';
+
+export { clearWarmInboxCache, prefetchInbox };
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
@@ -22,13 +30,11 @@ import { InboxTriageModal, type InboxTriageDestination } from './inbox/InboxTria
 import { InboxCardMenu, InboxLightbox, InboxPolicyPopover } from './inbox/InboxOverlays';
 
 type InboxFilterTab = 'active' | 'stale' | 'all';
-interface InboxStream { items: InboxItem[]; activeCount: number; staleCount: number; policy: InboxPolicy | null }
 interface DraftState { title: string; body: string; tags: string[]; tagInput: string; addingTag: boolean; pinned: boolean; images: Array<{ sha256: string; name: string }> }
 interface EditState { id: string; title: string; body: string; saving: boolean }
 
 const EMPTY_DRAFT: DraftState = { title: '', body: '', tags: [], tagInput: '', addingTag: false, pinned: false, images: [] };
 const TAB_KEYS: Record<string, InboxFilterTab> = { '1': 'active', '2': 'stale', '3': 'all' };
-const warmInboxCache = new Map<string, InboxStream>();
 
 const isEditable = (t: EventTarget | null) =>
   t instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable || Boolean(t.closest('.ProseMirror')));
@@ -105,8 +111,16 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
 
   useEffect(() => {
     const cached = warmInboxCache.get(cacheKey);
-    if (cached) { setStream((p) => ({ ...cached, policy: cached.policy ?? p.policy })); setLoading(false); }
+    if (cached) {
+      setStream((p) => ({ ...cached, policy: cached.policy ?? p.policy }));
+      setLoading(false);
+    } else if (workspace) {
+      const seeded = hydrate();
+      setStream((p) => ({ ...seeded, policy: p.policy }));
+      setLoading(false);
+    }
     void loadInbox();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheKey, loadInbox, sseTick]);
 
   useEffect(() => {
