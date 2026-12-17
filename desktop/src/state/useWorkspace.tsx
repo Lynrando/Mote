@@ -41,6 +41,8 @@ export interface WorkspaceInitialHydration {
   workspace: WorkspaceSnapshot;
   prefs?: Partial<UIPrefs>;
   version?: string;
+  apiBaseUrl?: string;
+  apiToken?: string;
   revalidate?: Promise<{
     workspace: WorkspaceSnapshot;
     prefs?: Partial<UIPrefs>;
@@ -50,6 +52,8 @@ export interface WorkspaceInitialHydration {
 
 export interface WorkspaceProviderProps {
   children: React.ReactNode;
+  apiBaseUrl?: string;
+  apiToken?: string;
   initialRoute?: AppRoute;
   initialHydration?: WorkspaceInitialHydration | null;
   onSnapshotChange?: (snapshot: {
@@ -211,11 +215,18 @@ export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boo
 
 export function WorkspaceProvider({
   children,
+  apiBaseUrl,
+  apiToken,
   initialRoute,
   initialHydration = null,
   onSnapshotChange,
 }: WorkspaceProviderProps) {
-  const apiRef = useRef<MoteApiClient>(new MoteApiClient());
+  const apiRef = useRef<MoteApiClient>(
+    new MoteApiClient(
+      apiBaseUrl || initialHydration?.apiBaseUrl || undefined,
+      apiToken || initialHydration?.apiToken || undefined,
+    ),
+  );
   const noteCacheRef = useRef<Map<string, NoteDetail>>(new Map());
   const inflightNoteRef = useRef<Map<string, Promise<NoteDetail | null>>>(new Map());
   const initialHydrationRef = useRef(initialHydration);

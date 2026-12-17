@@ -292,6 +292,7 @@ function AppShellInner() {
     const runWave2 = () => {
       if (cancelled) return;
       const tasks: Array<Promise<unknown>> = [loadLintModal()];
+      if (currentKind !== 'note') tasks.push(loadNoteEditor());
       if (currentKind !== 'hidden') tasks.push(loadHiddenSpaceView());
       if (currentKind !== 'settings') tasks.push(loadSettingsView());
       if (currentKind !== 'skills') tasks.push(loadSkillsView());
@@ -303,7 +304,6 @@ function AppShellInner() {
     const runWave1 = () => {
       if (cancelled) return;
       const tasks: Array<Promise<unknown>> = [loadCommandPalette()];
-      if (currentKind !== 'note') tasks.push(loadNoteEditor());
       if (currentKind !== 'inbox') tasks.push(loadInboxView());
       if (currentKind !== 'collection') tasks.push(loadCollectionView());
       void Promise.allSettled(tasks).finally(() => {
