@@ -47,10 +47,11 @@ type SQLStore struct {
 	writer *sql.DB
 	reader *sql.DB
 
-	syncMu           sync.RWMutex
-	syncCapture      bool
-	hlc              *hlcClock
-	onLocalSyncWrite func()
+	syncMu               sync.RWMutex
+	syncCapture          bool
+	hlc                  *hlcClock
+	onLocalSyncWrite     func()
+	onLocalSyncListeners []func()
 }
 
 // NewSQLStore wraps pre-configured writer and reader *sql.DB handles.

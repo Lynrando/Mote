@@ -117,6 +117,46 @@ func TestParseAndFormatDeepLink(t *testing.T) {
 			},
 			canonical: "mote://home",
 		},
+		{
+			name:  "relay https endpoint normalized",
+			input: "mote://relay?url=HTTPS%3A%2F%2FRelay.Example.COM%2F&code=pair_code-1234",
+			want: DeepLinkTarget{
+				Kind:     DeepLinkRelay,
+				Endpoint: "https://relay.example.com",
+				Code:     "pair_code-1234",
+			},
+			canonical: "mote://relay?url=https%3A%2F%2Frelay.example.com&code=pair_code-1234",
+		},
+		{
+			name:  "relay loopback http localhost",
+			input: "mote://relay?url=http%3A%2F%2Flocalhost%3A8787%2F&code=AbCdEf12_34-56",
+			want: DeepLinkTarget{
+				Kind:     DeepLinkRelay,
+				Endpoint: "http://localhost:8787",
+				Code:     "AbCdEf12_34-56",
+			},
+			canonical: "mote://relay?url=http%3A%2F%2Flocalhost%3A8787&code=AbCdEf12_34-56",
+		},
+		{
+			name:  "relay loopback http ipv4",
+			input: "mote://relay?url=http%3A%2F%2F127.0.0.1%3A9000%2Fapi%2F&code=12345678",
+			want: DeepLinkTarget{
+				Kind:     DeepLinkRelay,
+				Endpoint: "http://127.0.0.1:9000/api",
+				Code:     "12345678",
+			},
+			canonical: "mote://relay?url=http%3A%2F%2F127.0.0.1%3A9000%2Fapi&code=12345678",
+		},
+		{
+			name:  "relay loopback http ipv6",
+			input: "mote://relay?url=http%3A%2F%2F%5B%3A%3A1%5D%3A8787%2F&code=12345678",
+			want: DeepLinkTarget{
+				Kind:     DeepLinkRelay,
+				Endpoint: "http://[::1]:8787",
+				Code:     "12345678",
+			},
+			canonical: "mote://relay?url=http%3A%2F%2F%5B%3A%3A1%5D%3A8787&code=12345678",
+		},
 	}
 
 	for _, tc := range cases {
@@ -161,6 +201,17 @@ func TestParseDeepLinkRejectsInvalidURLs(t *testing.T) {
 		"mote://graph/extra",
 		"mote://unknown/123",
 		"mote://note/123?split=maybe",
+		"mote://relay",
+		"mote://relay/extra?url=https%3A%2F%2Frelay.example.com&code=12345678",
+		"mote://relay?url=&code=12345678",
+		"mote://relay?url=http%3A%2F%2Frelay.example.com&code=12345678",
+		"mote://relay?url=ftp%3A%2F%2Frelay.example.com&code=12345678",
+		"mote://relay?url=https%3A%2F%2Fuser%3Apass%40relay.example.com&code=12345678",
+		"mote://relay?url=https%3A%2F%2Frelay.example.com%3Ffoo%3D1&code=12345678",
+		"mote://relay?url=https%3A%2F%2Frelay.example.com%23frag&code=12345678",
+		"mote://relay?url=https%3A%2F%2Frelay.example.com&code=short",
+		"mote://relay?url=https%3A%2F%2Frelay.example.com&code=bad%20space123",
+		"mote://relay?url=https%3A%2F%2Frelay.example.com&code=bad!char1234",
 	}
 	for _, raw := range invalid {
 		if got, err := ParseDeepLink(raw); err == nil {

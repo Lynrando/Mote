@@ -27,7 +27,7 @@ import (
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
-const defaultDevVersion = "1.0.0-dev"
+const defaultDevVersion = "1.0.1-dev"
 
 var (
 	version = defaultDevVersion
@@ -328,6 +328,7 @@ type localStack struct {
 	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
 	syncMgr         *syncfolder.Manager
+	relayMgr        *syncfolder.RelayManager
 	close           func()
 }
 
@@ -402,6 +403,56 @@ func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktop
 		})
 	}
 
+	relayMgr, err := syncfolder.NewRelayManager(syncfolder.RelayOptions{
+		Store:       store,
+		DataDir:     cfg.DataDir,
+		SyncManager: syncMgr,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		OnRemoteApplied: func(rep syncfolder.RelayReport) {
+			if logger != nil {
+				logger.Info("applied remote peer relay changes",
+					"pulled_ops", rep.PulledOps,
+					"pulled_blobs", rep.BlobsPulled,
+					"conflicts_saved", rep.ConflictsSaved,
+				)
+			}
+			evID := "sync"
+			if rep.ConflictsSaved > 0 {
+				if len(rep.ConflictNoteIDs) > 0 {
+					evID = fmt.Sprintf("sync:conflict:%d:%s", rep.ConflictsSaved, strings.Join(rep.ConflictNoteIDs, ","))
+				} else {
+					evID = fmt.Sprintf("sync:conflict:%d", rep.ConflictsSaved)
+				}
+			}
+			broker.Publish(model.ChangeEvent{
+				Entity: "workspace",
+				ID:     evID,
+				Action: "sync",
+			})
+		},
+		OnRemoteNotesApplied: func(rCtx context.Context) {
+			if ops != nil {
+				_, _ = ops.ResolveAllPendingLinks(rCtx)
+				_, _ = ops.AutoSyncSkillsIfEnabled(rCtx)
+			}
+		},
+		OnStatusChange: func(_ syncfolder.RelayStatus) {
+			broker.Publish(model.ChangeEvent{
+				Entity: "relay",
+				ID:     "status",
+				Action: "update",
+			})
+		},
+	})
+	if err != nil {
+		if syncMgr != nil {
+			syncMgr.Close()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("init peer relay manager: %w", err)
+	}
+
 	ver, _ := resolvedVersionInfo()
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
@@ -411,6 +462,7 @@ func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktop
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
 		SyncManager:     syncMgr,
+		RelayManager:    relayMgr,
 		Logger:          logger,
 		Version:         ver,
 	})
@@ -422,7 +474,11 @@ func buildLocalStackWithOptions(ctx context.Context, cfg *config.Config, desktop
 		noteOps:         ops,
 		desktopSettings: desktopSettings,
 		syncMgr:         syncMgr,
+		relayMgr:        relayMgr,
 		close: func() {
+			if relayMgr != nil {
+				relayMgr.Close()
+			}
 			if syncMgr != nil {
 				syncMgr.Close()
 			}
@@ -507,6 +563,9 @@ func runServe(args []string) error {
 
 	if stack.syncMgr != nil {
 		stack.syncMgr.Start(ctx)
+	}
+	if stack.relayMgr != nil {
+		stack.relayMgr.Start(ctx)
 	}
 	if stack.noteOps != nil {
 		if err := stack.noteOps.EnsureSystemSpaces(ctx); err != nil {

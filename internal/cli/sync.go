@@ -38,6 +38,8 @@ func (r *Runner) runSync(ctx context.Context, opts GlobalOptions, args []string)
 		return r.runSyncGC(ctx, opts, subArgs)
 	case "off", "disable", "disconnect":
 		return r.runSyncOff(ctx, opts, subArgs)
+	case "relay":
+		return r.runSyncRelay(ctx, opts, subArgs)
 	default:
 		return fmt.Errorf("usage: mote sync [status | now | set <dir> | unlock | lock | passwd | gc | off] [--json]")
 	}
@@ -438,5 +440,206 @@ func (r *Runner) printSyncAction(heading string, res *SyncActionResult) {
 			fmt.Fprintf(r.Out, " | Conflicts preserved in history: %d", rep.ConflictsSaved)
 		}
 		fmt.Fprintln(r.Out)
+	}
+}
+
+func (r *Runner) runSyncRelay(ctx context.Context, opts GlobalOptions, args []string) error {
+	sub := "status"
+	subArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+		subArgs = args[1:]
+	}
+
+	switch sub {
+	case "status":
+		return r.runSyncRelayStatus(ctx, opts, subArgs)
+	case "now", "run":
+		return r.runSyncRelayNow(ctx, opts, subArgs)
+	case "off", "disable", "disconnect":
+		return r.runSyncRelayOff(ctx, opts, subArgs)
+	case "set", "connect":
+		return r.runSyncRelaySet(ctx, opts, subArgs)
+	default:
+		return fmt.Errorf("usage: mote sync relay [status | now | set <url> --token-stdin [--mode merge|replace] | off] [--json]")
+	}
+}
+
+func (r *Runner) runSyncRelayStatus(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("sync relay status", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("usage: mote sync relay status [--json]")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	st, err := client.GetRelayStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(st)
+	}
+	r.printRelayStatus(st)
+	return nil
+}
+
+func (r *Runner) runSyncRelayNow(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("sync relay now", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("usage: mote sync relay now [--json]")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.TriggerRelaySyncNow(ctx)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	r.printRelayAction("Peer relay synced", res)
+	return nil
+}
+
+func (r *Runner) runSyncRelayOff(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("sync relay off", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("usage: mote sync relay off [--json]")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.DisconnectRelay(ctx)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	fmt.Fprintln(r.Out, "Peer relay disconnected (local data remains intact).")
+	return nil
+}
+
+func (r *Runner) runSyncRelaySet(ctx context.Context, opts GlobalOptions, args []string) error {
+	fs := flag.NewFlagSet("sync relay set", flag.ContinueOnError)
+	fs.SetOutput(r.ErrOut)
+	var tokenStdin bool
+	var mode string
+	fs.BoolVar(&tokenStdin, "token-stdin", false, "read bearer token from stdin")
+	fs.StringVar(&mode, "mode", "merge", "initial sync mode: merge or replace")
+	if _, err := parseSubcommandFlags(fs, &opts, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: mote sync relay set <url> --token-stdin [--mode merge|replace] [--json]")
+	}
+	if !tokenStdin {
+		return fmt.Errorf("--token-stdin is required to supply the relay token safely")
+	}
+	endpoint := strings.TrimSpace(fs.Arg(0))
+	if endpoint == "" {
+		return fmt.Errorf("relay endpoint URL cannot be empty")
+	}
+	normMode := strings.ToLower(strings.TrimSpace(mode))
+	if normMode != "merge" && normMode != "replace" {
+		return fmt.Errorf("unsupported --mode %q (expected merge or replace)", mode)
+	}
+
+	token, err := r.readStdinLine()
+	if err != nil {
+		return err
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fmt.Errorf("relay token from stdin cannot be empty")
+	}
+
+	client, cleanup, err := r.openClient(ctx, opts)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	res, err := client.ConnectRelayWithToken(ctx, endpoint, token, normMode)
+	if err != nil {
+		return err
+	}
+	if opts.JSONOut {
+		return r.writeJSON(res)
+	}
+	r.printRelayAction("Peer relay connected", res)
+	return nil
+}
+
+func (r *Runner) printRelayStatus(st *syncfolder.RelayStatus) {
+	if st == nil {
+		return
+	}
+	if !st.Enabled {
+		fmt.Fprintln(r.Out, "Peer relay:  disabled")
+		return
+	}
+	fmt.Fprintf(r.Out, "Peer relay:  enabled (%s)\n", st.State)
+	if st.Endpoint != "" {
+		fmt.Fprintf(r.Out, "Endpoint:    %s\n", st.Endpoint)
+	}
+	if st.Mode != "" {
+		fmt.Fprintf(r.Out, "Mode:        %s\n", st.Mode)
+	}
+	if st.DeviceID != "" {
+		fmt.Fprintf(r.Out, "Device ID:   %s\n", st.DeviceID)
+	}
+	if st.LastSyncAt > 0 {
+		fmt.Fprintf(r.Out, "Last synced: %s\n", time.UnixMilli(st.LastSyncAt).Local().Format(time.RFC3339))
+	}
+	if st.PendingOps > 0 {
+		fmt.Fprintf(r.Out, "Pending ops: %d\n", st.PendingOps)
+	}
+	if st.LastError != "" {
+		fmt.Fprintf(r.Out, "Last error:  %s\n", st.LastError)
+	}
+}
+
+func (r *Runner) printRelayAction(heading string, res *syncfolder.RelayConnectResult) {
+	if res == nil {
+		return
+	}
+	if res.Status.Endpoint != "" {
+		fmt.Fprintf(r.Out, "%s: %s\n", heading, res.Status.Endpoint)
+	} else {
+		fmt.Fprintln(r.Out, heading)
+	}
+	if res.BackupPath != "" {
+		fmt.Fprintf(r.Out, "Backup saved: %s\n", res.BackupPath)
+	}
+	if rep := res.Report; rep != nil {
+		fmt.Fprintf(r.Out, "Pushed: %d ops (%d blobs) | Pulled: %d ops (%d blobs)\n",
+			rep.PushedOps, rep.BlobsPushed, rep.PulledOps, rep.BlobsPulled)
 	}
 }

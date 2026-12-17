@@ -325,6 +325,18 @@ func (s *SQLStore) SetOnLocalSyncWrite(fn func()) {
 	s.syncMu.Unlock()
 }
 
+// AddOnLocalSyncWrite appends a listener called after commit whenever a local write
+// transaction appends one or more entries to sync_outbox. Multiple listeners coexist
+// without clobbering each other or the primary SetOnLocalSyncWrite hook.
+func (s *SQLStore) AddOnLocalSyncWrite(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.syncMu.Lock()
+	s.onLocalSyncListeners = append(s.onLocalSyncListeners, fn)
+	s.syncMu.Unlock()
+}
+
 // NextHLC generates the next strictly monotonic HLC timestamp for this device.
 func (s *SQLStore) NextHLC(nowMs int64) string {
 	s.syncMu.Lock()
@@ -367,6 +379,11 @@ func (s *SQLStore) withTxOpts(ctx context.Context, suppressOutbox bool, fn func(
 	s.syncMu.RLock()
 	capture := !suppressOutbox && s.syncCapture
 	hook := s.onLocalSyncWrite
+	var listeners []func()
+	if len(s.onLocalSyncListeners) > 0 {
+		listeners = make([]func(), len(s.onLocalSyncListeners))
+		copy(listeners, s.onLocalSyncListeners)
+	}
 	s.syncMu.RUnlock()
 
 	tx := &sqlTx{
@@ -382,8 +399,15 @@ func (s *SQLStore) withTxOpts(ctx context.Context, suppressOutbox bool, fn func(
 	if err := rawTx.Commit(); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
-	if (tx.enqueuedCount > 0 || tx.forcedOutboxEnqueued) && hook != nil {
-		hook()
+	if tx.enqueuedCount > 0 || tx.forcedOutboxEnqueued {
+		if hook != nil {
+			hook()
+		}
+		for _, listener := range listeners {
+			if listener != nil {
+				listener()
+			}
+		}
 	}
 	return nil
 }
@@ -887,6 +911,49 @@ func (s *SQLStore) ResetSyncBookkeeping(ctx context.Context) error {
 		for _, q := range stmts {
 			if _, err := stx.tx.ExecContext(ctx, q); err != nil {
 				return err
+			}
+		}
+		return nil
+	})
+}
+
+// WipeNonBuiltinDataForSyncReplace deletes all non-builtin workspace rows and clears
+// sync_outbox / sync_entity_state / sync_tombstones / sync_applied_files inside a single
+// WithSyncReplayTx so zero tombstones are emitted and built-in system spaces remain intact.
+func (s *SQLStore) WipeNonBuiltinDataForSyncReplace(ctx context.Context, builtinPrefix string) error {
+	likePattern := builtinPrefix + "%"
+	skillPrefPattern := "skill_meta." + builtinPrefix + "%"
+	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
+		stx := tx.(*sqlTx)
+		type stmt struct {
+			q    string
+			args []any
+		}
+		stmts := []stmt{
+			{`DELETE FROM comment_messages WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM comment_threads WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM note_revisions WHERE note_id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM note_links WHERE source_note_id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM note_property_values WHERE note_id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM notes WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM views WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM property_definitions WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`UPDATE property_definitions SET config_json = '{"options":{}}' WHERE id = ?`, []any{model.SysPropTagsID}},
+			{`DELETE FROM templates WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM whiteboards WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM databases WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM folders WHERE id NOT LIKE ?`, []any{likePattern}},
+			{`DELETE FROM blobs`, nil},
+			{`DELETE FROM workspace_prefs WHERE key NOT LIKE ? AND key <> 'inbox_policy'`, []any{skillPrefPattern}},
+			{`DELETE FROM sync_outbox`, nil},
+			{`DELETE FROM sync_entity_state`, nil},
+			{`DELETE FROM sync_tombstones`, nil},
+			{`DELETE FROM sync_applied_files`, nil},
+			{`DELETE FROM sync_meta WHERE key IN ('vault_id', 'baseline_seeded', 'force_seed_all', 'outbox_seq', 'last_snapshot_hlc', 'last_snapshot_watermarks', 'last_synced_at', 'disconnected_at')`, nil},
+		}
+		for _, st := range stmts {
+			if _, err := stx.tx.ExecContext(ctx, st.q, st.args...); err != nil {
+				return fmt.Errorf("wipe local data (%s): %w", st.q, err)
 			}
 		}
 		return nil

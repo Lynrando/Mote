@@ -652,3 +652,54 @@ func TestEnqueueSyncOutboxEntryInTxDuringReplay(t *testing.T) {
 		t.Fatalf("expected last_snapshot_watermarks cleared, got %q err=%v", got, err)
 	}
 }
+
+func TestAddOnLocalSyncWriteMultiListenersAndReplaceWipe(t *testing.T) {
+	ctx := context.Background()
+	store := openSyncTestStore(t)
+
+	var primaryCalls, listener1Calls, listener2Calls atomic.Int32
+	store.SetOnLocalSyncWrite(func() { primaryCalls.Add(1) })
+	store.AddOnLocalSyncWrite(func() { listener1Calls.Add(1) })
+	store.AddOnLocalSyncWrite(func() { listener2Calls.Add(1) })
+
+	now := time.Now().UnixMilli()
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		if err := tx.UpsertFolder(ctx, model.Folder{ID: model.SysFolderInboxID, Name: "Inbox", CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+		return tx.UpsertNote(ctx, model.Note{ID: "user-note-1", Title: "Local", CreatedAt: now, UpdatedAt: now})
+	}); err != nil {
+		t.Fatalf("WithTx write: %v", err)
+	}
+	if primaryCalls.Load() != 1 || listener1Calls.Load() != 1 || listener2Calls.Load() != 1 {
+		t.Fatalf("expected all 3 hooks called once, got primary=%d l1=%d l2=%d", primaryCalls.Load(), listener1Calls.Load(), listener2Calls.Load())
+	}
+
+	// Clearing primary SetOnLocalSyncWrite must NOT clobber AddOnLocalSyncWrite listeners.
+	store.SetOnLocalSyncWrite(nil)
+	if err := store.WithTx(ctx, func(tx db.Tx) error {
+		return tx.UpsertNote(ctx, model.Note{ID: "user-note-2", Title: "Second", CreatedAt: now, UpdatedAt: now})
+	}); err != nil {
+		t.Fatalf("WithTx second write: %v", err)
+	}
+	if primaryCalls.Load() != 1 || listener1Calls.Load() != 2 || listener2Calls.Load() != 2 {
+		t.Fatalf("expected listeners to survive SetOnLocalSyncWrite(nil), got primary=%d l1=%d l2=%d", primaryCalls.Load(), listener1Calls.Load(), listener2Calls.Load())
+	}
+
+	// WipeNonBuiltinDataForSyncReplace preserves built-in system IDs and emits zero tombstones/outbox rows.
+	if err := store.WipeNonBuiltinDataForSyncReplace(ctx, "00000000-0000-7000-8000-"); err != nil {
+		t.Fatalf("WipeNonBuiltinDataForSyncReplace: %v", err)
+	}
+	if f, err := store.GetFolder(ctx, model.SysFolderInboxID); err != nil || f == nil {
+		t.Fatalf("expected built-in Inbox folder preserved, got %+v err=%v", f, err)
+	}
+	if n, err := store.GetNote(ctx, "user-note-1"); err != nil || n != nil {
+		t.Fatalf("expected user note wiped, got %+v err=%v", n, err)
+	}
+	if cnt, err := store.CountSyncOutbox(ctx); err != nil || cnt != 0 {
+		t.Fatalf("expected 0 outbox entries after wipe, got %d err=%v", cnt, err)
+	}
+	if tombs, err := store.ListAllSyncTombstones(ctx); err != nil || len(tombs) != 0 {
+		t.Fatalf("expected 0 tombstones after wipe, got %+v err=%v", tombs, err)
+	}
+}

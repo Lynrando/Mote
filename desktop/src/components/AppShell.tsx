@@ -37,6 +37,7 @@ const CommandPalette = lazy(loadCommandPalette);
 const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal })));
 const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
 const LintModal = lazy(loadLintModal);
+const RelayPairModal = lazy(() => import('./RelayPairModal').then((m) => ({ default: m.RelayPairModal })));
 
 function RouteSurface({
   r,
@@ -99,6 +100,8 @@ function AppShellInner() {
     commandPaletteOpen,
     shortcutsOpen,
     lintModalOpen,
+    pendingRelayPair,
+    clearPendingRelayPair,
     setCommandPaletteOpen,
     setShortcutsOpen,
     dismissToast,
@@ -125,10 +128,10 @@ function AppShellInner() {
   }, [sidebarBusy]);
 
   useEffect(() => {
-    if (commandPaletteOpen || shortcutsOpen || lintModalOpen) {
+    if (commandPaletteOpen || shortcutsOpen || lintModalOpen || pendingRelayPair) {
       setHoverSidebar(false);
     }
-  }, [commandPaletteOpen, shortcutsOpen, lintModalOpen]);
+  }, [commandPaletteOpen, shortcutsOpen, lintModalOpen, pendingRelayPair]);
 
   // Smooth GPU enter + exit lifecycle for the hover-revealed Floating Sidebar Lens
   useEffect(() => {
@@ -256,6 +259,8 @@ function AppShellInner() {
   const commandPalettePresence = useAnimatedPresence(commandPaletteOpen, 180);
   const shortcutsPresence = useAnimatedPresence(shortcutsOpen, 180);
   const lintModalPresence = useAnimatedPresence(lintModalOpen, 180);
+  const relayPairOpen = ready && Boolean(pendingRelayPair);
+  const relayPairPresence = useAnimatedPresence(relayPairOpen, 180);
 
   // Warm-preload core routes & overlays on idle so Inbox, Graph, Skills, Settings & Cmd+K open instantaneously with zero flash.
   useEffect(() => {
@@ -626,6 +631,11 @@ function AppShellInner() {
       {lintModalPresence.mounted && (
         <Suspense fallback={null}>
           <LintModal />
+        </Suspense>
+      )}
+      {relayPairPresence.mounted && (
+        <Suspense fallback={null}>
+          <RelayPairModal pair={relayPairOpen ? pendingRelayPair : null} onClose={clearPendingRelayPair} />
         </Suspense>
       )}
       <ToastHost toasts={toasts} onDismiss={dismissToast} />

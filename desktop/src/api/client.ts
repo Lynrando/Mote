@@ -22,6 +22,9 @@ import type {
   NotePreview,
   OutlinkItem,
   PropertyDefinition,
+  RelayConnectResult,
+  RelayPairPreview,
+  RelayStatus,
   RevisionSummary,
   SearchHit,
   SidecarMetrics,
@@ -740,6 +743,32 @@ export class MoteApiClient {
 
   syncGC(dryRun = false): Promise<unknown> {
     return this.request('POST', '/api/v1/sync/gc', { dry_run: dryRun });
+  }
+
+  // Peer Relay Sync
+  getRelayStatus(): Promise<RelayStatus> {
+    return this.request('GET', '/api/v1/sync/relay/status');
+  }
+
+  prepareRelayPair(endpoint: string, code: string): Promise<RelayPairPreview> {
+    return this.request('POST', '/api/v1/sync/relay/prepare', { endpoint, code });
+  }
+
+  connectRelay(input: {
+    endpoint: string;
+    code?: string;
+    token?: string;
+    mode?: 'merge' | 'replace' | 'replace_clean';
+  }): Promise<RelayConnectResult> {
+    return this.request('POST', '/api/v1/sync/relay/connect', input);
+  }
+
+  syncRelayNow(): Promise<RelayConnectResult> {
+    return this.request('POST', '/api/v1/sync/relay/now', {});
+  }
+
+  disconnectRelay(): Promise<RelayConnectResult> {
+    return this.request('DELETE', '/api/v1/sync/relay');
   }
 
   // Settings, UI Prefs, Vaults, Import/Export

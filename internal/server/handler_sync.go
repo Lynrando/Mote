@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Lynrando/Mote/internal/config"
+	"github.com/Lynrando/Mote/internal/model"
 	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
@@ -124,6 +125,21 @@ func (s *Server) handlePutSyncConfig(w http.ResponseWriter, r *http.Request) {
 
 	disable := strings.TrimSpace(req.SyncDir) == "" || (req.Enabled != nil && !*req.Enabled)
 	cred := makeSyncCredential(req.Passphrase, req.CredentialKind)
+
+	// Mutual exclusion: enabling folder sync automatically disconnects active peer relay sync first.
+	if !disable {
+		if s.relayMgr != nil && s.relayMgr.Enabled() {
+			if err := s.relayMgr.Disconnect(r.Context()); err != nil {
+				writeRelayError(w, http.StatusInternalServerError, "relay_disconnect_failed", err)
+				return
+			}
+			if s.broker != nil {
+				s.broker.Publish(model.ChangeEvent{Entity: "relay", ID: "status", Action: "update"})
+			}
+		} else if s.relayMgr == nil && s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" {
+			_ = config.RemoveRelayConfig(s.cfg.DataDir)
+		}
+	}
 
 	if s.syncMgr == nil {
 		dataDir := ""

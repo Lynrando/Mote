@@ -454,6 +454,73 @@ export interface SyncActionResponse {
   recovery_key?: string;
 }
 
+export interface LocalDataSummary {
+  has_local_user_data: boolean;
+  user_note_count: number;
+  user_folder_count: number;
+  user_database_count: number;
+  user_whiteboard_count: number;
+  user_entity_count: number;
+  has_demo_only: boolean;
+}
+
+export interface RelayStatus {
+  enabled: boolean;
+  endpoint?: string;
+  endpoint_host?: string;
+  device_id?: string;
+  mode?: string;
+  state: 'disabled' | 'idle' | 'syncing' | 'error' | string;
+  cursor?: number;
+  connected_at?: number;
+  last_sync_at?: number;
+  last_error?: string;
+  pending_ops?: number;
+  last_pushed_ops?: number;
+  last_pulled_ops?: number;
+  auth_revoked?: boolean;
+}
+
+export interface RelayPairPreview {
+  endpoint: string;
+  endpoint_host: string;
+  valid: boolean;
+  expires_in_seconds?: number;
+  remote_label?: string;
+  remote_note_count: number;
+  remote_folder_count: number;
+  remote_database_count: number;
+  remote_whiteboard_count: number;
+  remote_entity_count: number;
+  local: LocalDataSummary;
+  has_local_user_data: boolean;
+  has_demo_only: boolean;
+  folder_sync_active: boolean;
+  recommended_mode: 'merge' | 'replace' | 'replace_clean';
+}
+
+export interface RelayReport {
+  pushed_ops: number;
+  pulled_ops: number;
+  blobs_pushed: number;
+  blobs_pulled: number;
+  baseline_seeded?: number;
+  conflicts_saved?: number;
+  conflict_note_ids?: string[];
+  cursor: number;
+}
+
+export interface RelayConnectResult {
+  status: RelayStatus;
+  report?: RelayReport;
+  backup_path?: string;
+}
+
+export interface PendingRelayPair {
+  endpoint: string;
+  code: string;
+}
+
 export interface DesktopSettings {
   quicknote_hotkey: string;
   hide_on_close: boolean;

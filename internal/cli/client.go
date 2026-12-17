@@ -667,3 +667,42 @@ func (c *Client) SyncGC(ctx context.Context, opts syncfolder.GCOptions) (*syncfo
 	}
 	return &out, nil
 }
+
+func (c *Client) GetRelayStatus(ctx context.Context) (*syncfolder.RelayStatus, error) {
+	var out syncfolder.RelayStatus
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/sync/relay/status", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ConnectRelayWithToken(ctx context.Context, endpoint, token, mode string) (*syncfolder.RelayConnectResult, error) {
+	var out syncfolder.RelayConnectResult
+	payload := map[string]any{
+		"endpoint": endpoint,
+		"token":    token,
+	}
+	if strings.TrimSpace(mode) != "" {
+		payload["mode"] = strings.TrimSpace(mode)
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/relay/connect", payload, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) TriggerRelaySyncNow(ctx context.Context) (*syncfolder.RelayConnectResult, error) {
+	var out syncfolder.RelayConnectResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sync/relay/now", map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) DisconnectRelay(ctx context.Context) (*syncfolder.RelayConnectResult, error) {
+	var out syncfolder.RelayConnectResult
+	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/sync/relay", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

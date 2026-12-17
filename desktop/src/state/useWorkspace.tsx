@@ -6,6 +6,8 @@ import type {
   ChangeEvent,
   DesktopSettings,
   NoteDetail,
+  PendingRelayPair,
+  RelayStatus,
   UIPrefs,
   VaultsInfo,
   WorkspaceSnapshot,
@@ -49,6 +51,8 @@ interface WorkspaceContextValue {
   prefs: UIPrefs;
   desktopSettings: DesktopSettings;
   vaults: VaultsInfo | null;
+  relayStatus: RelayStatus | null;
+  pendingRelayPair: PendingRelayPair | null;
   isDark: boolean;
   route: AppRoute;
   splitRoute: AppRoute | null;
@@ -69,6 +73,8 @@ interface WorkspaceContextValue {
   goBack: () => void;
   goForward: () => void;
   refreshWorkspace: () => Promise<void>;
+  refreshRelayStatus: () => Promise<void>;
+  clearPendingRelayPair: () => void;
   updatePrefs: (patch: Partial<UIPrefs>) => Promise<void>;
   updateDesktopSettings: (patch: Partial<DesktopSettings>) => Promise<void>;
   switchVault: (dir: string) => Promise<void>;
@@ -87,6 +93,38 @@ interface WorkspaceContextValue {
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+export function parseRelayDeepLink(rawUrl: string): PendingRelayPair | null {
+  try {
+    const trimmed = rawUrl.trim();
+    if (!/^mote:\/\//i.test(trimmed)) return null;
+    const u = new URL(trimmed);
+    if (u.hostname.toLowerCase() !== 'relay') return null;
+    if (u.pathname && u.pathname.replace(/^\/+|\/+$/g, '') !== '') return null;
+
+    const rawEndpoint = (u.searchParams.get('url') || '').trim();
+    const code = (u.searchParams.get('code') || '').trim();
+    if (!rawEndpoint || !/^[A-Za-z0-9_-]{8,128}$/.test(code)) return null;
+
+    const eu = new URL(rawEndpoint);
+    if (eu.username || eu.password || eu.search || eu.hash) return null;
+    const scheme = eu.protocol.toLowerCase();
+    const host = eu.hostname.toLowerCase();
+    if (!host) return null;
+    if (scheme === 'http:') {
+      if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]' && host !== '::1') {
+        return null;
+      }
+    } else if (scheme !== 'https:') {
+      return null;
+    }
+    const cleanPath = eu.pathname.replace(/\/+$/, '');
+    const normalized = `${eu.origin}${cleanPath}`.replace(/\/+$/, '');
+    return { endpoint: normalized, code };
+  } catch {
+    return null;
+  }
+}
 
 export function parseMoteDeepLink(rawUrl: string): { route: AppRoute; split: boolean } | null {
   try {
@@ -139,6 +177,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [prefs, setPrefs] = useState<UIPrefs>(DEFAULT_PREFS);
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>(DEFAULT_DESKTOP_SETTINGS);
   const [vaults, setVaults] = useState<VaultsInfo | null>(null);
+  const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
+  const [pendingRelayPair, setPendingRelayPair] = useState<PendingRelayPair | null>(null);
   const [systemDark, setSystemDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
@@ -252,6 +292,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       pushToast({ kind: 'error', message: `Failed to sync workspace: ${err instanceof Error ? err.message : String(err)}` });
     }
   }, [pushToast]);
+
+  const refreshRelayStatus = useCallback(async () => {
+    try {
+      const st = await apiRef.current.getRelayStatus();
+      setRelayStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const clearPendingRelayPair = useCallback(() => {
+    setPendingRelayPair(null);
+  }, []);
 
   const updatePrefs = useCallback(
     async (patch: Partial<UIPrefs>) => {
@@ -380,6 +433,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const openDeepLink = useCallback(
     (rawUrl: string) => {
+      const relayPair = parseRelayDeepLink(rawUrl);
+      if (relayPair) {
+        setPendingRelayPair(relayPair);
+        return;
+      }
       const parsed = parseMoteDeepLink(rawUrl);
       if (!parsed) {
         try {
@@ -447,17 +505,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const loadAllFromSidecar = useCallback(async () => {
     const api = apiRef.current;
-    const [ws, loadedPrefs, ds, vaultsRes, meta] = await Promise.all([
+    const [ws, loadedPrefs, ds, vaultsRes, meta, relayRes] = await Promise.all([
       api.getWorkspace(),
       api.getUIPrefs().catch(() => DEFAULT_PREFS),
       api.getDesktopSettings().catch(() => DEFAULT_DESKTOP_SETTINGS),
       api.getVaults().catch(() => null),
       api.getMeta().catch(() => null),
+      api.getRelayStatus().catch(() => null),
     ]);
     setWorkspace(ws);
     setPrefs({ ...DEFAULT_PREFS, ...loadedPrefs });
     setDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...ds });
     if (vaultsRes) setVaults(vaultsRes);
+    setRelayStatus(relayRes);
     if (meta) {
       setDataDir(meta.data_dir);
       setVersion(meta.version);
@@ -519,6 +579,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (ev.entity === 'desktop_settings') {
           void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
           return;
+        }
+        if (ev.entity === 'relay') {
+          void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
+          return;
+        }
+        if (ev.entity === 'workspace' && ev.action === 'sync') {
+          void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
         }
         if (ev.entity === 'note' && ev.id) {
           noteCacheRef.current.delete(ev.id);
@@ -807,6 +874,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     prefs,
     desktopSettings,
     vaults,
+    relayStatus,
+    pendingRelayPair,
     isDark,
     route,
     splitRoute,
@@ -827,6 +896,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     goBack,
     goForward,
     refreshWorkspace,
+    refreshRelayStatus,
+    clearPendingRelayPair,
     updatePrefs,
     updateDesktopSettings,
     switchVault,

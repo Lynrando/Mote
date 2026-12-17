@@ -287,12 +287,14 @@ export default function SettingsView({
     prefs,
     desktopSettings,
     vaults,
+    relayStatus,
     dataDir,
     version,
     updatePrefs,
     updateDesktopSettings,
     switchVault,
     refreshWorkspace,
+    refreshRelayStatus,
     navigate,
     goBack,
     pushToast,
@@ -319,6 +321,7 @@ export default function SettingsView({
   const [rotateRecovery, setRotateRecovery] = useState(false);
   const [conflictsDismissed, setConflictsDismissed] = useState(false);
   const [confirmDisconnectSync, setConfirmDisconnectSync] = useState(false);
+  const [relayBusy, setRelayBusy] = useState(false);
   const syncMenuRef = useRef<HTMLDivElement | null>(null);
   const pass2Ref = useRef<HTMLInputElement | null>(null);
 
@@ -387,6 +390,7 @@ export default function SettingsView({
 
   useEffect(() => {
     void loadSyncStatus();
+    void refreshRelayStatus();
     void api
       .getUpdateStatus()
       .then((st) => setUpdateStatus(st))
@@ -500,13 +504,17 @@ export default function SettingsView({
     [workspace?.notes],
   );
 
+  const isElectronHost = Boolean(typeof window !== 'undefined' && window.moteDesktop?.isElectron);
+  const showPeerRelay = isElectronHost && Boolean(relayStatus?.enabled);
+
   // Sync & Data attention dot (1:1 settings_view.go:354-367)
   const syncTabDotClass = useMemo(() => {
     if (syncStatus?.enabled && syncStatus.last_error) return 'bg-[var(--mote-danger)]';
+    if (showPeerRelay && relayStatus?.last_error) return 'bg-[var(--mote-danger)]';
     if ((syncStatus?.enabled && syncStatus.locked) || pendingRecoveryKey) return 'bg-amber-500';
     if (updateStatus?.state === 'available' || updateStatus?.state === 'ready') return 'bg-[var(--mote-accent)]';
     return '';
-  }, [pendingRecoveryKey, syncStatus?.enabled, syncStatus?.last_error, syncStatus?.locked, updateStatus?.state]);
+  }, [pendingRecoveryKey, relayStatus?.last_error, showPeerRelay, syncStatus?.enabled, syncStatus?.last_error, syncStatus?.locked, updateStatus?.state]);
 
   const resetSyncAuth = () => {
     setSyncAuthMode(null);
@@ -539,7 +547,7 @@ export default function SettingsView({
         const resp = await api.putSyncConfig({ enabled: true, sync_dir: chosen });
         setSyncStatus(resp.status);
         resetSyncAuth();
-        await refreshWorkspace();
+        await Promise.all([refreshWorkspace(), refreshRelayStatus()]);
         pushToast({ kind: 'success', message: 'Connected to encrypted sync folder' });
         return;
       }
@@ -578,7 +586,7 @@ export default function SettingsView({
         pending_recovery_key: resp.recovery_key || resp.status.pending_recovery_key,
       });
       resetSyncAuth();
-      await refreshWorkspace();
+      await Promise.all([refreshWorkspace(), refreshRelayStatus()]);
       pushToast({ kind: 'success', message: 'Encrypted sync enabled' });
     } catch (err) {
       setSyncAuthError(friendlySyncError(err instanceof Error ? err.message : String(err)));
@@ -609,7 +617,7 @@ export default function SettingsView({
         setSyncStatus(resp.status);
       }
       resetSyncAuth();
-      await refreshWorkspace();
+      await Promise.all([refreshWorkspace(), refreshRelayStatus()]);
       pushToast({ kind: 'success', message: 'Sync unlocked' });
     } catch (err) {
       setSyncAuthError(friendlySyncError(err instanceof Error ? err.message : String(err)));
@@ -745,6 +753,28 @@ export default function SettingsView({
     if (lastSyncedAt) return `Synced ${formatRelativeTime(lastSyncedAt)}`;
     return '';
   }, [lastSyncedAt, syncStatus]);
+
+  const relayPill = useMemo(() => {
+    if (!showPeerRelay || !relayStatus) return null;
+    if (relayStatus.last_error || relayStatus.state === 'error') {
+      return { dot: 'bg-[var(--mote-danger)]', label: 'Sync error' };
+    }
+    if (relayStatus.state === 'syncing' || relayBusy) {
+      return { dot: 'bg-[var(--mote-accent)]', label: 'Syncing…' };
+    }
+    return { dot: 'bg-emerald-500', label: 'Connected' };
+  }, [relayBusy, relayStatus, showPeerRelay]);
+
+  const relayInlineDetail = useMemo(() => {
+    if (!showPeerRelay || !relayStatus) return '';
+    if (relayStatus.state === 'syncing' || relayBusy) return 'Syncing…';
+    if ((relayStatus.pending_ops || 0) > 0) {
+      const n = relayStatus.pending_ops || 0;
+      return `${n} pending ${n === 1 ? 'change' : 'changes'}`;
+    }
+    if (relayStatus.last_sync_at) return `Synced ${formatRelativeTime(relayStatus.last_sync_at)}`;
+    return '';
+  }, [relayBusy, relayStatus, showPeerRelay]);
 
   const activeSyncUnlockVisible = Boolean(
     syncAuthMode === 'unlock' || (syncStatus?.enabled && syncStatus.locked && !syncAuthMode),
@@ -1361,6 +1391,85 @@ export default function SettingsView({
                 </div>
               )}
             </div>
+
+            {showPeerRelay && relayStatus && (
+              <div data-testid="peer-relay-section" className="space-y-[10px] px-[20px] py-[14px]">
+                <div className="flex items-center justify-between gap-[16px]">
+                  <div className="min-w-0 flex-1 space-y-[4px]">
+                    <div className="flex items-center gap-[8px]">
+                      <span className="text-[13.5px] font-medium text-[var(--mote-fg)]">Peer relay</span>
+                      {relayPill && (
+                        <span className="inline-flex h-[20px] items-center gap-[5px] rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[8px] text-[11px] font-medium text-[var(--mote-muted)]">
+                          <span className={`h-[6px] w-[6px] rounded-full ${relayPill.dot}`} />
+                          <span>{relayPill.label}</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-[6px] text-[11.5px] text-[var(--mote-muted)]">
+                      <span className="truncate font-mono text-[11.5px]">
+                        {relayStatus.endpoint_host || relayStatus.endpoint}
+                      </span>
+                      {relayInlineDetail && (
+                        <>
+                          <span className="opacity-50">·</span>
+                          <span>{relayInlineDetail}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-[6px]">
+                    <button
+                      type="button"
+                      disabled={relayBusy}
+                      onClick={async () => {
+                        setRelayBusy(true);
+                        try {
+                          await api.syncRelayNow();
+                          await Promise.all([refreshWorkspace(), refreshRelayStatus()]);
+                          pushToast({ kind: 'success', message: 'Sync completed' });
+                        } catch (err) {
+                          await refreshRelayStatus();
+                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                        } finally {
+                          setRelayBusy(false);
+                        }
+                      }}
+                      className={BTN_OUTLINE_SM}
+                    >
+                      <RotateCw className={`h-[13px] w-[13px] ${relayBusy ? 'animate-spin' : ''}`} />
+                      <span>Sync now</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={relayBusy}
+                      onClick={async () => {
+                        setRelayBusy(true);
+                        try {
+                          await api.disconnectRelay();
+                          await Promise.all([refreshRelayStatus(), loadSyncStatus()]);
+                          pushToast({ kind: 'info', message: 'Peer relay disconnected' });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                        } finally {
+                          setRelayBusy(false);
+                        }
+                      }}
+                      className={BTN_GHOST_SM}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </div>
+                {relayStatus.last_error && (
+                  <div className="flex items-center gap-[8px]">
+                    <AlertTriangle className="h-[13px] w-[13px] shrink-0 text-[var(--mote-danger)]" />
+                    <span className="min-w-0 flex-1 text-[12px] text-[var(--mote-danger)]">
+                      {relayStatus.last_error}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Section 2: Workspaces */}
             <div className="space-y-[10px] px-[20px] py-[14px]">

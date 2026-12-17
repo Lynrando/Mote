@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 )
@@ -19,19 +20,22 @@ const (
 	DeepLinkGraph      DeepLinkKind = "graph"
 	DeepLinkSearch     DeepLinkKind = "search"
 	DeepLinkHome       DeepLinkKind = "home"
+	DeepLinkRelay      DeepLinkKind = "relay"
 )
 
 // DeepLinkTarget represents a parsed, validated mote:// deep link destination.
 type DeepLinkTarget struct {
-	Kind    DeepLinkKind `json:"kind"`
-	Ref     string       `json:"ref,omitempty"`
-	Block   string       `json:"block,omitempty"`
-	Heading string       `json:"heading,omitempty"`
-	View    string       `json:"view,omitempty"`
-	Row     string       `json:"row,omitempty"`
-	Note    string       `json:"note,omitempty"`
-	Query   string       `json:"query,omitempty"`
-	Split   bool         `json:"split,omitempty"`
+	Kind     DeepLinkKind `json:"kind"`
+	Ref      string       `json:"ref,omitempty"`
+	Block    string       `json:"block,omitempty"`
+	Heading  string       `json:"heading,omitempty"`
+	View     string       `json:"view,omitempty"`
+	Row      string       `json:"row,omitempty"`
+	Note     string       `json:"note,omitempty"`
+	Query    string       `json:"query,omitempty"`
+	Endpoint string       `json:"endpoint,omitempty"`
+	Code     string       `json:"code,omitempty"`
+	Split    bool         `json:"split,omitempty"`
 }
 
 // String formats t into its canonical mote:// URL representation.
@@ -48,6 +52,7 @@ func (t DeepLinkTarget) String() string {
 //   - mote://graph[?note=<ref>]
 //   - mote://search?q=<query>
 //   - mote://home
+//   - mote://relay?url=<endpoint>&code=<code>
 func ParseDeepLink(raw string) (DeepLinkTarget, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -155,6 +160,24 @@ func ParseDeepLink(raw string) (DeepLinkTarget, error) {
 			Split: split,
 		}, nil
 
+	case "relay":
+		if pathRef != "" {
+			return DeepLinkTarget{}, fmt.Errorf("unexpected path %q in mote://relay deep link", pathRef)
+		}
+		endpoint, err := validateDeepLinkRelayEndpoint(q.Get("url"))
+		if err != nil {
+			return DeepLinkTarget{}, err
+		}
+		code, err := validateDeepLinkRelayCode(q.Get("code"))
+		if err != nil {
+			return DeepLinkTarget{}, err
+		}
+		return DeepLinkTarget{
+			Kind:     DeepLinkRelay,
+			Endpoint: endpoint,
+			Code:     code,
+		}, nil
+
 	default:
 		return DeepLinkTarget{}, fmt.Errorf("unknown deep link target %q", host)
 	}
@@ -247,6 +270,19 @@ func FormatDeepLink(target DeepLinkTarget) string {
 			addParam("split", "1")
 		}
 
+	case DeepLinkRelay:
+		endpoint, err := validateDeepLinkRelayEndpoint(target.Endpoint)
+		if err != nil {
+			return ""
+		}
+		code, err := validateDeepLinkRelayCode(target.Code)
+		if err != nil {
+			return ""
+		}
+		base = "mote://relay"
+		addParam("url", endpoint)
+		addParam("code", code)
+
 	default:
 		return ""
 	}
@@ -299,4 +335,64 @@ func parseDeepLinkSplit(raw string) (bool, error) {
 	default:
 		return false, fmt.Errorf("invalid split parameter %q (expected 1 or 0)", raw)
 	}
+}
+
+func validateDeepLinkRelayEndpoint(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("relay deep link requires a non-empty ?url=<endpoint> parameter")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid relay endpoint URL %q: %w", raw, err)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("relay endpoint URL must not include credentials")
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return "", fmt.Errorf("relay endpoint URL must not include a query string")
+	}
+	if u.Fragment != "" || u.RawFragment != "" {
+		return "", fmt.Errorf("relay endpoint URL must not include a fragment")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "", fmt.Errorf("relay endpoint URL must include a host")
+	}
+	switch scheme {
+	case "https":
+		// Allowed for any non-empty host.
+	case "http":
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			return "", fmt.Errorf("relay endpoint URL must use https (http is allowed only for loopback hosts)")
+		}
+	default:
+		return "", fmt.Errorf("unsupported relay endpoint scheme %q (expected https)", u.Scheme)
+	}
+	u.Scheme = scheme
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func validateDeepLinkRelayCode(raw string) (string, error) {
+	code := strings.TrimSpace(raw)
+	if len(code) < 8 || len(code) > 128 {
+		return "", fmt.Errorf("relay pairing code must be between 8 and 128 characters")
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return "", fmt.Errorf("relay pairing code contains invalid character %q", c)
+		}
+	}
+	return code, nil
 }

@@ -214,6 +214,26 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 		})
 	}
 
+	relayMgr, err := syncfolder.NewRelayManager(syncfolder.RelayOptions{
+		Store:       store,
+		DataDir:     cfg.DataDir,
+		SyncManager: syncMgr,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		OnRemoteNotesApplied: func(rCtx context.Context) {
+			if ops != nil {
+				_, _ = ops.ResolveAllPendingLinks(rCtx)
+			}
+		},
+	})
+	if err != nil {
+		if syncMgr != nil {
+			syncMgr.Close()
+		}
+		_ = store.Close()
+		return nil, nil, fmt.Errorf("init peer relay manager: %w", err)
+	}
+
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
 		Store:           store,
@@ -222,6 +242,7 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
 		SyncManager:     syncMgr,
+		RelayManager:    relayMgr,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Version:         "cli-direct",
 	})
@@ -230,6 +251,9 @@ func openDirectLocalClient(ctx context.Context, dataDir, token string) (*Client,
 		Transport: handlerRoundTripper{handler: srv.Handler()},
 	}
 	cleanup := func() {
+		if relayMgr != nil {
+			relayMgr.Close()
+		}
 		if syncMgr != nil {
 			syncMgr.Close()
 		}

@@ -31,6 +31,7 @@ type Dependencies struct {
 	NoteOps         *noteops.Service
 	DesktopSettings *config.DesktopSettingsStore
 	SyncManager     *syncfolder.Manager
+	RelayManager    *syncfolder.RelayManager
 	DesktopOpenURL  func(rawURL string) error
 	SessionToken    string
 	Logger          *slog.Logger
@@ -46,6 +47,7 @@ type Server struct {
 	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
 	syncMgr         *syncfolder.Manager
+	relayMgr        *syncfolder.RelayManager
 	mcpHandler      *mcp.HTTPHandler
 	logger          *slog.Logger
 	version         string
@@ -106,6 +108,7 @@ func New(deps Dependencies) *Server {
 		noteOps:              ops,
 		desktopSettings:      desktopSettings,
 		syncMgr:              deps.SyncManager,
+		relayMgr:             deps.RelayManager,
 		mcpHandler:           mcpHandler,
 		logger:               deps.Logger,
 		version:              deps.Version,
@@ -208,6 +211,11 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sync/passphrase", s.handlePostSyncPassphrase)
 	mux.HandleFunc("POST /api/v1/sync/recovery/ack", s.handlePostSyncRecoveryAck)
 	mux.HandleFunc("POST /api/v1/sync/gc", s.handlePostSyncGC)
+	mux.HandleFunc("GET /api/v1/sync/relay/status", s.handleGetRelayStatus)
+	mux.HandleFunc("POST /api/v1/sync/relay/prepare", s.handlePostRelayPrepare)
+	mux.HandleFunc("POST /api/v1/sync/relay/connect", s.handlePostRelayConnect)
+	mux.HandleFunc("POST /api/v1/sync/relay/now", s.handlePostRelayNow)
+	mux.HandleFunc("DELETE /api/v1/sync/relay", s.handleDeleteRelay)
 	mux.HandleFunc("GET /api/v1/desktop/settings", s.handleGetDesktopSettings)
 	mux.HandleFunc("PATCH /api/v1/desktop/settings", s.handlePatchDesktopSettings)
 	mux.HandleFunc("POST /api/v1/desktop/open-url", s.handlePostDesktopOpenURL)

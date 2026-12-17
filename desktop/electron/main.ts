@@ -272,7 +272,15 @@ function buildAppMenu(): void {
 function handleDeepLink(rawUrl: string): void {
   const main = winMgr?.createOrFocusMain();
   if (main) {
-    main.webContents.send('mote:deep-link', rawUrl);
+    if (main.webContents.isLoading()) {
+      main.webContents.once('did-finish-load', () => {
+        if (!main.isDestroyed()) {
+          main.webContents.send('mote:deep-link', rawUrl);
+        }
+      });
+    } else {
+      main.webContents.send('mote:deep-link', rawUrl);
+    }
   } else {
     pendingDeepLinks.push(rawUrl);
   }
@@ -815,14 +823,17 @@ if (!gotLock) {
     }
 
     const allMd = [...pendingExternalFiles, ...cli.mdFiles];
-    if (allMd.length > 0 && cli.deepLinks.length === 0) {
+    if (allMd.length > 0 && cli.deepLinks.length === 0 && pendingDeepLinks.length === 0) {
       for (const f of allMd) winMgr.openExternalMarkdown(f);
     } else {
       const mainWin = winMgr.createOrFocusMain();
       const allLinks = [...pendingDeepLinks, ...cli.deepLinks];
+      pendingDeepLinks.length = 0;
       if (allLinks.length > 0) {
         mainWin.webContents.once('did-finish-load', () => {
-          for (const u of allLinks) mainWin.webContents.send('mote:deep-link', u);
+          if (!mainWin.isDestroyed()) {
+            for (const u of allLinks) mainWin.webContents.send('mote:deep-link', u);
+          }
         });
       }
 

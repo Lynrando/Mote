@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	version = "1.0.0-electron"
+	version = "1.0.1-electron"
 	commit  = "none"
 )
 
@@ -123,6 +123,39 @@ func runSidecar(args []string) error {
 		syncMgr.Start(ctx)
 	}
 
+	relayMgr, err := syncfolder.NewRelayManager(syncfolder.RelayOptions{
+		Store:       store,
+		DataDir:     cfg.DataDir,
+		SyncManager: syncMgr,
+		NoteOps:     ops,
+		BlobService: blobSvc,
+		OnRemoteApplied: func(rep syncfolder.RelayReport) {
+			evID := "sync"
+			if rep.ConflictsSaved > 0 {
+				if len(rep.ConflictNoteIDs) > 0 {
+					evID = fmt.Sprintf("sync:conflict:%d:%s", rep.ConflictsSaved, strings.Join(rep.ConflictNoteIDs, ","))
+				} else {
+					evID = fmt.Sprintf("sync:conflict:%d", rep.ConflictsSaved)
+				}
+			}
+			broker.Publish(model.ChangeEvent{Entity: "workspace", ID: evID, Action: "sync"})
+		},
+		OnRemoteNotesApplied: func(rCtx context.Context) {
+			_, _ = ops.ResolveAllPendingLinks(rCtx)
+			_, _ = ops.AutoSyncSkillsIfEnabled(rCtx)
+		},
+		OnStatusChange: func(_ syncfolder.RelayStatus) {
+			broker.Publish(model.ChangeEvent{Entity: "relay", ID: "status", Action: "update"})
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("init peer relay manager: %w", err)
+	}
+	if relayMgr != nil {
+		defer relayMgr.Close()
+		relayMgr.Start(ctx)
+	}
+
 	srv := server.New(server.Dependencies{
 		Config:          cfg,
 		Store:           store,
@@ -131,6 +164,7 @@ func runSidecar(args []string) error {
 		NoteOps:         ops,
 		DesktopSettings: desktopSettings,
 		SyncManager:     syncMgr,
+		RelayManager:    relayMgr,
 		Logger:          logger,
 		Version:         version,
 	})
