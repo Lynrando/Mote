@@ -350,6 +350,18 @@ export function buildUnifiedShortcutGroups(
       ],
     },
     {
+      title: 'Inbox',
+      rows: [
+        { label: 'Next / Previous Memo', chords: [['J'], ['K']] },
+        { label: 'Quick Capture', chords: [['C']] },
+        { label: 'File to Folder or Collection', chords: [['M']] },
+        { label: 'Edit Inline / Open Note', chords: [['E'], ['Enter']] },
+        { label: 'Archive / Star / Snooze', chords: [['A'], ['S'], ['F']] },
+        { label: 'Select / Batch Triage', chords: [['X']] },
+        { label: 'Move to Trash', chords: [['⌫']] },
+      ],
+    },
+    {
       title: 'Canvas',
       rows: [
         { label: 'Select / Pan Tool', chords: [['V'], ['H']] },
