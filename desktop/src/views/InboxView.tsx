@@ -1232,7 +1232,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                   e.currentTarget.blur();
                 }
               }}
-              placeholder="Capture a thought, checklist, or paste an image… (#tags supported)"
+              placeholder="Capture a thought… (#tags)"
               className="min-h-[34px] w-full resize-none bg-transparent text-[14px] leading-[1.6] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/65 outline-none"
             />
 
