@@ -31,25 +31,13 @@ func TestVersionFlagsAndOutput(t *testing.T) {
 				t.Fatalf("classifyLaunchArgs(%q).Mode = %v, want launchModeVersion", arg, launch.Mode)
 			}
 
-			origStdout := os.Stdout
-			r, w, err := os.Pipe()
-			if err != nil {
-				t.Fatalf("os.Pipe: %v", err)
-			}
-			os.Stdout = w
-
-			runErr := run([]string{arg})
-			_ = w.Close()
-			os.Stdout = origStdout
-
-			var buf bytes.Buffer
-			_, _ = io.Copy(&buf, r)
-			_ = r.Close()
-
+			rawOut, runErr := captureStdout(t, func() error {
+				return run([]string{arg})
+			})
 			if runErr != nil {
 				t.Fatalf("run(%q): %v", arg, runErr)
 			}
-			out := strings.TrimSpace(buf.String())
+			out := strings.TrimSpace(rawOut)
 			if !strings.Contains(out, "mote v0.2.0-test") || !strings.Contains(out, "commit deadbee") {
 				t.Errorf("version output = %q, want version v0.2.0-test and commit deadbee", out)
 			}

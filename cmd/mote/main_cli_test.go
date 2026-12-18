@@ -3,30 +3,9 @@
 package main
 
 import (
-	"bytes"
-	"io"
-	"os"
 	"strings"
 	"testing"
 )
-
-func captureStdout(t *testing.T, fn func() error) (string, error) {
-	t.Helper()
-	orig := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	os.Stdout = w
-	runErr := fn()
-	_ = w.Close()
-	os.Stdout = orig
-
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
-	_ = r.Close()
-	return buf.String(), runErr
-}
 
 func TestCLIOnlyModeBehavior(t *testing.T) {
 	if !isCLIOnlyBuild {
