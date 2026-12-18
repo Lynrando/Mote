@@ -52,12 +52,12 @@ func TestDetectInstallTarget(t *testing.T) {
 	}
 
 	f, p = DetectInstallTarget("/usr/local/bin/mote", "darwin", true)
-	if f != FlavorCLIOnly || filepath.ToSlash(p) != "/usr/local/bin/mote" {
+	if f != FlavorCLIOnly || p != "/usr/local/bin/mote" {
 		t.Fatalf("CLI-only detection = (%s, %q)", f, p)
 	}
 
 	f, p = DetectInstallTarget("/usr/local/bin/mote", "linux", false)
-	if f != FlavorBinary || filepath.ToSlash(p) != "/usr/local/bin/mote" {
+	if f != FlavorBinary || p != "/usr/local/bin/mote" {
 		t.Fatalf("Linux binary detection = (%s, %q)", f, p)
 	}
 }
@@ -322,6 +322,10 @@ func TestDetectLinuxAppImageTarget(t *testing.T) {
 	f, p := DetectInstallTarget("/home/user/Applications/Mote.AppImage", "linux", false)
 	if f != FlavorDesktopApp || p != "/home/user/Applications/Mote.AppImage" {
 		t.Fatalf("Linux AppImage detection = (%s, %q)", f, p)
+	}
+	f2, p2 := DetectInstallTarget(`\home\user\Applications\Mote.AppImage`, "linux", false)
+	if f2 != FlavorDesktopApp || p2 != "/home/user/Applications/Mote.AppImage" {
+		t.Fatalf("Linux AppImage backslash-normalized detection = (%s, %q)", f2, p2)
 	}
 	want := ExpectedAssetName("v0.2.2", "linux", "amd64", FlavorDesktopApp)
 	if want != "Mote-v0.2.2-linux-amd64.AppImage" {

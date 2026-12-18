@@ -186,10 +186,18 @@ func (c *Client) effectivePlatform() (string, string) {
 	return goos, goarch
 }
 
+func cleanExecPathForGOOS(execPath, goos string) string {
+	trimmed := strings.TrimSpace(execPath)
+	if goos != "" && goos != "windows" {
+		return path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
+	}
+	return filepath.Clean(trimmed)
+}
+
 // DetectInstallTarget identifies the InstallFlavor and filesystem target path
 // (either the .app bundle on macOS or the executable file itself).
 func DetectInstallTarget(execPath string, goos string, cliOnly bool) (InstallFlavor, string) {
-	cleanExec := filepath.Clean(strings.TrimSpace(execPath))
+	cleanExec := cleanExecPathForGOOS(execPath, goos)
 	if cliOnly {
 		return FlavorCLIOnly, cleanExec
 	}
@@ -572,7 +580,7 @@ func extractBinaryFromTarGz(archivePath, wantName, destPath string) error {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		if filepath.Base(hdr.Name) == wantName {
+		if path.Base(strings.ReplaceAll(hdr.Name, "\\", "/")) == wantName {
 			return copyStreamToFile(tr, destPath, 0o755)
 		}
 	}
@@ -590,7 +598,7 @@ func extractBinaryFromZip(archivePath, wantName, destPath string) error {
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		if filepath.Base(f.Name) == wantName {
+		if path.Base(strings.ReplaceAll(f.Name, "\\", "/")) == wantName {
 			rc, err := f.Open()
 			if err != nil {
 				return err

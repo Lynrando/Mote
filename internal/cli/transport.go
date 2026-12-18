@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultLocalServerURL = "http://127.0.0.1:5230"
-	localProbeTimeout     = 150 * time.Millisecond
+	localProbeTimeout     = 750 * time.Millisecond
 )
 
 type transportMode int
@@ -77,7 +77,7 @@ func (r *Runner) openClient(ctx context.Context, opts GlobalOptions) (*Client, f
 }
 
 // probeLocalServer checks whether a local Mote HTTP server is currently running for dataDir:
-//  1. Reads <data_dir>/server.json and probes GET <url>/healthz (total timeout <= 150ms),
+//  1. Reads <data_dir>/server.json and probes GET <url>/healthz (total timeout <= 750ms),
 //     verifying that the server's reported data_dir (when present) matches dataDir.
 //  2. Falls back to probing Runner.DefaultServerURL (when explicitly configured) or
 //     http://127.0.0.1:5230 when allowDefaultFallback is true and dataDir matches the
@@ -137,7 +137,7 @@ func probeHealthz(ctx context.Context, baseURL, expectedDataDir string, baseClie
 			Timeout: localProbeTimeout,
 			Transport: &http.Transport{
 				DialContext: (&net.Dialer{
-					Timeout:   100 * time.Millisecond,
+					Timeout:   300 * time.Millisecond,
 					KeepAlive: -1,
 				}).DialContext,
 				DisableKeepAlives: true,

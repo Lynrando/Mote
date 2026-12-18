@@ -464,6 +464,23 @@ func (s *Server) markServerInfoReady() {
 // ServeListener serves on an already-bound net.Listener until ctx is cancelled, then shuts down gracefully.
 func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
 	defer s.markServerInfoReady()
+
+	httpSrv := s.NewHTTPServer(ln.Addr().String())
+	servingStarted := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		s.logger.Info("mote local server listening",
+			"addr", ln.Addr().String(),
+			"data_dir", s.cfg.DataDir,
+		)
+		close(servingStarted)
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+	<-servingStarted
+
 	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" {
 		baseURL := config.BaseURLForAddr(ln.Addr().String())
 		pid := os.Getpid()
@@ -474,19 +491,6 @@ func (s *Server) ServeListener(ctx context.Context, ln net.Listener) error {
 		}
 	}
 	s.markServerInfoReady()
-
-	httpSrv := s.NewHTTPServer(ln.Addr().String())
-	errCh := make(chan error, 1)
-	go func() {
-		s.logger.Info("mote local server listening",
-			"addr", ln.Addr().String(),
-			"data_dir", s.cfg.DataDir,
-		)
-		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-		close(errCh)
-	}()
 
 	select {
 	case <-ctx.Done():

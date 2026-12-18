@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -674,13 +675,27 @@ func TestCLIAutoDualModeSwitchingAndExplicitServerError(t *testing.T) {
 		srvDone <- srv.ServeListener(srvCtx, ln)
 	}()
 
-	// Wait until server.json discovery file is written.
-	deadline := time.Now().Add(2 * time.Second)
+	// Wait until server.json discovery file is written and /healthz is serving.
+	<-srv.ServerInfoReady()
+	deadline := time.Now().Add(3 * time.Second)
+	ready := false
 	for time.Now().Before(deadline) {
-		if _, err := config.ReadServerInfo(dataDir); err == nil {
-			break
+		if info, err := config.ReadServerInfo(dataDir); err == nil && info != nil {
+			if resp, hErr := http.Get(info.URL + "/healthz"); hErr == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					ready = true
+					break
+				}
+			}
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	if !ready {
+		cancelSrv()
+		<-srvDone
+		_ = store.Close()
+		t.Fatal("local test server did not become ready on /healthz before deadline")
 	}
 
 	// 2. Default CLI call (no --server, no --direct, no --data flag) auto-discovers server.json -> HTTP + SSE!
@@ -700,7 +715,7 @@ func TestCLIAutoDualModeSwitchingAndExplicitServerError(t *testing.T) {
 		if evt.Entity != "note" || evt.Action != "upsert" {
 			t.Fatalf("expected SSE note upsert when server online, got %+v", evt)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("expected SSE event when local server is online, timed out")
 	}
 
