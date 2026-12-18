@@ -3536,6 +3536,9 @@ func (s *Service) UpdateNote(ctx context.Context, idOrPrefix string, in UpdateNo
 		}
 	}
 
+	if nowMs <= existing.UpdatedAt {
+		nowMs = existing.UpdatedAt + 1
+	}
 	updated.UpdatedAt = nowMs
 
 	// Keep Inbox lifecycle metadata strictly synchronized with folder placement and edits.
@@ -4080,6 +4083,9 @@ func (s *Service) updateNoteWithWS(ctx context.Context, ws *workspaceSnapshot, i
 		}
 	}
 
+	if nowMs <= existing.UpdatedAt {
+		nowMs = existing.UpdatedAt + 1
+	}
 	updated.UpdatedAt = nowMs
 
 	// Keep Inbox lifecycle metadata strictly synchronized with folder placement and edits.

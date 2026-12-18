@@ -11,6 +11,19 @@ import (
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("record not found")
 
+// PreviewNoteMeta holds lightweight preview metadata without content_json for cache checks.
+type PreviewNoteMeta struct {
+	ID            string
+	UpdatedAt     int64
+	CoverBlobHash string
+}
+
+// NotePreviewMetaLister is an optional Store capability that batch-fetches active note
+// preview metadata (excluding content_json) so warm preview caches avoid reading note bodies.
+type NotePreviewMetaLister interface {
+	ListNotePreviewMeta(ctx context.Context, ids []string) (map[string]PreviewNoteMeta, error)
+}
+
 // PreviewNoteRow holds the minimal columns needed to extract note card preview blocks.
 type PreviewNoteRow struct {
 	ID            string

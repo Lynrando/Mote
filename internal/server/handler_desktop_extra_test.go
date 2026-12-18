@@ -2,19 +2,21 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Lynrando/Mote/internal/config"
 	"github.com/Lynrando/Mote/internal/server"
 	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
+	"github.com/Lynrando/Mote/internal/store/db"
 	"github.com/Lynrando/Mote/internal/store/db/sqlite"
 	"github.com/Lynrando/Mote/internal/store/storage/local"
 )
@@ -461,8 +463,7 @@ func TestNotePreviewsBatchCacheInvalidationAndDeletedExclusion(t *testing.T) {
 		t.Fatalf("expected cached preview to match first response: got %+v vs %+v", cached.Previews[idA], first.Previews[idA])
 	}
 
-	// 3. Updating note A bumps updated_at and invalidates its cached preview entry.
-	time.Sleep(2 * time.Millisecond)
+	// 3. Rapid same-millisecond update still monotonically bumps updated_at and invalidates cached preview.
 	patchBody, _ := json.Marshal(map[string]any{"content": "Second version updated alpha"})
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/notes/"+idA, bytes.NewReader(patchBody))
 	req.Host = "127.0.0.1:5230"
@@ -495,5 +496,105 @@ func TestNotePreviewsBatchCacheInvalidationAndDeletedExclusion(t *testing.T) {
 	}
 	if _, exists := afterDelete.Previews[idA]; !exists {
 		t.Fatalf("expected active note %s to remain in previews", idA)
+	}
+}
+
+type countingPreviewStore struct {
+	*db.SQLStore
+	metaCalls atomic.Int64
+	rowCalls  atomic.Int64
+}
+
+func (c *countingPreviewStore) ListNotePreviewMeta(ctx context.Context, ids []string) (map[string]db.PreviewNoteMeta, error) {
+	c.metaCalls.Add(1)
+	return c.SQLStore.ListNotePreviewMeta(ctx, ids)
+}
+
+func (c *countingPreviewStore) ListNotePreviewRows(ctx context.Context, ids []string) (map[string]db.PreviewNoteRow, error) {
+	c.rowCalls.Add(1)
+	return c.SQLStore.ListNotePreviewRows(ctx, ids)
+}
+
+func TestNotePreviewsTwoPhaseMetaCacheSkipsContentReadsOnHit(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(config.EnvBootstrapConfig, filepath.Join(dir, "bootstrap.json"))
+
+	cfg := config.Defaults()
+	cfg.DataDir = dir
+
+	baseStore, err := sqlite.Open(t.Context(), cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = baseStore.Close() })
+
+	cs := &countingPreviewStore{SQLStore: baseStore}
+	ls, err := local.New(dir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	blobSvc := blob.NewService(cs, ls, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
+	ops := noteops.NewService(cs, broker)
+	srv := server.New(server.Dependencies{
+		Config:      cfg,
+		Store:       cs,
+		Broker:      broker,
+		BlobService: blobSvc,
+		NoteOps:     ops,
+		Version:     "test",
+	})
+	h := srv.Handler()
+
+	createBody, _ := json.Marshal(map[string]any{"title": "Cached", "content": "Warm body text"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewReader(createBody))
+	req.Host = "127.0.0.1:5230"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("create note status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	fetch := func() {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"ids": []string{created.ID}, "limit": 9})
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/notes/previews", bytes.NewReader(body))
+		r.Host = "127.0.0.1:5230"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("previews status=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+
+	// Cold call reads meta + rows once.
+	fetch()
+	if cs.metaCalls.Load() != 1 || cs.rowCalls.Load() != 1 {
+		t.Fatalf("cold call counts: meta=%d rows=%d, want 1/1", cs.metaCalls.Load(), cs.rowCalls.Load())
+	}
+
+	// Warm call checks meta only and skips ListNotePreviewRows completely.
+	fetch()
+	if cs.metaCalls.Load() != 2 || cs.rowCalls.Load() != 1 {
+		t.Fatalf("warm call counts: meta=%d rows=%d, want 2/1", cs.metaCalls.Load(), cs.rowCalls.Load())
+	}
+
+	// Immediate back-to-back update without sleep must advance updated_at and trigger a fresh row read.
+	patchBody, _ := json.Marshal(map[string]any{"content": "Updated body text"})
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/notes/"+created.ID, bytes.NewReader(patchBody))
+	req.Host = "127.0.0.1:5230"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	fetch()
+	if cs.metaCalls.Load() != 3 || cs.rowCalls.Load() != 2 {
+		t.Fatalf("post-update call counts: meta=%d rows=%d, want 3/2", cs.metaCalls.Load(), cs.rowCalls.Load())
 	}
 }

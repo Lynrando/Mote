@@ -1640,7 +1640,14 @@ export default function HomeView({
                 setCardMenu(null);
                 await setWorkspaceEntityHidden(api, toEntityKind(kind), id, true);
                 await refreshWorkspace();
-                pushToast({ kind: 'info', message: `Moved "${label}" to Hidden` });
+                pushToast({
+                  kind: 'undo',
+                  message: `Moved "${label}" to Hidden`,
+                  onUndo: async () => {
+                    await setWorkspaceEntityHidden(api, toEntityKind(kind), id, false);
+                    await refreshWorkspace();
+                  },
+                });
               }}
               className="flex h-[30px] w-full items-center gap-2 rounded-[10px] px-2.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
             >

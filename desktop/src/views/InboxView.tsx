@@ -48,7 +48,7 @@ function handleListEnter(e: React.KeyboardEvent<HTMLTextAreaElement>, val: strin
   window.requestAnimationFrame(() => { el.setSelectionRange(res.nextCursor, res.nextCursor); onResize?.(el); });
 }
 
-export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
+export default function InboxView({ useGlobalTopbar = false, isActivePane = true }: { useGlobalTopbar?: boolean; isActivePane?: boolean }) {
   const { api, workspace, desktopSettings, sseTick, commandPaletteOpen, shortcutsOpen, lintModalOpen, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
   const apiBase = api.getBaseUrl();
 
@@ -70,6 +70,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   };
 
   const [stream, setStream] = useState<InboxStream>(() => warmInboxCache.get(cacheKey) ?? hydrate());
+  const [isSummaryHydrated, setIsSummaryHydrated] = useState<boolean>(() => !warmInboxCache.has(cacheKey));
   const [loading, setLoading] = useState(() => !warmInboxCache.has(cacheKey) && !workspace);
   const [draft, setDraft] = useState<DraftState>(EMPTY_DRAFT);
   const [dragActive, setDragActive] = useState(false);
@@ -90,20 +91,30 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   const policyRef = useRef<HTMLDivElement | null>(null);
   const cardMenuRef = useRef<HTMLDivElement | null>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   const { items, activeCount, staleCount, policy } = stream;
 
   const loadInbox = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    const reqKey = `${apiBase}::${tab}::${tagFilter}`;
     try {
       const res = await api.listInbox({ state: tab, tag: tagFilter || undefined, limit: 200 });
       const next: InboxStream = { items: res.items || [], activeCount: res.active_count || 0, staleCount: res.stale_count || 0, policy: res.policy };
-      warmInboxCache.set(`${apiBase}::${tab}::${tagFilter}`, next);
-      setStream(next);
+      warmInboxCache.set(reqKey, next);
+      if (seq === loadSeqRef.current) {
+        setStream(next);
+        setIsSummaryHydrated(false);
+      }
     } catch (err) {
-      pushToast({ kind: 'error', message: `Failed to load Inbox: ${err instanceof Error ? err.message : String(err)}` });
+      if (seq === loadSeqRef.current) {
+        pushToast({ kind: 'error', message: `Failed to load Inbox: ${err instanceof Error ? err.message : String(err)}` });
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [api, apiBase, pushToast, tab, tagFilter]);
 
@@ -113,11 +124,15 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     const cached = warmInboxCache.get(cacheKey);
     if (cached) {
       setStream((p) => ({ ...cached, policy: cached.policy ?? p.policy }));
+      setIsSummaryHydrated(false);
       setLoading(false);
     } else if (workspace) {
       const seeded = hydrate();
       setStream((p) => ({ ...seeded, policy: p.policy }));
+      setIsSummaryHydrated(true);
       setLoading(false);
+    } else {
+      setIsSummaryHydrated(true);
     }
     void loadInbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -181,11 +196,43 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     } finally { setUploadingImg(false); }
   };
 
+  const openInlineEdit = useCallback(
+    async (item: InboxItem) => {
+      setCardMenu(null);
+      if (isSummaryHydrated) {
+        try {
+          const detail = await api.getNote(item.id);
+          const fullMd = detail.content_json
+            ? (await api.stringifyMarkdown(detail.content_json)).markdown
+            : detail.plain_text || '';
+          setEditing({
+            id: item.id,
+            title: detail.title || '',
+            body: fullMd.replace(/\r\n/g, '\n'),
+            saving: false,
+          });
+        } catch (err) {
+          pushToast({ kind: 'error', message: `Failed to load memo for editing: ${err instanceof Error ? err.message : String(err)}` });
+        }
+        return;
+      }
+      setEditing({
+        id: item.id,
+        title: item.title || '',
+        body: (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n'),
+        saving: false,
+      });
+    },
+    [api, isSummaryHydrated, pushToast],
+  );
+
   const handleToggleTodo = async (item: InboxItem, lineIdx: number, checked: boolean) => {
+    if (isSummaryHydrated) return;
     const lines = (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n').trim().split('\n');
     if (lineIdx < 0 || lineIdx >= lines.length) return;
     lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*]\s+)\[[ xX]\](\s+)/, `$1[${checked ? 'x' : ' '}]$2`);
     const nextMd = lines.join('\n');
+    clearWarmInboxCache();
     setStream((s) => ({ ...s, items: s.items.map((it) => (it.id === item.id ? { ...it, markdown: nextMd } : it)) }));
     try { await api.updateNote(item.id, { markdown: nextMd }); }
     catch (err) { pushToast({ kind: 'error', message: `Todo update failed: ${err instanceof Error ? err.message : String(err)}` }); await loadInbox(); }
@@ -200,6 +247,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       const pending = draft.tagInput.replace(/^#/, '').trim();
       const tags = pending && !draft.tags.includes(pending) ? [...draft.tags, pending] : draft.tags;
       await api.captureInbox({ title: title || undefined, content: content || title, tags, pinned: draft.pinned });
+      clearWarmInboxCache();
       setDraft(EMPTY_DRAFT);
       if (composerRef.current) composerRef.current.style.height = '34px';
       if (tab === 'stale') setTab('active');
@@ -215,6 +263,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     try {
       const nextTitle = editing.title.trim(), nextBody = editing.body;
       await api.updateNote(editing.id, { title: nextTitle, markdown: nextBody });
+      clearWarmInboxCache();
       setStream((s) => ({ ...s, items: s.items.map((it) => (it.id === editing.id ? { ...it, title: nextTitle, markdown: nextBody, excerpt: nextBody } : it)) }));
       setEditing(null);
       await refreshAll();
@@ -228,7 +277,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     if (!policy) return;
     const prev = policy, next: InboxPolicy = { ...policy, ...patch, enabled: true };
     setStream((s) => ({ ...s, policy: next }));
-    try { const saved = await api.updateInboxPolicy(next); setStream((s) => ({ ...s, policy: saved })); await loadInbox(); }
+    try { const saved = await api.updateInboxPolicy(next); clearWarmInboxCache(); setStream((s) => ({ ...s, policy: saved })); await loadInbox(); }
     catch (err) { setStream((s) => ({ ...s, policy: prev })); pushToast({ kind: 'error', message: `Failed to update policy: ${err instanceof Error ? err.message : String(err)}` }); }
   };
 
@@ -236,6 +285,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     setSweeping(true);
     try {
       const res = await api.sweepInbox(false);
+      clearWarmInboxCache();
       await refreshAll();
       const m = (res.transitioned_ids || []).length, t = (res.trashed_ids || []).length;
       pushToast({ kind: 'info', message: m === 0 && t === 0 ? 'Inbox sweep complete — no items due for transition' : `Sweep complete: ${m} moved to Stale, ${t} moved to Trash` });
@@ -252,6 +302,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
     if (!opts.targets.length) return;
     try {
       await opts.run();
+      clearWarmInboxCache();
       if (opts.advanceFocus) {
         const removed = new Set(opts.targets.map((t) => t.id));
         setFocusedId((prev) => {
@@ -264,7 +315,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       await refreshAll();
       if (opts.toast) {
         const { kind, message, onUndo } = opts.toast;
-        pushToast(onUndo ? { kind, message, onUndo: async () => { await onUndo(); await refreshAll(); } } : { kind, message });
+        pushToast(onUndo ? { kind, message, onUndo: async () => { await onUndo(); clearWarmInboxCache(); await refreshAll(); } } : { kind, message });
       }
     } catch (err) {
       pushToast({ kind: 'error', message: `${opts.errorPrefix}: ${err instanceof Error ? err.message : String(err)}` });
@@ -290,8 +341,32 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   const toggleStar = (targets: InboxItem[], next?: boolean) =>
     runMutation({ targets, clearBatch: targets.length > 1, run: () => Promise.all(targets.map((it) => api.updateNote(it.id, { pinned: next ?? !targets.every((t) => t.pinned) }))), errorPrefix: 'Star update failed' });
 
-  const promoteMemory = (targets: InboxItem[]) =>
-    runMutation({ targets, advanceFocus: true, clearBatch: true, run: () => Promise.all(targets.map((it) => api.triageInboxItem(it.id, { action: 'promote_memory' }))), toast: { kind: 'success', message: targets.length === 1 ? 'Promoted memo to Agent Memory' : `Promoted ${targets.length} memos to Agent Memory` }, errorPrefix: 'Promote failed' });
+  const promoteMemory = (targets: InboxItem[]) => {
+    let createdMems: Array<{ id?: string }> = [];
+    return runMutation({
+      targets,
+      advanceFocus: true,
+      clearBatch: true,
+      run: async () => {
+        createdMems = await Promise.all(targets.map((it) => api.triageInboxItem(it.id, { action: 'promote_memory' })));
+      },
+      toast: {
+        kind: 'undo',
+        message: targets.length === 1 ? 'Promoted memo to Agent Memory' : `Promoted ${targets.length} memos to Agent Memory`,
+        onUndo: () => {
+          const origIds = new Set(targets.map((t) => t.id));
+          const createdIds = createdMems
+            .map((m) => m?.id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0 && !origIds.has(id));
+          return Promise.all([
+            ...targets.map((it) => api.restoreNote(it.id)),
+            ...createdIds.map((id) => api.deleteNote(id, true)),
+          ]);
+        },
+      },
+      errorPrefix: 'Promote failed',
+    });
+  };
 
   const trashItems = (targets: InboxItem[]) =>
     runMutation({ targets, advanceFocus: true, clearBatch: true, run: () => Promise.all(targets.map((it) => api.deleteNote(it.id, false))), toast: { kind: 'undo', message: targets.length === 1 ? 'Moved memo to Trash' : `Moved ${targets.length} memos to Trash`, onUndo: () => Promise.all(targets.map((it) => api.restoreNote(it.id))) }, errorPrefix: 'Delete failed' });
@@ -343,7 +418,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       lastSelectedIdRef.current = nextItem.id;
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (commandPaletteOpen || shortcutsOpen || lintModalOpen || triageTargets || policyOpen || cardMenu || lightbox || editing) return;
+      if (!isActivePane || e.defaultPrevented || commandPaletteOpen || shortcutsOpen || lintModalOpen || triageTargets || policyOpen || cardMenu || lightbox || editing) return;
       if (e.key === 'Escape') {
         if (draft.addingTag) setDraft((d) => ({ ...d, addingTag: false, tagInput: '' }));
         else if (batchMode || selectedIds.size) { e.preventDefault(); setBatchMode(false); setSelectedIds(new Set()); }
@@ -351,6 +426,10 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey || isEditable(e.target)) return;
+      if (e.target instanceof Element) {
+        if (e.target.closest('aside, [data-sidebar-item], [role="dialog"], [cmdk-root], .ProseMirror')) return;
+        if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('button, a, [role="button"]')) return;
+      }
       const key = e.key.toLowerCase();
       if (key === 'c') { e.preventDefault(); composerRef.current?.focus(); return; }
       if (TAB_KEYS[key]) { e.preventDefault(); setTab(TAB_KEYS[key]); return; }
@@ -365,14 +444,14 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
       else if ((e.key === 'Backspace' || e.key === 'Delete') && batchOrActive.length) { e.preventDefault(); void trashItems(batchOrActive); }
       else if (!active) return;
       else if (e.key === 'Enter') { e.preventDefault(); navigate({ kind: 'note', noteId: active.id }); }
-      else if (key === 'e') { e.preventDefault(); setCardMenu(null); setEditing({ id: active.id, title: active.title || '', body: (active.markdown || active.excerpt || '').replace(/\r\n/g, '\n'), saving: false }); }
+      else if (key === 'e') { e.preventDefault(); void openInlineEdit(active); }
       else if (key === 'a') { e.preventDefault(); void toggleArchive([active], active.inbox_state !== 'stale'); }
       else if (key === 's') { e.preventDefault(); void toggleStar([active]); }
       else if (key === 'f') { e.preventDefault(); void snoozeItem(active); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [batchMode, cardMenu, commandPaletteOpen, draft.addingTag, editing, focusedId, lightbox, lintModalOpen, navigate, orderedItems, policyOpen, selectedIds, selectedItems, shortcutsOpen, triageTargets]);
+  }, [batchMode, cardMenu, commandPaletteOpen, draft.addingTag, editing, focusedId, isActivePane, lightbox, lintModalOpen, navigate, openInlineEdit, orderedItems, policyOpen, selectedIds, selectedItems, shortcutsOpen, triageTargets]);
 
   const handleWikiLink = (target: string) => {
     const q = target.trim().toLowerCase();
@@ -419,11 +498,9 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
   const topbarRight = (
     <div className="flex items-center gap-[4px]">
       <SegmentedGlassPill ariaLabel="Inbox filter" value={tab} onChange={setTab} defaultButtonClass="px-3 max-sm:px-2 text-[12px] max-sm:text-[11.5px]" activeTextClass="font-medium text-[var(--mote-fg)]" inactiveTextClass="font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]" options={[{ id: 'active', testId: 'inbox-tab-active', label: `Active${activeCount > 0 ? ` (${activeCount})` : ''}` }, { id: 'stale', testId: 'inbox-tab-stale', label: `Stale${staleCount > 0 ? ` (${staleCount})` : ''}` }, { id: 'all', testId: 'inbox-tab-all', label: 'All' }]} />
-      {(orderedItems.length > 0 || batchMode) && (
-        <button type="button" data-testid="inbox-batch-toggle" aria-label={batchMode ? 'Exit batch selection' : 'Batch select memos'} title={batchMode ? 'Exit selection (Esc)' : 'Select memos for batch triage'} onClick={() => { setBatchMode(!batchMode); if (batchMode) setSelectedIds(new Set()); }} className={topBtnCls(batchMode)}>
-          <CheckSquare className="h-3.5 w-3.5" /><span className="max-sm:hidden">{batchMode ? 'Done' : 'Select'}</span>
-        </button>
-      )}
+      <button type="button" data-testid="inbox-batch-toggle" disabled={orderedItems.length === 0 && !batchMode} aria-label={batchMode ? 'Exit batch selection' : 'Batch select memos'} title={batchMode ? 'Exit selection (Esc)' : 'Select memos for batch triage'} onClick={() => { setBatchMode(!batchMode); if (batchMode) setSelectedIds(new Set()); }} className={`${topBtnCls(batchMode)} min-w-[76px] max-sm:min-w-[34px] justify-center disabled:opacity-40 disabled:pointer-events-none`}>
+        <CheckSquare className="h-3.5 w-3.5" /><span className="max-sm:hidden">{batchMode ? 'Done' : 'Select'}</span>
+      </button>
       <div ref={policyRef} className="relative">
         <button type="button" data-testid="inbox-policy-trigger" aria-label="Inbox policy" title="Configure Inbox auto-expiration policy" onClick={() => setPolicyOpen((v) => !v)} className={topBtnCls(policyOpen)}>
           <SlidersHorizontal className="h-3.5 w-3.5" /><span className="max-sm:hidden">Policy</span>
@@ -582,7 +659,7 @@ export default function InboxView({ useGlobalTopbar = false }: { useGlobalTopbar
                             ) : (
                               <div className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-[var(--mote-dur-hover)] ${isFocused || cardMenu?.item.id === item.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100'}`}>
                                 <button type="button" aria-label="Move" data-testid="inbox-move-btn" title="File to Folder, Collection, or Memory (M)" onClick={(e) => { e.stopPropagation(); setTriageTargets([item]); }} className="inline-flex h-[24px] items-center gap-1 rounded-[7px] px-2 max-sm:w-[26px] max-sm:justify-center max-sm:px-0 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"><FolderInput className="h-3.5 w-3.5" /><span className="max-sm:hidden">Move</span></button>
-                                <button type="button" title="Edit title and content inline (E)" aria-label="Edit memo" onClick={(e) => { e.stopPropagation(); setCardMenu(null); setEditing({ id: item.id, title: item.title || '', body: (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n'), saving: false }); }} className={iconBtnCls}><Pencil className="h-3.5 w-3.5" /></button>
+                                <button type="button" title="Edit title and content inline (E)" aria-label="Edit memo" onClick={(e) => { e.stopPropagation(); void openInlineEdit(item); }} className={iconBtnCls}><Pencil className="h-3.5 w-3.5" /></button>
                                 {isStale ? (
                                   <button type="button" title="Restore to Active (A)" aria-label="Restore to Active" onClick={(e) => { e.stopPropagation(); void toggleArchive([item], false); }} className="inline-flex h-[24px] items-center gap-1 rounded-[7px] px-2 max-sm:hidden text-[11.5px] font-medium text-amber-600 hover:bg-amber-500/12 dark:text-amber-400 cursor-pointer"><RotateCcw className="h-3 w-3" /><span>Keep</span></button>
                                 ) : (

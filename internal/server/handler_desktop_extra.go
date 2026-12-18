@@ -686,31 +686,65 @@ func (s *Server) handleNotePreviews(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	var rows map[string]db.PreviewNoteRow
-	if lister, ok := s.store.(db.NotePreviewRowLister); ok {
-		var err error
-		rows, err = lister.ListNotePreviewRows(ctx, ids)
-		if err != nil {
-			writeErrorJSON(w, http.StatusInternalServerError, "preview_query_failed", err.Error())
-			return
+	limitSuffix := ":" + strconv.Itoa(limit)
+	fetchRows := func(targetIDs []string) (map[string]db.PreviewNoteRow, error) {
+		if lister, ok := s.store.(db.NotePreviewRowLister); ok {
+			return lister.ListNotePreviewRows(ctx, targetIDs)
 		}
-	} else {
-		rows = make(map[string]db.PreviewNoteRow, len(ids))
-		for _, id := range ids {
+		out := make(map[string]db.PreviewNoteRow, len(targetIDs))
+		for _, id := range targetIDs {
 			n, err := s.store.GetNote(ctx, id)
 			if err != nil || n == nil || n.DeletedAt != nil {
 				continue
 			}
-			rows[id] = db.PreviewNoteRow{
+			out[id] = db.PreviewNoteRow{
 				ID:            n.ID,
 				UpdatedAt:     n.UpdatedAt,
 				CoverBlobHash: n.CoverBlobHash,
 				ContentJSON:   n.ContentJSON,
 			}
 		}
+		return out, nil
 	}
 
-	limitSuffix := ":" + strconv.Itoa(limit)
+	var rows map[string]db.PreviewNoteRow
+	if metaLister, ok := s.store.(db.NotePreviewMetaLister); ok {
+		metaMap, err := metaLister.ListNotePreviewMeta(ctx, ids)
+		if err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "preview_query_failed", err.Error())
+			return
+		}
+		missIDs := make([]string, 0, len(metaMap))
+		for _, id := range ids {
+			meta, exists := metaMap[id]
+			if !exists {
+				continue
+			}
+			if cached, hit := s.previewCache.get(id+limitSuffix, meta.UpdatedAt); hit {
+				previews[id] = cached
+				continue
+			}
+			missIDs = append(missIDs, id)
+		}
+		if len(missIDs) == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"previews": previews})
+			return
+		}
+		rows, err = fetchRows(missIDs)
+		if err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "preview_query_failed", err.Error())
+			return
+		}
+		ids = missIDs
+	} else {
+		var err error
+		rows, err = fetchRows(ids)
+		if err != nil {
+			writeErrorJSON(w, http.StatusInternalServerError, "preview_query_failed", err.Error())
+			return
+		}
+	}
+
 	for _, id := range ids {
 		row, ok := rows[id]
 		if !ok {

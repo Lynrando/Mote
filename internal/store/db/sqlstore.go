@@ -332,6 +332,10 @@ func (s *SQLStore) GetNote(ctx context.Context, id string) (*model.Note, error) 
 	return getNote(ctx, s.readDB(ctx), id)
 }
 
+func (s *SQLStore) ListNotePreviewMeta(ctx context.Context, ids []string) (map[string]PreviewNoteMeta, error) {
+	return listNotePreviewMeta(ctx, s.readDB(ctx), ids)
+}
+
 func (s *SQLStore) ListNotePreviewRows(ctx context.Context, ids []string) (map[string]PreviewNoteRow, error) {
 	return listNotePreviewRows(ctx, s.readDB(ctx), ids)
 }
@@ -1601,6 +1605,10 @@ func (t *sqlTx) GetNote(ctx context.Context, id string) (*model.Note, error) {
 	return getNote(ctx, t.tx, id)
 }
 
+func (t *sqlTx) ListNotePreviewMeta(ctx context.Context, ids []string) (map[string]PreviewNoteMeta, error) {
+	return listNotePreviewMeta(ctx, t.tx, ids)
+}
+
 func (t *sqlTx) ListNotePreviewRows(ctx context.Context, ids []string) (map[string]PreviewNoteRow, error) {
 	return listNotePreviewRows(ctx, t.tx, ids)
 }
@@ -2850,6 +2858,47 @@ func getNote(ctx context.Context, q queryable, id string) (*model.Note, error) {
 	n.HiddenAt = nullInt64Ptr(hidAt)
 	n.DeletedAt = nullInt64Ptr(delAt)
 	return &n, nil
+}
+
+func listNotePreviewMeta(ctx context.Context, q queryable, ids []string) (map[string]PreviewNoteMeta, error) {
+	out := make(map[string]PreviewNoteMeta, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		chunk := ids[start:end]
+		args := make([]any, len(chunk))
+		var sb strings.Builder
+		sb.WriteString(`SELECT id, updated_at, COALESCE(cover_blob_hash, '') FROM notes WHERE deleted_at IS NULL AND id IN (`)
+		for i, id := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('?')
+			args[i] = id
+		}
+		sb.WriteByte(')')
+		rows, err := q.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var meta PreviewNoteMeta
+			if err := rows.Scan(&meta.ID, &meta.UpdatedAt, &meta.CoverBlobHash); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[meta.ID] = meta
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }
 
 func listNotePreviewRows(ctx context.Context, q queryable, ids []string) (map[string]PreviewNoteRow, error) {

@@ -701,12 +701,20 @@ export default function NoteEditor({
     if (cached) {
       applyDetailToEditor(cached);
     } else {
+      const hadLoadedNote = Boolean(loadedNoteIdRef.current);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      loadedNoteIdRef.current = '';
+      dirtyRef.current = false;
+      setNote(null);
+      if (editor && !editor.isDestroyed) {
+        editor.setEditable(false);
+      }
       const summary = workspaceNotesRef.current?.find((n) => n.id === noteId);
       if (summary) {
         setTitle(summary.title || '');
         setTags(summary.tags || []);
       }
-      if (!loadedNoteIdRef.current) setLoading(true);
+      if (!hadLoadedNote) setLoading(true);
       try {
         const detail = await api.getNote(noteId);
         if (seq !== loadSeqRef.current) return;
@@ -714,6 +722,9 @@ export default function NoteEditor({
         applyDetailToEditor(detail);
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
+        if (editor && !editor.isDestroyed) {
+          editor.setEditable(true);
+        }
         pushToast({ kind: 'error', message: `Failed to load note: ${err instanceof Error ? err.message : String(err)}` });
         setLoading(false);
         return;
@@ -731,6 +742,8 @@ export default function NoteEditor({
       setUnlinked(cachedRefs.unlinked);
       return;
     }
+    setBacklinks([]);
+    setUnlinked([]);
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void Promise.all([

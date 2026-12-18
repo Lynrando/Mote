@@ -53,15 +53,17 @@ function RouteSurface({
   r,
   scrollTarget = 'primary',
   useGlobalTopbar = false,
+  isActivePane = true,
 }: {
   r: AppRoute;
   scrollTarget?: string;
   useGlobalTopbar?: boolean;
+  isActivePane?: boolean;
 }) {
   return (
     <Suspense fallback={null}>
       {r.kind === 'home' && <HomeView folderId={r.folderId} tag={r.tag} filter={r.filter} useGlobalTopbar={useGlobalTopbar} />}
-      {r.kind === 'inbox' && <InboxView useGlobalTopbar={useGlobalTopbar} />}
+      {r.kind === 'inbox' && <InboxView useGlobalTopbar={useGlobalTopbar} isActivePane={isActivePane} />}
       {r.kind === 'skills' && <SkillsView useGlobalTopbar={useGlobalTopbar} />}
       {r.kind === 'note' && <NoteEditor noteId={r.noteId} heading={r.heading} scrollTarget={scrollTarget} useGlobalTopbar={useGlobalTopbar} />}
       {r.kind === 'collection' && (
@@ -600,7 +602,7 @@ function AppShellInner() {
               style={splitRoute ? { width: `${splitRatio}%` } : undefined}
               className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'}`}
             >
-              <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} />
+              <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} isActivePane={!splitRoute || activePane === 'primary'} />
             </div>
 
             {splitRoute && (
@@ -651,7 +653,7 @@ function AppShellInner() {
                     </div>
                   </div>
                   <div className="min-h-0 flex-1 overflow-hidden">
-                    <RouteSurface r={splitRoute} scrollTarget="secondary" />
+                    <RouteSurface r={splitRoute} scrollTarget="secondary" isActivePane={activePane === 'secondary'} />
                   </div>
                 </div>
               </>

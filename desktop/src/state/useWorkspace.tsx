@@ -667,8 +667,22 @@ export function WorkspaceProvider({
         if (ev.entity === 'workspace' && ev.action === 'sync') {
           void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
         }
-        if (ev.entity === 'note' && ev.id) {
-          noteCacheRef.current.delete(ev.id);
+        if (ev.entity === 'note') {
+          if (ev.id) noteCacheRef.current.delete(ev.id);
+          clearWarmInboxCache();
+          clearWarmNoteRefsCache();
+          clearWarmGraphCache();
+          clearWarmSkillsCache();
+        } else if (ev.entity === 'whiteboard') {
+          clearWarmWhiteboardCache();
+          clearWarmGraphCache();
+        } else if (ev.entity === 'template') {
+          clearWarmCollectionTemplatesCache();
+        } else if (ev.entity === 'database' || ev.entity === 'folder') {
+          clearWarmInboxCache();
+          clearWarmGraphCache();
+        } else if (ev.entity === 'workspace') {
+          clearAllViewWarmCaches();
         }
         if (refreshTimer) clearTimeout(refreshTimer);
         refreshTimer = setTimeout(() => {
@@ -679,12 +693,18 @@ export function WorkspaceProvider({
 
     (async () => {
       try {
-        if (window.moteDesktop) {
+        if (typeof window.moteDesktop?.getBootstrap === 'function') {
           const boot = await window.moteDesktop.getBootstrap();
-          apiRef.current.setBaseUrl(boot.apiBaseUrl);
-          if (boot.apiToken) apiRef.current.setToken(boot.apiToken);
+          if (!apiBaseUrl && boot.apiBaseUrl) {
+            apiRef.current.setBaseUrl(boot.apiBaseUrl);
+          }
+          if (!apiToken && boot.apiToken) {
+            apiRef.current.setToken(boot.apiToken);
+          }
           setDataDir(boot.dataDir);
-          setVersion(boot.version);
+          if (!initialHydrationRef.current?.version && boot.version) {
+            setVersion(boot.version);
+          }
         }
         const hydrated = initialHydrationRef.current;
         if (hydrated) {
@@ -698,11 +718,17 @@ export function WorkspaceProvider({
             });
           }
           if (hydrated.revalidate) {
-            const fresh = await hydrated.revalidate.catch(() => null);
-            if (!cancelled && fresh) {
-              setWorkspace(fresh.workspace);
-              if (fresh.prefs) setPrefs((cur) => ({ ...cur, ...fresh.prefs }));
-              if (fresh.version) setVersion(fresh.version);
+            try {
+              const fresh = await hydrated.revalidate;
+              if (!cancelled && fresh) {
+                setWorkspace(fresh.workspace);
+                if (fresh.prefs) setPrefs((cur) => ({ ...cur, ...fresh.prefs }));
+                if (fresh.version) setVersion(fresh.version);
+              }
+            } catch {
+              if (!cancelled) {
+                await loadAllFromSidecar();
+              }
             }
           } else {
             await loadAllFromSidecar();
