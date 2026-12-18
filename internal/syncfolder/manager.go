@@ -25,6 +25,8 @@ const (
 	maxRetainedSnapshots        = 3
 )
 
+var errPairedSyncFolderMissingManifest = errors.New("manifest.json is missing from paired sync folder (waiting for drive mount or sync)")
+
 type snapshotDeleter interface {
 	deleteSnapshot(ctx context.Context, fileName string) error
 }
@@ -285,6 +287,28 @@ func (m *Manager) markLockStateResolvedLocked() {
 	}
 }
 
+func (m *Manager) pairedUnlockedVaultID(ctx context.Context, syncDir string) (string, bool) {
+	if m.store == nil || strings.TrimSpace(m.dataDir) == "" {
+		return "", false
+	}
+	vid, err := m.store.GetSyncMeta(ctx, db.SyncMetaVaultID)
+	if err != nil || strings.TrimSpace(vid) == "" {
+		return "", false
+	}
+	lastDir, _ := m.store.GetSyncMeta(ctx, db.SyncMetaLastSyncDir)
+	if strings.TrimSpace(lastDir) != "" && strings.TrimSpace(syncDir) != "" && !config.SameDataDirPath(lastDir, syncDir) {
+		return "", false
+	}
+	vek, ok, kErr := LoadLocalVEK(m.dataDir, vid)
+	for i := range vek {
+		vek[i] = 0
+	}
+	if kErr != nil || !ok {
+		return "", false
+	}
+	return vid, true
+}
+
 func (m *Manager) inspectVaultBounded(ctx context.Context, tr Transport, dataDir string, preset UnlockCredential) VaultInspection {
 	timeout := m.startupProbeTimeout
 	if timeout <= 0 {
@@ -314,6 +338,18 @@ func (m *Manager) inspectVaultBounded(ctx context.Context, tr Transport, dataDir
 
 	select {
 	case insp := <-ch:
+		if insp.State == VaultEmpty {
+			m.mu.RLock()
+			syncDir := m.syncDir
+			m.mu.RUnlock()
+			if vid, paired := m.pairedUnlockedVaultID(probeCtx, syncDir); paired {
+				return VaultInspection{
+					State:   VaultInvalid,
+					VaultID: vid,
+					Err:     errPairedSyncFolderMissingManifest,
+				}
+			}
+		}
 		return insp
 	case <-probeCtx.Done():
 		mu.Lock()
@@ -372,6 +408,9 @@ func (m *Manager) applyStartupInspectionLocked(insp VaultInspection) bool {
 	case VaultInvalid:
 		if insp.Keyring != nil {
 			insp.Keyring.zeroize()
+		}
+		if insp.VaultID != "" {
+			m.status.VaultID = insp.VaultID
 		}
 		m.status.Locked = false
 		m.status.State = StateError
@@ -1318,9 +1357,22 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 	m.mu.RLock()
 	curKR := m.keyring
 	preset := m.presetCred
+	syncDir := m.syncDir
 	m.mu.RUnlock()
 
 	lt, isLocal := tr.(*LocalDirTransport)
+
+	ensureLayoutOnce := func() error {
+		if !isLocal || m.layoutEnsuredFor != lt.root {
+			if err := tr.EnsureLayout(ctx); err != nil {
+				return err
+			}
+			if isLocal {
+				m.layoutEnsuredFor = lt.root
+			}
+		}
+		return nil
+	}
 
 	// Stat-only fast path for LocalDirTransport: skip 3x os.MkdirAll + ReadFile + json.Unmarshal
 	// when manifest.json ModTime+Size and ensured layout root have not changed.
@@ -1337,15 +1389,6 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 		}
 	}
 
-	if !isLocal || m.layoutEnsuredFor != lt.root {
-		if err := tr.EnsureLayout(ctx); err != nil {
-			return nil, nil, err
-		}
-		if isLocal {
-			m.layoutEnsuredFor = lt.root
-		}
-	}
-
 	// Fast path: manifest exists and matches our in-memory keyring commitment.
 	if curKR != nil {
 		if isLocal {
@@ -1356,6 +1399,9 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 					return nil, nil, pErr
 				}
 				if curKR.vaultID == manifest.VaultID && curKR.KeyCommitment() == manifest.Encryption.KeyCommitment {
+					if err := ensureLayoutOnce(); err != nil {
+						return nil, nil, err
+					}
 					m.cachedManifestTr = tr
 					m.cachedManifestStat = st
 					m.cachedManifest = manifest
@@ -1368,6 +1414,9 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 				return nil, nil, pErr
 			}
 			if curKR.vaultID == manifest.VaultID && curKR.KeyCommitment() == manifest.Encryption.KeyCommitment {
+				if err := ensureLayoutOnce(); err != nil {
+					return nil, nil, err
+				}
 				return manifest, curKR, nil
 			}
 		}
@@ -1379,6 +1428,12 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 	case VaultInvalid:
 		return nil, nil, insp.Err
 	case VaultUnlocked:
+		if err := ensureLayoutOnce(); err != nil {
+			if insp.Keyring != nil {
+				insp.Keyring.zeroize()
+			}
+			return nil, nil, err
+		}
 		m.mu.Lock()
 		if m.keyring != nil {
 			m.keyring.zeroize()
@@ -1397,12 +1452,18 @@ func (m *Manager) ensureActiveKeyringLocked(ctx context.Context, tr Transport) (
 		}
 		return insp.Manifest, insp.Keyring, nil
 	case VaultEmpty:
+		if _, paired := m.pairedUnlockedVaultID(ctx, syncDir); paired {
+			return nil, nil, errPairedSyncFolderMissingManifest
+		}
 		if preset.IsEmpty() {
 			return nil, nil, ErrSyncLocked
 		}
 		manifest, kr, _, pErr := prepareVaultSession(ctx, tr, m.dataDir, UnlockCredential{}, preset, m.kdfParams)
 		if pErr != nil {
 			return nil, nil, pErr
+		}
+		if isLocal {
+			m.layoutEnsuredFor = lt.root
 		}
 		m.mu.Lock()
 		if m.keyring != nil {

@@ -131,6 +131,9 @@ func (m *Manager) GC(ctx context.Context, opts GCOptions) (GCReport, error) {
 				if insp.Keyring != nil {
 					insp.Keyring.zeroize()
 				}
+				if _, paired := m.pairedUnlockedVaultID(ctx, syncDir); paired {
+					return rep, errPairedSyncFolderMissingManifest
+				}
 				if preset.IsEmpty() {
 					return rep, ErrSyncLocked
 				}

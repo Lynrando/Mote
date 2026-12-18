@@ -769,17 +769,11 @@ if (!gotLock) {
       spellcheck,
     });
 
-    // Privacy lock on OS screen lock or sleep: lock encrypted sync & exit Hidden Space immediately
+    // Privacy lock on OS screen lock or sleep: exit Hidden Space immediately without deleting
+    // the local E2EE Sync Folder key (<data_dir>/keys/<vault_id>.key), so background sync and
+    // CLI/MCP stay unlocked across sleep/wake unless explicitly locked by the user.
     const triggerPrivacyLock = () => {
       winMgr?.broadcast('mote:window-command', 'privacy-lock');
-      const base = sidecar.readyInfo?.url;
-      if (base) {
-        void fetch(`${base}/api/v1/sync/lock`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders() },
-          body: '{}',
-        }).catch(() => {});
-      }
     };
     powerMonitor.on('lock-screen', triggerPrivacyLock);
     powerMonitor.on('suspend', triggerPrivacyLock);

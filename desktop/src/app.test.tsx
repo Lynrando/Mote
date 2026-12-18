@@ -513,4 +513,15 @@ describe('Mote Electron Frontend Core', () => {
     expect(reducedSection).toContain('.mote-sheet-out');
     expect(reducedSection).toContain('.mote-shortcut-field');
   });
+
+  it('keeps Sync Folder unlocked on OS lock-screen/suspend while still exiting Hidden Space', () => {
+    const mainTs = fs.readFileSync(path.resolve(__dirname, '../electron/main.ts'), 'utf8');
+    expect(mainTs).toContain("powerMonitor.on('lock-screen', triggerPrivacyLock)");
+    expect(mainTs).toContain("powerMonitor.on('suspend', triggerPrivacyLock)");
+    expect(mainTs).toContain("winMgr?.broadcast('mote:window-command', 'privacy-lock')");
+    expect(mainTs).not.toContain('/api/v1/sync/lock');
+    expect(
+      friendlySyncError('manifest.json is missing from paired sync folder (waiting for drive mount or sync)'),
+    ).toBe('Sync folder is still waiting for cloud files (manifest.json not synced yet).');
+  });
 });

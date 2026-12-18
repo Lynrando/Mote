@@ -541,3 +541,129 @@ func TestE2EERecoveryKeyPendingSurvivalKeyCommitmentAndLockedPollSelfHeal(t *tes
 	}
 	t.Fatalf("expected locked background runLoop to self-heal after external key unlock; final status=%+v", mgrC.Status())
 }
+
+func TestPairedUnlockedSyncFolderTemporarilyUnmountedDoesNotLockOrCreateDirs(t *testing.T) {
+	ctx := context.Background()
+	fastKDF := &Argon2Params{Time: 1, MemoryKiB: 8 * 1024, Threads: 1}
+	tmpRoot := t.TempDir()
+	syncDir := filepath.Join(tmpRoot, "MountedDrive", "Mote")
+	backupDir := filepath.Join(tmpRoot, "UnmountedBackup")
+
+	// 1. Pair & sync an initial note so manifest.json, local .key, and sync_meta(vault_id) all exist.
+	dev := newE2EEDevice(t, "dev_mount", "", "", fastKDF, 200)
+	if _, err := dev.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Before Unmount",
+		Content: "Initial synced body",
+	}); err != nil {
+		t.Fatalf("CreateNote initial: %v", err)
+	}
+	repInit, err := dev.mgr.ReconfigureWithCredential(ctx, syncDir, PassphraseCredential("drive-mount-passphrase-2026"))
+	if err != nil {
+		t.Fatalf("ReconfigureWithCredential: %v", err)
+	}
+	if repInit.VaultID == "" {
+		t.Fatalf("expected non-empty VaultID after initial sync")
+	}
+
+	// 2. Simulate external/cloud drive unmount by moving syncDir aside completely.
+	if err := os.Rename(syncDir, backupDir); err != nil {
+		t.Fatalf("os.Rename unmount: %v", err)
+	}
+
+	// 3. Mid-session SyncNow must report missing manifest as StateError (never StateLocked)
+	//    and MUST NOT create stub directories at the unmounted mountpoint.
+	if _, err := dev.mgr.SyncNow(ctx); err == nil || !strings.Contains(err.Error(), "manifest.json is missing") {
+		t.Fatalf("expected missing-manifest error on unmounted drive, got %v", err)
+	}
+	if st := dev.mgr.Status(); st.Locked || st.State != StateError {
+		t.Fatalf("expected unlocked StateError while drive unmounted, got %+v", st)
+	}
+	if _, statErr := os.Stat(syncDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected unmounted syncDir not to be created by EnsureLayout, statErr=%v", statErr)
+	}
+
+	// 4. Restarting Manager while drive is still unmounted (sync probe & deferred probe) must also stay unlocked StateError.
+	mgrSyncProbe, err := New(Options{
+		Store:     dev.store,
+		DataDir:   dev.dataDir,
+		SyncDir:   syncDir,
+		DeviceID:  "dev_mount",
+		KDFParams: fastKDF,
+	})
+	if err != nil {
+		t.Fatalf("New sync probe: %v", err)
+	}
+	defer mgrSyncProbe.Close()
+	if st := mgrSyncProbe.Status(); st.Locked || st.State != StateError || st.VaultID != repInit.VaultID {
+		t.Fatalf("expected sync-probe unlocked StateError with VaultID=%s, got %+v", repInit.VaultID, st)
+	}
+	if _, statErr := os.Stat(syncDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected sync probe not to create unmounted syncDir, statErr=%v", statErr)
+	}
+
+	mgrDeferred, err := New(Options{
+		Store:             dev.store,
+		DataDir:           dev.dataDir,
+		SyncDir:           syncDir,
+		DeviceID:          "dev_mount",
+		KDFParams:         fastKDF,
+		DeferStartupProbe: true,
+		PollInterval:      40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New deferred probe: %v", err)
+	}
+	defer mgrDeferred.Close()
+
+	probeDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(probeDeadline) {
+		st := mgrDeferred.Status()
+		if st.State == StateError && !st.Locked && strings.Contains(st.LastError, "manifest.json is missing") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st := mgrDeferred.Status(); st.Locked || st.State != StateError || st.VaultID != repInit.VaultID {
+		t.Fatalf("expected deferred-probe unlocked StateError with VaultID=%s, got %+v", repInit.VaultID, st)
+	}
+
+	// 5. Queue a local edit while unmounted, then remount drive -> background runLoop auto-recovers and flushes without unlock.
+	queuedNote, err := dev.ops.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "Written While Drive Unmounted",
+		Content: "Auto-flushed once drive remounts",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote while unmounted: %v", err)
+	}
+	if st := mgrDeferred.Status(); st.PendingOps == 0 {
+		t.Fatalf("expected PendingOps > 0 while unmounted, got %+v", st)
+	}
+
+	if err := os.Rename(backupDir, syncDir); err != nil {
+		t.Fatalf("os.Rename remount: %v", err)
+	}
+	loopCtx, cancelLoop := context.WithCancel(ctx)
+	defer cancelLoop()
+	mgrDeferred.Start(loopCtx)
+
+	recoverDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(recoverDeadline) {
+		st := mgrDeferred.Status()
+		if st.State == StateIdle && !st.Locked && st.LastError == "" && st.PendingOps == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if st := mgrDeferred.Status(); st.State != StateIdle || st.Locked || st.LastError != "" || st.PendingOps != 0 {
+		t.Fatalf("expected auto-recovery after drive remount without re-unlocking, got %+v", st)
+	}
+
+	// Verify a second device with the same passphrase pulls the note written while unmounted.
+	devB := newE2EEDevice(t, "dev_mount_b", syncDir, "drive-mount-passphrase-2026", fastKDF, 200)
+	if _, err := devB.mgr.SyncNow(ctx); err != nil {
+		t.Fatalf("devB SyncNow: %v", err)
+	}
+	if got, err := devB.ops.GetNote(ctx, queuedNote.ID); err != nil || got.Title != "Written While Drive Unmounted" {
+		t.Fatalf("expected queued note synced after remount, got %+v err=%v", got, err)
+	}
+}
