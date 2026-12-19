@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { JSONContent } from '@tiptap/react';
 import {
   Check,
   ChevronDown,
@@ -7,19 +8,31 @@ import {
   Home,
   Inbox,
   Layers,
+  ListTodo,
+  Paperclip,
   Pin,
   Plus,
   RotateCcw,
   Search,
   Star,
+  Type,
   X,
 } from 'lucide-react';
 import { MoteApiClient } from '../api/client';
 import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
-import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
-import type { Database, FolderInfo, TagInfo } from '../types/mote';
+import {
+  EMPTY_RICH_DOC,
+  InboxRichEditor,
+  extractInlineHashtagsFromDoc,
+  isRichDocEmpty,
+  markdownToFallbackDoc,
+  type InboxRichEditorHandle,
+} from './inbox/InboxRichEditor';
+import { SYS_FOLDER_INBOX_ID } from '../types/mote';
+import type { Database, FolderInfo, NoteSummary, TagInfo } from '../types/mote';
 import { modKey, tagColorClass } from '../utils/format';
+import { computeSkillSubtreeIds } from '../utils/workspaceSelectors';
 
 const DRAFT_STORAGE_KEY = 'mote:quicknote:draft:v1';
 const DEFAULT_INBOX_DEST = `folder:${SYS_FOLDER_INBOX_ID}`;
@@ -27,6 +40,7 @@ const DEFAULT_INBOX_DEST = `folder:${SYS_FOLDER_INBOX_ID}`;
 interface QuickDraft {
   title: string;
   body: string;
+  docJson?: JSONContent;
   tags: string[];
   dest: string;
   favorite: boolean;
@@ -49,6 +63,7 @@ function readDraft(): QuickDraft {
     return {
       title: parsed.title || '',
       body: parsed.body || '',
+      docJson: parsed.docJson && typeof parsed.docJson === 'object' ? parsed.docJson : undefined,
       tags,
       dest: parsed.dest !== undefined ? parsed.dest : DEFAULT_INBOX_DEST,
       favorite: Boolean(parsed.favorite),
@@ -63,8 +78,18 @@ export default function QuickNoteView() {
   const [api] = useState(() => new MoteApiClient());
   const [bootReady, setBootReady] = useState(false);
   const initial = useState(readDraft)[0];
+  const initialDoc = useMemo(
+    () => initial.docJson ?? (initial.body ? markdownToFallbackDoc(initial.body) : EMPTY_RICH_DOC),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   const [title, setTitle] = useState(initial.title);
-  const [body, setBody] = useState(initial.body);
+  const [titleOpen, setTitleOpen] = useState(() => Boolean(initial.title));
+  const [docJson, setDocJson] = useState<JSONContent>(initialDoc);
+  const [docRev, setDocRev] = useState(0);
+  const [hasBody, setHasBody] = useState(() => !isRichDocEmpty(initialDoc));
+  const [plainText, setPlainText] = useState(initial.body);
   const [tags, setTags] = useState<string[]>(initial.tags);
   const [tagInput, setTagInput] = useState('');
   const [addingTag, setAddingTag] = useState(false);
@@ -75,13 +100,19 @@ export default function QuickNoteView() {
   const [destSel, setDestSel] = useState(0);
   const [favorite, setFavorite] = useState(initial.favorite);
   const [pinOnSave, setPinOnSave] = useState(initial.pinOnSave);
+  const [dragActive, setDragActive] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [folders, setFolders] = useState<FolderInfo[]>([]);
   const [collections, setCollections] = useState<Database[]>([]);
+  const [workspaceNotes, setWorkspaceNotes] = useState<NoteSummary[]>([]);
   const [workspaceTags, setWorkspaceTags] = useState<TagInfo[]>([]);
   const [status, setStatus] = useState<string>('');
   const [discardedDraft, setDiscardedDraft] = useState<QuickDraft | null>(null);
+
+  const composerRef = useRef<InboxRichEditorHandle | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const tagInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tagBoxRef = useRef<HTMLDivElement | null>(null);
   const destRef = useRef<HTMLDivElement | null>(null);
 
@@ -101,41 +132,33 @@ export default function QuickNoteView() {
       ]);
       if (ws) {
         const allF = ws.folders.filter((f) => !f.deleted_at && !f.effective_hidden);
-        const parentMap = new Map(allF.map((f) => [f.id, f.parent_id]));
-        const inSkills = (id: string) => {
-          let cur: string | null | undefined = id;
-          let g = 0;
-          while (cur && g++ < 32) {
-            if (cur === SYS_FOLDER_SKILLS_ID) return true;
-            cur = parentMap.get(cur) ?? null;
-          }
-          return false;
-        };
-        setFolders(allF.filter((f) => f.id !== SYS_FOLDER_INBOX_ID && !inSkills(f.id)));
+        const skillSubtree = computeSkillSubtreeIds(allF);
+        setFolders(allF.filter((f) => f.id !== SYS_FOLDER_INBOX_ID && !skillSubtree.has(f.id)));
         setCollections(ws.databases.filter((d) => !d.deleted_at && !d.hidden_at));
+        setWorkspaceNotes(ws.notes || []);
         setWorkspaceTags(ws.tags || []);
       }
-      if (pol && !pol.quick_note_default && !initial.title && !initial.body) {
+      if (pol && !pol.quick_note_default && !initial.title && !initial.body && isRichDocEmpty(initialDoc)) {
         setDest((prev) => (prev === DEFAULT_INBOX_DEST ? '' : prev));
       }
     })();
-  }, [api]);
+  }, [api, initial.body, initial.title, initialDoc]);
 
-  // Persist draft so 15s idle window reclamation never loses unsaved thoughts
+  // Persist rich draft so 15s idle window reclamation never loses unsaved thoughts or formatting
   useEffect(() => {
     try {
-      if (!title && !body && tags.length === 0) {
+      if (!title && !hasBody && tags.length === 0) {
         localStorage.removeItem(DRAFT_STORAGE_KEY);
       } else {
         localStorage.setItem(
           DRAFT_STORAGE_KEY,
-          JSON.stringify({ title, body, tags, dest, favorite, pinOnSave }),
+          JSON.stringify({ title, body: plainText, docJson: hasBody ? docJson : undefined, tags, dest, favorite, pinOnSave }),
         );
       }
     } catch {
       // ignore storage quota errors
     }
-  }, [body, dest, favorite, pinOnSave, tags, title]);
+  }, [dest, docJson, favorite, hasBody, pinOnSave, plainText, tags, title]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -173,11 +196,11 @@ export default function QuickNoteView() {
   }, [tagInput, tags, workspaceTags]);
 
   const counts = useMemo(() => {
-    const full = `${title}\n${body}`.trim();
+    const full = `${title}\n${plainText}`.trim();
     const chars = full.length;
     const words = full ? full.split(/\s+/).filter(Boolean).length : 0;
     return { chars, words };
-  }, [body, title]);
+  }, [plainText, title]);
 
   const destDisplay = useMemo(() => {
     if (dest === DEFAULT_INBOX_DEST) {
@@ -220,34 +243,93 @@ export default function QuickNoteView() {
     setDestSel(0);
   }, [destQuery, destOpen]);
 
+  const toggleTitle = () => {
+    if (titleOpen || title) {
+      if (!title.trim()) {
+        setTitleOpen(false);
+        composerRef.current?.focus();
+      } else {
+        titleInputRef.current?.focus();
+      }
+      return;
+    }
+    setTitleOpen(true);
+    window.requestAnimationFrame(() => titleInputRef.current?.focus());
+  };
+
+  const uploadAttachments = async (files: File[]) => {
+    if (!files.length) return;
+    setUploading(true);
+    try {
+      await composerRef.current?.insertFiles(files);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const save = useCallback(
     async (keepOpen = false) => {
-      const trimmedBody = body.trim();
+      const currentDoc = composerRef.current?.getJSON() ?? docJson;
+      const bodyEmpty = composerRef.current?.isEmpty() ?? !hasBody;
       const trimmedTitle = title.trim();
       const pendingTag = tagInput.replace(/^#/, '').trim();
-      const finalTags = pendingTag && !tags.includes(pendingTag) ? [...tags, pendingTag] : tags;
+      const inlineTags = extractInlineHashtagsFromDoc(currentDoc);
+      const tagSet = new Set<string>(tags);
+      if (pendingTag) tagSet.add(pendingTag);
+      for (const t of inlineTags) tagSet.add(t);
+      const finalTags = Array.from(tagSet);
 
-      if (!trimmedBody && !trimmedTitle) {
+      if (bodyEmpty && !trimmedTitle) {
         if (!keepOpen) void window.moteDesktop?.closeQuickNote();
         return;
       }
       setStatus('Saving…');
       try {
-        const folderId = dest.startsWith('folder:') ? dest.slice('folder:'.length) : null;
-        const databaseId = dest.startsWith('col:') ? dest.slice('col:'.length) : null;
-        const created = await api.createNote({
-          title: trimmedTitle || trimmedBody.split('\n')[0].slice(0, 60),
-          markdown: trimmedBody,
-          folder_id: folderId,
-          database_id: databaseId,
-          tags: finalTags,
-          pinned: favorite,
-        });
-        if (pinOnSave && created?.id) {
-          void window.moteDesktop?.pinNote(created.id);
+        let mdContent = (composerRef.current?.getPlainText() ?? plainText).trim();
+        if (!bodyEmpty && typeof api.stringifyMarkdown === 'function') {
+          try {
+            const res = await api.stringifyMarkdown(currentDoc);
+            if (typeof res?.markdown === 'string') mdContent = res.markdown.trim();
+          } catch {
+            // Fall back to plain text while preserving lossless content_json
+          }
         }
+
+        let createdId: string | undefined;
+        if (dest === DEFAULT_INBOX_DEST && !pinOnSave) {
+          const created = await api.captureInbox({
+            title: trimmedTitle || undefined,
+            content_json: !bodyEmpty ? currentDoc : undefined,
+            content: mdContent || trimmedTitle,
+            tags: finalTags,
+            pinned: favorite,
+          });
+          createdId = created?.id;
+        } else {
+          const folderId = dest.startsWith('folder:') ? dest.slice('folder:'.length) : null;
+          const databaseId = dest.startsWith('col:') ? dest.slice('col:'.length) : null;
+          const derivedTitle = trimmedTitle || (mdContent.split('\n')[0] || 'Untitled').slice(0, 60);
+          const created = await api.createNote({
+            title: derivedTitle,
+            markdown: mdContent,
+            content_json: !bodyEmpty ? currentDoc : undefined,
+            folder_id: folderId,
+            database_id: databaseId,
+            tags: finalTags,
+            pinned: favorite,
+          });
+          createdId = created?.id;
+        }
+        if (pinOnSave && createdId) {
+          void window.moteDesktop?.pinNote(createdId);
+        }
+
         setTitle('');
-        setBody('');
+        setTitleOpen(false);
+        setDocJson(EMPTY_RICH_DOC);
+        setHasBody(false);
+        setPlainText('');
+        composerRef.current?.clear();
         setTags([]);
         setTagInput('');
         setAddingTag(false);
@@ -262,7 +344,7 @@ export default function QuickNoteView() {
         if (keepOpen) {
           setStatus('Saved — ready for next note');
           setTimeout(() => setStatus(''), 1800);
-          titleInputRef.current?.focus();
+          composerRef.current?.focus();
         } else {
           setStatus('');
           void window.moteDesktop?.closeQuickNote();
@@ -271,14 +353,20 @@ export default function QuickNoteView() {
         setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [api, body, dest, favorite, pinOnSave, tagInput, tags, title],
+    [api, dest, docJson, favorite, hasBody, pinOnSave, plainText, tagInput, tags, title],
   );
 
   const handleDiscard = () => {
-    if (!title && !body && tags.length === 0) return;
-    setDiscardedDraft({ title, body, tags, dest, favorite, pinOnSave });
+    if (!title && !hasBody && tags.length === 0) return;
+    const currentDoc = composerRef.current?.getJSON() ?? docJson;
+    const currentPlain = composerRef.current?.getPlainText() ?? plainText;
+    setDiscardedDraft({ title, body: currentPlain, docJson: currentDoc, tags, dest, favorite, pinOnSave });
     setTitle('');
-    setBody('');
+    setTitleOpen(false);
+    setDocJson(EMPTY_RICH_DOC);
+    setHasBody(false);
+    setPlainText('');
+    composerRef.current?.clear();
     setTags([]);
     setTagInput('');
     setAddingTag(false);
@@ -289,13 +377,18 @@ export default function QuickNoteView() {
     } catch {
       // ignore
     }
-    titleInputRef.current?.focus();
+    composerRef.current?.focus();
   };
 
   const handleUndoDiscard = () => {
     if (!discardedDraft) return;
+    const restoredDoc = discardedDraft.docJson ?? markdownToFallbackDoc(discardedDraft.body);
     setTitle(discardedDraft.title);
-    setBody(discardedDraft.body);
+    setTitleOpen(Boolean(discardedDraft.title));
+    setDocJson(restoredDoc);
+    setDocRev((r) => r + 1);
+    setHasBody(!isRichDocEmpty(restoredDoc));
+    setPlainText(discardedDraft.body);
     setTags(discardedDraft.tags);
     setDest(discardedDraft.dest);
     setFavorite(discardedDraft.favorite);
@@ -309,11 +402,28 @@ export default function QuickNoteView() {
     });
   }, [save]);
 
-  const hasContent = Boolean(title.trim() || body.trim() || tags.length > 0);
+  const hasContent = Boolean(title.trim() || hasBody || tags.length > 0);
   const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
 
   return (
     <div
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault();
+          setDragActive(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false);
+      }}
+      onDrop={(e) => {
+        setDragActive(false);
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0) {
+          e.preventDefault();
+          void uploadAttachments(files);
+        }
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           if (destOpen) {
@@ -328,6 +438,7 @@ export default function QuickNoteView() {
             setAddingTag(false);
             return;
           }
+          if (e.defaultPrevented) return;
           e.preventDefault();
           void window.moteDesktop?.closeQuickNote();
         } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'Enter') {
@@ -338,7 +449,7 @@ export default function QuickNoteView() {
           void save(false);
         }
       }}
-      className="mote-app-bg flex h-full flex-col overflow-hidden"
+      className={`mote-app-bg flex h-full flex-col overflow-hidden ${dragActive ? 'ring-2 ring-inset ring-[var(--mote-accent)]' : ''}`}
     >
       {/* 46px Top Drag Header (macOS traffic-light clearance + 26px Destination Pill + Circular Star/Pin) */}
       <header
@@ -371,146 +482,146 @@ export default function QuickNoteView() {
             variant="pop-in"
             className="mote-glass-popover absolute top-full left-0 z-40 mt-1.5 w-[236px] overflow-hidden rounded-[16px] p-1.5 text-[12px]"
           >
-              <div className="mote-field mb-1.5 flex items-center gap-1.5 px-2 py-1">
-                <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
-                <input
-                  autoFocus
-                  value={destQuery}
-                  onChange={(e) => setDestQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'ArrowDown' && destFlatOptions.length > 0) {
-                      e.preventDefault();
-                      setDestSel((i) => (i + 1) % destFlatOptions.length);
-                    } else if (e.key === 'ArrowUp' && destFlatOptions.length > 0) {
-                      e.preventDefault();
-                      setDestSel((i) => (i - 1 + destFlatOptions.length) % destFlatOptions.length);
-                    } else if (e.key === 'Enter' && destFlatOptions[destSel]) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setDest(destFlatOptions[destSel].value);
-                      setDestOpen(false);
-                      setDestQuery('');
-                    }
+            <div className="mote-field mb-1.5 flex items-center gap-1.5 px-2 py-1">
+              <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+              <input
+                autoFocus
+                value={destQuery}
+                onChange={(e) => setDestQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown' && destFlatOptions.length > 0) {
+                    e.preventDefault();
+                    setDestSel((i) => (i + 1) % destFlatOptions.length);
+                  } else if (e.key === 'ArrowUp' && destFlatOptions.length > 0) {
+                    e.preventDefault();
+                    setDestSel((i) => (i - 1 + destFlatOptions.length) % destFlatOptions.length);
+                  } else if (e.key === 'Enter' && destFlatOptions[destSel]) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDest(destFlatOptions[destSel].value);
+                    setDestOpen(false);
+                    setDestQuery('');
+                  }
+                }}
+                placeholder="Filter destination…"
+                className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none"
+              />
+            </div>
+            <div className="max-h-[210px] overflow-y-auto space-y-0.5">
+              {(!destQuery.trim() || 'inbox'.includes(destQuery.trim().toLowerCase())) && (
+                <button
+                  type="button"
+                  onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === DEFAULT_INBOX_DEST))}
+                  onClick={() => {
+                    setDest(DEFAULT_INBOX_DEST);
+                    setDestOpen(false);
+                    setDestQuery('');
                   }}
-                  placeholder="Filter destination…"
-                  className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none"
-                />
-              </div>
-              <div className="max-h-[210px] overflow-y-auto space-y-0.5">
-                {(!destQuery.trim() || 'inbox'.includes(destQuery.trim().toLowerCase())) && (
-                  <button
-                    type="button"
-                    onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === DEFAULT_INBOX_DEST))}
-                    onClick={() => {
-                      setDest(DEFAULT_INBOX_DEST);
-                      setDestOpen(false);
-                      setDestQuery('');
-                    }}
-                    className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
-                      destFlatOptions[destSel]?.value === DEFAULT_INBOX_DEST
-                        ? 'bg-[var(--mote-accent-soft)]'
-                        : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Inbox className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
-                      <span className="font-medium">Inbox</span>
-                    </span>
-                    {dest === DEFAULT_INBOX_DEST && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
-                  </button>
-                )}
-                {(!destQuery.trim() || 'workspace'.includes(destQuery.trim().toLowerCase())) && (
-                  <button
-                    type="button"
-                    onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === ''))}
-                    onClick={() => {
-                      setDest('');
-                      setDestOpen(false);
-                      setDestQuery('');
-                    }}
-                    className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
-                      destFlatOptions[destSel]?.value === ''
-                        ? 'bg-[var(--mote-accent-soft)]'
-                        : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Home className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                      <span>Workspace</span>
-                    </span>
-                    {dest === '' && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
-                  </button>
-                )}
+                  className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                    destFlatOptions[destSel]?.value === DEFAULT_INBOX_DEST
+                      ? 'bg-[var(--mote-accent-soft)]'
+                      : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Inbox className="h-3.5 w-3.5 text-[var(--mote-accent)]" />
+                    <span className="font-medium">Inbox</span>
+                  </span>
+                  {dest === DEFAULT_INBOX_DEST && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+                </button>
+              )}
+              {(!destQuery.trim() || 'workspace'.includes(destQuery.trim().toLowerCase())) && (
+                <button
+                  type="button"
+                  onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === ''))}
+                  onClick={() => {
+                    setDest('');
+                    setDestOpen(false);
+                    setDestQuery('');
+                  }}
+                  className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                    destFlatOptions[destSel]?.value === ''
+                      ? 'bg-[var(--mote-accent-soft)]'
+                      : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Home className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+                    <span>Workspace</span>
+                  </span>
+                  {dest === '' && <Check className="h-3.5 w-3.5 text-[var(--mote-accent)]" />}
+                </button>
+              )}
 
-                {filteredFolders.length > 0 && (
-                  <>
-                    <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-[var(--mote-muted)]">Folders</div>
-                    {filteredFolders.map((f) => {
-                      const val = `folder:${f.id}`;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === val))}
-                          onClick={() => {
-                            setDest(val);
-                            setDestOpen(false);
-                            setDestQuery('');
-                          }}
-                          className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
-                            destFlatOptions[destSel]?.value === val
-                              ? 'bg-[var(--mote-accent-soft)]'
-                              : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-                          }`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
-                            <span className="truncate">{f.name}</span>
-                          </span>
-                          {dest === val && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />}
-                        </button>
-                      );
-                    })}
-                  </>
-                )}
+              {filteredFolders.length > 0 && (
+                <>
+                  <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-[var(--mote-muted)]">Folders</div>
+                  {filteredFolders.map((f) => {
+                    const val = `folder:${f.id}`;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === val))}
+                        onClick={() => {
+                          setDest(val);
+                          setDestOpen(false);
+                          setDestQuery('');
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                          destFlatOptions[destSel]?.value === val
+                            ? 'bg-[var(--mote-accent-soft)]'
+                            : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+                          <span className="truncate">{f.name}</span>
+                        </span>
+                        {dest === val && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
 
-                {filteredCols.length > 0 && (
-                  <>
-                    <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-[var(--mote-muted)]">Collections</div>
-                    {filteredCols.map((c) => {
-                      const val = `col:${c.id}`;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === val))}
-                          onClick={() => {
-                            setDest(val);
-                            setDestOpen(false);
-                            setDestQuery('');
-                          }}
-                          className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
-                            destFlatOptions[destSel]?.value === val
-                              ? 'bg-[var(--mote-accent-soft)]'
-                              : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
-                          }`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <Layers className="h-3.5 w-3.5 shrink-0 text-purple-500" />
-                            <span className="truncate">{c.name}</span>
-                          </span>
-                          {dest === val && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />}
-                        </button>
-                      );
-                    })}
-                  </>
-                )}
-                {destFlatOptions.length === 0 && (
-                  <div className="px-2 py-4 text-center text-[11.5px] text-[var(--mote-muted)]">
-                    No matching destinations
-                  </div>
-                )}
-              </div>
+              {filteredCols.length > 0 && (
+                <>
+                  <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-medium text-[var(--mote-muted)]">Collections</div>
+                  {filteredCols.map((c) => {
+                    const val = `col:${c.id}`;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onMouseEnter={() => setDestSel(destFlatOptions.findIndex((o) => o.value === val))}
+                        onClick={() => {
+                          setDest(val);
+                          setDestOpen(false);
+                          setDestQuery('');
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[9px] px-2 py-1.5 text-left cursor-pointer ${
+                          destFlatOptions[destSel]?.value === val
+                            ? 'bg-[var(--mote-accent-soft)]'
+                            : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <Layers className="h-3.5 w-3.5 shrink-0 text-purple-500" />
+                          <span className="truncate">{c.name}</span>
+                        </span>
+                        {dest === val && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+              {destFlatOptions.length === 0 && (
+                <div className="px-2 py-4 text-center text-[11.5px] text-[var(--mote-muted)]">
+                  No matching destinations
+                </div>
+              )}
+            </div>
           </AnimatedOverlay>
         </div>
 
@@ -542,7 +653,7 @@ export default function QuickNoteView() {
         </div>
       </header>
 
-      {/* Frameless Writing Area */}
+      {/* Frameless Rich Writing Area (1:1 Inbox Composer muscle memory) */}
       <div className="flex min-h-0 flex-1 flex-col px-5 pt-2 pb-3">
         {discardedDraft && (
           <div className="mote-glass-pill mote-pop-in mb-2.5 flex items-center justify-between rounded-full px-3.5 py-1.5 text-xs">
@@ -566,34 +677,141 @@ export default function QuickNoteView() {
           </div>
         )}
 
-        {/* Frameless 22px Bold "Untitled" Title with quiet accent focus underline */}
-        <div className="mote-focus-underline mb-2 pb-0.5">
-          <input
-            ref={titleInputRef}
+        {/* Calm Collapsible Title (hidden at rest, toggled via Title pill — 1:1 InboxView) */}
+        {(titleOpen || Boolean(title)) && (
+          <div className="mote-fade-in mb-2 flex items-center gap-2 border-b border-[var(--mote-border)]/55 pb-2">
+            <input
+              ref={titleInputRef}
+              data-testid="quicknote-title-input"
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (discardedDraft) setDiscardedDraft(null);
+              }}
+              onKeyDown={(e) => {
+                if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  composerRef.current?.focus();
+                } else if (e.key === 'Backspace' && !title) {
+                  e.preventDefault();
+                  setTitleOpen(false);
+                  composerRef.current?.focus();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  if (!title.trim()) setTitleOpen(false);
+                }
+              }}
+              placeholder="Title"
+              className="min-w-0 flex-1 bg-transparent text-[16px] font-semibold tracking-[-0.01em] text-[var(--mote-fg)] outline-none placeholder:font-medium placeholder:text-[var(--mote-placeholder)]"
+            />
+            <button
+              type="button"
+              title={title ? 'Clear title' : 'Hide title'}
+              aria-label={title ? 'Clear title' : 'Hide title'}
+              onClick={() => {
+                setTitle('');
+                setTitleOpen(false);
+                composerRef.current?.focus();
+              }}
+              className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)]/75 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        {/* Document-Grade Rich Writing Canvas */}
+        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+          <InboxRichEditor
+            ref={composerRef}
+            testId="quicknote-composer"
+            initialContent={docJson}
+            contentRevision={docRev}
             autoFocus
-            value={title}
-            onChange={(e) => {
-              setTitle(e.target.value);
+            apiClient={api}
+            workspaceNotes={workspaceNotes}
+            onErrorToast={(msg) => setStatus(`Error: ${msg}`)}
+            placeholder="Write a thought, type / for blocks, [[ to link, or @ for dates…"
+            onChange={(nextDoc, empty) => {
+              setDocJson(nextDoc);
+              setHasBody(!empty);
+              setPlainText(composerRef.current?.getPlainText() || '');
               if (discardedDraft) setDiscardedDraft(null);
             }}
-            placeholder="Untitled"
-            className="w-full bg-transparent text-[22px] font-bold tracking-[-0.02em] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/45"
+            onSubmit={() => void save(false)}
+            onEscape={() => void window.moteDesktop?.closeQuickNote()}
+            onBackspaceAtStart={() => {
+              if (!titleOpen && !title) return false;
+              titleInputRef.current?.focus();
+              const len = titleInputRef.current?.value.length ?? 0;
+              titleInputRef.current?.setSelectionRange(len, len);
+              return true;
+            }}
           />
         </div>
 
-        {/* Borderless Writing Canvas */}
-        <textarea
-          value={body}
-          onChange={(e) => {
-            setBody(e.target.value);
-            if (discardedDraft) setDiscardedDraft(null);
-          }}
-          placeholder="Capture an idea, checklist, or Markdown snippet…"
-          className="min-h-0 flex-1 resize-none border-0 bg-transparent text-[14.5px] leading-[1.58] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/55"
-        />
+        {/* Unified Compact Action & Chromatic Tag Strip */}
+        <div ref={tagBoxRef} className="relative mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--mote-border)]/50 pt-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              if (files.length) void uploadAttachments(files);
+              e.target.value = '';
+            }}
+          />
 
-        {/* Borderless Inline Chromatic Tag Bar — collapses to quiet `+ Tag` pill */}
-        <div ref={tagBoxRef} className="relative mt-2 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="quicknote-title-toggle"
+            title={titleOpen || title ? 'Edit or hide title' : 'Add a title'}
+            onClick={toggleTitle}
+            className={`inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+              titleOpen || title
+                ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+            }`}
+          >
+            <Type className="h-3 w-3" />
+            <span>Title</span>
+          </button>
+
+          <button
+            type="button"
+            title="Insert block (/)"
+            onClick={() => composerRef.current?.openSlashMenu()}
+            className="inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <span className="font-mono text-[11px] font-semibold">/</span>
+            <span>Block</span>
+          </button>
+
+          <button
+            type="button"
+            title="Insert checklist"
+            onClick={() => composerRef.current?.insertChecklist()}
+            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <ListTodo className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={uploading}
+            title="Attach image or file"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-45 cursor-pointer"
+          >
+            <Paperclip className="h-3.5 w-3.5" />
+          </button>
+
+          <span className="mx-0.5 h-3.5 w-px bg-[var(--mote-border)]" />
+
           {tags.map((t) => (
             <span
               key={t}

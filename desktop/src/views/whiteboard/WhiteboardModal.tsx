@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useWorkspace } from '../../state/useWorkspace';
 

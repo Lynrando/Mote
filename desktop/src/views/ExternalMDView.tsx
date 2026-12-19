@@ -1,30 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import Underline from '@tiptap/extension-underline';
-import Link from '@tiptap/extension-link';
-import Highlight from '@tiptap/extension-highlight';
-import TaskList from '@tiptap/extension-task-list';
-import TaskItem from '@tiptap/extension-task-item';
-import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
 import { FolderInput, RefreshCw, Save, Search } from 'lucide-react';
 import { MoteApiClient } from '../api/client';
 import { useStandaloneTheme } from '../hooks/useStandaloneTheme';
-import { MoteCodeBlockExtension } from '../editor/extensions/codeBlock';
-import { BlockMathExtension, InlineMathExtension } from '../editor/extensions/math';
+import { buildMoteEditorExtensions, detectEditorInlineTrigger } from '../editor/editorCore';
 import {
-  CalloutExtension,
-  ColumnExtension,
-  ColumnListExtension,
-  ToggleBlockContent,
-  ToggleBlockExtension,
-  ToggleBlockSummary,
-  ToggleHeadingContent,
-  ToggleHeadingExtension,
-  ToggleHeadingSummary,
-} from '../editor/extensions/richNodes';
-import {
-  FindReplaceExtension,
   getFindState,
   jumpToFindMatch,
   replaceAllMatches,
@@ -57,6 +37,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
   const [hasFrontmatter, setHasFrontmatter] = useState(false);
   const frontmatterRef = useRef('');
   const lastMtimeRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
   // Slash command popup state
   const [slashState, setSlashState] = useState<{
@@ -91,33 +72,22 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
     [],
   );
 
+  const extensions = useMemo(
+    () =>
+      buildMoteEditorExtensions({
+        includeComments: true,
+        includeDocumentEmbeds: true,
+        includeFindReplace: true,
+      }),
+    [],
+  );
+
+  const editorProps = useMemo(() => ({ attributes: { class: 'mote-prose' } }), []);
+
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ codeBlock: false }),
-      MoteCodeBlockExtension,
-      InlineMathExtension,
-      BlockMathExtension,
-      CalloutExtension,
-      ToggleHeadingSummary,
-      ToggleHeadingContent,
-      ToggleHeadingExtension,
-      ToggleBlockSummary,
-      ToggleBlockContent,
-      ToggleBlockExtension,
-      ColumnExtension,
-      ColumnListExtension,
-      FindReplaceExtension,
-      Underline,
-      Highlight.configure({ multicolor: true }),
-      Link.configure({ openOnClick: false, autolink: true }),
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Table.configure({ resizable: true }),
-      TableRow,
-      TableHeader,
-      TableCell,
-    ],
-    editorProps: { attributes: { class: 'mote-prose' } },
+    immediatelyRender: false,
+    extensions,
+    editorProps,
     onUpdate: ({ editor: ed }) => {
       setDirty(true);
       const st = getFindState(ed);
@@ -125,24 +95,17 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
         setFindMatchCount(st.matches.length);
         setFindRegexError(st.regexError);
       }
-      // Detect `/` slash command at cursor
-      const { selection } = ed.state;
-      if (!selection.empty) {
-        setSlashState(null);
-        return;
-      }
-      const $from = selection.$from;
-      const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
-      const m = /(?:^|\s)\/([^\s/]*)$/.exec(textBefore);
-      if (m && $from.parent.type.name !== 'codeBlock') {
-        const slashLen = m[1].length + 1;
-        const from = selection.from - slashLen;
-        const coords = ed.view.coordsAtPos(selection.from);
+      const trigger = detectEditorInlineTrigger(ed, {
+        allowFullWidthSlash: false,
+        allowWikilink: false,
+        allowDateMention: false,
+      });
+      if (trigger?.kind === 'slash') {
         setSlashState({
-          query: m[1],
-          from,
-          to: selection.from,
-          position: { top: coords.bottom + 6, left: coords.left },
+          query: trigger.query,
+          from: trigger.from,
+          to: trigger.to,
+          position: trigger.pos,
         });
       } else {
         setSlashState(null);
@@ -154,11 +117,14 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
     },
   });
 
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
+
   const applyFindPatch = useCallback(
     (patch: Partial<FindOptions>) => {
       setFindOptions((prev) => {
         const next = { ...prev, ...patch };
-        if (editor) {
+        if (editor && !editor.isDestroyed) {
           const st = updateFindState(editor, next);
           if (st) {
             setFindMatchCount(st.matches.length);
@@ -175,7 +141,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
   const closeFind = useCallback(() => {
     setFindOpen(false);
     setShowReplace(false);
-    if (editor) {
+    if (editor && !editor.isDestroyed) {
       updateFindState(editor, { query: '', activeIndex: 0 });
     }
     setFindOptions((prev) => ({ ...prev, query: '', activeIndex: 0 }));
@@ -185,32 +151,45 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
   const loadFromDisk = useCallback(async () => {
     if (!window.moteDesktop) return;
+    const seq = ++loadSeqRef.current;
     setErrorMsg(null);
     try {
       const boot = await window.moteDesktop.getBootstrap();
+      if (seq !== loadSeqRef.current) return;
       api.setBaseUrl(boot.apiBaseUrl);
       if (boot.apiToken) api.setToken(boot.apiToken);
       setBootReady(true);
       const { content, mtimeMs } = await window.moteDesktop.readExternalFile(filePath);
+      if (seq !== loadSeqRef.current) return;
       lastMtimeRef.current = mtimeMs;
       const { frontmatter, body } = splitYamlFrontmatter(content);
       frontmatterRef.current = frontmatter;
       setHasFrontmatter(Boolean(frontmatter));
       const parsed = await api.parseMarkdown(body);
-      editor?.commands.setContent(parsed.content_json, { emitUpdate: false });
+      const ed = editorRef.current;
+      if (seq !== loadSeqRef.current || !ed || ed.isDestroyed) return;
+      ed.commands.setContent(parsed.content_json || { type: 'doc', content: [{ type: 'paragraph' }] }, {
+        emitUpdate: false,
+      });
       setDirty(false);
       setDiskChanged(false);
       setConfirmOverwrite(false);
       setConfirmDiscardReload(false);
       setStatus('Synced with disk');
     } catch (err) {
+      const ed = editorRef.current;
+      if (seq !== loadSeqRef.current || !ed || ed.isDestroyed) return;
       setStatus('Load error');
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
-  }, [api, editor, filePath]);
+  }, [api, filePath]);
 
   useEffect(() => {
-    if (editor) void loadFromDisk();
+    if (!editor || editor.isDestroyed) return;
+    void loadFromDisk();
+    return () => {
+      loadSeqRef.current++;
+    };
   }, [editor, loadFromDisk]);
 
   useEffect(() => {
@@ -227,7 +206,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
   const saveToDisk = useCallback(
     async (forceOverwrite = false) => {
-      if (!editor || !window.moteDesktop) return;
+      if (!editor || editor.isDestroyed || !window.moteDesktop) return;
       if (diskChanged && !forceOverwrite) {
         setConfirmOverwrite(true);
         return;
@@ -252,7 +231,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
   );
 
   const saveToMote = async () => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     setErrorMsg(null);
     try {
       const baseName = filePath.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || 'Imported Note';
@@ -313,7 +292,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
   const handleSelectSlash = useCallback(
     (item: SlashCommandItem) => {
-      if (!editor || !slashState) return;
+      if (!editor || editor.isDestroyed || !slashState) return;
       editor.chain().focus().deleteRange({ from: slashState.from, to: slashState.to }).run();
       setSlashState(null);
       item.run(editor);
@@ -456,8 +435,8 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
         </div>
       )}
 
-      <div data-mote-scroll="primary" className="flex-1 overflow-y-auto px-8 py-6">
-        <div className="mx-auto max-w-3xl">
+      <div data-mote-scroll="primary" className="mote-stage-veil-prose flex-1 overflow-y-auto px-8 py-6">
+        <div className="mote-doc-in mx-auto max-w-3xl">
           {findOpen && (
             <FindReplaceBar
               options={findOptions}

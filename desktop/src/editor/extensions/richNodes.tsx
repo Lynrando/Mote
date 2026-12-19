@@ -20,13 +20,19 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Layers,
+  Maximize2,
   Paperclip,
   RefreshCw,
   Shapes,
   Trash2,
   X,
 } from 'lucide-react';
-import { useWorkspace } from '../../state/useWorkspace';
+import { MoteApiClient } from '../../api/client';
+import { AnimatedOverlay } from '../../components/AnimatedOverlay';
+import { useOptionalWorkspace } from '../../state/useWorkspace';
+
+const standaloneApi = new MoteApiClient();
+const noop = () => {};
 import { adaptSvgForDarkMode } from '../../utils/svg';
 import { WhiteboardModal } from '../../views/whiteboard/WhiteboardModal';
 
@@ -599,24 +605,55 @@ export const ColumnListExtension = Node.create({
 /* [[Wikilink]] Inline Node                                                   */
 /* -------------------------------------------------------------------------- */
 function NoteLinkView({ node }: NodeViewProps) {
-  const { workspace, navigate } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const workspace = ws?.workspace ?? null;
+  const navigate = ws?.navigate ?? noop;
+  const prefetchNote = ws?.prefetchNote;
   const targetId = node.attrs.targetId as string | null;
   const label = String(node.attrs.label || node.attrs.rawTarget || 'Untitled');
   const heading = String(node.attrs.heading || '');
   const [hovered, setHovered] = useState(false);
+  const hoverTimerRef = useRef<number | null>(null);
 
   const resolved = workspace?.notes.find(
     (n) =>
       !n.deleted_at &&
       ((targetId && n.id === targetId) || n.title.toLowerCase() === label.toLowerCase()),
   );
+  const lastResolvedRef = useRef(resolved);
+  if (resolved) lastResolvedRef.current = resolved;
+  const previewNote = resolved ?? lastResolvedRef.current;
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    },
+    [],
+  );
+
+  const scheduleHoverOpen = () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    if (resolved && prefetchNote) void prefetchNote(resolved.id);
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHovered(true);
+    }, 110);
+  };
+
+  const scheduleHoverClose = () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHovered(false);
+    }, 80);
+  };
 
   return (
     <NodeViewWrapper
       as="span"
       className="relative inline"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={scheduleHoverOpen}
+      onMouseLeave={scheduleHoverClose}
     >
       <button
         type="button"
@@ -636,19 +673,24 @@ function NoteLinkView({ node }: NodeViewProps) {
         <span>{heading ? `${label}#${heading}` : label}</span>
       </button>
 
-      {hovered && resolved && (
-        <div
-          contentEditable={false}
-          className="mote-glass-popover mote-pop-in pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-64 rounded-[16px] p-3 text-left"
+      <span contentEditable={false}>
+        <AnimatedOverlay
+          open={hovered && Boolean(resolved)}
+          variant="pop-in"
+          className="mote-glass-popover pointer-events-none absolute left-0 top-full z-40 mt-1.5 w-64 rounded-[16px] p-3 text-left"
         >
-          <div className="truncate text-xs font-semibold text-[var(--mote-fg)]">{resolved.title || 'Untitled'}</div>
-          {resolved.excerpt && (
-            <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-[var(--mote-muted)]">
-              {resolved.excerpt}
-            </p>
+          {previewNote && (
+            <>
+              <div className="truncate text-xs font-semibold text-[var(--mote-fg)]">{previewNote.title || 'Untitled'}</div>
+              {previewNote.excerpt && (
+                <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-[var(--mote-muted)]">
+                  {previewNote.excerpt}
+                </p>
+              )}
+            </>
           )}
-        </div>
-      )}
+        </AnimatedOverlay>
+      </span>
     </NodeViewWrapper>
   );
 }
@@ -686,7 +728,9 @@ export const NoteLinkExtension = Node.create({
 /* moteImage (1-step autoPick, hover pill, error fallback, Esc lightbox)      */
 /* -------------------------------------------------------------------------- */
 function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewProps) {
-  const { api, pushToast } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const api = ws?.api ?? standaloneApi;
+  const pushToast = ws?.pushToast ?? noop;
   const sha = String(node.attrs.sha256 || '');
   const caption = String(node.attrs.caption || '');
   const [captionDraft, setCaptionDraft] = useState(caption);
@@ -780,27 +824,39 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
 
       <div className="relative inline-block max-w-full">
         {/* Hover corner pill (calm at rest, 0pt layout jitter) */}
-        {editor.isEditable && (
-          <div className="mote-no-print absolute top-2 right-2 z-10 flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface)] px-1.5 py-1 text-[11px] text-[var(--mote-fg)] opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-            <button
-              type="button"
-              title="Replace image"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-            >
-              <RefreshCw className="h-3 w-3" />
-              Replace
-            </button>
-            <button
-              type="button"
-              title="Delete image"
-              onClick={() => deleteNode()}
-              className="rounded p-1 text-red-500 hover:bg-red-500/12 cursor-pointer"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
-        )}
+        <div className="mote-no-print absolute top-2 right-2 z-10 flex items-center gap-1 rounded-lg border border-[var(--mote-border)] bg-[var(--mote-surface)] px-1.5 py-1 text-[11px] text-[var(--mote-fg)] opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+          <button
+            type="button"
+            title="View full size"
+            aria-label="View full size"
+            onClick={() => setLightbox(true)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+          >
+            <Maximize2 className="h-3 w-3" />
+            Zoom
+          </button>
+          {editor.isEditable && (
+            <>
+              <button
+                type="button"
+                title="Replace image"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Replace
+              </button>
+              <button
+                type="button"
+                title="Delete image"
+                onClick={() => deleteNode()}
+                className="rounded p-1 text-red-500 hover:bg-red-500/12 cursor-pointer"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </>
+          )}
+        </div>
 
         {imgError ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-8 py-6 text-xs text-red-500">
@@ -861,27 +917,30 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
         }`}
       />
 
-      {lightbox && (
-        <div
-          className="mote-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
-          onClick={() => setLightbox(false)}
-        >
-          <button
-            type="button"
-            aria-label="Close image preview"
+      {lightbox &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="mote-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-black/78 p-6"
             onClick={() => setLightbox(false)}
-            className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
           >
-            <X className="h-5 w-5" />
-          </button>
-          <img
-            src={src}
-            alt={caption}
-            onClick={(e) => e.stopPropagation()}
-            className="mote-sheet-in max-h-[90vh] max-w-[92vw] rounded-xl object-contain"
-          />
-        </div>
-      )}
+            <button
+              type="button"
+              aria-label="Close image preview"
+              onClick={() => setLightbox(false)}
+              className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={src}
+              alt={caption}
+              onClick={(e) => e.stopPropagation()}
+              className="mote-sheet-in max-h-[90vh] max-w-[92vw] rounded-xl object-contain"
+            />
+          </div>,
+          document.body,
+        )}
     </NodeViewWrapper>
   );
 }
@@ -931,7 +990,9 @@ function friendlyMimeLabel(mime: string, filename: string): string {
 }
 
 function MoteAttachmentView({ node, updateAttributes, editor }: NodeViewProps) {
-  const { api, pushToast } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const api = ws?.api ?? standaloneApi;
+  const pushToast = ws?.pushToast ?? noop;
   const sha = String(node.attrs.sha256 || '');
   const filename = String(node.attrs.filename || 'Attachment');
   const mime = String(node.attrs.mimeType || '');
@@ -1179,7 +1240,12 @@ function extractHeadingSectionText(doc: JSONContent | null, headingTarget: strin
 }
 
 function MoteEmbedView({ node, updateAttributes }: NodeViewProps) {
-  const { api, workspace, navigate, pushToast, refreshWorkspace } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const api = ws?.api ?? standaloneApi;
+  const workspace = ws?.workspace ?? null;
+  const navigate = ws?.navigate ?? noop;
+  const pushToast = ws?.pushToast ?? noop;
+  const refreshWorkspace = ws?.refreshWorkspace ?? (async () => {});
   const target = String(node.attrs.target || '');
   const targetId = String(node.attrs.targetId || '');
   const heading = String(node.attrs.heading || '');
@@ -1292,7 +1358,9 @@ export const MoteEmbedExtension = Node.create({
 const LazyCollectionView = lazy(() => import('../../views/CollectionView'));
 
 function MoteCollectionEmbedView({ node, deleteNode, editor }: NodeViewProps) {
-  const { workspace, navigate } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const workspace = ws?.workspace ?? null;
+  const navigate = ws?.navigate ?? noop;
   const colId = String(node.attrs.collectionId || node.attrs.databaseId || '');
   const col = workspace?.databases.find((d) => !d.deleted_at && d.id === colId);
 
@@ -1357,7 +1425,10 @@ export const MoteCollectionExtension = Node.create({
 });
 
 function MoteWhiteboardEmbedView({ node, deleteNode, editor }: NodeViewProps) {
-  const { workspace, isDark, navigate } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const workspace = ws?.workspace ?? null;
+  const isDark = ws ? ws.isDark : typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const navigate = ws?.navigate ?? noop;
   const wbId = String(node.attrs.whiteboardId || '');
   const wb = workspace?.whiteboards.find((w) => !w.deleted_at && w.id === wbId);
   const [modalOpen, setModalOpen] = useState(false);

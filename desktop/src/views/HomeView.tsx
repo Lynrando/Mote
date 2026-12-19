@@ -53,7 +53,12 @@ import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { useNotePreviews, type PreviewTarget } from '../components/MiniNotePreview';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
-import type { Database, NotePropertyValue, NoteSummary, WhiteboardSummary } from '../types/mote';
+import type { Database, NotePropertyValue, NoteSummary, PropertyDefinition, WhiteboardSummary } from '../types/mote';
+
+const EMPTY_COL_RECORDS: NoteSummary[] = [];
+const EMPTY_COL_PROPS: PropertyDefinition[] = [];
+const INITIAL_HOME_BATCH = 36;
+const HOME_BATCH_STEP = 36;
 import { computeFolderStatsById, EMPTY_FOLDER_STATS } from './home/homeFolderStats';
 import {
   HomeCanvasCard,
@@ -126,6 +131,24 @@ export default function HomeView({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const sortRef = useRef<HTMLDivElement | null>(null);
   const createRef = useRef<HTMLDivElement | null>(null);
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
+
+  const cancelHoverPrefetch = () => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  };
+
+  const scheduleHoverPrefetch = (fn: () => void) => {
+    cancelHoverPrefetch();
+    hoverPrefetchTimerRef.current = window.setTimeout(() => {
+      hoverPrefetchTimerRef.current = null;
+      fn();
+    }, 45);
+  };
+
+  useEffect(() => cancelHoverPrefetch, []);
 
   const viewMode = prefs.home_view_mode || 'grid';
   const rawSort = prefs.home_sort_mode || 'updated';
@@ -278,6 +301,89 @@ export default function HomeView({
     return items;
   }, [collections, notes, sortDir, sortField, whiteboards]);
 
+  const [visibleCount, setVisibleCount] = useState(INITIAL_HOME_BATCH);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(INITIAL_HOME_BATCH);
+  }, [filter, folderId, tag, viewMode]);
+
+  useEffect(() => {
+    const consumePendingNewFolder = () => {
+      try {
+        if (sessionStorage.getItem('mote:pending-new-folder') === '1') {
+          sessionStorage.removeItem('mote:pending-new-folder');
+          setCreatingFolder(true);
+          setFolderDraft('');
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+    consumePendingNewFolder();
+    const onStartNewFolder = () => {
+      try {
+        sessionStorage.removeItem('mote:pending-new-folder');
+      } catch {
+        // ignore
+      }
+      setCreatingFolder(true);
+      setFolderDraft('');
+    };
+    window.addEventListener('mote:start-new-folder', onStartNewFolder);
+    return () => window.removeEventListener('mote:start-new-folder', onStartNewFolder);
+  }, []);
+
+  const visibleItems = useMemo(
+    () => interleavedItems.slice(0, visibleCount),
+    [interleavedItems, visibleCount],
+  );
+  const hasMoreItems = visibleCount < interleavedItems.length;
+
+  useEffect(() => {
+    if (!hasMoreItems || typeof IntersectionObserver === 'undefined') return;
+    const el = loadMoreSentinelRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(interleavedItems.length, prev + HOME_BATCH_STEP));
+        }
+      },
+      { rootMargin: '360px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreItems, interleavedItems.length]);
+
+  const recordsByColId = useMemo(() => {
+    const map = new Map<string, NoteSummary[]>();
+    for (const n of workspace?.notes || []) {
+      if (n.deleted_at || !n.database_id) continue;
+      let arr = map.get(n.database_id);
+      if (!arr) {
+        arr = [];
+        map.set(n.database_id, arr);
+      }
+      arr.push(n);
+    }
+    return map;
+  }, [workspace?.notes]);
+
+  const propsByColId = useMemo(() => {
+    const map = new Map<string, PropertyDefinition[]>();
+    for (const p of workspace?.properties || []) {
+      if (p.deleted_at || !p.database_id) continue;
+      let arr = map.get(p.database_id);
+      if (!arr) {
+        arr = [];
+        map.set(p.database_id, arr);
+      }
+      arr.push(p);
+    }
+    return map;
+  }, [workspace?.properties]);
+
   const propValByNote = useMemo(() => {
     const map = new Map<string, Record<string, NotePropertyValue>>();
     for (const pv of workspace?.property_values || []) {
@@ -306,12 +412,14 @@ export default function HomeView({
     return m;
   }, [workspace?.folders]);
 
-  // Batch-load structured miniature preview blocks for visible grid Note Cards & Folder Front-Sheets
+  // Batch-load structured miniature preview blocks for currently visible grid Note Cards & Folder Front-Sheets
   const previewTargets = useMemo<PreviewTarget[]>(() => {
     if (viewMode !== 'grid') return [];
     const list: PreviewTarget[] = [];
-    for (const n of notes) {
-      list.push({ id: n.id, updated_at: n.updated_at || n.created_at || 0 });
+    for (const it of visibleItems) {
+      if (it.kind === 'note') {
+        list.push({ id: it.data.id, updated_at: it.data.updated_at || it.data.created_at || 0 });
+      }
     }
     for (const f of subfolders) {
       const st = folderStatsById.get(f.id);
@@ -320,7 +428,7 @@ export default function HomeView({
       }
     }
     return list;
-  }, [folderStatsById, notes, subfolders, viewMode]);
+  }, [folderStatsById, subfolders, viewMode, visibleItems]);
 
   const notePreviews = useNotePreviews(api, previewTargets, 9);
 
@@ -1237,28 +1345,26 @@ export default function HomeView({
                   );
                 })}
 
-                {interleavedItems.map((it) => {
+                {visibleItems.map((it) => {
                   const bKey: BatchItemKey = `${it.kind}:${it.id}`;
                   const checked = selectedKeys.has(bKey);
                   const pinned = it.kind === 'note' ? Boolean(it.data.pinned) : it.kind === 'board' ? Boolean(it.data.pinned) : false;
-                  const colRecCount =
-                    it.kind === 'col'
-                      ? (workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === it.id).length
-                      : 0;
+                  const colRecCount = it.kind === 'col' ? (recordsByColId.get(it.id) || EMPTY_COL_RECORDS).length : 0;
                   return (
                     <div
                       key={bKey}
                       onMouseEnter={() => {
                         if (it.kind === 'note') {
                           preloadRouteChunk('note');
-                          void prefetchNote(it.id);
+                          scheduleHoverPrefetch(() => void prefetchNote(it.id));
                         } else if (it.kind === 'board') {
                           preloadRouteChunk('whiteboard');
-                          void prefetchWhiteboard(api, it.id);
+                          scheduleHoverPrefetch(() => void prefetchWhiteboard(api, it.id));
                         } else {
                           preloadRouteChunk('collection');
                         }
                       }}
+                      onMouseLeave={cancelHoverPrefetch}
                       onClick={(e) => {
                         if (batchMode) return toggleSelectKey(bKey);
                         if (it.kind === 'col') navigate({ kind: 'collection', collectionId: it.id }, { split: e.metaKey || e.ctrlKey });
@@ -1361,16 +1467,17 @@ export default function HomeView({
               {/* 1. 6-Tone Deterministic Pastel Liquid Glass Folder Pockets (1:1 backup/mygo-0.1.1 folder_card.go) */}
               {subfolders.map((f) => {
                 const bKey: BatchItemKey = `folder:${f.id}`;
+                const st = folderItemStats(f.id);
                 return (
                   <HomeFolderCard
                     key={f.id}
                     folder={f}
-                    stats={folderItemStats(f.id)}
+                    stats={st}
                     isDark={isDark}
                     batchMode={batchMode}
                     checked={selectedKeys.has(bKey)}
                     renamingDraft={renamingItem?.kind === 'folder' && renamingItem.id === f.id ? renamingItem.draft : null}
-                    notePreviews={notePreviews}
+                    frontNotePreview={st.previewNoteId ? notePreviews[st.previewNoteId] : undefined}
                     blobUrl={blobUrl}
                     onClick={() => (batchMode ? toggleSelectKey(bKey) : navigate({ kind: 'home', folderId: f.id }))}
                     onToggleSelect={() => toggleSelectKey(bKey)}
@@ -1383,7 +1490,7 @@ export default function HomeView({
               })}
 
               {/* 2. Interleaved Collections, Canvases & Notes (all 5:6 aspect ratio) */}
-              {interleavedItems.map((it) => {
+              {visibleItems.map((it) => {
                 const bKey: BatchItemKey = `${it.kind}:${it.id}`;
                 const checked = selectedKeys.has(bKey);
                 const renamingDraft = renamingItem?.kind === it.kind && renamingItem.id === it.id ? renamingItem.draft : null;
@@ -1394,8 +1501,8 @@ export default function HomeView({
                     <HomeCollectionCard
                       key={bKey}
                       collection={c}
-                      records={(workspace?.notes || []).filter((n) => !n.deleted_at && n.database_id === c.id)}
-                      properties={(workspace?.properties || []).filter((p) => !p.deleted_at && p.database_id === c.id)}
+                      records={recordsByColId.get(c.id) || EMPTY_COL_RECORDS}
+                      properties={propsByColId.get(c.id) || EMPTY_COL_PROPS}
                       propValByNote={propValByNote}
                       isDark={isDark}
                       batchMode={batchMode}
@@ -1427,8 +1534,9 @@ export default function HomeView({
                       renamingDraft={renamingDraft}
                       onHover={() => {
                         preloadRouteChunk('whiteboard');
-                        void prefetchWhiteboard(api, w.id);
+                        scheduleHoverPrefetch(() => void prefetchWhiteboard(api, w.id));
                       }}
+                      onHoverEnd={cancelHoverPrefetch}
                       onClick={(e) =>
                         batchMode
                           ? toggleSelectKey(bKey)
@@ -1458,8 +1566,9 @@ export default function HomeView({
                     blobUrl={blobUrl}
                     onHover={() => {
                       preloadRouteChunk('note');
-                      void prefetchNote(n.id);
+                      scheduleHoverPrefetch(() => void prefetchNote(n.id));
                     }}
+                    onHoverEnd={cancelHoverPrefetch}
                     onClick={(e) => {
                       if (batchMode) toggleSelectKey(bKey);
                       else navigate({ kind: 'note', noteId: n.id }, { split: e.metaKey || e.ctrlKey });
@@ -1475,6 +1584,7 @@ export default function HomeView({
               })}
             </div>
           )}
+          {hasMoreItems && <div ref={loadMoreSentinelRef} aria-hidden className="h-1 w-full" />}
         </div>
       )}
 

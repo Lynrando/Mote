@@ -1,4 +1,3 @@
-import React from 'react';
 import { SegmentedGlassPill } from '../../components/SegmentedGlassPill';
 import type { UIPrefs } from '../../types/mote';
 

@@ -2,9 +2,11 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ExternalLink, Pin, PinOff } from 'lucide-react';
 import './styles/mote.css';
-import { WorkspaceProvider, useWorkspace } from './state/useWorkspace';
+import { readResumedRoute, WorkspaceProvider, useWorkspace } from './state/useWorkspace';
 import { AppShell } from './components/AppShell';
+import { preloadRouteChunk } from './components/routePreload';
 import { ToastHost } from './components/ToastHost';
+import type { AppRoute } from './types/mote';
 import { IS_MAC } from './utils/format';
 
 const QuickNoteView = lazy(() => import('./views/ExternalQuickNote'));
@@ -60,7 +62,7 @@ function PinnedNoteShell({ noteId }: { noteId: string }) {
           </button>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="mote-stage-veil-prose min-h-0 flex-1 overflow-hidden">
         <Suspense fallback={<div className="p-6 text-xs text-[var(--mote-muted)]">Loading…</div>}>
           <NoteEditor noteId={noteId} compact onStatusChange={setStatus} />
         </Suspense>
@@ -72,6 +74,17 @@ function PinnedNoteShell({ noteId }: { noteId: string }) {
 
 function RootRouter() {
   const hash = window.location.hash || '#/';
+  const [initialMainRoute] = useState<AppRoute | undefined>(() => {
+    if (!hash.includes('resume=1')) return undefined;
+    const resumed = readResumedRoute();
+    try {
+      window.history.replaceState(null, '', '#/');
+    } catch {
+      // ignore
+    }
+    if (resumed) preloadRouteChunk(resumed.kind);
+    return resumed;
+  });
 
   // Ultra-lightweight Quick Note window (zero Tiptap/Mermaid/Whiteboard loaded!)
   if (hash.startsWith('#/quicknote')) {
@@ -104,7 +117,7 @@ function RootRouter() {
   }
 
   return (
-    <WorkspaceProvider>
+    <WorkspaceProvider initialRoute={initialMainRoute}>
       <AppShell />
     </WorkspaceProvider>
   );

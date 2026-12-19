@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Folder, FolderInput, Home, Search, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';

@@ -2,13 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, FileText, Lock, Maximize2, Minimize2 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import {
-  clearWarmWhiteboardCache,
   getWarmWhiteboard,
-  prefetchWhiteboard,
   setWarmWhiteboard,
 } from '../state/viewWarmCaches';
-
-export { clearWarmWhiteboardCache, prefetchWhiteboard };
 import type { WhiteboardArrowBinding, WhiteboardElement, WhiteboardPoint, WhiteboardScene } from '../types/mote';
 import {
   EMPTY_SCENE,
@@ -400,12 +396,27 @@ export default function WhiteboardView({
 
   useEffect(() => {
     void loadWhiteboard();
-    return () => {
+    const flushIfDirty = () => {
       if (dirtyRef.current) {
         void flushSaveNow();
       } else if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
       }
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushIfDirty();
+    };
+    window.addEventListener('beforeunload', flushIfDirty);
+    document.addEventListener('visibilitychange', onVis);
+    const offCmd = window.moteDesktop?.onWindowCommand((cmd) => {
+      if (cmd === 'window-hidden') flushIfDirty();
+    });
+    return () => {
+      window.removeEventListener('beforeunload', flushIfDirty);
+      document.removeEventListener('visibilitychange', onVis);
+      offCmd?.();
+      flushIfDirty();
     };
   }, [flushSaveNow, loadWhiteboard]);
 
@@ -1914,7 +1925,7 @@ export default function WhiteboardView({
 
   return (
     <div
-      className="relative flex h-full w-full flex-col overflow-hidden select-none"
+      className="mote-fade-in relative flex h-full w-full flex-col overflow-hidden select-none"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}

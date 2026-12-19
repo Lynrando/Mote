@@ -1,7 +1,6 @@
 import { protocol, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 export const APP_SCHEME = 'mote-app';
 export const ASSET_SCHEME = 'mote-asset';
@@ -88,18 +87,31 @@ export function mountAppStaticProtocol(distDir: string): void {
     }
     const candidate = path.resolve(normalizedRoot, `.${relPath}`);
     let target = candidate;
-    if (!target.startsWith(normalizedRoot) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+    if (!target.startsWith(normalizedRoot)) {
       target = path.join(normalizedRoot, 'index.html');
+    } else {
+      try {
+        const st = await fs.promises.stat(target);
+        if (!st.isFile()) {
+          target = path.join(normalizedRoot, 'index.html');
+        }
+      } catch {
+        target = path.join(normalizedRoot, 'index.html');
+      }
     }
     const ext = path.extname(target).toLowerCase();
     const mime = MIME_MAP[ext] ?? 'application/octet-stream';
-    const resp = await net.fetch(pathToFileURL(target).toString());
-    return new Response(resp.body, {
-      status: resp.status,
-      headers: {
-        'Content-Type': mime,
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
-      },
-    });
+    try {
+      const body = await fs.promises.readFile(target);
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+        },
+      });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
   });
 }

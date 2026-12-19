@@ -1,4 +1,3 @@
-import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
@@ -9,6 +8,7 @@ import {
   sortInboxItemsForHydration,
 } from './inboxUtils';
 import { InboxMarkdown } from './InboxMarkdown';
+import { extractInlineHashtagsFromDoc, isRichDocEmpty, markdownToFallbackDoc } from './InboxRichEditor';
 import { InboxTriageModal } from './InboxTriageModal';
 import InboxView from '../InboxView';
 import { buildUnifiedShortcutGroups } from '../../utils/shortcuts';
@@ -51,12 +51,15 @@ const mockWorkspaceData = {
   tags: [{ id: 'tag-ideas', label: 'ideas', color: '', count: 2 }],
 };
 
+const mockWorkspaceCtx = {
+  api: mockApi, workspace: mockWorkspaceData, prefs: { last_code_language: 'typescript' }, desktopSettings: { quicknote_hotkey: 'Alt+Space' }, sseTick: 0,
+  commandPaletteOpen: false, shortcutsOpen: false, lintModalOpen: false,
+  navigate: mockNavigate, refreshWorkspace: mockRefreshWorkspace, pushToast: mockPushToast, prefetchNote: vi.fn(), getNoteCached: vi.fn(),
+};
+
 vi.mock('../../state/useWorkspace', () => ({
-  useWorkspace: () => ({
-    api: mockApi, workspace: mockWorkspaceData, desktopSettings: { quicknote_hotkey: 'Alt+Space' }, sseTick: 0,
-    commandPaletteOpen: false, shortcutsOpen: false, lintModalOpen: false,
-    navigate: mockNavigate, refreshWorkspace: mockRefreshWorkspace, pushToast: mockPushToast, prefetchNote: vi.fn(),
-  }),
+  useWorkspace: () => mockWorkspaceCtx,
+  useOptionalWorkspace: () => mockWorkspaceCtx,
 }));
 
 const makeItem = (o: Partial<InboxItem>): InboxItem => {
@@ -143,6 +146,73 @@ describe('InboxMarkdown', () => {
     expect(body.getAttribute('data-collapsed')).toBeNull();
     expect(toggle.textContent).toContain('Show less');
   });
+
+  it('renders GFM Markdown tables with unified header and body cells', () => {
+    const md = [
+      '| 环境 | 状态 |',
+      '| --- | --- |',
+      '| **UAT** | 已上线，可联调 |',
+      '| **Production** | 待随主干发版后启用 |',
+    ].join('\n');
+    const { container } = render(
+      <InboxMarkdown markdown={md} blobUrl={(s) => `/blobs/${s}`} onToggleTodo={vi.fn()} collapsible={false} />,
+    );
+    const ths = Array.from(container.querySelectorAll('th')).map((el) => el.textContent?.trim());
+    const tds = Array.from(container.querySelectorAll('td')).map((el) => el.textContent?.trim());
+    expect(ths).toEqual(['环境', '状态']);
+    expect(tds).toEqual(['UAT', '已上线，可联调', 'Production', '待随主干发版后启用']);
+  });
+
+  it('renders document-consistent rich blocks: assets/<sha> images, attachments, callouts, toggles, underline, and cleans mark comments', () => {
+    const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const richMd = [
+      `![diagram](assets/${sha})`,
+      `[design-spec.pdf](assets/${sha})`,
+      '> [!NOTE] <!-- hue:blue -->',
+      '> Important <u>underlined</u> note <!-- mote:mark {"type":"textStyle"} -->highlighted<!-- /mote:mark -->',
+      '<details><summary>More details <!-- toggle:abc --></summary>',
+      'Hidden inner line',
+      '</details>',
+    ].join('\n');
+    const { container } = render(
+      <InboxMarkdown markdown={richMd} blobUrl={(s) => `/api/v1/blobs/${s}`} onToggleTodo={vi.fn()} collapsible={false} />,
+    );
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('src')).toBe(`/api/v1/blobs/${sha}`);
+    const attach = screen.getByTestId('inbox-attachment');
+    expect(attach.textContent).toContain('design-spec.pdf');
+    expect(attach.getAttribute('href')).toBe(`/api/v1/blobs/${sha}`);
+    const callout = screen.getByTestId('inbox-callout');
+    expect(callout.textContent).toContain('Important');
+    expect(callout.textContent).toContain('underlined');
+    expect(callout.textContent).not.toContain('mote:mark');
+    expect(callout.textContent).not.toContain('hue:blue');
+    expect(container.querySelector('u')?.textContent).toBe('underlined');
+
+    // Collapsible toggle opens on click
+    expect(screen.queryByText('Hidden inner line')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More details' }));
+    expect(screen.getByText('Hidden inner line')).toBeTruthy();
+  });
+});
+
+describe('InboxRichEditor helpers', () => {
+  it('detects empty vs rich structured docs, extracts inline hashtags, and builds fallback docs', () => {
+    expect(isRichDocEmpty({ type: 'doc', content: [{ type: 'paragraph' }] })).toBe(true);
+    expect(isRichDocEmpty({ type: 'doc', content: [{ type: 'moteImage', attrs: { sha256: 'abc' } }] })).toBe(false);
+    expect(
+      extractInlineHashtagsFromDoc({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Plan launch #design #ops' }] },
+          { type: 'codeBlock', content: [{ type: 'text', text: '#not-a-tag' }] },
+        ],
+      }),
+    ).toEqual(['design', 'ops']);
+    const fallback = markdownToFallbackDoc('# Heading\n- [x] Done');
+    expect(fallback.content?.[0]?.type).toBe('heading');
+    expect(fallback.content?.[1]?.type).toBe('taskList');
+  });
 });
 
 describe('InboxTriageModal', () => {
@@ -178,11 +248,33 @@ describe('InboxView workflow & overlays', () => {
     mockApi.snoozeInboxItem.mockResolvedValue({});
     mockApi.updateInboxPolicy.mockImplementation(async (p: InboxPolicy) => { livePolicy = p; return p; });
     mockApi.updateNote.mockResolvedValue({});
+    mockApi.captureInbox.mockResolvedValue({});
     mockApi.deleteNote.mockResolvedValue({});
     mockApi.restoreNote.mockResolvedValue({});
   });
 
   afterEach(cleanup);
+
+  it('hides Title input by default without ugly "Title (optional)" copy and toggles a clean Title header on demand', async () => {
+    const { container } = render(<InboxView />);
+    await waitFor(() => expect(screen.getAllByTestId('inbox-card')).toHaveLength(2));
+
+    expect(container.innerHTML).not.toContain('Title (optional)');
+    expect(screen.queryByTestId('inbox-title-input')).toBeNull();
+    expect(screen.getByTestId('inbox-slash-trigger')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('inbox-title-toggle'));
+    const titleInput = screen.getByTestId('inbox-title-input') as HTMLInputElement;
+    expect(titleInput.placeholder).toBe('Title');
+
+    fireEvent.change(titleInput, { target: { value: 'Quick architecture note' } });
+    fireEvent.click(screen.getByTestId('inbox-capture-btn'));
+    await waitFor(() =>
+      expect(mockApi.captureInbox).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Quick architecture note', content: 'Quick architecture note' }),
+      ),
+    );
+  });
 
   it('graduates a titleless memo into a Collection with auto-derived title and supports 1-click ToastUndo back to Inbox', async () => {
     render(<InboxView />);

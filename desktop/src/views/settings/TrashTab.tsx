@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileText, Folder, Layers, Shapes } from 'lucide-react';
 import type { MoteApiClient } from '../../api/client';
 import { AlertDialog } from '../../components/AlertDialog';

@@ -308,11 +308,15 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press(`${MOD}+\\`);
     await expect(page.locator('aside').first()).toBeVisible();
 
-    // Create a Folder via Command Palette
+    // Create a Folder via Command Palette (1-step inline folder naming)
     await page.keyboard.press(`${MOD}+k`);
     const paletteInput = page.locator('input[placeholder*="Search notes"]');
     await paletteInput.fill('>New Folder');
     await paletteInput.press('Enter');
+    const folderDraftInput = page.locator('input[placeholder="Folder name…"]');
+    await expect(folderDraftInput).toBeVisible();
+    await folderDraftInput.fill('New Folder');
+    await folderDraftInput.press('Enter');
     await expect(page.getByText('New Folder').first()).toBeVisible();
 
     // Open Knowledge Graph: simplified single search bar, zero Global/Local/Type/Folder/Tag filter clutter
@@ -320,7 +324,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await paletteInput.fill('>Open Graph');
     await paletteInput.press('Enter');
     await expect(page.getByText('Graph', { exact: true }).first()).toBeVisible();
-    await expect(page.locator('input[placeholder="Search graph…"]')).toBeVisible();
+    await expect(page.locator('input[aria-label="Search graph nodes"]')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Global', exact: true })).toHaveCount(0);
 
     // Verify redesigned Workspace Switcher popover in Sidebar footer always shows current workspace
@@ -462,10 +466,13 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Quick Note should default destination to "Inbox"
     await expect(qnWin.getByRole('button', { name: /Inbox/i })).toBeVisible();
 
-    const titleField = qnWin.locator('input[placeholder="Untitled"]');
+    await qnWin.getByTestId('quicknote-title-toggle').click();
+    const titleField = qnWin.getByTestId('quicknote-title-input');
     await expect(titleField).toBeVisible();
     await titleField.fill('Quick E2E Capture');
-    await qnWin.locator('textarea').fill('Captured directly from Electron floating window');
+    const qnComposer = qnWin.getByTestId('quicknote-composer');
+    await qnComposer.click();
+    await qnWin.keyboard.type('Captured directly from Electron floating window');
     await qnWin.getByRole('button', { name: 'Tag', exact: true }).click();
     const tagBox = qnWin.locator('input[placeholder="Tag name…"]');
     await tagBox.fill('quickcap');
@@ -474,7 +481,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
 
     // Click Save & New -> note persists in Go SQLite inside Inbox and form clears cleanly
     await qnWin.getByRole('button', { name: /Save & New/i }).click();
-    await expect(titleField).toHaveValue('');
+    await expect(titleField).toBeHidden();
 
     await expect
       .poll(async () => {
@@ -541,10 +548,14 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Quick Note capture from E2E-09 should already be visible in Inbox Active stream!
     await expect(page.getByText('Quick E2E Capture')).toBeVisible();
 
-    // Inline Memos capture with optional document title + interactive todo checkbox + inline title editing
+    // Inline Memos capture with optional collapsible document title + rich editor todo checkbox + inline title editing
+    await page.getByTestId('inbox-title-toggle').click();
     await page.getByTestId('inbox-title-input').fill('Initial Memo Title');
     const composer = page.getByTestId('inbox-composer');
-    await composer.fill('Inline memo thought from E2E #memos\n- [ ] Check off directly in Inbox');
+    await composer.click();
+    await page.keyboard.type('Inline memo thought from E2E #memos');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('- [ ] Check off directly in Inbox');
     await page.getByTestId('inbox-capture-btn').click();
     await expect(page.getByText('Initial Memo Title')).toBeVisible();
     await expect(page.getByText('Inline memo thought from E2E')).toBeVisible();
@@ -1065,7 +1076,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(focusShadow).not.toEqual(restShadow);
 
     await page.getByRole('button', { name: 'Graph' }).first().click();
-    const graphSearchPill = page.locator('.mote-glass-input', { has: page.locator('input[placeholder="Search graph…"]') }).first();
+    const graphSearchPill = page.locator('.mote-glass-input', { has: page.locator('input[aria-label="Search graph nodes"]') }).first();
     await expect(graphSearchPill).toBeVisible();
     const graphRestShadow = await graphSearchPill.evaluate((el) => getComputedStyle(el).boxShadow);
     await graphSearchPill.locator('input').focus();

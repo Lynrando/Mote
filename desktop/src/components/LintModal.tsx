@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, RefreshCw, Wrench, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, AlertTriangle, Check, CheckCircle2, Columns2, Info, RefreshCw, Wrench, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { SegmentedGlassPill } from './SegmentedGlassPill';
@@ -35,6 +35,7 @@ export function LintModal() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [fixing, setFixing] = useState(false);
+  const [fixingId, setFixingId] = useState<string | null>(null);
 
   const runLint = useCallback(
     async (sc: string) => {
@@ -87,6 +88,20 @@ export function LintModal() {
       pushToast({ kind: 'error', message: `Auto-fix failed: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
       setFixing(false);
+    }
+  };
+
+  const handleFixOne = async (findingId: string) => {
+    if (fixingId || fixing) return;
+    setFixingId(findingId);
+    try {
+      const res = await api.applyLintFixes({ scope, ids: [findingId], dry_run: false });
+      await Promise.all([runLint(scope), refreshWorkspace()]);
+      pushToast({ kind: 'success', message: res.count > 0 ? 'Applied fix' : 'No change needed' });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Fix failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setFixingId(null);
     }
   };
 
@@ -195,13 +210,14 @@ export function LintModal() {
               {report.findings.map((f) => (
                 <div
                   key={f.id}
-                  onClick={() => {
+                  onClick={(e) => {
                     if (f.note_id) {
-                      navigate({ kind: 'note', noteId: f.note_id });
-                      setLintModalOpen(false);
+                      const inSplit = e.metaKey || e.ctrlKey;
+                      navigate({ kind: 'note', noteId: f.note_id }, { split: inSplit });
+                      if (!inSplit) setLintModalOpen(false);
                     }
                   }}
-                  className={`flex items-start gap-2.5 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-card)] px-3 py-2.5 text-[12.5px] ${
+                  className={`group flex items-start gap-2.5 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-card)] px-3 py-2.5 text-[12.5px] ${
                     f.note_id ? 'cursor-pointer hover:border-[var(--mote-accent)]/50' : ''
                   }`}
                 >
@@ -218,13 +234,39 @@ export function LintModal() {
                       <span className="rounded-full bg-[var(--mote-wash-hover)] px-1.5 py-[1px] text-[10px] text-[var(--mote-muted)]">
                         {formatLintCategory(f.category)}
                       </span>
-                      {f.auto_fixable && (
-                        <span className="rounded-full bg-emerald-500/12 px-1.5 py-[1px] text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                          auto-fixable
-                        </span>
-                      )}
                     </div>
                     <div className="mt-0.5 text-[12px] text-[var(--mote-muted)]">{f.message}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1 self-center">
+                    {f.note_id && (
+                      <button
+                        type="button"
+                        title="Open in Split View (keep Lint open)"
+                        aria-label="Open note in Split View"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate({ kind: 'note', noteId: f.note_id! }, { split: true });
+                        }}
+                        className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                      >
+                        <Columns2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {f.auto_fixable && (
+                      <button
+                        type="button"
+                        data-testid={`lint-fix-one-${f.id}`}
+                        disabled={fixing || fixingId === f.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleFixOne(f.id);
+                        }}
+                        className="inline-flex h-[24px] items-center gap-1 rounded-full bg-emerald-500/14 px-2.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/22 disabled:opacity-45 dark:text-emerald-300 cursor-pointer"
+                      >
+                        <Check className="h-3 w-3" />
+                        <span>{fixingId === f.id ? 'Fixing…' : 'Fix'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

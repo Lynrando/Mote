@@ -70,7 +70,7 @@ export function CardOverflowButton({
     <button
       type="button"
       onClick={onClick}
-      className={`absolute top-[8px] right-[8px] ${zClass} inline-flex h-[24px] w-[24px] items-center justify-center rounded-full border-[0.75px] border-[rgba(15,23,42,0.10)] bg-white/88 text-[var(--mote-muted)] opacity-0 shadow-[0_1px_3px_rgba(15,23,42,0.08)] transition-opacity group-hover:opacity-100 hover:text-[var(--mote-fg)] dark:border-[rgba(226,232,240,0.14)] dark:bg-[#1e2a42]/86 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)] cursor-pointer`}
+      className={`absolute top-[8px] right-[8px] ${zClass} inline-flex h-[24px] w-[24px] scale-[0.88] items-center justify-center rounded-full border-[0.75px] border-[rgba(15,23,42,0.10)] bg-white/88 text-[var(--mote-muted)] opacity-0 shadow-[0_1px_3px_rgba(15,23,42,0.08)] transition-[opacity,transform,color] duration-[220ms] ease-[var(--mote-ease-hover)] group-hover:scale-100 group-hover:opacity-100 focus-visible:scale-100 focus-visible:opacity-100 hover:text-[var(--mote-fg)] active:scale-[0.92] dark:border-[rgba(226,232,240,0.14)] dark:bg-[#1e2a42]/86 dark:shadow-[0_1px_3px_rgba(0,0,0,0.28)] cursor-pointer`}
     >
       <MoreHorizontal className="h-[15px] w-[15px]" />
     </button>
@@ -103,14 +103,14 @@ function CardBatchCheckbox({
   );
 }
 
-export function HomeFolderCard({
+export const HomeFolderCard = React.memo(function HomeFolderCard({
   folder: f,
   stats,
   isDark,
   batchMode,
   checked,
   renamingDraft,
-  notePreviews,
+  frontNotePreview,
   blobUrl,
   onClick,
   onToggleSelect,
@@ -125,7 +125,7 @@ export function HomeFolderCard({
   batchMode: boolean;
   checked: boolean;
   renamingDraft: string | null;
-  notePreviews: Record<string, NotePreview>;
+  frontNotePreview?: NotePreview;
   blobUrl: (sha: string, width?: number) => string;
   onClick: () => void;
   onToggleSelect: () => void;
@@ -138,8 +138,8 @@ export function HomeFolderCard({
   return (
     <div
       onClick={onClick}
-      className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] ${
-        checked ? '' : 'hover:-translate-y-[3px] active:-translate-y-[1px] active:scale-[0.988] active:duration-[90ms]'
+      className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] ${
+        checked ? '' : 'hover:-translate-y-[3.5px] hover:scale-[1.008] active:-translate-y-[0.5px] active:scale-[0.986] active:duration-[105ms]'
       }`}
     >
       {batchMode && <CardBatchCheckbox checked={checked} posClass="top-[28px] left-[12px]" onToggle={onToggleSelect} />}
@@ -164,7 +164,7 @@ export function HomeFolderCard({
       {stats.sheetCount > 0 ? (
         <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
           {stats.sheetCount >= 3 && (
-            <div className="absolute left-[10%] top-[10.5%] h-[70%] w-[80%] -translate-x-[3%] -rotate-[2.6deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.84] p-[11px] transition-transform duration-[360ms] ease-[var(--mote-ease-spring)] group-hover:-translate-x-[5.4%] group-hover:-translate-y-[4.5%] group-hover:-rotate-[4.6deg] dark:border-white/[0.08] dark:bg-[#1c263b]/[0.76]">
+            <div className="absolute left-[10%] top-[10.5%] h-[70%] w-[80%] -translate-x-[3%] -rotate-[2.6deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.84] p-[11px] transition-transform duration-[360ms] ease-[var(--mote-ease-hover)] group-hover:-translate-x-[5.4%] group-hover:-translate-y-[4.5%] group-hover:-rotate-[4.6deg] dark:border-white/[0.08] dark:bg-[#1c263b]/[0.76]">
               <div className="h-[4px] w-[52%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
               <div className="mt-[6px] space-y-[5px]">
                 <div className="h-[3px] w-[84%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
@@ -173,7 +173,7 @@ export function HomeFolderCard({
             </div>
           )}
           {stats.sheetCount >= 2 && (
-            <div className="absolute left-[10%] top-[12.5%] h-[70%] w-[80%] translate-x-[2.6%] rotate-[2.1deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.88] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.06)] transition-transform duration-[320ms] ease-[var(--mote-ease-spring)] group-hover:translate-x-[5%] group-hover:-translate-y-[5%] group-hover:rotate-[3.9deg] dark:border-white/[0.09] dark:bg-[#1d273d]/[0.84] dark:shadow-[0_4px_12px_rgba(0,0,0,0.34)]">
+            <div className="absolute left-[10%] top-[12.5%] h-[70%] w-[80%] translate-x-[2.6%] rotate-[2.1deg] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.06] bg-white/[0.88] p-[11px] shadow-[0_3px_10px_rgba(0,0,0,0.06)] transition-transform duration-[320ms] ease-[var(--mote-ease-hover)] group-hover:translate-x-[5%] group-hover:-translate-y-[5%] group-hover:rotate-[3.9deg] dark:border-white/[0.09] dark:bg-[#1d273d]/[0.84] dark:shadow-[0_4px_12px_rgba(0,0,0,0.34)]">
               <div className="h-[4px] w-[58%] rounded-full bg-black/[0.09] dark:bg-white/[0.14]" />
               <div className="mt-[6px] space-y-[5px]">
                 <div className="h-[3px] w-[88%] rounded-full bg-black/[0.05] dark:bg-white/[0.09]" />
@@ -183,17 +183,17 @@ export function HomeFolderCard({
           )}
 
           {/* Front Paper Sheet: 4 Live Recursive Preview Modes with soft bottom fade into frosted pocket */}
-          <div className="absolute left-[10%] top-[14.8%] h-[72%] w-[80%] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.07] bg-white/[0.95] px-[12px] py-[11px] shadow-[0_4px_12px_rgba(15,23,42,0.07)] transition-transform duration-[280ms] ease-[var(--mote-ease-spring)] group-hover:-translate-y-[6%] dark:border-white/[0.10] dark:bg-[#192236]/[0.93] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38)]">
+          <div className="absolute left-[10%] top-[14.8%] h-[72%] w-[80%] overflow-hidden rounded-[12px] border-[0.75px] border-black/[0.07] bg-white/[0.95] px-[12px] py-[11px] shadow-[0_4px_12px_rgba(15,23,42,0.07)] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] group-hover:-translate-y-[6%] dark:border-white/[0.10] dark:bg-[#192236]/[0.93] dark:shadow-[0_6px_16px_rgba(0,0,0,0.38)]">
             <div className="mote-paper-fade h-full overflow-hidden">
               {stats.previewKind === 'note' && (
                 <>
                   <div className="truncate text-[11.5px] font-semibold leading-[15px] text-[var(--mote-fg)]">
                     {stats.previewTitle}
                   </div>
-                  {stats.previewNoteId && (notePreviews[stats.previewNoteId]?.blocks.length || 0) > 0 ? (
+                  {frontNotePreview && frontNotePreview.blocks.length > 0 ? (
                     <div className="mt-[4px] overflow-hidden">
                       <MiniNotePreview
-                        blocks={notePreviews[stats.previewNoteId].blocks}
+                        blocks={frontNotePreview.blocks}
                         maxBlocks={6}
                         compact
                         isDark={isDark}
@@ -290,7 +290,7 @@ export function HomeFolderCard({
 
       {/* Lower 32% Refined Frosted Acrylic Pocket (low silhouette, soft hairline specular, zero glaring white rim) */}
       <div
-        className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] group-hover:translate-y-[1.5px]"
+        className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] group-hover:translate-y-[1.5px]"
         style={{
           background: `linear-gradient(180deg, ${tone.pocketRawTop} 0%, ${tone.pocketRawMid} 52%, ${tone.pocketRawBottom} 100%)`,
           WebkitBackdropFilter: 'blur(16px) saturate(165%)',
@@ -341,7 +341,7 @@ export function HomeFolderCard({
             <button
               type="button"
               onClick={(e) => onOpenMenu(e, { kind: 'folder', id: f.id, label: f.name })}
-              className="inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/8 hover:text-[var(--mote-fg)] dark:hover:bg-white/12 cursor-pointer"
+              className="inline-flex h-[24px] w-[24px] shrink-0 scale-[0.88] items-center justify-center rounded-full text-[var(--mote-muted)] opacity-0 transition-[opacity,transform,color,background-color] duration-[220ms] ease-[var(--mote-ease-hover)] group-hover:scale-100 group-hover:opacity-100 focus-visible:scale-100 focus-visible:opacity-100 hover:bg-black/8 hover:text-[var(--mote-fg)] active:scale-[0.92] dark:hover:bg-white/12 cursor-pointer"
             >
               <MoreHorizontal className="h-[15px] w-[15px]" />
             </button>
@@ -350,9 +350,9 @@ export function HomeFolderCard({
       </div>
     </div>
   );
-}
+});
 
-export function HomeCollectionCard({
+export const HomeCollectionCard = React.memo(function HomeCollectionCard({
   collection: c,
   records: colRecords,
   properties: colProps,
@@ -389,10 +389,10 @@ export function HomeCollectionCard({
 
   return (
     <div onClick={onClick} className="group relative aspect-[5/6] cursor-pointer pt-[7px]">
-      {/* Signature Peeking Offset Lavender-Glass Ledger Back-Sheet (1:1 home_cards.go: 0.75px border, -1px hover) */}
+      {/* Signature Peeking Offset Lavender-Glass Ledger Back-Sheet (1:1 home_cards.go: 0.75px border, -1.5px hover) */}
       <div
         aria-hidden
-        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-[260ms] ease-[var(--mote-ease-spring)] group-hover:-translate-y-[1px]"
+        className="pointer-events-none absolute top-[1px] right-[12px] left-[12px] h-[36px] rounded-[19px] border-[0.75px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] group-hover:-translate-y-[1.5px]"
         style={{
           background: isDark ? 'rgba(114, 92, 184, 0.24)' : 'rgba(164, 146, 228, 0.24)',
           borderColor: isDark ? 'rgba(196, 181, 253, 0.16)' : 'rgba(124, 104, 198, 0.16)',
@@ -437,7 +437,7 @@ export function HomeCollectionCard({
         </div>
 
         {/* 3-Column Miniature Table Preview (1:1 home_cards.go: 8px normal-case header, 3.5px row pad, 8.5px titles) */}
-        <div className="flex min-h-0 flex-1 flex-col gap-[3px] px-[12px] py-[8px]">
+        <div data-mote-card-preview className="flex min-h-0 flex-1 flex-col gap-[3px] px-[12px] py-[8px]">
           <div className="flex items-center gap-[4px] border-b-[0.5px] border-[var(--mote-border)] pb-[4px] text-[8px] font-normal text-[var(--mote-placeholder)]">
             <span className="min-w-0 flex-1 truncate">Name</span>
             {badgeProp && <span className="w-[46px] shrink-0 truncate">{badgeProp.name}</span>}
@@ -480,9 +480,9 @@ export function HomeCollectionCard({
       </div>
     </div>
   );
-}
+});
 
-export function HomeCanvasCard({
+export const HomeCanvasCard = React.memo(function HomeCanvasCard({
   whiteboard: w,
   isDark,
   batchMode,
@@ -490,6 +490,7 @@ export function HomeCanvasCard({
   renamingDraft,
   onClick,
   onHover,
+  onHoverEnd,
   onToggleSelect,
   onRenameChange,
   onRenameCommit,
@@ -503,6 +504,7 @@ export function HomeCanvasCard({
   renamingDraft: string | null;
   onClick: (e: React.MouseEvent) => void;
   onHover?: () => void;
+  onHoverEnd?: () => void;
   onToggleSelect: () => void;
   onRenameChange: (draft: string) => void;
   onRenameCommit: () => void;
@@ -513,6 +515,7 @@ export function HomeCanvasCard({
   return (
     <div
       onMouseEnter={onHover}
+      onMouseLeave={onHoverEnd}
       onClick={onClick}
       className={`mote-card group relative flex aspect-[5/6] cursor-pointer flex-col gap-[6px] overflow-hidden rounded-[22px] pt-[13px] pr-[13px] pb-[8px] pl-[13px] ${
         checked
@@ -552,7 +555,7 @@ export function HomeCanvasCard({
       </div>
 
       {/* 2. Inset Studio Artboard Frame (p=3px, 4px crop marks, transparent empty placeholder) */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[16px] bg-[var(--mote-surface-subtle)] p-[3px]">
+      <div data-mote-card-preview className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[16px] bg-[var(--mote-surface-subtle)] p-[3px]">
         <span aria-hidden className="pointer-events-none absolute top-[4px] left-[4px] h-[5px] w-[5px] border-t border-l border-[var(--mote-muted)]/45" />
         <span aria-hidden className="pointer-events-none absolute top-[4px] right-[4px] h-[5px] w-[5px] border-t border-r border-[var(--mote-muted)]/45" />
         <span aria-hidden className="pointer-events-none absolute bottom-[4px] left-[4px] h-[5px] w-[5px] border-b border-l border-[var(--mote-muted)]/45" />
@@ -572,7 +575,7 @@ export function HomeCanvasCard({
 
       {/* 3. 18px Bottom Footer Strip */}
       <div className="flex h-[18px] items-center justify-between gap-2">
-        <span className="truncate text-[10px] text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100">
+        <span className="truncate text-[10px] text-[var(--mote-muted)] opacity-0 transition-opacity duration-[220ms] ease-[var(--mote-ease-hover)] group-hover:opacity-100">
           Edited {formatRelativeTime(w.updated_at)}
         </span>
         {w.pinned && (
@@ -583,9 +586,9 @@ export function HomeCanvasCard({
       </div>
     </div>
   );
-}
+});
 
-export function HomeNoteCard({
+export const HomeNoteCard = React.memo(function HomeNoteCard({
   note: n,
   preview,
   activeTag,
@@ -597,6 +600,7 @@ export function HomeNoteCard({
   blobUrl,
   onClick,
   onHover,
+  onHoverEnd,
   onToggleSelect,
   onRenameChange,
   onRenameCommit,
@@ -615,6 +619,7 @@ export function HomeNoteCard({
   blobUrl: (sha: string, width?: number) => string;
   onClick: (e: React.MouseEvent) => void;
   onHover?: () => void;
+  onHoverEnd?: () => void;
   onToggleSelect: () => void;
   onRenameChange: (draft: string) => void;
   onRenameCommit: () => void;
@@ -633,8 +638,8 @@ export function HomeNoteCard({
   return (
     <div
       onMouseEnter={onHover}
+      onMouseLeave={onHoverEnd}
       onClick={onClick}
-      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 280px' }}
       className={`mote-card group relative flex aspect-[5/6] cursor-pointer flex-col justify-between gap-[5px] overflow-hidden rounded-[22px] pt-[14px] pr-[15px] pb-[8px] pl-[15px] ${
         checked
           ? 'shadow-[0_0_0_1.6px_var(--mote-accent),0_0_0_3.5px_var(--mote-accent-soft)]'
@@ -718,7 +723,7 @@ export function HomeNoteCard({
               {extraTags > 0 && <span className="text-[10px] text-[var(--mote-muted)]">+{extraTags}</span>}
             </>
           ) : (
-            <span className="truncate text-[10px] text-[var(--mote-muted)] opacity-0 transition-opacity group-hover:opacity-100">
+            <span className="truncate text-[10px] text-[var(--mote-muted)] opacity-0 transition-opacity duration-[220ms] ease-[var(--mote-ease-hover)] group-hover:opacity-100">
               Edited {formatRelativeTime(n.updated_at)}
             </span>
           )}
@@ -731,4 +736,4 @@ export function HomeNoteCard({
       </div>
     </div>
   );
-}
+});

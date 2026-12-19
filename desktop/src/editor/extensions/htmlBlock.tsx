@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { Code, Maximize2, MessageSquare, X } from 'lucide-react';
-import { useWorkspace } from '../../state/useWorkspace';
+import { useOptionalWorkspace } from '../../state/useWorkspace';
 
 export interface HtmlBlockContextCallbacks {
   onCommentBlock?: (blockId: string) => void;
@@ -160,7 +160,14 @@ a{color:var(--mote-link);}
 }
 
 function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
-  const { api, isDark, navigate, openDeepLink, workspace, sseTick, lastEvent } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const api = ws?.api ?? null;
+  const isDark = ws ? ws.isDark : typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const navigate = ws?.navigate;
+  const openDeepLink = ws?.openDeepLink;
+  const workspace = ws?.workspace ?? null;
+  const sseTick = ws?.sseTick ?? 0;
+  const lastEvent = ws?.lastEvent ?? null;
   const rawHTML = String(node.attrs.html ?? '');
   const stateJson = String(node.attrs.state ?? '{}');
   const blockId = String(node.attrs.id ?? '');
@@ -229,7 +236,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
         const target = d.target.trim();
         const split = Boolean(d.split);
         if (/^mote:\/\//i.test(target)) {
-          openDeepLink(target);
+          openDeepLink?.(target);
         } else {
           // Support [[Title#Heading|Alias]] syntax cleanly
           const stripped = target.replace(/^\[\[|\]\]$/g, '').split('|')[0].trim();
@@ -239,13 +246,14 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
           const match = workspace?.notes.find(
             (n) => !n.deleted_at && !n.effective_hidden && (n.id === titlePart || n.title.toLowerCase() === titlePart.toLowerCase()),
           );
-          if (match) navigate({ kind: 'note', noteId: match.id, heading: headingPart }, { split });
+          if (match) navigate?.({ kind: 'note', noteId: match.id, heading: headingPart }, { split });
         }
       } else if (d.op === 'queryCollection' && typeof d.reqId === 'string' && typeof d.collectionRef === 'string') {
         try {
+          if (!api || !workspace) throw new Error('Collection queries require a Mote workspace');
           const ref = d.collectionRef.trim();
           if (!ref) throw new Error('Collection reference is required');
-          const col = workspace?.databases.find(
+          const col = workspace.databases.find(
             (db) => !db.deleted_at && !db.hidden_at && (db.id === ref || db.name.toLowerCase() === ref.toLowerCase()),
           );
           if (!col) throw new Error(`Collection "${ref}" not found`);

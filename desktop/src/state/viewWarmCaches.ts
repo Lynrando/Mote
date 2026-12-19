@@ -17,7 +17,7 @@ import type {
 /* Note Preview Bounded LRU + localStorage Persistence                        */
 /* -------------------------------------------------------------------------- */
 
-const MAX_PREVIEW_CACHE = 240;
+const MAX_PREVIEW_CACHE = 120;
 const PERSIST_STORAGE_KEY = 'mote:note-previews:v1';
 const PERSIST_MAX_ENTRIES = 80;
 const PERSIST_MAX_BYTES = 96 * 1024;
@@ -235,7 +235,7 @@ export function clearWarmCollectionTemplatesCache(): void {
 /* Whiteboard Bounded LRU Warm Cache (max 24) & Prefetcher                    */
 /* -------------------------------------------------------------------------- */
 
-const MAX_WHITEBOARD_CACHE = 24;
+const MAX_WHITEBOARD_CACHE = 8;
 export const warmWhiteboardCache = new Map<string, WhiteboardDetail>();
 const inflightWhiteboard = new Map<string, Promise<WhiteboardDetail | null>>();
 
@@ -290,7 +290,7 @@ export function prefetchWhiteboard(api: MoteApiClient, id: string): Promise<Whit
 /* Note Backlinks / Unlinked Mentions Bounded Warm Cache (max 64)             */
 /* -------------------------------------------------------------------------- */
 
-const MAX_NOTE_REFS_CACHE = 64;
+const MAX_NOTE_REFS_CACHE = 24;
 
 export interface NoteRefsWarmEntry {
   backlinks: BacklinkItem[];
@@ -331,6 +331,8 @@ export interface GraphWarmCache {
   fingerprint: string;
   positions: Map<string, { x: number; y: number }>;
   dim: { w: number; h: number };
+  viewport?: { x: number; y: number; zoom: number };
+  stale?: boolean;
 }
 
 let warmGraphCacheState: GraphWarmCache | null = null;
@@ -350,6 +352,12 @@ export function setWarmGraphCache(next: GraphWarmCache | null): void {
   warmGraphCacheState = next;
 }
 
+export function markWarmGraphStale(): void {
+  if (warmGraphCacheState) {
+    warmGraphCacheState.stale = true;
+  }
+}
+
 export function clearWarmGraphCache(): void {
   warmGraphCacheState = null;
   inflightGraph.clear();
@@ -357,7 +365,7 @@ export function clearWarmGraphCache(): void {
 
 export function prefetchGraph(api: MoteApiClient): Promise<GraphData | null> {
   const apiBase = api.getBaseUrl();
-  if (warmGraphCacheState && warmGraphCacheState.apiBase === apiBase) {
+  if (warmGraphCacheState && warmGraphCacheState.apiBase === apiBase && !warmGraphCacheState.stale) {
     return Promise.resolve(warmGraphCacheState.data);
   }
   const pending = inflightGraph.get(apiBase);
@@ -369,6 +377,7 @@ export function prefetchGraph(api: MoteApiClient): Promise<GraphData | null> {
       if (warmGraphCacheState && warmGraphCacheState.apiBase === apiBase) {
         warmGraphCacheState.data = res;
         warmGraphCacheState.fingerprint = fp;
+        warmGraphCacheState.stale = false;
       } else {
         warmGraphCacheState = {
           apiBase,
@@ -376,6 +385,7 @@ export function prefetchGraph(api: MoteApiClient): Promise<GraphData | null> {
           fingerprint: fp,
           positions: new Map(),
           dim: { w: 0, h: 0 },
+          stale: false,
         };
       }
       return res;
@@ -386,4 +396,28 @@ export function prefetchGraph(api: MoteApiClient): Promise<GraphData | null> {
     });
   inflightGraph.set(apiBase, p);
   return p;
+}
+
+/** Clears all per-view warm caches (Inbox, Skills, Collection Templates, Whiteboard, Note Refs, Graph). */
+export function clearAllWarmViewCaches(): void {
+  clearWarmInboxCache();
+  clearWarmSkillsCache();
+  clearWarmCollectionTemplatesCache();
+  clearWarmWhiteboardCache();
+  clearWarmNoteRefsCache();
+  clearWarmGraphCache();
+}
+
+/**
+ * Reclaims transient warm caches when the window is hidden or backgrounded so
+ * Renderer PartitionAlloc / V8 heap settles cleanly without losing localStorage previews.
+ */
+export function trimWarmCachesForBackground(keepPreviewCount = 36): void {
+  clearAllWarmViewCaches();
+  const limit = Math.max(0, keepPreviewCount);
+  while (notePreviewCacheMap.size > limit) {
+    const oldest = notePreviewCacheMap.keys().next().value;
+    if (oldest === undefined) break;
+    notePreviewCacheMap.delete(oldest);
+  }
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, Download, GitMerge, Link2, RotateCw } from 'lucide-react';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';

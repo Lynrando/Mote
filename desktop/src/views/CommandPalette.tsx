@@ -235,14 +235,16 @@ export function CommandPalette() {
         subtitle: 'Create a workspace folder',
         icon: <FolderPlus className="h-4 w-4 text-[var(--mote-accent)]" />,
         run: () => {
-          void api
-            .createFolder({ name: 'New Folder' })
-            .then(async (f) => {
-              await refreshWorkspace();
-              navigate({ kind: 'home', folderId: f.id });
-              pushToast({ kind: 'success', message: 'Folder created' });
-            })
-            .catch((err) => pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) }));
+          const targetFolderId = route.kind === 'home' ? route.folderId ?? null : null;
+          try {
+            sessionStorage.setItem('mote:pending-new-folder', '1');
+          } catch {
+            // ignore storage errors
+          }
+          navigate({ kind: 'home', folderId: targetFolderId }, { split: false });
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('mote:start-new-folder'));
+          }, 0);
         },
       },
       {

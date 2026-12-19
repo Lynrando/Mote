@@ -364,7 +364,7 @@ export class MoteApiClient {
   }
 
   // Collections
-  createCollection(input: { name: string; folder_id?: string | null; icon?: string; description?: string; template?: string }): Promise<Database> {
+  createCollection(input: { name: string; folder_id?: string | null; icon?: string; description?: string; template?: string; hidden?: boolean }): Promise<Database> {
     return this.request('POST', '/api/v1/collections', input);
   }
 
@@ -596,7 +596,7 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/whiteboards/${encodeURIComponent(id)}`);
   }
 
-  createWhiteboard(input: { title: string; folder_id?: string | null; is_embedded?: boolean }): Promise<WhiteboardDetail> {
+  createWhiteboard(input: { title: string; folder_id?: string | null; is_embedded?: boolean; hidden?: boolean }): Promise<WhiteboardDetail> {
     return this.request('POST', '/api/v1/whiteboards', input);
   }
 
@@ -854,7 +854,7 @@ export class MoteApiClient {
     return this.request('GET', `/api/v1/inbox${qs}`);
   }
 
-  captureInbox(input: { title?: string; content: string; tags?: string[]; pinned?: boolean }): Promise<NoteDetail> {
+  captureInbox(input: { title?: string; content?: string; content_json?: JSONContent; tags?: string[]; pinned?: boolean }): Promise<NoteDetail> {
     return this.request('POST', '/api/v1/inbox', input);
   }
 

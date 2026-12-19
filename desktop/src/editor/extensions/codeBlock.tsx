@@ -1,7 +1,9 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
-import { common, createLowlight } from 'lowlight';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import {
   Check,
   ChevronDown,
@@ -18,8 +20,197 @@ import {
 } from 'lucide-react';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
 
-// Only register common 37 languages (saves ~1.2 MB vs lowlight/all)
-const lowlight = createLowlight(common);
+interface HastNode {
+  value?: string;
+  properties?: { className?: string[] };
+  children?: HastNode[];
+}
+
+interface LowlightRuntime {
+  highlight: (language: string, value: string) => { children?: HastNode[]; value?: HastNode[] };
+  highlightAuto: (value: string) => { children?: HastNode[]; value?: HastNode[] };
+  listLanguages: () => string[];
+  registered?: (language: string) => boolean;
+}
+
+const LOWLIGHT_READY_META = 'moteLowlightReady';
+const SKIP_HIGHLIGHT_LANGS = new Set(['plaintext', 'plain', 'txt', 'text', 'mermaid']);
+
+// Dynamically load lowlight + its 37 common grammars ONLY when a document actually contains
+// a codeBlock node, keeping ~250 KB of syntax grammars out of editor-core.js and V8 heap.
+let loadedLowlight: LowlightRuntime | null = null;
+let lowlightLoadPromise: Promise<LowlightRuntime | null> | null = null;
+
+function ensureLowlightGrammars(onReady?: () => void): LowlightRuntime | null {
+  if (loadedLowlight) return loadedLowlight;
+  if (!lowlightLoadPromise) {
+    lowlightLoadPromise = import('lowlight')
+      .then(({ common, createLowlight }) => {
+        const inst = createLowlight();
+        inst.register(common);
+        loadedLowlight = inst as unknown as LowlightRuntime;
+        return loadedLowlight;
+      })
+      .catch(() => null);
+  }
+  if (onReady) {
+    void lowlightLoadPromise.then((inst) => {
+      if (inst) onReady();
+    });
+  }
+  return null;
+}
+
+const stubLowlight: LowlightRuntime = {
+  highlight: () => ({ children: [] }),
+  highlightAuto: () => ({ children: [] }),
+  listLanguages: () => [],
+};
+
+function parseHighlightNodes(nodes: HastNode[], className: string[] = []): Array<{ text: string; classes: string[] }> {
+  const out: Array<{ text: string; classes: string[] }> = [];
+  for (const node of nodes) {
+    const classes = node.properties?.className ? [...className, ...node.properties.className] : className;
+    if (node.children) {
+      out.push(...parseHighlightNodes(node.children, classes));
+    } else if (typeof node.value === 'string' && node.value.length > 0) {
+      out.push({ text: node.value, classes });
+    }
+  }
+  return out;
+}
+
+function docHasCodeBlock(doc: ProseMirrorNode, nodeName: string): boolean {
+  let found = false;
+  doc.descendants((node) => {
+    if (found) return false;
+    if (node.type.name === nodeName) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+function collectCodeBlocks(doc: ProseMirrorNode, nodeName: string): Array<{ node: ProseMirrorNode; pos: number }> {
+  const blocks: Array<{ node: ProseMirrorNode; pos: number }> = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === nodeName) {
+      blocks.push({ node, pos });
+      return false;
+    }
+    return true;
+  });
+  return blocks;
+}
+
+function buildLowlightDecorations(
+  doc: ProseMirrorNode,
+  nodeName: string,
+  runtime: LowlightRuntime,
+  defaultLanguage: string,
+): DecorationSet {
+  const blocks = collectCodeBlocks(doc, nodeName);
+  if (blocks.length === 0) return DecorationSet.empty;
+
+  const decorations: Decoration[] = [];
+  const languages = runtime.listLanguages();
+
+  for (const block of blocks) {
+    const text = block.node.textContent;
+    if (!text) continue;
+    const rawLang = String(block.node.attrs.language || defaultLanguage || '').trim().toLowerCase();
+    if (SKIP_HIGHLIGHT_LANGS.has(rawLang)) continue;
+
+    let result: { children?: HastNode[]; value?: HastNode[] } | null = null;
+    try {
+      if (rawLang && (languages.includes(rawLang) || runtime.registered?.(rawLang))) {
+        result = runtime.highlight(rawLang, text);
+      } else if (!rawLang) {
+        result = runtime.highlightAuto(text);
+      }
+    } catch {
+      result = null;
+    }
+    if (!result) continue;
+
+    const nodes = result.value || result.children || [];
+    let from = block.pos + 1;
+    for (const seg of parseHighlightNodes(nodes)) {
+      const to = from + seg.text.length;
+      if (seg.classes.length > 0) {
+        decorations.push(Decoration.inline(from, to, { class: seg.classes.join(' ') }));
+      }
+      from = to;
+    }
+  }
+  return DecorationSet.create(doc, decorations);
+}
+
+function createLazyLowlightPlugin(nodeName: string, defaultLanguage: string): Plugin<DecorationSet> {
+  const pluginKey = new PluginKey<DecorationSet>('mote-lazy-lowlight');
+  return new Plugin<DecorationSet>({
+    key: pluginKey,
+    view(editorView) {
+      const triggerIfNeeded = (doc: ProseMirrorNode) => {
+        if (loadedLowlight || !docHasCodeBlock(doc, nodeName)) return;
+        ensureLowlightGrammars(() => {
+          if (!editorView.isDestroyed) {
+            editorView.dispatch(
+              editorView.state.tr.setMeta(LOWLIGHT_READY_META, true).setMeta('addToHistory', false),
+            );
+          }
+        });
+      };
+      triggerIfNeeded(editorView.state.doc);
+      return {
+        update(view, prevState) {
+          if (!loadedLowlight && view.state.doc !== prevState.doc) {
+            triggerIfNeeded(view.state.doc);
+          }
+        },
+      };
+    },
+    state: {
+      init: (_, { doc }) =>
+        loadedLowlight ? buildLowlightDecorations(doc, nodeName, loadedLowlight, defaultLanguage) : DecorationSet.empty,
+      apply: (transaction, decorationSet, oldState, newState) => {
+        if (transaction.getMeta(LOWLIGHT_READY_META) && loadedLowlight) {
+          return buildLowlightDecorations(transaction.doc, nodeName, loadedLowlight, defaultLanguage);
+        }
+        if (!transaction.docChanged) return decorationSet;
+        if (!loadedLowlight) return DecorationSet.empty;
+
+        const oldNodeName = oldState.selection.$head.parent.type.name;
+        const newNodeName = newState.selection.$head.parent.type.name;
+        const oldBlocks = collectCodeBlocks(oldState.doc, nodeName);
+        const newBlocks = collectCodeBlocks(newState.doc, nodeName);
+        if (
+          oldNodeName === nodeName ||
+          newNodeName === nodeName ||
+          newBlocks.length !== oldBlocks.length ||
+          transaction.steps.some((step) => {
+            const s = step as unknown as { from?: number; to?: number };
+            return (
+              s.from !== undefined &&
+              s.to !== undefined &&
+              oldBlocks.some((b) => b.pos >= s.from! && b.pos + b.node.nodeSize <= s.to!)
+            );
+          })
+        ) {
+          return buildLowlightDecorations(transaction.doc, nodeName, loadedLowlight, defaultLanguage);
+        }
+        return decorationSet.map(transaction.mapping, transaction.doc);
+      },
+    },
+    props: {
+      decorations(state) {
+        return pluginKey.getState(state);
+      },
+    },
+  });
+}
 
 interface LanguageOption {
   id: string;
@@ -519,10 +710,16 @@ export const MoteCodeBlockExtension = CodeBlockLowlight.extend({
       initialMode: { default: null },
     };
   },
+  addProseMirrorPlugins() {
+    const inherited = (this.parent?.() ?? []).filter(
+      (p) => !String((p as unknown as { key?: string }).key || '').startsWith('lowlight'),
+    );
+    return [...inherited, createLazyLowlightPlugin(this.name, this.options.defaultLanguage || 'plaintext')];
+  },
   addNodeView() {
     return ReactNodeViewRenderer(CodeBlockNodeView);
   },
 }).configure({
-  lowlight,
+  lowlight: stubLowlight,
   defaultLanguage: 'plaintext',
 });

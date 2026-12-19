@@ -47,10 +47,12 @@
   /* Unified Apple macOS 26 Tahoe Motion Tokens: instant launch (66% in ~35ms, 88% in ~65ms) + silky asymptotic settle tail */
   --mote-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --mote-ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+  --mote-ease-hover: cubic-bezier(0.22, 1, 0.36, 1);
   --mote-ease-bounce: cubic-bezier(0.22, 1.22, 0.36, 1);
   --mote-ease-fade: cubic-bezier(0.22, 1, 0.36, 1);
   --mote-dur-instant: 90ms;
   --mote-dur-hover: 220ms;
+  --mote-dur-card-hover: 280ms;
   --mote-dur-fast: 240ms;
   --mote-dur-normal: 290ms;
   --mote-dur-sheet: 340ms;
@@ -475,42 +477,84 @@ a.mote-glass-pill:active {
   scrollbar-gutter: stable;
 }
 
-/* Refractive Liquid Glass Gallery & Settings Cards (148° diagonal glass + specular rim + ultra-snappy GPU hover) */
+/* Refractive Liquid Glass Gallery & Settings Cards (148° diagonal glass + specular rim + fluid GPU hover) */
+/* Deliberately avoids per-card backdrop-filter so scrolling grids don't allocate dozens of Retina IOSurface blur layers */
 .mote-card {
-  background: linear-gradient(148deg, rgba(255, 255, 255, 0.74) 0%, rgba(246, 251, 255, 0.62) 48%, rgba(242, 248, 255, 0.72) 100%);
-  -webkit-backdrop-filter: blur(18px) saturate(190%);
-  backdrop-filter: blur(18px) saturate(190%);
+  position: relative;
+  background: linear-gradient(148deg, rgba(255, 255, 255, 0.86) 0%, rgba(247, 251, 255, 0.78) 48%, rgba(243, 249, 255, 0.84) 100%);
   border: 0.9px solid rgba(255, 255, 255, 0.88);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.92),
     inset 0 -0.8px 0 rgba(255, 255, 255, 0.45),
     var(--mote-shadow);
   transition:
-    transform var(--mote-dur-hover) var(--mote-ease-snappy),
-    border-color var(--mote-dur-hover) var(--mote-ease-fade);
+    transform var(--mote-dur-card-hover) var(--mote-ease-hover),
+    border-color var(--mote-dur-card-hover) var(--mote-ease-fade);
 }
 .dark .mote-card {
-  background: linear-gradient(148deg, rgba(30, 45, 78, 0.54) 0%, rgba(19, 30, 54, 0.44) 48%, rgba(16, 26, 46, 0.54) 100%);
+  background: linear-gradient(148deg, rgba(28, 43, 75, 0.72) 0%, rgba(18, 29, 52, 0.64) 48%, rgba(16, 26, 47, 0.72) 100%);
   border-color: rgba(255, 255, 255, 0.14);
   box-shadow:
     inset 0 1px 0 rgba(236, 246, 255, 0.22),
     inset 0 -0.8px 0 rgba(168, 210, 255, 0.10),
     var(--mote-shadow);
 }
+.mote-card-interactive::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.44) 0%,
+    rgba(255, 255, 255, 0.10) 42%,
+    rgba(0, 122, 255, 0.045) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 0 0 0.5px rgba(0, 122, 255, 0.14);
+  transition: opacity var(--mote-dur-card-hover) var(--mote-ease-fade);
+}
+.dark .mote-card-interactive::after {
+  background: linear-gradient(
+    145deg,
+    rgba(226, 240, 255, 0.11) 0%,
+    rgba(148, 197, 255, 0.03) 44%,
+    rgba(64, 156, 255, 0.07) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(236, 246, 255, 0.30),
+    inset 0 0 0 0.5px rgba(96, 165, 250, 0.22);
+}
 .mote-card-interactive:hover {
-  transform: translate3d(0, -2.5px, 0);
+  transform: translate3d(0, -3.5px, 0) scale(1.008);
   border-color: rgba(255, 255, 255, 0.98);
 }
+.mote-card-interactive:hover::after {
+  opacity: 1;
+}
 .mote-card-interactive:active {
-  transform: translate3d(0, -0.5px, 0) scale(0.988);
-  transition-duration: var(--mote-dur-instant);
+  transform: translate3d(0, -0.5px, 0) scale(0.986);
+  transition-duration: 105ms;
+}
+.mote-card-interactive:active::after {
+  opacity: 0.45;
+  transition-duration: 105ms;
 }
 .dark .mote-card-interactive:hover {
-  border-color: rgba(255, 255, 255, 0.25);
+  border-color: rgba(255, 255, 255, 0.26);
 }
 .dark .mote-card-interactive:active {
-  transform: translate3d(0, -0.5px, 0) scale(0.988);
-  transition-duration: var(--mote-dur-instant);
+  transform: translate3d(0, -0.5px, 0) scale(0.986);
+  transition-duration: 105ms;
+}
+.mote-card-interactive [data-mote-card-preview] {
+  transition: transform var(--mote-dur-card-hover) var(--mote-ease-hover);
+}
+.mote-card-interactive:hover [data-mote-card-preview] {
+  transform: translate3d(0, -1px, 0);
 }
 
 /* Soft bottom-edge optical masks so gallery previews never abruptly slice lines in half */
@@ -619,6 +663,40 @@ a.mote-glass-pill:active {
 .mote-prose.mote-prose-compact > h3:first-child,
 .mote-prose.mote-prose-compact > h4:first-child {
   margin-top: 2px;
+}
+
+.mote-prose.mote-prose-inbox {
+  min-height: 54px;
+  max-height: 340px;
+  overflow-y: auto;
+  font-size: calc(14px * var(--mote-font-scale));
+  line-height: 1.62;
+}
+.mote-prose.mote-prose-inbox h1 {
+  font-size: calc(20px * var(--mote-font-scale));
+  line-height: 1.32;
+  margin: 12px 0 5px;
+}
+.mote-prose.mote-prose-inbox h2 {
+  font-size: calc(17.5px * var(--mote-font-scale));
+  line-height: 1.35;
+  margin: 10px 0 4px;
+}
+.mote-prose.mote-prose-inbox h3 {
+  font-size: calc(15.5px * var(--mote-font-scale));
+  line-height: 1.38;
+  margin: 8px 0 3px;
+}
+.mote-prose.mote-prose-inbox h4 {
+  font-size: calc(14.5px * var(--mote-font-scale));
+  line-height: 1.4;
+  margin: 6px 0 3px;
+}
+.mote-prose.mote-prose-inbox > :first-child {
+  margin-top: 0;
+}
+.mote-prose.mote-prose-inbox > :last-child {
+  margin-bottom: 0;
 }
 
 /* NOTE: Never apply content-visibility: auto to editable .mote-prose children —
@@ -823,38 +901,104 @@ a.mote-glass-pill:active {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.mote-prose .tableWrapper {
+  margin: 10px 0;
+  overflow-x: auto;
+  border-radius: 12px;
+}
+.mote-prose .tableWrapper > table {
+  margin: 0;
+}
 .mote-prose table {
   border-collapse: separate;
   border-spacing: 0;
   width: 100%;
   margin: 10px 0;
-  overflow: hidden;
   border-radius: 12px;
   border: 1px solid var(--mote-border-strong);
-  font-size: 14px;
-  line-height: 1.45;
+  background: rgba(255, 255, 255, 0.34);
+  font-size: 13.5px;
+  line-height: 1.48;
+}
+.dark .mote-prose table {
+  background: rgba(255, 255, 255, 0.02);
 }
 .mote-prose th,
 .mote-prose td {
+  position: relative;
   border-right: 1px solid var(--mote-border);
   border-bottom: 1px solid var(--mote-border);
-  padding: 7px 11px;
+  padding: 7px 12px;
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
+}
+.mote-prose th > p,
+.mote-prose td > p {
+  margin: 0;
+}
+.mote-prose th > p + p,
+.mote-prose td > p + p {
+  margin-top: 4px;
 }
 .mote-prose th:last-child,
 .mote-prose td:last-child {
   border-right: none;
 }
-.mote-prose tr:last-child td {
+.mote-prose table > tbody:last-of-type > tr:last-child > th,
+.mote-prose table > tbody:last-of-type > tr:last-child > td,
+.mote-prose table:not(:has(> tbody)) > thead > tr:last-child > th,
+.mote-prose table:not(:has(> tbody)) > thead > tr:last-child > td,
+.mote-prose table > tr:last-child > th,
+.mote-prose table > tr:last-child > td {
   border-bottom: none;
 }
 .mote-prose th {
-  background: #f8f8f8;
+  background: var(--mote-surface-subtle);
   font-weight: 600;
+  font-size: 13px;
+  color: var(--mote-fg);
 }
-.dark .mote-prose th {
-  background: rgba(250, 250, 250, 0.055);
+.mote-prose th strong,
+.mote-prose th b {
+  font-weight: inherit;
+}
+.mote-prose table > thead > tr:first-child > :first-child,
+.mote-prose table:not(:has(> thead)) > tbody:first-of-type > tr:first-child > :first-child,
+.mote-prose table > tr:first-child > :first-child {
+  border-top-left-radius: 11px;
+}
+.mote-prose table > thead > tr:first-child > :last-child,
+.mote-prose table:not(:has(> thead)) > tbody:first-of-type > tr:first-child > :last-child,
+.mote-prose table > tr:first-child > :last-child {
+  border-top-right-radius: 11px;
+}
+.mote-prose table > tbody:last-of-type > tr:last-child > :first-child,
+.mote-prose table:not(:has(> tbody)) > thead > tr:last-child > :first-child,
+.mote-prose table > tr:last-child > :first-child {
+  border-bottom-left-radius: 11px;
+}
+.mote-prose table > tbody:last-of-type > tr:last-child > :last-child,
+.mote-prose table:not(:has(> tbody)) > thead > tr:last-child > :last-child,
+.mote-prose table > tr:last-child > :last-child {
+  border-bottom-right-radius: 11px;
+}
+.mote-prose .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--mote-accent-soft);
+  pointer-events: none;
+}
+.mote-prose .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 4px;
+  background: var(--mote-accent);
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 10;
 }
 .mote-prose .mote-columns,
 .mote-prose .mote-columns-wrapper [data-node-view-content-react],
@@ -1457,10 +1601,46 @@ body.mote-dragging-block iframe {
 @keyframes moteViewIn {
   0% {
     opacity: 0;
-    transform: translate3d(0, 5px, 0);
+    transform: translate3d(0, 7px, 0) scale(0.996);
   }
   52% {
     opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes moteDocOpen {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.992);
+  }
+  52% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes moteDocSwitch {
+  0% {
+    opacity: 0.28;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes moteTopbarPillIn {
+  0% {
+    opacity: 0.45;
+    transform: translate3d(0, -2px, 0) scale(0.988);
   }
   100% {
     opacity: 1;
@@ -1646,7 +1826,21 @@ body.mote-dragging-block iframe {
 }
 
 .mote-view-in {
-  animation: moteViewIn 240ms var(--mote-ease-spring) backwards;
+  animation: moteViewIn 260ms var(--mote-ease-hover) backwards;
+}
+
+.mote-doc-in {
+  transform-origin: center 120px;
+  animation: moteDocOpen 280ms var(--mote-ease-hover) backwards;
+}
+
+.mote-doc-switch {
+  animation: moteDocSwitch 220ms var(--mote-ease-hover) backwards;
+}
+
+[data-mote-topbar-slot] .mote-glass-pill,
+[data-mote-topbar-slot] .mote-glass-accent {
+  animation: moteTopbarPillIn 200ms var(--mote-ease-hover) backwards;
 }
 
 .mote-pop-in {
@@ -1733,6 +1927,10 @@ body.mote-dragging-block iframe {
   .mote-fade-in,
   .mote-scrim-out,
   .mote-view-in,
+  .mote-doc-in,
+  .mote-doc-switch,
+  [data-mote-topbar-slot] .mote-glass-pill,
+  [data-mote-topbar-slot] .mote-glass-accent,
   .mote-pop-in,
   .mote-pop-out,
   .mote-pop-up,

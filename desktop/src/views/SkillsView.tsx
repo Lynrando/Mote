@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Blocks,
   Check,
@@ -6,17 +6,15 @@ import {
   Download,
   FolderOpen,
   FolderPlus,
-  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import { clearWarmSkillsCache, prefetchSkills, warmSkillsCache } from '../state/viewWarmCaches';
-
-export { clearWarmSkillsCache, prefetchSkills };
+import { warmSkillsCache } from '../state/viewWarmCaches';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { PillSwitch } from '../components/PillSwitch';
@@ -69,6 +67,8 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
   const [importOpen, setImportOpen] = useState(false);
   const [importDir, setImportDir] = useState('');
   const [importing, setImporting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const createPresence = useAnimatedPresence(createOpen, 170);
   const importPresence = useAnimatedPresence(importOpen, 170);
 
@@ -97,6 +97,18 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
   useEffect(() => {
     void loadSkills();
   }, [loadSkills, sseTick]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     if (!syncOpen && !createOpen && !importOpen) return;
@@ -361,7 +373,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
 
             <div className="mb-3 space-y-2 border-t border-[var(--mote-border)] pt-2.5">
               <div className="flex items-center justify-between text-[12px]">
-                <span className="text-[var(--mote-fg)]">Auto-sync on edit &amp; cloud pull</span>
+                <span className="text-[var(--mote-fg)]">Auto-sync on edit &amp; workspace sync</span>
                 <PillSwitch
                   checked={Boolean(config.auto_sync)}
                   ariaLabel="Auto-sync skills on this computer"
@@ -451,7 +463,7 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
         data-mote-scroll="primary"
         className={`flex-1 overflow-y-auto px-6 pb-16 ${useGlobalTopbar ? 'pt-[74px]' : 'pt-6'}`}
       >
-        <div className="mx-auto w-full max-w-[920px] space-y-4">
+        <div className="mote-view-in mx-auto w-full max-w-[920px] space-y-4">
           {loading ? (
             <div className="py-12 text-center text-[13px] text-[var(--mote-muted)]">Loading Skills…</div>
           ) : skills.length === 0 ? (
@@ -481,8 +493,66 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
               </div>
             </div>
           ) : (
+            <>
+              <div className="mote-glass-pill mote-glass-input flex h-[36px] max-w-[320px] items-center gap-2 rounded-full px-3.5 text-[12.5px]">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+                <input
+                  ref={searchInputRef}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      if (searchQuery) setSearchQuery('');
+                      else e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="Filter skills…"
+                  aria-label="Filter skills"
+                  className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/75"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery('')}
+                    className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              {(() => {
+                const q = searchQuery.trim().toLowerCase();
+                const filteredSkills = q
+                  ? skills.filter(
+                      (sk) =>
+                        sk.slug.toLowerCase().includes(q) ||
+                        (sk.description || '').toLowerCase().includes(q) ||
+                        (sk.sync_status || []).some((st) => st.label.toLowerCase().includes(q) || st.target.toLowerCase().includes(q)),
+                    )
+                  : skills;
+                if (filteredSkills.length === 0) {
+                  return (
+                    <div className="flex flex-col items-center justify-center py-14 text-center">
+                      <Search className="mb-2 h-6 w-6 text-[var(--mote-muted)] opacity-55" />
+                      <div className="text-[14px] font-semibold text-[var(--mote-fg)]">
+                        No skills matching “{searchQuery.trim()}”
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="mote-glass-pill mt-3 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+                      >
+                        Clear search
+                      </button>
+                    </div>
+                  );
+                }
+                return (
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-              {skills.map((sk) => {
+              {filteredSkills.map((sk) => {
                 const isBuiltin = Boolean(sk.builtin_id);
                 // Show targets enabled on THIS device OR already present on this device (zero noise for uninstalled apps)
                 const enabledStatuses = (sk.sync_status || []).filter(
@@ -493,7 +563,10 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                     key={sk.id}
                     data-testid={`skill-card-${sk.slug}`}
                     onMouseEnter={() => sk.primary_note_id && void prefetchNote(sk.primary_note_id)}
-                    onClick={() => sk.primary_note_id && navigate({ kind: 'note', noteId: sk.primary_note_id })}
+                    onClick={(e) =>
+                      sk.primary_note_id &&
+                      navigate({ kind: 'note', noteId: sk.primary_note_id }, { split: e.metaKey || e.ctrlKey })
+                    }
                     className={`mote-card mote-card-interactive group flex cursor-pointer flex-col justify-between rounded-[18px] p-4 ${
                       sk.enabled ? 'border-[var(--mote-border)]' : 'border-[var(--mote-border)]/70 opacity-65'
                     }`}
@@ -520,8 +593,22 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                               </span>
                             </div>
                             <div className="text-[11px] text-[var(--mote-muted)]">
-                              {sk.file_count} {sk.file_count === 1 ? 'file' : 'files'} ·{' '}
-                              {sk.is_multi_file ? 'Bundle' : 'SKILL.md'}
+                              {sk.is_multi_file ? (
+                                <button
+                                  type="button"
+                                  title="Browse all files in this skill bundle"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    navigate({ kind: 'home', folderId: sk.id }, { split: e.metaKey || e.ctrlKey });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded px-0.5 text-[var(--mote-accent)] hover:underline cursor-pointer"
+                                >
+                                  <FolderOpen className="h-3 w-3" />
+                                  <span>{sk.file_count} files · Bundle</span>
+                                </button>
+                              ) : (
+                                <span>{sk.file_count} file · SKILL.md</span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -571,14 +658,19 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                         onClick={(e) => e.stopPropagation()}
                         className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
                       >
-                        <button
-                          type="button"
-                          title="Edit SKILL.md"
-                          onClick={() => sk.primary_note_id && navigate({ kind: 'note', noteId: sk.primary_note_id })}
-                          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
+                        {sk.is_multi_file && (
+                          <button
+                            type="button"
+                            title="Browse skill files"
+                            aria-label={`Browse files in ${sk.slug}`}
+                            onClick={(e) =>
+                              navigate({ kind: 'home', folderId: sk.id }, { split: e.metaKey || e.ctrlKey })
+                            }
+                            className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           title="Sync this skill now"
@@ -612,6 +704,9 @@ export default function SkillsView({ useGlobalTopbar = false }: { useGlobalTopba
                 );
               })}
             </div>
+                );
+              })()}
+            </>
           )}
         </div>
       </div>

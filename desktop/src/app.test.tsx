@@ -1,9 +1,19 @@
 import React from 'react';
-import { render } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, render, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseMoteDeepLink } from './state/useWorkspace';
+import ExternalMDView from './views/ExternalMDView';
+import { RESUME_ROUTE_STORAGE_KEY, parseMoteDeepLink, readResumedRoute } from './state/useWorkspace';
+import {
+  clearNotePreviewCache,
+  notePreviewCacheMap,
+  setNotePreviewCached,
+  setWarmGraphCache,
+  getWarmGraphCache,
+  markWarmGraphStale,
+  trimWarmCachesForBackground,
+} from './state/viewWarmCaches';
 import { computeLineDiff, folderToneForID, formatHumanDate, resolveTemplateTitle, tagColorClass, unwrapPropValue } from './utils/format';
 import {
   DEFAULT_SHORTCUTS,
@@ -29,6 +39,8 @@ import {
   resolveOptionDotClass,
 } from './views/collections/collectionQuery';
 import { MoteApiClient } from './api/client';
+import { buildMoteEditorExtensions, looksLikeMarkdown } from './editor/editorCore';
+import { extractRawOutgoingRefsFromJSON } from './editor/NoteReferencesFooter';
 import { MiniNotePreview } from './components/MiniNotePreview';
 import { SegmentedGlassPill } from './components/SegmentedGlassPill';
 import {
@@ -499,6 +511,10 @@ describe('Mote Electron Frontend Core', () => {
       '.mote-segment-track',
       '.mote-icon-pop',
       '.mote-view-in',
+      '.mote-doc-in',
+      '.mote-doc-switch',
+      '.mote-card-interactive::after',
+      '[data-mote-topbar-slot] .mote-glass-pill',
       '.mote-collapse',
       '.mote-scrim-out',
       '.mote-sheet-out',
@@ -510,8 +526,17 @@ describe('Mote Electron Frontend Core', () => {
     }
     const reducedSection = moteCss.slice(moteCss.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(reducedSection).toContain('.mote-view-in');
+    expect(reducedSection).toContain('.mote-doc-in');
+    expect(reducedSection).toContain('.mote-doc-switch');
+    expect(reducedSection).toContain('[data-mote-topbar-slot] .mote-glass-pill');
     expect(reducedSection).toContain('.mote-sheet-out');
     expect(reducedSection).toContain('.mote-shortcut-field');
+
+    // Regression: contentVisibility: 'auto' on .mote-card forces contain: paint and clips card drop-shadows
+    const homeCardsSrc = fs.readFileSync(path.resolve(__dirname, 'views/home/HomeCards.tsx'), 'utf8');
+    const collectionViewSrc = fs.readFileSync(path.resolve(__dirname, 'views/CollectionView.tsx'), 'utf8');
+    expect(homeCardsSrc).not.toContain('contentVisibility');
+    expect(collectionViewSrc).not.toContain('contentVisibility');
   });
 
   it('keeps Sync Folder unlocked on OS lock-screen/suspend while still exiting Hidden Space', () => {
@@ -523,5 +548,247 @@ describe('Mote Electron Frontend Core', () => {
     expect(
       friendlySyncError('manifest.json is missing from paired sync folder (waiting for drive mount or sync)'),
     ).toBe('Sync folder is still waiting for cloud files (manifest.json not synced yet).');
+  });
+
+  it('loads external Markdown files under StrictMode without destroyed-editor commands error and renders unified table headers', async () => {
+    const moteCss = fs.readFileSync(path.resolve(__dirname, 'styles/mote.css'), 'utf8');
+    expect(moteCss).not.toContain('background: #f8f8f8');
+    expect(moteCss).toMatch(/\.mote-prose th\s*\{[\s\S]*?background:\s*var\(--mote-surface-subtle\)/);
+    expect(moteCss).toContain('border-top-left-radius: 11px');
+
+    const prevDesktop = window.moteDesktop;
+    const prevFetch = globalThis.fetch;
+    const mockDesktop = {
+      getBootstrap: vi.fn(async () => ({ apiBaseUrl: 'http://127.0.0.1:5230', apiToken: 'tok-test' })),
+      readExternalFile: vi.fn(async () => ({
+        content: '---\ntitle: Spec\n---\n\n| 环境 | 状态 |\n| --- | --- |\n| UAT | 已上线 |\n| Production | 待启用 |\n',
+        mtimeMs: 1700000000000,
+      })),
+      setDocumentEdited: vi.fn(async () => {}),
+      onExternalFileChanged: vi.fn(() => () => {}),
+      onWindowCommand: vi.fn(() => () => {}),
+    };
+    Object.defineProperty(window, 'moteDesktop', { value: mockDesktop, configurable: true, writable: true });
+
+    const tableDoc = {
+      type: 'doc',
+      content: [
+        {
+          type: 'table',
+          content: [
+            {
+              type: 'tableRow',
+              content: [
+                { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: '环境' }] }] },
+                { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: '状态' }] }] },
+              ],
+            },
+            {
+              type: 'tableRow',
+              content: [
+                { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'UAT' }] }] },
+                { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '已上线' }] }] },
+              ],
+            },
+            {
+              type: 'tableRow',
+              content: [
+                { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Production' }] }] },
+                { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '待启用' }] }] },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'paragraph',
+          content: [{ type: 'noteLink', attrs: { targetId: null, label: 'Architecture', rawTarget: 'Architecture', heading: '' } }],
+        },
+      ],
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/markdown/parse')) {
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(JSON.stringify({ content_json: tableDoc, plain_text: 'UAT', excerpt: 'UAT' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ theme_mode: 'light', font_scale: 'medium' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const view = render(
+        <React.StrictMode>
+          <ExternalMDView filePath="/tmp/deploy-spec.md" />
+        </React.StrictMode>,
+      );
+
+      await waitFor(() => {
+        expect(view.container.textContent).toContain('Synced with disk');
+      }, { timeout: 3000 });
+
+      expect(view.container.textContent).not.toContain('Cannot read properties of null');
+      expect(view.container.textContent).not.toContain('Load error');
+      const headers = Array.from(view.container.querySelectorAll('th')).map((el) => el.textContent?.trim());
+      expect(headers).toEqual(['环境', '状态']);
+      const cells = Array.from(view.container.querySelectorAll('td')).map((el) => el.textContent?.trim());
+      expect(cells).toEqual(['UAT', '已上线', 'Production', '待启用']);
+      expect(view.container.querySelector('[data-mote-scroll="primary"]')?.className).toContain('mote-stage-veil-prose');
+    } finally {
+      cleanup();
+      globalThis.fetch = prevFetch;
+      Object.defineProperty(window, 'moteDesktop', { value: prevDesktop, configurable: true, writable: true });
+    }
+  });
+
+  it('enforces Scheme A + B memory optimizations: native occlusion, background throttling, idle main-window reclaim, safe route resume, and background cache trim', () => {
+    const mainTs = fs.readFileSync(path.resolve(__dirname, '../electron/main.ts'), 'utf8');
+    const windowsTs = fs.readFileSync(path.resolve(__dirname, '../electron/windows.ts'), 'utf8');
+    const appShellTsx = fs.readFileSync(path.resolve(__dirname, 'components/AppShell.tsx'), 'utf8');
+    const codeBlockTsx = fs.readFileSync(path.resolve(__dirname, 'editor/extensions/codeBlock.tsx'), 'utf8');
+
+    // Scheme A: Electron flags + backgroundThrottling + no startup eager 10-chunk preloader + lazy lowlight
+    expect(mainTs).toContain("'--max-old-space-size=192'");
+    expect(mainTs).toContain("appendSwitch('num-raster-threads', '2')");
+    expect(mainTs).not.toContain('CalculateNativeWinOcclusion');
+    expect(windowsTs).toContain('backgroundThrottling: true');
+    expect(windowsTs).not.toContain('backgroundThrottling: !isPrimary');
+    expect(appShellTsx).not.toContain('runWave2');
+    expect(codeBlockTsx).toContain('ensureLowlightGrammars');
+    expect(codeBlockTsx).not.toContain('createLowlight(common)');
+
+    // Scheme B: Hidden main window 5-min idle reclaim + resume route + deep-link queue
+    expect(windowsTs).toContain('MAIN_IDLE_RECLAIM_MS');
+    expect(windowsTs).toContain('scheduleMainIdleReclaim');
+    expect(windowsTs).toContain('/?resume=1');
+    expect(windowsTs).toContain('notifyMainRendererReady');
+
+    // readResumedRoute round-trips valid routes and never restores Hidden Space
+    window.localStorage.setItem(RESUME_ROUTE_STORAGE_KEY, JSON.stringify({ kind: 'note', noteId: 'n-42', heading: 'Intro' }));
+    expect(readResumedRoute()).toEqual({ kind: 'note', noteId: 'n-42', heading: 'Intro', blockId: undefined });
+    window.localStorage.setItem(RESUME_ROUTE_STORAGE_KEY, JSON.stringify({ kind: 'hidden' }));
+    expect(readResumedRoute()).toEqual({ kind: 'home' });
+    window.localStorage.removeItem(RESUME_ROUTE_STORAGE_KEY);
+
+    // trimWarmCachesForBackground evicts warm caches and bounds notePreviewCacheMap
+    clearNotePreviewCache(true);
+    setWarmGraphCache({
+      apiBase: 'http://127.0.0.1:5230',
+      data: { nodes: [], edges: [] },
+      fingerprint: 'empty',
+      positions: new Map(),
+      dim: { w: 100, h: 100 },
+    });
+    for (let i = 0; i < 50; i++) {
+      setNotePreviewCached(`http://127.0.0.1:5230#n-${i}`, { updated_at: i, blocks: [] });
+    }
+    expect(notePreviewCacheMap.size).toBe(50);
+    trimWarmCachesForBackground(12);
+    expect(getWarmGraphCache()).toBeNull();
+    expect(notePreviewCacheMap.size).toBe(12);
+    clearNotePreviewCache(true);
+  });
+
+  it('keeps GPU card de-blur, async syntax-highlight splitting, and direct mote-app static IO intact', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, 'styles/mote.css'), 'utf8');
+    const viteConfig = fs.readFileSync(path.resolve(__dirname, '../vite.config.ts'), 'utf8');
+    const codeBlockTsx = fs.readFileSync(path.resolve(__dirname, 'editor/extensions/codeBlock.tsx'), 'utf8');
+    const protocolTs = fs.readFileSync(path.resolve(__dirname, '../electron/protocol.ts'), 'utf8');
+
+    const cardRuleMatch = css.match(/\.mote-card\s*\{[^}]*\}/);
+    expect(cardRuleMatch).not.toBeNull();
+    expect(cardRuleMatch![0]).not.toContain('backdrop-filter');
+    expect(css).toMatch(/\.mote-glass-pill\s*\{[^}]*backdrop-filter/);
+    expect(css).toMatch(/\.mote-glass-sidebar\s*\{[^}]*backdrop-filter/);
+
+    expect(viteConfig).toContain("return 'syntax-highlight';");
+    expect(codeBlockTsx).toContain("import('lowlight')");
+    expect(codeBlockTsx).not.toContain("from 'lowlight'");
+
+    expect(protocolTs).toContain('fs.promises.readFile(target)');
+    expect(protocolTs).not.toContain('pathToFileURL');
+  });
+
+  it('preserves Graph world positions & viewport on stale invalidation and wires UX polish across views', () => {
+    const pos = new Map<string, { x: number; y: number }>([['n-1', { x: 42, y: -18 }]]);
+    setWarmGraphCache({
+      apiBase: 'http://127.0.0.1:5230',
+      data: { nodes: [{ id: 'n-1', kind: 'note', label: 'Alpha', degree: 1 }], edges: [] },
+      fingerprint: 'n-1:Alpha:1#',
+      positions: pos,
+      dim: { w: 960, h: 640 },
+      viewport: { x: 120, y: -45, zoom: 1.4 },
+      stale: false,
+    });
+    markWarmGraphStale();
+    const afterStale = getWarmGraphCache();
+    expect(afterStale).not.toBeNull();
+    expect(afterStale?.stale).toBe(true);
+    expect(afterStale?.positions.get('n-1')).toEqual({ x: 42, y: -18 });
+    expect(afterStale?.viewport).toEqual({ x: 120, y: -45, zoom: 1.4 });
+    trimWarmCachesForBackground(12);
+    expect(getWarmGraphCache()).toBeNull();
+
+    const skillsTsx = fs.readFileSync(path.resolve(__dirname, 'views/SkillsView.tsx'), 'utf8');
+    const lintTsx = fs.readFileSync(path.resolve(__dirname, 'components/LintModal.tsx'), 'utf8');
+    const richNodesTsx = fs.readFileSync(path.resolve(__dirname, 'editor/extensions/richNodes.tsx'), 'utf8');
+    const hiddenTsx = fs.readFileSync(path.resolve(__dirname, 'views/HiddenSpaceView.tsx'), 'utf8');
+
+    expect(skillsTsx).toContain('Auto-sync on edit &amp; workspace sync');
+    expect(skillsTsx).toContain("navigate({ kind: 'home', folderId: sk.id }");
+    expect(lintTsx).toContain('ids: [findingId]');
+    expect(lintTsx).toContain('{ split: true }');
+    expect(richNodesTsx).toContain('createPortal(');
+    expect(hiddenTsx).toContain("hidden: true");
+  });
+
+  it('builds shared editor extensions cleanly and extracts outgoing targetId/noteId references', () => {
+    expect(looksLikeMarkdown('# Heading\n- [ ] Task')).toBe(true);
+    expect(looksLikeMarkdown('See [[Architecture]] for details')).toBe(true);
+    expect(looksLikeMarkdown('plain short text')).toBe(false);
+
+    const inboxNames = buildMoteEditorExtensions({ placeholder: 'Write…' }).map((e) => e.name);
+    expect(inboxNames).toContain('placeholder');
+    expect(inboxNames).toContain('noteLink');
+    expect(inboxNames).not.toContain('moteCollection');
+    expect(inboxNames).not.toContain('moteFindReplace');
+
+    const noteNames = buildMoteEditorExtensions({
+      includeComments: true,
+      includeDocumentEmbeds: true,
+      includeFindReplace: true,
+    }).map((e) => e.name);
+    expect(noteNames).toContain('comment');
+    expect(noteNames).toContain('moteCollection');
+    expect(noteNames).toContain('moteWhiteboard');
+    expect(noteNames).toContain('moteFindReplace');
+
+    const refs = extractRawOutgoingRefsFromJSON({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'noteLink', attrs: { targetId: 'note-a', label: 'Spec', heading: 'API' } },
+            { type: 'noteLink', attrs: { targetId: 'note-a', label: 'Duplicate' } },
+            { type: 'noteLink', attrs: { noteId: 'note-legacy', label: 'Legacy' } },
+          ],
+        },
+        {
+          type: 'moteEmbed',
+          attrs: { targetId: 'note-embed', target: 'Embedded Note', heading: 'Intro' },
+        },
+      ],
+    });
+    expect(refs).toEqual([
+      { noteId: 'note-a', fallbackLabel: 'Spec', heading: 'API' },
+      { noteId: 'note-legacy', fallbackLabel: 'Legacy', heading: undefined },
+      { noteId: 'note-embed', fallbackLabel: 'Embedded Note', heading: 'Intro' },
+    ]);
   });
 });

@@ -418,164 +418,24 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type graphNode struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind"` // note | collection | whiteboard
-	Label    string   `json:"label"`
-	FolderID string   `json:"folder_id,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-	Degree   int      `json:"degree"`
-}
-
-type graphEdge struct {
-	Source string `json:"source"`
-	Target string `json:"target"`
-	Kind   string `json:"kind"` // wikilink | whiteboard_note | collection_record
-}
-
 func (s *Server) handleGetGraph(w http.ResponseWriter, r *http.Request) {
 	if s.noteOps == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "note service unavailable")
 		return
 	}
-	ctx := r.Context()
 	includeHidden := r.URL.Query().Get("include_hidden") == "1" || r.URL.Query().Get("include_hidden") == "true"
-	if focus := strings.TrimSpace(r.URL.Query().Get("focus")); focus != "" {
-		hops, _ := strconv.Atoi(r.URL.Query().Get("hops"))
-		vis := noteops.VisibilityExcludeHidden
-		if includeHidden {
-			vis = noteops.VisibilityAll
-		}
-		res, err := s.noteOps.GetGraph(ctx, focus, hops, vis)
-		if err != nil {
-			writeNoteOpsError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, res)
-		return
+	vis := noteops.VisibilityExcludeHidden
+	if includeHidden {
+		vis = noteops.VisibilityAll
 	}
-	ws, err := s.noteOps.GetWorkspace(ctx)
+	focus := strings.TrimSpace(r.URL.Query().Get("focus"))
+	hops, _ := strconv.Atoi(r.URL.Query().Get("hops"))
+	res, err := s.noteOps.GetGraph(r.Context(), focus, hops, vis)
 	if err != nil {
 		writeNoteOpsError(w, err)
 		return
 	}
-
-	nodesByID := make(map[string]*graphNode, len(ws.Notes)+len(ws.Databases)+len(ws.Whiteboards))
-	edges := make([]graphEdge, 0, len(ws.Notes)*2)
-	edgeSeen := make(map[string]struct{})
-	addEdge := func(src, dst, kind string) {
-		if src == "" || dst == "" || src == dst {
-			return
-		}
-		if _, ok := nodesByID[src]; !ok {
-			return
-		}
-		if _, ok := nodesByID[dst]; !ok {
-			return
-		}
-		key := src + "->" + dst + ":" + kind
-		if _, dup := edgeSeen[key]; dup {
-			return
-		}
-		edgeSeen[key] = struct{}{}
-		edges = append(edges, graphEdge{Source: src, Target: dst, Kind: kind})
-		nodesByID[src].Degree++
-		nodesByID[dst].Degree++
-	}
-
-	for _, col := range ws.Databases {
-		if col.DeletedAt != nil {
-			continue
-		}
-		if !includeHidden && col.HiddenAt != nil {
-			continue
-		}
-		fid := ""
-		if col.FolderID != nil {
-			fid = *col.FolderID
-		}
-		nodesByID[col.ID] = &graphNode{
-			ID:       col.ID,
-			Kind:     "collection",
-			Label:    col.Name,
-			FolderID: fid,
-		}
-	}
-	for _, wb := range ws.Whiteboards {
-		if wb.DeletedAt != nil || wb.IsEmbedded {
-			continue
-		}
-		if !includeHidden && wb.HiddenAt != nil {
-			continue
-		}
-		fid := ""
-		if wb.FolderID != nil {
-			fid = *wb.FolderID
-		}
-		nodesByID[wb.ID] = &graphNode{
-			ID:       wb.ID,
-			Kind:     "whiteboard",
-			Label:    wb.Title,
-			FolderID: fid,
-		}
-	}
-	activeNoteIDs := make([]string, 0, len(ws.Notes))
-	for _, n := range ws.Notes {
-		if n.DeletedAt != nil {
-			continue
-		}
-		if !includeHidden && n.EffectiveHidden {
-			continue
-		}
-		title := strings.TrimSpace(n.Title)
-		if title == "" {
-			title = "Untitled"
-		}
-		fid := ""
-		if n.FolderID != nil {
-			fid = *n.FolderID
-		}
-		nodesByID[n.ID] = &graphNode{
-			ID:       n.ID,
-			Kind:     "note",
-			Label:    title,
-			FolderID: fid,
-			Tags:     n.Tags,
-		}
-		activeNoteIDs = append(activeNoteIDs, n.ID)
-		if n.DatabaseID != nil && *n.DatabaseID != "" {
-			addEdge(*n.DatabaseID, n.ID, "collection_record")
-		}
-	}
-
-	for _, wb := range ws.Whiteboards {
-		if _, ok := nodesByID[wb.ID]; !ok {
-			continue
-		}
-		for _, nid := range wb.AttachedNoteIDs {
-			addEdge(wb.ID, nid, "whiteboard_note")
-		}
-	}
-	if s.store != nil {
-		for _, nid := range activeNoteIDs {
-			links, err := s.store.ListOutlinks(ctx, nid)
-			if err != nil {
-				continue
-			}
-			for _, lnk := range links {
-				addEdge(lnk.SourceNoteID, lnk.TargetNoteID, "wikilink")
-			}
-		}
-	}
-
-	nodes := make([]graphNode, 0, len(nodesByID))
-	for _, n := range nodesByID {
-		nodes = append(nodes, *n)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"nodes": nodes,
-		"edges": edges,
-	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleSidecarMetrics(w http.ResponseWriter, _ *http.Request) {

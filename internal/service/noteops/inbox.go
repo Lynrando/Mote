@@ -43,10 +43,11 @@ type ListInboxResult struct {
 
 // CaptureInboxInput captures a zero-friction memo into Inbox.
 type CaptureInboxInput struct {
-	Title   string   `json:"title,omitempty"`
-	Content string   `json:"content"`
-	Tags    []string `json:"tags,omitempty"`
-	Pinned  bool     `json:"pinned,omitempty"`
+	Title       string          `json:"title,omitempty"`
+	ContentJSON json.RawMessage `json:"content_json,omitempty"`
+	Content     string          `json:"content,omitempty"`
+	Tags        []string        `json:"tags,omitempty"`
+	Pinned      bool            `json:"pinned,omitempty"`
 }
 
 // TriageInboxInput describes an explicit triage transition on an Inbox item.
@@ -147,7 +148,7 @@ func (s *Service) ListInbox(ctx context.Context, in ListInboxInput) (*ListInboxR
 	if err != nil {
 		return nil, err
 	}
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -160,8 +161,12 @@ func (s *Service) ListInbox(ctx context.Context, in ListInboxInput) (*ListInboxR
 	tagFilter := model.NormalizeTagLabel(in.Tag)
 	nowMs := s.nowMs()
 
+	type inboxCandidate struct {
+		sum  NoteSummary
+		meta model.Note
+	}
 	var (
-		items       []InboxItem
+		candidates  []inboxCandidate
 		activeCount int
 		staleCount  int
 	)
@@ -193,36 +198,75 @@ func (s *Service) ListInbox(ctx context.Context, in ListInboxInput) (*ListInboxR
 				continue
 			}
 		}
-		if q != "" {
-			hay := strings.ToLower(n.Title + "\n" + n.PlainText + "\n" + n.Excerpt)
+		candidates = append(candidates, inboxCandidate{sum: sum, meta: n})
+	}
+
+	var fullByID map[string]model.Note
+	if q != "" && len(candidates) > 0 {
+		candIDs := make([]string, len(candidates))
+		for i, c := range candidates {
+			candIDs[i] = c.meta.ID
+		}
+		fullByID, err = s.loadFullNotesByIDs(ctx, candIDs)
+		if err != nil {
+			return nil, err
+		}
+		filtered := candidates[:0]
+		for _, c := range candidates {
+			full := c.meta
+			if fn, ok := fullByID[c.meta.ID]; ok {
+				full = fn
+			}
+			hay := strings.ToLower(full.Title + "\n" + full.PlainText + "\n" + full.Excerpt)
 			if !strings.Contains(hay, q) {
 				continue
 			}
+			filtered = append(filtered, c)
 		}
-		item := buildInboxItem(sum, n, pol, nowMs)
-		items = append(items, item)
+		candidates = filtered
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Pinned != items[j].Pinned {
-			return items[i].Pinned
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].sum.Pinned != candidates[j].sum.Pinned {
+			return candidates[i].sum.Pinned
 		}
-		if items[i].CreatedAt != items[j].CreatedAt {
-			return items[i].CreatedAt > items[j].CreatedAt
+		if candidates[i].sum.CreatedAt != candidates[j].sum.CreatedAt {
+			return candidates[i].sum.CreatedAt > candidates[j].sum.CreatedAt
 		}
-		return items[i].ID > items[j].ID
+		return candidates[i].sum.ID > candidates[j].sum.ID
 	})
 
-	total := len(items)
+	total := len(candidates)
 	limit, offset := clampPagination(in.Limit, in.Offset)
 	if in.Limit <= 0 {
 		limit = 100
 	}
 	start := min(offset, total)
 	end := min(offset+limit, total)
+	page := candidates[start:end]
+
+	if fullByID == nil && len(page) > 0 {
+		pageIDs := make([]string, len(page))
+		for i, c := range page {
+			pageIDs[i] = c.meta.ID
+		}
+		fullByID, err = s.loadFullNotesByIDs(ctx, pageIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	items := make([]InboxItem, 0, len(page))
+	for _, c := range page {
+		full := c.meta
+		if fn, ok := fullByID[c.meta.ID]; ok {
+			full = fn
+		}
+		items = append(items, buildInboxItem(c.sum, full, pol, nowMs))
+	}
 
 	return &ListInboxResult{
-		Items:       items[start:end],
+		Items:       items,
 		Total:       total,
 		ActiveCount: activeCount,
 		StaleCount:  staleCount,
@@ -299,16 +343,18 @@ func (s *Service) CaptureInbox(ctx context.Context, in CaptureInboxInput) (*Note
 	}
 	body := strings.TrimSpace(in.Content)
 	title := strings.TrimSpace(in.Title)
-	if title == "" && body == "" {
+	hasJSON := len(in.ContentJSON) > 0 && string(in.ContentJSON) != "null"
+	if title == "" && body == "" && !hasJSON {
 		return nil, &BadRequestError{Message: "inbox capture requires content or title"}
 	}
 	inboxID := model.SysFolderInboxID
 	return s.CreateNote(ctx, CreateNoteInput{
-		Title:    title,
-		Content:  in.Content,
-		FolderID: &inboxID,
-		Tags:     in.Tags,
-		Pinned:   model.FlexBool(in.Pinned),
+		Title:       title,
+		ContentJSON: in.ContentJSON,
+		Content:     in.Content,
+		FolderID:    &inboxID,
+		Tags:        in.Tags,
+		Pinned:      model.FlexBool(in.Pinned),
 	})
 }
 
@@ -489,15 +535,15 @@ func (s *Service) SweepInbox(ctx context.Context, dryRun bool) (*InboxSweepResul
 		return res, nil
 	}
 
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
 	nowMs := s.nowMs()
 	const dayMs = int64(24 * time.Hour / time.Millisecond)
 
-	var toStale []model.Note
-	var toDelete []model.Note
+	var toStaleIDs []string
+	var toDeleteIDs []string
 
 	for _, n := range ws.notes {
 		if n.DeletedAt != nil || n.DatabaseID != nil || n.FolderID == nil || *n.FolderID != model.SysFolderInboxID {
@@ -519,20 +565,29 @@ func (s *Service) SweepInbox(ctx context.Context, dryRun bool) (*InboxSweepResul
 
 		if st == model.InboxStateActive && pol.StaleAfterDays > 0 && elapsed >= int64(pol.StaleAfterDays)*dayMs {
 			res.TransitionedIDs = append(res.TransitionedIDs, n.ID)
-			toStale = append(toStale, n)
+			toStaleIDs = append(toStaleIDs, n.ID)
 		} else if st == model.InboxStateStale && pol.AutoDeleteAfterDays > 0 && elapsed >= int64(pol.AutoDeleteAfterDays)*dayMs {
 			res.TrashedIDs = append(res.TrashedIDs, n.ID)
-			toDelete = append(toDelete, n)
+			toDeleteIDs = append(toDeleteIDs, n.ID)
 		}
 	}
 
-	if dryRun || (len(toStale) == 0 && len(toDelete) == 0) {
+	if dryRun || (len(toStaleIDs) == 0 && len(toDeleteIDs) == 0) {
 		return res, nil
 	}
 
-	if len(toStale) > 0 {
+	if len(toStaleIDs) > 0 {
+		fullByID, err := s.loadFullNotesByIDs(ctx, toStaleIDs)
+		if err != nil {
+			return nil, err
+		}
+		var updatedIDs []string
 		if err := s.store.WithTx(ctx, func(tx db.Tx) error {
-			for _, n := range toStale {
+			for _, id := range toStaleIDs {
+				n, ok := fullByID[id]
+				if !ok {
+					continue
+				}
 				n.InboxState = model.InboxStateStale
 				t := nowMs
 				n.InboxStageChangedAt = &t
@@ -544,19 +599,20 @@ func (s *Service) SweepInbox(ctx context.Context, dryRun bool) (*InboxSweepResul
 				if err := tx.UpsertNote(ctx, n); err != nil {
 					return err
 				}
+				updatedIDs = append(updatedIDs, n.ID)
 			}
 			return nil
 		}); err != nil {
 			return nil, err
 		}
-		for _, n := range toStale {
-			s.publish("note", n.ID, "upsert")
+		for _, id := range updatedIDs {
+			s.publish("note", id, "upsert")
 		}
 	}
 
 	permanent := pol.DeleteMode == "permanent"
-	for _, n := range toDelete {
-		_, _ = s.DeleteNote(ctx, n.ID, permanent)
+	for _, id := range toDeleteIDs {
+		_, _ = s.DeleteNote(ctx, id, permanent)
 	}
 
 	return res, nil

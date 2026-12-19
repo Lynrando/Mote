@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Editor } from '@tiptap/react';
 import {
   Bold,
@@ -11,6 +11,7 @@ import {
   Eraser,
   EyeOff,
   FileCode2,
+  FilePlus2,
   Files,
   FolderInput,
   Focus,
@@ -19,6 +20,7 @@ import {
   Home,
   Info,
   Italic,
+  Layers,
   Link2,
   List,
   MessageSquare,
@@ -26,6 +28,7 @@ import {
   Palette,
   Printer,
   Search,
+  Share2,
   Sigma,
   Strikethrough,
   Trash2,
@@ -33,10 +36,12 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
-import type { FolderInfo, NoteDetail } from '../types/mote';
+import type { MoteApiClient } from '../api/client';
+import type { Database, FolderInfo, NoteDetail, NoteSummary } from '../types/mote';
 import type { FindOptions } from './extensions/findReplace';
 import { FloatingPopover } from '../components/FloatingPopover';
 import { Collapsible } from '../components/Collapsible';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { modKey } from '../utils/format';
 
 /* -------------------------------------------------------------------------- */
@@ -288,6 +293,7 @@ export function NoteDocumentMenu({
   onExportHTML,
   onExportPDF,
   onOpenInfo,
+  onOpenGraph,
   onToggleHidden,
   onDelete,
 }: {
@@ -313,6 +319,7 @@ export function NoteDocumentMenu({
   onExportHTML: () => void;
   onExportPDF: () => void;
   onOpenInfo: () => void;
+  onOpenGraph?: (split: boolean) => void;
   onToggleHidden: () => void;
   onDelete: () => void;
 }) {
@@ -540,6 +547,16 @@ export function NoteDocumentMenu({
             <Printer className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Export PDF (.pdf)
           </button>
+          {onOpenGraph && (
+            <button
+              type="button"
+              onClick={(e) => runAndClose(() => onOpenGraph(e.metaKey || e.ctrlKey))}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            >
+              <Share2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+              Local Graph
+            </button>
+          )}
           <button
             type="button"
             onClick={() => runAndClose(onOpenInfo)}
@@ -710,7 +727,7 @@ export function BubbleFormattingToolbar({
   position: { top: number; left: number };
   linkOpen: boolean;
   onSetLinkOpen: (v: boolean) => void;
-  onCommentSelection: () => void;
+  onCommentSelection?: () => void;
 }) {
   const [turnOpen, setTurnOpen] = useState(false);
   const [colorOpen, setColorOpen] = useState(false);
@@ -999,17 +1016,21 @@ export function BubbleFormattingToolbar({
             <Eraser className="h-3.5 w-3.5" />
           </button>
 
-          <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
+          {onCommentSelection && (
+            <>
+              <div className="mx-0.5 h-4 w-px bg-[var(--mote-border)]" />
 
-          <button
-            type="button"
-            title="Comment on selection (⌘⇧M)"
-            onClick={onCommentSelection}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--mote-amber)] hover:bg-[var(--mote-amber-soft)] cursor-pointer"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            Comment
-          </button>
+              <button
+                type="button"
+                title="Comment on selection (⌘⇧M)"
+                onClick={onCommentSelection}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--mote-amber)] hover:bg-[var(--mote-amber-soft)] cursor-pointer"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Comment
+              </button>
+            </>
+          )}
         </>
       )}
     </div>
@@ -1117,6 +1138,415 @@ export function DateMentionPopup({
           <span className="font-mono text-[11px] text-[var(--mote-muted)]">{opt.resolved}</span>
         </button>
       ))}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* [[Wikilink]] / ![[Embed]] Autocomplete Controller + Suggestion Popup       */
+/* -------------------------------------------------------------------------- */
+export interface WikiTriggerState {
+  query: string;
+  pos: { top: number; left: number };
+  from: number;
+  embed: boolean;
+}
+
+export interface WikilinkAutocompleteController {
+  wikiState: WikiTriggerState | null;
+  parsedQuery: { notePart: string; headingPart: string };
+  candidates: NoteSummary[];
+  canCreateTarget: boolean;
+  totalRows: number;
+  selectedIndex: number;
+  setSelectedIndex: Dispatch<SetStateAction<number>>;
+  insertWikilink: (targetId: string, label: string, targetHeading?: string) => void;
+  createAndLink: () => Promise<void>;
+}
+
+export function useWikilinkAutocomplete({
+  editor,
+  wikiState,
+  setWikiState,
+  notes,
+  excludeNoteId,
+  api,
+  refreshWorkspace,
+  onToast,
+  enabled = true,
+}: {
+  editor: Editor | null;
+  wikiState: WikiTriggerState | null;
+  setWikiState: Dispatch<SetStateAction<WikiTriggerState | null>>;
+  notes: readonly NoteSummary[];
+  excludeNoteId?: string;
+  api: MoteApiClient;
+  refreshWorkspace?: () => Promise<unknown>;
+  onToast?: (toast: { kind: 'error' | 'success'; message: string }) => void;
+  enabled?: boolean;
+}): WikilinkAutocompleteController {
+  const [selectedIndex, setSelectedIndex] = useState(0);
+
+  const parsedQuery = useMemo(() => {
+    if (!wikiState) return { notePart: '', headingPart: '' };
+    const hashIdx = wikiState.query.indexOf('#');
+    if (hashIdx >= 0) {
+      return {
+        notePart: wikiState.query.slice(0, hashIdx).trim(),
+        headingPart: wikiState.query.slice(hashIdx + 1).trim(),
+      };
+    }
+    return { notePart: wikiState.query.trim(), headingPart: '' };
+  }, [wikiState]);
+
+  const candidates = useMemo(() => {
+    if (!wikiState) return [];
+    const q = parsedQuery.notePart.toLowerCase();
+    return notes
+      .filter(
+        (n) =>
+          !n.deleted_at &&
+          !n.effective_hidden &&
+          (!excludeNoteId || n.id !== excludeNoteId) &&
+          (!q || (n.title || '').toLowerCase().includes(q)),
+      )
+      .slice(0, 8);
+  }, [excludeNoteId, notes, parsedQuery.notePart, wikiState]);
+
+  const canCreateTarget = Boolean(
+    wikiState &&
+      parsedQuery.notePart.length > 0 &&
+      !candidates.some((n) => (n.title || '').toLowerCase() === parsedQuery.notePart.toLowerCase()),
+  );
+  const totalRows = candidates.length + (canCreateTarget ? 1 : 0);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [wikiState?.query, totalRows]);
+
+  const insertWikilink = useCallback(
+    (targetId: string, label: string, targetHeading = '') => {
+      if (!editor || !wikiState) return;
+      const { from } = editor.state.selection;
+      if (wikiState.embed) {
+        editor
+          .chain()
+          .focus()
+          .deleteRange({ from: wikiState.from, to: from })
+          .insertContent({
+            type: 'moteEmbed',
+            attrs: { target: label, targetId, heading: targetHeading },
+          })
+          .run();
+      } else {
+        editor
+          .chain()
+          .focus()
+          .deleteRange({ from: wikiState.from, to: from })
+          .insertContent({
+            type: 'noteLink',
+            attrs: { targetId, label, rawTarget: label, heading: targetHeading, trigger: 'wikilink' },
+          })
+          .insertContent(' ')
+          .run();
+      }
+      setWikiState(null);
+    },
+    [editor, setWikiState, wikiState],
+  );
+
+  const createAndLink = useCallback(async () => {
+    const newTitle = parsedQuery.notePart;
+    if (!newTitle || typeof api.createNote !== 'function') return;
+    try {
+      const created = await api.createNote({ title: newTitle });
+      if (refreshWorkspace) await refreshWorkspace();
+      insertWikilink(created.id, created.title || newTitle, parsedQuery.headingPart);
+      onToast?.({ kind: 'success', message: `Created and linked “${created.title || newTitle}”` });
+    } catch (err) {
+      onToast?.({ kind: 'error', message: `Create note failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }, [api, insertWikilink, onToast, parsedQuery.headingPart, parsedQuery.notePart, refreshWorkspace]);
+
+  useEffect(() => {
+    if (!enabled || !wikiState || totalRows === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIndex((i) => (i + 1) % totalRows);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIndex((i) => (i - 1 + totalRows) % totalRows);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (selectedIndex < candidates.length) {
+          const chosen = candidates[selectedIndex];
+          if (chosen) insertWikilink(chosen.id, chosen.title || 'Untitled', parsedQuery.headingPart);
+        } else if (canCreateTarget) {
+          void createAndLink();
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setWikiState(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [
+    canCreateTarget,
+    candidates,
+    createAndLink,
+    enabled,
+    insertWikilink,
+    parsedQuery.headingPart,
+    selectedIndex,
+    setWikiState,
+    totalRows,
+    wikiState,
+  ]);
+
+  return {
+    wikiState,
+    parsedQuery,
+    candidates,
+    canCreateTarget,
+    totalRows,
+    selectedIndex,
+    setSelectedIndex,
+    insertWikilink,
+    createAndLink,
+  };
+}
+
+export function WikilinkSuggestionPopup({ controller }: { controller: WikilinkAutocompleteController }) {
+  const {
+    wikiState,
+    parsedQuery,
+    candidates,
+    canCreateTarget,
+    totalRows,
+    selectedIndex,
+    setSelectedIndex,
+    insertWikilink,
+    createAndLink,
+  } = controller;
+
+  if (!wikiState || totalRows === 0) return null;
+
+  return (
+    <div
+      style={{
+        top: Math.max(52, Math.min(wikiState.pos.top, window.innerHeight - 260)),
+        left: Math.max(12, Math.min(wikiState.pos.left, window.innerWidth - 270)),
+      }}
+      className="mote-glass mote-pop-in fixed z-50 max-h-64 w-64 overflow-y-auto rounded-[18px] p-1.5 shadow-xl"
+    >
+      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+        {wikiState.embed ? 'Embed Note' : 'Link Note'}
+        {parsedQuery.headingPart ? ` · #${parsedQuery.headingPart}` : ''}
+      </div>
+      {candidates.map((n, idx) => (
+        <button
+          key={n.id}
+          ref={(el) => {
+            if (idx === selectedIndex && el) el.scrollIntoView?.({ block: 'nearest' });
+          }}
+          type="button"
+          onMouseEnter={() => setSelectedIndex(idx)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            insertWikilink(n.id, n.title || 'Untitled', parsedQuery.headingPart);
+          }}
+          className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs cursor-pointer ${
+            idx === selectedIndex
+              ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+              : 'hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)]'
+          }`}
+        >
+          {n.title || 'Untitled'}
+        </button>
+      ))}
+      {canCreateTarget && (
+        <button
+          type="button"
+          onMouseEnter={() => setSelectedIndex(candidates.length)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            void createAndLink();
+          }}
+          className={`mt-1 flex w-full items-center gap-1.5 rounded-lg border-t border-[var(--mote-border)] px-2.5 py-1.5 text-left text-xs cursor-pointer ${
+            selectedIndex === candidates.length
+              ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+              : 'text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)]'
+          }`}
+        >
+          <FilePlus2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Create &amp; link “{parsedQuery.notePart}”</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* /collection Embed Collection Picker & Creator Modal                        */
+/* -------------------------------------------------------------------------- */
+export function EmbedCollectionModal({
+  open,
+  defaultName,
+  databases,
+  editor,
+  api,
+  refreshWorkspace,
+  onToast,
+  onClose,
+}: {
+  open: boolean;
+  defaultName: string;
+  databases: readonly Database[];
+  editor: Editor | null;
+  api: MoteApiClient;
+  refreshWorkspace: () => Promise<unknown>;
+  onToast: (toast: { kind: 'error' | 'success'; message: string }) => void;
+  onClose: () => void;
+}) {
+  const presence = useAnimatedPresence(open, 170);
+  const [name, setName] = useState(defaultName);
+  const [tpl, setTpl] = useState<'tasks' | 'reading' | 'meetings' | 'blank'>('tasks');
+
+  useEffect(() => {
+    if (open) setName(defaultName);
+  }, [defaultName, open]);
+
+  if (!presence.mounted) return null;
+
+  const existingCols = databases.filter((d) => !d.deleted_at && !d.hidden_at);
+
+  return (
+    <div
+      inert={presence.closing || undefined}
+      className={`mote-scrim fixed inset-0 z-[75] flex items-center justify-center p-4 ${
+        presence.closing ? 'mote-scrim-out' : 'mote-fade-in'
+      }`}
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`mote-glass-sheet w-full max-w-md rounded-[26px] p-5 text-xs ${
+          presence.closing ? 'mote-sheet-out' : 'mote-sheet-in'
+        }`}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Layers className="h-4 w-4 text-[var(--mote-accent)]" />
+            Embed Collection
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {existingCols.length > 0 && (
+          <div className="mb-4">
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+              Existing Collections
+            </div>
+            <div className="max-h-40 space-y-1 overflow-y-auto">
+              {existingCols.map((col) => (
+                <button
+                  key={col.id}
+                  type="button"
+                  onClick={() => {
+                    editor
+                      ?.chain()
+                      .focus()
+                      .insertContent({
+                        type: 'moteCollection',
+                        attrs: { collectionId: col.id, databaseId: col.id, title: col.name },
+                      })
+                      .run();
+                    onClose();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[10px] bg-black/[0.025] px-3 py-2 text-left transition-colors hover:bg-[var(--mote-accent-soft)] dark:bg-white/[0.035] cursor-pointer"
+                >
+                  <Layers className="h-3.5 w-3.5 text-indigo-500" />
+                  <span className="truncate font-medium">{col.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="border-t border-[var(--mote-border)] pt-3">
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+            Or Create New Collection
+          </div>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Collection name…"
+            className="mote-field mb-2 w-full px-2.5 py-1.5 text-xs"
+          />
+          <div className="mb-3 grid grid-cols-4 gap-1">
+            {(['tasks', 'reading', 'meetings', 'blank'] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setTpl(item)}
+                className={`rounded-[9px] border py-1.5 capitalize transition-colors cursor-pointer ${
+                  tpl === item
+                    ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
+                    : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
+                }`}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg px-3 py-1.5 text-[var(--mote-muted)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const created = await api.createCollection({
+                    name: name.trim() || 'Untitled Collection',
+                    template: tpl === 'blank' ? undefined : tpl,
+                  });
+                  await refreshWorkspace();
+                  editor
+                    ?.chain()
+                    .focus()
+                    .insertContent({
+                      type: 'moteCollection',
+                      attrs: { collectionId: created.id, databaseId: created.id, title: created.name },
+                    })
+                    .run();
+                  onClose();
+                } catch (err) {
+                  onToast({
+                    kind: 'error',
+                    message: `Create collection failed: ${err instanceof Error ? err.message : String(err)}`,
+                  });
+                }
+              }}
+              className="rounded-lg bg-[var(--mote-accent)] px-3.5 py-1.5 font-medium text-white cursor-pointer"
+            >
+              Create &amp; Embed
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

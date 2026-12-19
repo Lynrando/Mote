@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ChevronDown, Copy, Edit3, Files, MoreHorizontal, Plus, Star, Trash2 } from 'lucide-react';
 import type { PropertyDefinition, Template } from '../../types/mote';
 import { resolveTemplateTitle, unwrapPropValue } from '../../utils/format';

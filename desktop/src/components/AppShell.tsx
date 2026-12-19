@@ -1,6 +1,8 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
   Maximize2,
   Minimize2,
   PanelLeft,
@@ -27,10 +29,7 @@ import {
   loadSettingsView,
   loadSkillsView,
   loadWhiteboardView,
-  preloadRouteChunk,
 } from './routePreload';
-
-export { preloadRouteChunk };
 
 // Aggressive route- & modal-level lazy loading so initial Home load parses ZERO
 // Editor/Canvas/Mermaid/KaTeX/CommandPalette/Onboarding JS!
@@ -100,6 +99,10 @@ function AppShellInner() {
     prefs,
     route,
     splitRoute,
+    activePane,
+    setActivePane,
+    canGoBack,
+    canGoForward,
     toasts,
     updatePrefs,
     navigate,
@@ -128,7 +131,6 @@ function AppShellInner() {
   const [focusModeActive, setFocusModeActive] = useState(false);
   const [contentScrolled, setContentScrolled] = useState(false);
   const [splitRatio, setSplitRatio] = useState(50); // 32% - 68%
-  const [activePane, setActivePane] = useState<'primary' | 'secondary'>('primary');
   const mainContainerRef = useRef<HTMLElement | null>(null);
   const primaryPaneRef = useRef<HTMLDivElement | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
@@ -274,61 +276,6 @@ function AppShellInner() {
   const relayPairOpen = ready && Boolean(pendingRelayPair);
   const relayPairPresence = useAnimatedPresence(relayPairOpen, 180);
 
-  // Two-wave idle preloader (skips current route.kind so active view never contends with background chunk fetches).
-  const initialRouteKindRef = useRef(route.kind);
-  useEffect(() => {
-    let cancelled = false;
-    let wave1IdleId: number | null = null;
-    let wave2IdleId: number | null = null;
-    let wave1Timer: number | null = null;
-    let wave2Timer: number | null = null;
-    const currentKind = initialRouteKindRef.current;
-
-    const scheduleIdle = (fn: () => void, timeoutMs: number, fallbackMs: number): { idleId: number | null; timer: number | null } => {
-      if (typeof window.requestIdleCallback === 'function') {
-        return { idleId: window.requestIdleCallback(fn, { timeout: timeoutMs }), timer: null };
-      }
-      return { idleId: null, timer: window.setTimeout(fn, fallbackMs) };
-    };
-
-    const runWave2 = () => {
-      if (cancelled) return;
-      const tasks: Array<Promise<unknown>> = [loadLintModal()];
-      if (currentKind !== 'note') tasks.push(loadNoteEditor());
-      if (currentKind !== 'hidden') tasks.push(loadHiddenSpaceView());
-      if (currentKind !== 'settings') tasks.push(loadSettingsView());
-      if (currentKind !== 'skills') tasks.push(loadSkillsView());
-      if (currentKind !== 'whiteboard') tasks.push(loadWhiteboardView());
-      if (currentKind !== 'graph') tasks.push(loadGraphView());
-      void Promise.allSettled(tasks);
-    };
-
-    const runWave1 = () => {
-      if (cancelled) return;
-      const tasks: Array<Promise<unknown>> = [loadCommandPalette()];
-      if (currentKind !== 'inbox') tasks.push(loadInboxView());
-      if (currentKind !== 'collection') tasks.push(loadCollectionView());
-      void Promise.allSettled(tasks).finally(() => {
-        if (cancelled) return;
-        const next = scheduleIdle(runWave2, 1200, 320);
-        wave2IdleId = next.idleId;
-        wave2Timer = next.timer;
-      });
-    };
-
-    const first = scheduleIdle(runWave1, 350, 180);
-    wave1IdleId = first.idleId;
-    wave1Timer = first.timer;
-
-    return () => {
-      cancelled = true;
-      if (wave1IdleId !== null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(wave1IdleId);
-      if (wave2IdleId !== null && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(wave2IdleId);
-      if (wave1Timer !== null) window.clearTimeout(wave1Timer);
-      if (wave2Timer !== null) window.clearTimeout(wave2Timer);
-    };
-  }, []);
-
   useEffect(() => {
     return window.moteDesktop?.onWindowCommand((cmd) => {
       switch (cmd) {
@@ -452,18 +399,36 @@ function AppShellInner() {
 
   const dockedSidebar = !prefs.sidebar_collapsed && !focusModeActive;
   const showOnboarding = ready && (!prefs.onboarding_completed || replayOnboarding);
-  const stageVeilClass =
-    route.kind === 'note' || route.kind === 'collection'
-      ? 'mote-stage-veil-prose'
-      : route.kind === 'whiteboard'
-        ? 'mote-stage-veil-canvas'
-        : 'bg-transparent';
+  const showProseVeil = route.kind === 'note' || route.kind === 'collection';
+  const showCanvasVeil = route.kind === 'whiteboard';
   const showCenterSearchPill = !dockedSidebar && !focusModeActive && route.kind === 'home' && !splitRoute;
 
   return (
-    <div className="mote-app-bg relative flex h-full w-full overflow-hidden">
-      {/* Continuous Edge-to-Edge Stage Veil underneath floating 24px sidebar island & pills */}
-      <div aria-hidden className={`pointer-events-none absolute inset-0 z-0 transition-colors duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-fade)] ${stageVeilClass}`} />
+    <div
+      onMouseUp={(e) => {
+        if (e.button === 3 && canGoBack) {
+          e.preventDefault();
+          goBack();
+        } else if (e.button === 4 && canGoForward) {
+          e.preventDefault();
+          goForward();
+        }
+      }}
+      className="mote-app-bg relative flex h-full w-full overflow-hidden"
+    >
+      {/* Continuous Edge-to-Edge Stage Veils (GPU-composited opacity crossfade so Home ↔ Document transitions never repaint the viewport) */}
+      <div
+        aria-hidden
+        className={`mote-stage-veil-prose pointer-events-none absolute inset-0 z-0 transition-opacity duration-[280ms] ease-[var(--mote-ease-hover)] ${
+          showProseVeil ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      <div
+        aria-hidden
+        className={`mote-stage-veil-canvas pointer-events-none absolute inset-0 z-0 transition-opacity duration-[280ms] ease-[var(--mote-ease-hover)] ${
+          showCanvasVeil ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
 
       {/* Full-Bleed Scroll-Edge Topbar Veil (silky opacity fade, spans x=0..winW underneath docked z-20 sidebar) */}
       {route.kind !== 'whiteboard' && !focusModeActive && (
@@ -553,8 +518,33 @@ function AppShellInner() {
                   </button>
                 )}
 
+                {!dockedSidebar && (canGoBack || canGoForward) && (
+                  <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] shrink-0 items-center rounded-full px-[3px] text-[var(--mote-fg)]">
+                    <button
+                      type="button"
+                      disabled={!canGoBack}
+                      aria-label="Back"
+                      title={`Back${formatShortcutDisplay('nav_back', prefs.shortcuts) ? ` (${formatShortcutDisplay('nav_back', prefs.shortcuts)})` : ''}`}
+                      onClick={() => goBack()}
+                      className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                    >
+                      <ChevronLeft className="h-[15px] w-[15px]" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canGoForward}
+                      aria-label="Forward"
+                      title={`Forward${formatShortcutDisplay('nav_forward', prefs.shortcuts) ? ` (${formatShortcutDisplay('nav_forward', prefs.shortcuts)})` : ''}`}
+                      onClick={() => goForward()}
+                      className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                    >
+                      <ChevronRight className="h-[15px] w-[15px]" />
+                    </button>
+                  </div>
+                )}
+
                 {/* Contextual Left Liquid Glass Slot (All|Favorites / Breadcrumb / Canvas Title / Settings Back) */}
-                <div ref={setLeftEl} className="mote-no-drag flex min-w-0 items-center gap-2" />
+                <div ref={setLeftEl} data-mote-topbar-slot="left" className="mote-no-drag flex min-w-0 items-center gap-2" />
               </div>
 
               {/* Centered Floating Liquid Glass Search Capsule (260px, fades when hover sidebar opens) */}
@@ -562,6 +552,8 @@ function AppShellInner() {
                 <button
                   type="button"
                   title={`Search${formatShortcutDisplay('command_palette', prefs.shortcuts) ? ` (${formatShortcutDisplay('command_palette', prefs.shortcuts)})` : ''}`}
+                  onMouseEnter={() => void loadCommandPalette()}
+                  onFocus={() => void loadCommandPalette()}
                   onClick={() => setCommandPaletteOpen(true)}
                   className={`mote-glass-pill mote-no-drag pointer-events-auto inline-flex h-[34px] w-[260px] min-w-[160px] max-w-[320px] shrink-0 items-center justify-between gap-[7px] rounded-full pr-[12px] pl-[14px] text-[12px] text-[var(--mote-muted)] hover:bg-white/80 hover:text-[var(--mote-fg)] dark:hover:bg-white/15 cursor-pointer ${
                     hoverSidebar ? 'pointer-events-none opacity-0' : 'opacity-100'
@@ -583,7 +575,7 @@ function AppShellInner() {
                   showCenterSearchPill ? 'min-w-0 flex-1' : 'shrink-0'
                 }`}
               >
-                <div ref={setRightEl} className="flex items-center gap-[4px]" />
+                <div ref={setRightEl} data-mote-topbar-slot="right" className="flex items-center gap-[4px]" />
               </div>
             </>
           )}
@@ -600,8 +592,16 @@ function AppShellInner() {
               ref={primaryPaneRef}
               onMouseDown={() => setActivePane('primary')}
               style={splitRoute ? { width: `${splitRatio}%` } : undefined}
-              className={`min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'}`}
+              className={`relative min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'}`}
             >
+              {splitRoute && (
+                <div
+                  aria-hidden
+                  className={`pointer-events-none absolute top-[65px] right-0 left-0 z-20 h-[1.5px] transition-opacity duration-150 ${
+                    activePane === 'primary' ? 'bg-[var(--mote-accent)] opacity-80' : 'opacity-0'
+                  }`}
+                />
+              )}
               <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} isActivePane={!splitRoute || activePane === 'primary'} />
             </div>
 
@@ -620,6 +620,12 @@ function AppShellInner() {
                   onMouseDown={() => setActivePane('secondary')}
                   className="mote-fade-in relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden"
                 >
+                  <div
+                    aria-hidden
+                    className={`pointer-events-none absolute top-0 right-0 left-0 z-20 h-[1.5px] transition-opacity duration-150 ${
+                      activePane === 'secondary' ? 'bg-[var(--mote-accent)] opacity-80' : 'opacity-0'
+                    }`}
+                  />
                   {/* Secondary Pane Header (transparent 36px, subtle bottom hairline — 1:1 split_view.go) */}
                   <div className="mote-no-print flex h-[36px] shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 text-[12.5px] text-[var(--mote-muted)]">
                     <span className={`truncate font-semibold ${activePane === 'secondary' ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'}`}>

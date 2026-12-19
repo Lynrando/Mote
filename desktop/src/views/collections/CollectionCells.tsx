@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { DayPicker } from 'react-day-picker';
 import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Plus, Search, X } from 'lucide-react';
 import type { NoteSummary, PropertyDefinition } from '../../types/mote';

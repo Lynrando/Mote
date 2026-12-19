@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Bookmark, History, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { RevisionSummary } from '../types/mote';

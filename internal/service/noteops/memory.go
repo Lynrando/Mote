@@ -250,7 +250,7 @@ func (s *Service) ListMemories(ctx context.Context, in ListMemoriesInput) (*List
 	if err := s.EnsureSystemSpaces(ctx); err != nil {
 		return nil, err
 	}
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -262,10 +262,24 @@ func (s *Service) ListMemories(ctx context.Context, in ListMemoriesInput) (*List
 	statusF := strings.ToLower(strings.TrimSpace(in.Status))
 	q := strings.ToLower(strings.TrimSpace(in.Query))
 
-	var matched []MemoryItem
+	var memMetaNotes []model.Note
+	var memNoteIDs []string
 	for _, n := range ws.notes {
 		if n.DeletedAt != nil || n.DatabaseID == nil || *n.DatabaseID != model.SysCollectionMemoryID {
 			continue
+		}
+		memMetaNotes = append(memMetaNotes, n)
+		memNoteIDs = append(memNoteIDs, n.ID)
+	}
+	fullByID, err := s.loadFullNotesByIDs(ctx, memNoteIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	var matched []MemoryItem
+	for _, n := range memMetaNotes {
+		if full, ok := fullByID[n.ID]; ok {
+			n = full
 		}
 		item := buildMemoryItemFromWS(ws, n, true)
 		if kindF != "" && !strings.EqualFold(item.Kind, kindF) {

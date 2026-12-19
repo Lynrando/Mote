@@ -598,3 +598,96 @@ func TestNotePreviewsTwoPhaseMetaCacheSkipsContentReadsOnHit(t *testing.T) {
 		t.Fatalf("post-update call counts: meta=%d rows=%d, want 3/2", cs.metaCalls.Load(), cs.rowCalls.Load())
 	}
 }
+
+func TestHandleGetGraphUnified(t *testing.T) {
+	h, _ := setupDesktopExtraServer(t)
+
+	// Empty graph must serialize non-null JSON arrays for nodes and edges.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/graph", nil)
+	req.Host = "127.0.0.1:5230"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/graph status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"edges":[]`) || !strings.Contains(rec.Body.String(), `"nodes":[]`) {
+		t.Fatalf("expected non-null empty arrays in graph payload, got %s", rec.Body.String())
+	}
+
+	// Create visible note, embedded whiteboard, and hidden folder + child note/collection/whiteboard.
+	postJSON := func(path, body string) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.Host = "127.0.0.1:5230"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+			t.Fatalf("POST %s status=%d body=%s", path, w.Code, w.Body.String())
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out.ID
+	}
+
+	visibleNoteID := postJSON("/api/v1/notes", `{"title":"Visible Note"}`)
+	embeddedWBID := postJSON("/api/v1/whiteboards", `{"title":"Embedded Canvas","is_embedded":true}`)
+	hiddenFolderID := postJSON("/api/v1/folders", `{"name":"Secret Folder","hidden":true}`)
+	hiddenChildNoteID := postJSON("/api/v1/notes", `{"title":"Secret Child","folder_id":"`+hiddenFolderID+`"}`)
+	hiddenChildColID := postJSON("/api/v1/collections", `{"name":"Secret Collection","folder_id":"`+hiddenFolderID+`"}`)
+	hiddenChildWBID := postJSON("/api/v1/whiteboards", `{"title":"Secret Canvas","folder_id":"`+hiddenFolderID+`"}`)
+
+	fetchGraphIDs := func(path string) map[string]bool {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Host = "127.0.0.1:5230"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", path, w.Code, w.Body.String())
+		}
+		var res struct {
+			Nodes []struct {
+				ID string `json:"id"`
+			} `json:"nodes"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatalf("unmarshal graph: %v", err)
+		}
+		ids := make(map[string]bool, len(res.Nodes))
+		for _, n := range res.Nodes {
+			ids[n.ID] = true
+		}
+		return ids
+	}
+
+	defaultIDs := fetchGraphIDs("/api/v1/graph")
+	if !defaultIDs[visibleNoteID] {
+		t.Fatalf("expected visible note %s in default graph", visibleNoteID)
+	}
+	for name, excludedID := range map[string]string{
+		"embedded whiteboard":       embeddedWBID,
+		"hidden-folder note":        hiddenChildNoteID,
+		"hidden-folder collection":  hiddenChildColID,
+		"hidden-folder whiteboard":  hiddenChildWBID,
+	} {
+		if defaultIDs[excludedID] {
+			t.Fatalf("expected %s (%s) to be excluded from default graph", name, excludedID)
+		}
+	}
+
+	allIDs := fetchGraphIDs("/api/v1/graph?include_hidden=1")
+	if allIDs[embeddedWBID] {
+		t.Fatalf("expected embedded whiteboard %s to remain excluded even with include_hidden=1", embeddedWBID)
+	}
+	for name, includedID := range map[string]string{
+		"hidden-folder note":       hiddenChildNoteID,
+		"hidden-folder collection": hiddenChildColID,
+		"hidden-folder whiteboard": hiddenChildWBID,
+	} {
+		if !allIDs[includedID] {
+			t.Fatalf("expected %s (%s) in graph when include_hidden=1", name, includedID)
+		}
+	}
+}

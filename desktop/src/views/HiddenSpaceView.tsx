@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, ChevronDown, ChevronRight, Eye, EyeOff, FilePlus, FileText, Folder,
-  FolderPlus, Layers, MoreHorizontal, Plus, RotateCcw, Search, Shapes, Trash2, X,
+  FolderInput, FolderPlus, Layers, MoreHorizontal, Pencil, Plus, RotateCcw, Search, Shapes, Trash2, X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
+import { prefetchWhiteboard } from '../state/viewWarmCaches';
+import { preloadRouteChunk } from '../components/routePreload';
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
 import { formatRelativeTime } from '../utils/format';
 import {
-  buildFolderChain, deleteWorkspaceEntity, restoreWorkspaceEntity,
-  setWorkspaceEntityHidden, type WorkspaceEntityKind,
+  buildFolderChain, deleteWorkspaceEntity, moveWorkspaceEntityToFolder, renameWorkspaceEntity,
+  restoreWorkspaceEntity, setWorkspaceEntityHidden, type WorkspaceEntityKind,
 } from '../utils/workspaceSelectors';
 
 type FilterKind = 'all' | 'folders' | 'notes' | 'canvases' | 'collections' | 'trash';
@@ -39,6 +41,7 @@ interface HiddenRowItem {
   updatedAt: number;
   unhideMessage: string;
   onOpen: () => void;
+  onHover?: () => void;
 }
 
 interface HiddenTrashItem {
@@ -73,27 +76,73 @@ function HiddenTrashRow({ item, onRestore }: { item: HiddenTrashItem; onRestore:
 }
 
 function HiddenActiveRow({
-  item, menuOpen, onToggleMenu, onUnhide, onDelete,
+  item,
+  menuOpen,
+  renamingDraft,
+  moveDestinations,
+  moveOpen,
+  onToggleMenu,
+  onToggleMove,
+  onStartRename,
+  onRenameChange,
+  onRenameCommit,
+  onRenameCancel,
+  onMoveTo,
+  onUnhide,
+  onDelete,
 }: {
   item: HiddenRowItem;
   menuOpen: boolean;
+  renamingDraft: string | null;
+  moveDestinations: Array<{ id: string | null; name: string }>;
+  moveOpen: boolean;
   onToggleMenu: () => void;
+  onToggleMove: () => void;
+  onStartRename: () => void;
+  onRenameChange: (draft: string) => void;
+  onRenameCommit: () => void;
+  onRenameCancel: () => void;
+  onMoveTo: (folderId: string | null) => void;
   onUnhide: () => void;
   onDelete: () => void;
 }) {
   const meta = ENTITY_META[item.kind];
   const Icon = meta.icon;
   return (
-    <div className="group relative flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5 hover:bg-black/[0.02] dark:hover:bg-white/[0.03]">
-      <button type="button" onClick={item.onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer">
+    <div
+      onMouseEnter={item.onHover}
+      className="group relative flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-3">
         <div className={`flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] ${meta.badgeClass}`}>
           <Icon className="h-4 w-4" />
         </div>
-        <div className="min-w-0">
-          <div className="truncate text-[13.5px] font-medium text-[var(--mote-fg)]">{item.title}</div>
-          <div className={`${item.truncateSubtitle ? 'truncate ' : ''}text-[11.5px] text-[var(--mote-muted)]`}>{item.subtitle}</div>
-        </div>
-      </button>
+        {renamingDraft !== null ? (
+          <input
+            autoFocus
+            value={renamingDraft}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => onRenameChange(e.target.value)}
+            onBlur={onRenameCommit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                onRenameCommit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                onRenameCancel();
+              }
+            }}
+            className="mote-inline-input min-w-0 flex-1 rounded-[7px] px-2 py-0.5 text-[13.5px] font-medium text-[var(--mote-fg)]"
+          />
+        ) : (
+          <button type="button" onClick={item.onOpen} className="min-w-0 flex-1 text-left cursor-pointer">
+            <div className="truncate text-[13.5px] font-medium text-[var(--mote-fg)]">{item.title}</div>
+            <div className={`${item.truncateSubtitle ? 'truncate ' : ''}text-[11.5px] text-[var(--mote-muted)]`}>{item.subtitle}</div>
+          </button>
+        )}
+      </div>
       <div className="flex shrink-0 items-center gap-2">
         <span className="hidden text-[11.5px] text-[var(--mote-muted)] sm:inline">{formatRelativeTime(item.updatedAt)}</span>
         <button
@@ -114,7 +163,39 @@ function HiddenActiveRow({
             <MoreHorizontal className="h-4 w-4" />
           </button>
           {menuOpen && (
-            <div onMouseDown={(e) => e.stopPropagation()} className="mote-glass-popover mote-pop-in absolute top-full right-0 z-30 mt-1 w-40 rounded-[14px] p-1 text-xs">
+            <div onMouseDown={(e) => e.stopPropagation()} className="mote-glass-popover mote-pop-in absolute top-full right-0 z-30 mt-1 w-48 rounded-[14px] p-1 text-xs">
+              <button
+                type="button"
+                onClick={onStartRename}
+                className="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Rename
+              </button>
+              <button
+                type="button"
+                onClick={onToggleMove}
+                className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-1.5 text-left text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" /> Move to…
+                </span>
+                <span className="text-[10px] text-[var(--mote-muted)]">{moveOpen ? '▾' : '▸'}</span>
+              </button>
+              {moveOpen && (
+                <div className="my-0.5 ml-3 max-h-32 space-y-0.5 overflow-y-auto border-l border-[var(--mote-border)] pl-1.5">
+                  {moveDestinations.map((dest) => (
+                    <button
+                      key={dest.id ?? '__root'}
+                      type="button"
+                      onClick={() => onMoveTo(dest.id)}
+                      className="block w-full truncate rounded-[7px] px-2 py-1 text-left text-[11px] text-[var(--mote-fg)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                    >
+                      {dest.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="my-1 border-t border-[var(--mote-border)]" />
               <button
                 type="button"
                 onClick={onDelete}
@@ -131,7 +212,7 @@ function HiddenActiveRow({
 }
 
 export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobalTopbar?: boolean }) {
-  const { api, workspace, navigate, refreshWorkspace, pushToast } = useWorkspace();
+  const { api, workspace, canGoBack, goBack, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [filterKind, setFilterKind] = useState<FilterKind>('all');
   const [search, setSearch] = useState('');
@@ -140,6 +221,8 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
   const [confirmPurgeTrash, setConfirmPurgeTrash] = useState(false);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [moveMenuRowId, setMoveMenuRowId] = useState<string | null>(null);
+  const [renamingRow, setRenamingRow] = useState<{ kind: WorkspaceEntityKind; id: string; draft: string } | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const newMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -152,6 +235,8 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
       } else if (e.key === 'Escape') {
         setNewMenuOpen(false);
         setOpenRowMenuId(null);
+        setMoveMenuRowId(null);
+        setRenamingRow(null);
         setConfirmPurgeTrash(false);
       }
     };
@@ -163,7 +248,10 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
     if (!newMenuOpen && !openRowMenuId) return;
     const onDown = (e: MouseEvent) => {
       if (newMenuOpen && newMenuRef.current && !newMenuRef.current.contains(e.target as Node)) setNewMenuOpen(false);
-      if (openRowMenuId) setOpenRowMenuId(null);
+      if (openRowMenuId) {
+        setOpenRowMenuId(null);
+        setMoveMenuRowId(null);
+      }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
@@ -221,13 +309,11 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
         await refreshWorkspace();
         navigate({ kind: 'note', noteId: created.id });
       } else if (kind === 'whiteboard') {
-        const created = await api.createWhiteboard({ title: 'Private Canvas', folder_id: currentFolderId });
-        await api.updateWhiteboard(created.id, { hidden: true });
+        const created = await api.createWhiteboard({ title: 'Private Canvas', folder_id: currentFolderId, hidden: true });
         await refreshWorkspace();
         navigate({ kind: 'whiteboard', whiteboardId: created.id });
       } else {
-        const created = await api.createCollection({ name: 'Private Collection', folder_id: currentFolderId });
-        await api.updateCollection(created.id, { hidden: true });
+        const created = await api.createCollection({ name: 'Private Collection', folder_id: currentFolderId, hidden: true });
         await refreshWorkspace();
         navigate({ kind: 'collection', collectionId: created.id });
       }
@@ -293,6 +379,38 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
     }
   };
 
+  const allActiveHiddenFolders = useMemo(
+    () => (workspace?.folders || []).filter((f) => !f.deleted_at && f.effective_hidden),
+    [workspace?.folders],
+  );
+
+  const commitRenameRow = async () => {
+    if (!renamingRow) return;
+    const { kind, id, draft } = renamingRow;
+    setRenamingRow(null);
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    try {
+      await renameWorkspaceEntity(api, kind, id, trimmed);
+      await refreshWorkspace();
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Rename failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
+  const handleMoveRow = async (item: HiddenRowItem, targetFolderId: string | null) => {
+    setOpenRowMenuId(null);
+    setMoveMenuRowId(null);
+    if (item.kind === 'folder' && item.id === targetFolderId) return;
+    try {
+      await moveWorkspaceEntityToFolder(api, item.kind, item.id, targetFolderId);
+      await refreshWorkspace();
+      pushToast({ kind: 'success', message: 'Moved item' });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  };
+
   const handleDeleteRow = async (item: HiddenRowItem) => {
     setOpenRowMenuId(null);
     try {
@@ -321,21 +439,55 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
     if (filterKind === 'all' || filterKind === 'notes') {
       for (const n of hiddenNotes) {
         const title = n.title || 'Untitled';
-        rows.push({ kind: 'note', id: n.id, title, subtitle: n.excerpt ? n.excerpt : 'Note', truncateSubtitle: true, updatedAt: n.updated_at, unhideMessage: `Unhid "${title}"`, onOpen: () => navigate({ kind: 'note', noteId: n.id }) });
+        rows.push({
+          kind: 'note',
+          id: n.id,
+          title,
+          subtitle: n.excerpt ? n.excerpt : 'Note',
+          truncateSubtitle: true,
+          updatedAt: n.updated_at,
+          unhideMessage: `Unhid "${title}"`,
+          onOpen: () => navigate({ kind: 'note', noteId: n.id }),
+          onHover: () => {
+            preloadRouteChunk('note');
+            void prefetchNote(n.id);
+          },
+        });
       }
     }
     if (filterKind === 'all' || filterKind === 'canvases') {
       for (const w of hiddenBoards) {
-        rows.push({ kind: 'whiteboard', id: w.id, title: w.title, subtitle: 'Canvas', updatedAt: w.updated_at, unhideMessage: `Unhid "${w.title}"`, onOpen: () => navigate({ kind: 'whiteboard', whiteboardId: w.id }) });
+        rows.push({
+          kind: 'whiteboard',
+          id: w.id,
+          title: w.title,
+          subtitle: 'Canvas',
+          updatedAt: w.updated_at,
+          unhideMessage: `Unhid "${w.title}"`,
+          onOpen: () => navigate({ kind: 'whiteboard', whiteboardId: w.id }),
+          onHover: () => {
+            preloadRouteChunk('whiteboard');
+            void prefetchWhiteboard(api, w.id);
+          },
+        });
       }
     }
     if (filterKind === 'all' || filterKind === 'collections') {
       for (const c of hiddenCols) {
-        rows.push({ kind: 'collection', id: c.id, title: c.name, subtitle: 'Collection', updatedAt: c.updated_at, unhideMessage: `Unhid "${c.name}"`, onOpen: () => navigate({ kind: 'collection', collectionId: c.id }) });
+        rows.push({
+          kind: 'collection',
+          id: c.id,
+          title: c.name,
+          subtitle: 'Collection',
+          updatedAt: c.updated_at,
+          unhideMessage: `Unhid "${c.name}"`,
+          onOpen: () => navigate({ kind: 'collection', collectionId: c.id }),
+          onHover: () => preloadRouteChunk('collection'),
+        });
       }
     }
     return rows;
-  }, [filterKind, hiddenBoards, hiddenCols, hiddenFolders, hiddenNotes, navigate]);
+  }, [api, filterKind, hiddenBoards, hiddenCols, hiddenFolders, hiddenNotes, navigate, prefetchNote]);
 
   const createActions = [
     { label: 'Note', icon: FilePlus, menuBadgeClass: 'bg-blue-500/12 text-blue-600 dark:bg-blue-400/16 dark:text-blue-300', emptyIconClass: 'text-blue-500 dark:text-blue-400', onClick: () => void createHiddenEntity('note') },
@@ -349,7 +501,15 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
       {/* 1:1 main Topbar Left: `← Back › [eye-off 13px] Hidden [› folder chain]` */}
       <TopbarLeft enabled={useGlobalTopbar}>
         <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] items-center gap-1.5 rounded-full pr-3.5 pl-2.5 text-[12.5px] text-[var(--mote-muted)]">
-          <button type="button" onClick={() => navigate({ kind: 'home' })} className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 hover:text-[var(--mote-fg)] cursor-pointer">
+          <button
+            type="button"
+            onClick={() => {
+              if (currentFolderId) setCurrentFolderId(currentFolder?.parent_id ?? null);
+              else if (canGoBack) goBack();
+              else navigate({ kind: 'home' });
+            }}
+            className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 hover:text-[var(--mote-fg)] cursor-pointer"
+          >
             <ArrowLeft className="h-[13.5px] w-[13.5px]" />
             <span>Back</span>
           </button>
@@ -591,12 +751,34 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
           <div key={`hidden:${filterKind}:${currentFolderId || ''}`} className="mote-card mote-view-in divide-y divide-[var(--mote-border)] rounded-[22px]">
             {activeRows.map((item) => {
               const menuKey = `${ENTITY_META[item.kind].menuPrefix}:${item.id}`;
+              const moveDests = [
+                { id: null, name: 'Hidden Root' },
+                ...allActiveHiddenFolders
+                  .filter((f) => !(item.kind === 'folder' && f.id === item.id))
+                  .map((f) => ({ id: f.id, name: f.name })),
+              ];
               return (
                 <HiddenActiveRow
                   key={`${item.kind}:${item.id}`}
                   item={item}
                   menuOpen={openRowMenuId === menuKey}
-                  onToggleMenu={() => setOpenRowMenuId(openRowMenuId === menuKey ? null : menuKey)}
+                  renamingDraft={renamingRow?.kind === item.kind && renamingRow.id === item.id ? renamingRow.draft : null}
+                  moveDestinations={moveDests}
+                  moveOpen={moveMenuRowId === menuKey}
+                  onToggleMenu={() => {
+                    setMoveMenuRowId(null);
+                    setOpenRowMenuId(openRowMenuId === menuKey ? null : menuKey);
+                  }}
+                  onToggleMove={() => setMoveMenuRowId(moveMenuRowId === menuKey ? null : menuKey)}
+                  onStartRename={() => {
+                    setOpenRowMenuId(null);
+                    setMoveMenuRowId(null);
+                    setRenamingRow({ kind: item.kind, id: item.id, draft: item.title });
+                  }}
+                  onRenameChange={(draft) => setRenamingRow((prev) => (prev ? { ...prev, draft } : null))}
+                  onRenameCommit={() => void commitRenameRow()}
+                  onRenameCancel={() => setRenamingRow(null)}
+                  onMoveTo={(fid) => void handleMoveRow(item, fid)}
                   onUnhide={() => void handleUnhideRow(item)}
                   onDelete={() => void handleDeleteRow(item)}
                 />

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { KbdCap, ShortcutKeyGroups } from '../../components/ShortcutKeycaps';
 import type { ToastItem } from '../../components/ToastHost';

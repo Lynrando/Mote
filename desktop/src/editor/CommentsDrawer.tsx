@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, CheckCircle2, MessageSquare, RotateCcw, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import type { CommentThread } from '../types/mote';

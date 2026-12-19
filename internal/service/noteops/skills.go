@@ -456,7 +456,7 @@ func (s *Service) GetSkill(ctx context.Context, slugOrID string, homeOverride st
 }
 
 func (s *Service) loadAllSkillDetails(ctx context.Context, inspectTargets []SkillTargetInfo) ([]SkillDetail, error) {
-	ws, err := s.loadWorkspace(ctx)
+	ws, err := s.loadWorkspaceMetadata(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -473,10 +473,37 @@ func (s *Service) loadAllSkillDetails(ctx context.Context, inspectTargets []Skil
 		}
 		childFoldersByParent[*f.ParentID] = append(childFoldersByParent[*f.ParentID], f)
 	}
-	notesByFolder := make(map[string][]model.Note)
+
+	skillFolderIDs := map[string]bool{model.SysFolderSkillsID: true}
+	var markSkillSubtree func(parentID string)
+	markSkillSubtree = func(parentID string) {
+		for _, child := range childFoldersByParent[parentID] {
+			if !skillFolderIDs[child.ID] {
+				skillFolderIDs[child.ID] = true
+				markSkillSubtree(child.ID)
+			}
+		}
+	}
+	markSkillSubtree(model.SysFolderSkillsID)
+
+	var skillMetaNotes []model.Note
+	var skillNoteIDs []string
 	for _, n := range ws.notes {
-		if n.DeletedAt != nil || n.DatabaseID != nil || n.FolderID == nil {
+		if n.DeletedAt != nil || n.DatabaseID != nil || n.FolderID == nil || !skillFolderIDs[*n.FolderID] {
 			continue
+		}
+		skillMetaNotes = append(skillMetaNotes, n)
+		skillNoteIDs = append(skillNoteIDs, n.ID)
+	}
+	fullByID, err := s.loadFullNotesByIDs(ctx, skillNoteIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	notesByFolder := make(map[string][]model.Note)
+	for _, n := range skillMetaNotes {
+		if full, ok := fullByID[n.ID]; ok {
+			n = full
 		}
 		notesByFolder[*n.FolderID] = append(notesByFolder[*n.FolderID], n)
 	}

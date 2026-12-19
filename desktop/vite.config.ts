@@ -46,7 +46,10 @@ export default defineConfig({
           if (id.includes('node_modules/katex')) {
             return 'katex-lazy';
           }
-          if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror') || id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) {
+          if (id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) {
+            return 'syntax-highlight';
+          }
+          if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror')) {
             return 'editor-core';
           }
           if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {

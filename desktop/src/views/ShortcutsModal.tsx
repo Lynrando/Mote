@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { buildUnifiedShortcutGroups, matchesShortcutEvent, resolveShortcut } from '../utils/shortcuts';

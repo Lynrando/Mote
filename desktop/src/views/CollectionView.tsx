@@ -3,11 +3,13 @@ import {
   ArrowDownUp,
   Brain,
   Calendar as CalendarIcon,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns2,
   Columns3,
+  Download,
   ExternalLink,
   EyeOff,
   FileText,
@@ -20,6 +22,7 @@ import {
   ListFilter,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Table2,
@@ -28,18 +31,14 @@ import {
 } from 'lucide-react';
 import { DndContext, DragOverlay, closestCorners, type DragEndEvent } from '@dnd-kit/core';
 import { useWorkspace } from '../state/useWorkspace';
-import {
-  clearWarmCollectionTemplatesCache,
-  warmCollectionTemplatesCache,
-} from '../state/viewWarmCaches';
-
-export { clearWarmCollectionTemplatesCache };
+import { warmCollectionTemplatesCache } from '../state/viewWarmCaches';
 import { useVirtualRows } from '../hooks/useVirtualRows';
 import { useGlidingIndicator } from '../hooks/useGlidingIndicator';
 import { DraggableSurface, DroppableZone, useMoteDndSensors } from '../components/DndPrimitives';
-import { SYS_COLLECTION_MEMORY_ID } from '../types/mote';
+import { SYS_COLLECTION_MEMORY_ID, SYS_MEMORY_PROP_STATUS_ID } from '../types/mote';
 import type { CollectionViewDef, NoteSummary, PropertyDefinition, Template } from '../types/mote';
 import { formatRelativeTime, tagColorClass, unwrapPropValue } from '../utils/format';
+import { buildFolderChain } from '../utils/workspaceSelectors';
 import {
   PROPERTY_TYPES,
   SEMANTIC_COLORS,
@@ -63,7 +62,6 @@ import {
   resolveOption,
   resolveOptionColorClass,
   resolveOptionDotClass,
-  type PropertyVisibility,
   type SelectOption,
   type ViewFilterConfig,
   type ViewSortRule,
@@ -274,6 +272,7 @@ export default function CollectionView({
   const [boardColMenuId, setBoardColMenuId] = useState<string | null>(null);
   const [renamingGroupOpt, setRenamingGroupOpt] = useState<{ id: string; label: string } | null>(null);
   const [calMonthOffset, setCalMonthOffset] = useState(0);
+  const [memBusy, setMemBusy] = useState<null | 'verify' | 'import' | 'export'>(null);
   const colMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -347,20 +346,11 @@ export default function CollectionView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftColWidths, orderedVisibleProps, visConfig.columnWidths]);
 
-  // Ancestor folder chain for breadcrumb trail (1:1 backup/mygo-0.1.1)
-  const parentFolderChain = useMemo(() => {
-    const chain: Array<{ id: string; name: string }> = [];
-    let cur = collection?.folder_id ?? null;
-    const seen = new Set<string>();
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const found = (workspace?.folders || []).find((f) => f.id === cur && !f.deleted_at);
-      if (!found) break;
-      chain.unshift({ id: found.id, name: found.name });
-      cur = found.parent_id ?? null;
-    }
-    return chain;
-  }, [collection?.folder_id, workspace?.folders]);
+  // Ancestor folder chain for breadcrumb trail
+  const parentFolderChain = useMemo(
+    () => buildFolderChain(collection?.folder_id, workspace?.folders),
+    [collection?.folder_id, workspace?.folders],
+  );
 
   // View persistence helpers
   const persistViewPatch = async (
@@ -639,6 +629,69 @@ export default function CollectionView({
 
   const isSystemMemory = collectionId === SYS_COLLECTION_MEMORY_ID;
 
+  const needsReviewMemoryIds = useMemo(() => {
+    if (!isSystemMemory) return [] as string[];
+    return rawRecords
+      .filter((r) => String(getCell(r.id, SYS_MEMORY_PROP_STATUS_ID) || '') === 'needs_review')
+      .map((r) => r.id);
+  }, [getCell, isSystemMemory, rawRecords]);
+
+  const handleVerifyAllMemories = async () => {
+    if (!needsReviewMemoryIds.length || memBusy) return;
+    setMemBusy('verify');
+    try {
+      await Promise.all(needsReviewMemoryIds.map((id) => api.verifyMemory(id)));
+      await refreshWorkspace();
+      pushToast({
+        kind: 'success',
+        message: `Verified ${needsReviewMemoryIds.length} ${needsReviewMemoryIds.length === 1 ? 'memory' : 'memories'}`,
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Verify failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setMemBusy(null);
+    }
+  };
+
+  const handleImportAgentMemories = async () => {
+    if (memBusy) return;
+    setMemBusy('import');
+    try {
+      const res = await api.importExternalMemories({});
+      await refreshWorkspace();
+      const summary = [
+        res.imported > 0 ? `${res.imported} imported` : null,
+        res.updated > 0 ? `${res.updated} updated` : null,
+        res.skipped > 0 ? `${res.skipped} unchanged` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      pushToast({ kind: 'success', message: summary ? `Agent memories: ${summary}` : 'No external agent memories found' });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Import failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setMemBusy(null);
+    }
+  };
+
+  const handleSyncAgentMemories = async () => {
+    if (memBusy) return;
+    setMemBusy('export');
+    try {
+      const res = await api.exportMemories({});
+      const updated = (res.results || []).filter((r) => r.status === 'updated').length;
+      const upToDate = (res.results || []).filter((r) => r.status === 'up_to_date').length;
+      pushToast({
+        kind: 'success',
+        message: updated > 0 ? `Synced memories to ${updated} agent target(s)` : upToDate > 0 ? 'All agent memory files are up to date' : 'Memory sync complete',
+      });
+    } catch (err) {
+      pushToast({ kind: 'error', message: `Sync failed: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setMemBusy(null);
+    }
+  };
+
   const renderCollectionMenuItems = () => (
     <>
       {!isSystemMemory && (
@@ -806,6 +859,45 @@ export default function CollectionView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {isSystemMemory && !embedded && (
+              <>
+                {needsReviewMemoryIds.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="memory-verify-all-btn"
+                    disabled={memBusy !== null}
+                    onClick={() => void handleVerifyAllMemories()}
+                    title="Mark all needs-review memories as verified Active"
+                    className="mote-glass-accent inline-flex h-[30px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium hover:opacity-92 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{memBusy === 'verify' ? 'Verifying…' : `Verify (${needsReviewMemoryIds.length})`}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="memory-import-btn"
+                  disabled={memBusy !== null}
+                  onClick={() => void handleImportAgentMemories()}
+                  title="Import memories from Claude, Cursor, Codex & Antigravity"
+                  className="mote-glass-pill inline-flex h-[30px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 disabled:opacity-45 dark:hover:bg-white/15 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{memBusy === 'import' ? 'Importing…' : 'Import'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="memory-sync-btn"
+                  disabled={memBusy !== null}
+                  onClick={() => void handleSyncAgentMemories()}
+                  title="Sync active memories to external agent instruction files"
+                  className="mote-glass-pill inline-flex h-[30px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 disabled:opacity-45 dark:hover:bg-white/15 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${memBusy === 'export' ? 'animate-spin text-[var(--mote-accent)]' : ''}`} />
+                  <span>{memBusy === 'export' ? 'Syncing…' : 'Sync to Agents'}</span>
+                </button>
+              </>
+            )}
             {embedded && (
               <button
                 type="button"
@@ -1890,7 +1982,6 @@ export default function CollectionView({
                                     if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
                                     else setSidePeekNoteId(rec.id);
                                   }}
-                                  style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 68px' }}
                                   className={`mote-card mote-card-interactive cursor-pointer rounded-[14px] p-3 text-xs ${
                                     isPeek ? 'ring-[1.5px] ring-[var(--mote-accent)]' : ''
                                   }`}
@@ -2035,7 +2126,6 @@ export default function CollectionView({
                       if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
                       else setSidePeekNoteId(rec.id);
                     }}
-                    style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' }}
                     className={`mote-card mote-card-interactive flex cursor-pointer flex-col justify-between overflow-hidden rounded-[22px] px-[16px] py-[14px] ${
                       isPeek ? 'ring-[1.5px] ring-[var(--mote-accent)]' : ''
                     }`}

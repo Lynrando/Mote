@@ -1,18 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { JSONContent } from '@tiptap/react';
 import {
-  Archive, CheckSquare, ChevronRight, ExternalLink, FolderInput, Hash, ImagePlus, Inbox,
-  ListTodo, MoreHorizontal, Pencil, Plus, RotateCcw, SlidersHorizontal, Star, Trash2, X,
+  Archive, CheckSquare, ChevronRight, ExternalLink, FolderInput, Hash, Inbox,
+  ListTodo, MoreHorizontal, Paperclip, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Star, Trash2, Type, X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import {
   clearWarmInboxCache,
-  prefetchInbox,
   warmInboxCache,
   type InboxStreamCacheEntry as InboxStream,
 } from '../state/viewWarmCaches';
-
-export { clearWarmInboxCache, prefetchInbox };
 import { TopbarLeft, TopbarRight } from '../components/TopbarSlot';
 import { SegmentedGlassPill } from '../components/SegmentedGlassPill';
 import { AnimatedOverlay } from '../components/AnimatedOverlay';
@@ -22,39 +20,52 @@ import { formatAcceleratorDisplay } from '../utils/shortcuts';
 import type { InboxItem, InboxPolicy } from '../types/mote';
 import { SYS_FOLDER_INBOX_ID } from '../types/mote';
 import {
-  applyMarkdownEnterContinuation, deriveCollectionRecordTitle, describeInboxLifecycle,
+  deriveCollectionRecordTitle, describeInboxLifecycle,
   formatInboxCardTime, groupInboxItemsByTimeline, sortInboxItemsForHydration,
 } from './inbox/inboxUtils';
 import { InboxMarkdown, type InboxImageAsset } from './inbox/InboxMarkdown';
+import {
+  EMPTY_RICH_DOC,
+  InboxRichEditor,
+  extractInlineHashtagsFromDoc,
+  markdownToFallbackDoc,
+  type InboxRichEditorHandle,
+} from './inbox/InboxRichEditor';
 import { InboxTriageModal, type InboxTriageDestination } from './inbox/InboxTriageModal';
 import { InboxCardMenu, InboxLightbox, InboxPolicyPopover } from './inbox/InboxOverlays';
 
 type InboxFilterTab = 'active' | 'stale' | 'all';
-interface DraftState { title: string; body: string; tags: string[]; tagInput: string; addingTag: boolean; pinned: boolean; images: Array<{ sha256: string; name: string }> }
-interface EditState { id: string; title: string; body: string; saving: boolean }
+interface DraftState { title: string; titleOpen: boolean; hasBody: boolean; tags: string[]; tagInput: string; addingTag: boolean; pinned: boolean }
+interface EditState { id: string; title: string; titleOpen: boolean; initialMarkdown: string; docJson: JSONContent; docRev: number; bodyDirty: boolean; saving: boolean }
 
-const EMPTY_DRAFT: DraftState = { title: '', body: '', tags: [], tagInput: '', addingTag: false, pinned: false, images: [] };
+const EMPTY_DRAFT: DraftState = { title: '', titleOpen: false, hasBody: false, tags: [], tagInput: '', addingTag: false, pinned: false };
 const TAB_KEYS: Record<string, InboxFilterTab> = { '1': 'active', '2': 'stale', '3': 'all' };
 
 const isEditable = (t: EventTarget | null) =>
   t instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable || Boolean(t.closest('.ProseMirror')));
 
-function handleListEnter(e: React.KeyboardEvent<HTMLTextAreaElement>, val: string, setVal: (v: string) => void, onResize?: (el: HTMLTextAreaElement) => void) {
-  if (e.key !== 'Enter' || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
-  const el = e.currentTarget, res = applyMarkdownEnterContinuation(val, el.selectionStart, el.selectionEnd);
-  if (!res) return;
-  e.preventDefault();
-  setVal(res.nextValue);
-  window.requestAnimationFrame(() => { el.setSelectionRange(res.nextCursor, res.nextCursor); onResize?.(el); });
-}
-
 export default function InboxView({ useGlobalTopbar = false, isActivePane = true }: { useGlobalTopbar?: boolean; isActivePane?: boolean }) {
-  const { api, workspace, desktopSettings, sseTick, commandPaletteOpen, shortcutsOpen, lintModalOpen, navigate, refreshWorkspace, pushToast, prefetchNote } = useWorkspace();
+  const { api, workspace, desktopSettings, sseTick, commandPaletteOpen, shortcutsOpen, lintModalOpen, navigate, refreshWorkspace, pushToast, prefetchNote, getNoteCached } = useWorkspace();
   const apiBase = api.getBaseUrl();
 
   const [tab, setTab] = useState<InboxFilterTab>('active');
   const [tagFilter, setTagFilter] = useState('');
-  const cacheKey = `${apiBase}::${tab}::${tagFilter}`;
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 140);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const cacheKey = debouncedQuery ? `${apiBase}::${tab}::${tagFilter}::${debouncedQuery.toLowerCase()}` : `${apiBase}::${tab}::${tagFilter}`;
 
   const hydrate = (): InboxStream => {
     let activeCount = 0, staleCount = 0;
@@ -86,7 +97,10 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
 
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<InboxRichEditorHandle | null>(null);
+  const inlineEditorRef = useRef<InboxRichEditorHandle | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineTitleRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const policyRef = useRef<HTMLDivElement | null>(null);
   const cardMenuRef = useRef<HTMLDivElement | null>(null);
@@ -98,9 +112,9 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
 
   const loadInbox = useCallback(async () => {
     const seq = ++loadSeqRef.current;
-    const reqKey = `${apiBase}::${tab}::${tagFilter}`;
+    const reqKey = debouncedQuery ? `${apiBase}::${tab}::${tagFilter}::${debouncedQuery.toLowerCase()}` : `${apiBase}::${tab}::${tagFilter}`;
     try {
-      const res = await api.listInbox({ state: tab, tag: tagFilter || undefined, limit: 200 });
+      const res = await api.listInbox({ state: tab, tag: tagFilter || undefined, query: debouncedQuery || undefined, limit: 200 });
       const next: InboxStream = { items: res.items || [], activeCount: res.active_count || 0, staleCount: res.stale_count || 0, policy: res.policy };
       warmInboxCache.set(reqKey, next);
       if (seq === loadSeqRef.current) {
@@ -116,7 +130,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
         setLoading(false);
       }
     }
-  }, [api, apiBase, pushToast, tab, tagFilter]);
+  }, [api, apiBase, debouncedQuery, pushToast, tab, tagFilter]);
 
   const refreshAll = useCallback(() => Promise.all([loadInbox(), refreshWorkspace()]), [loadInbox, refreshWorkspace]);
 
@@ -162,68 +176,99 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true); };
   }, [cardMenu, lightbox, policyOpen]);
 
-  const timelineGroups = useMemo(() => groupInboxItemsByTimeline(items), [items]);
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((it) => {
+      const hay = `${it.title || ''}\n${it.markdown || ''}\n${it.excerpt || ''}\n${(it.tags || []).join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [items, searchQuery]);
+
+  const timelineGroups = useMemo(() => groupInboxItemsByTimeline(filteredItems), [filteredItems]);
   const orderedItems = useMemo(() => timelineGroups.flatMap((g) => g.items), [timelineGroups]);
   const selectedItems = useMemo(() => orderedItems.filter((it) => selectedIds.has(it.id)), [orderedItems, selectedIds]);
 
   useEffect(() => { if (focusedId) cardRefs.current.get(focusedId)?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [focusedId]);
-
-  const resizeComposer = (el: HTMLTextAreaElement | null) => { if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(260, Math.max(34, el.scrollHeight))}px`; } };
 
   const commitTagDraft = (override?: string) => {
     const clean = (override ?? draft.tagInput).replace(/^#/, '').trim();
     setDraft((d) => ({ ...d, tags: clean && !d.tags.includes(clean) ? [...d.tags, clean] : d.tags, tagInput: '', addingTag: false }));
   };
 
-  const insertChecklistAtCursor = () => {
-    const el = composerRef.current;
-    if (!el) { setDraft((d) => ({ ...d, body: d.body ? `${d.body}\n- [ ] ` : '- [ ] ' })); return; }
-    const start = el.selectionStart ?? draft.body.length, snip = start > 0 && draft.body[start - 1] !== '\n' ? '\n- [ ] ' : '- [ ] ';
-    setDraft((d) => ({ ...d, body: d.body.slice(0, start) + snip + d.body.slice(el.selectionEnd ?? d.body.length) }));
-    window.requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + snip.length, start + snip.length); resizeComposer(el); });
+  const toggleComposerTitle = () => {
+    if (draft.titleOpen || draft.title) {
+      if (!draft.title.trim()) {
+        setDraft((d) => ({ ...d, titleOpen: false }));
+        composerRef.current?.focus();
+      } else {
+        titleInputRef.current?.focus();
+      }
+      return;
+    }
+    setDraft((d) => ({ ...d, titleOpen: true }));
+    window.requestAnimationFrame(() => titleInputRef.current?.focus());
   };
 
-  const uploadImages = async (files: File[]) => {
-    const imgs = files.filter((f) => f.type.startsWith('image/'));
-    if (!imgs.length) return;
+  const uploadAttachments = async (files: File[]) => {
+    if (!files.length) return;
     setUploadingImg(true);
     try {
-      const added = await Promise.all(imgs.map(async (f) => ({ sha256: (await api.uploadBlob(f, f.name || 'inbox-image.png')).sha256, name: f.name || 'image' })));
-      setDraft((d) => ({ ...d, images: [...d.images, ...added] }));
-      pushToast({ kind: 'success', message: added.length === 1 ? 'Image attached' : `${added.length} images attached` });
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Image upload failed: ${err instanceof Error ? err.message : String(err)}` });
-    } finally { setUploadingImg(false); }
+      await composerRef.current?.insertFiles(files);
+    } finally {
+      setUploadingImg(false);
+    }
   };
 
   const openInlineEdit = useCallback(
-    async (item: InboxItem) => {
+    (item: InboxItem) => {
       setCardMenu(null);
-      if (isSummaryHydrated) {
-        try {
-          const detail = await api.getNote(item.id);
-          const fullMd = detail.content_json
-            ? (await api.stringifyMarkdown(detail.content_json)).markdown
-            : detail.plain_text || '';
-          setEditing({
-            id: item.id,
-            title: detail.title || '',
-            body: fullMd.replace(/\r\n/g, '\n'),
-            saving: false,
-          });
-        } catch (err) {
-          pushToast({ kind: 'error', message: `Failed to load memo for editing: ${err instanceof Error ? err.message : String(err)}` });
-        }
-        return;
-      }
+      const baseMd = (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n');
+      const cached = getNoteCached?.(item.id);
+      const initialDoc = (cached?.content_json as JSONContent | undefined) ?? markdownToFallbackDoc(baseMd);
       setEditing({
         id: item.id,
         title: item.title || '',
-        body: (item.markdown || item.excerpt || '').replace(/\r\n/g, '\n'),
+        titleOpen: Boolean(item.title),
+        initialMarkdown: baseMd,
+        docJson: initialDoc,
+        docRev: 0,
+        bodyDirty: false,
         saving: false,
       });
+
+      if (!cached?.content_json && typeof api.getNote === 'function') {
+        void api
+          .getNote(item.id)
+          .then(async (detail) => {
+            if (!detail) return;
+            let fullMd = baseMd;
+            if (isSummaryHydrated && detail.content_json && typeof api.stringifyMarkdown === 'function') {
+              try {
+                fullMd = (await api.stringifyMarkdown(detail.content_json)).markdown.replace(/\r\n/g, '\n');
+              } catch {
+                fullMd = detail.plain_text || baseMd;
+              }
+            }
+            const nextDoc = (detail.content_json as JSONContent | undefined) ?? markdownToFallbackDoc(fullMd);
+            setEditing((cur) => {
+              if (!cur || cur.id !== item.id || cur.bodyDirty) return cur;
+              return {
+                ...cur,
+                title: cur.title || detail.title || '',
+                titleOpen: cur.titleOpen || Boolean(detail.title),
+                initialMarkdown: fullMd,
+                docJson: nextDoc,
+                docRev: cur.docRev + 1,
+              };
+            });
+          })
+          .catch(() => {
+            // Keep synchronous fallback document editable
+          });
+      }
     },
-    [api, isSummaryHydrated, pushToast],
+    [api, getNoteCached, isSummaryHydrated],
   );
 
   const handleToggleTodo = async (item: InboxItem, lineIdx: number, checked: boolean) => {
@@ -240,16 +285,37 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
 
   const handleCapture = async () => {
     const title = draft.title.trim();
-    const content = [draft.body.trim(), draft.images.map((i) => `![${i.name}](mote-blob://${i.sha256})`).join('\n')].filter(Boolean).join('\n\n');
-    if ((!content && !title) || capturing) return;
+    const docJson = composerRef.current?.getJSON() ?? EMPTY_RICH_DOC;
+    const bodyEmpty = composerRef.current?.isEmpty() ?? !draft.hasBody;
+    if ((bodyEmpty && !title) || capturing) return;
     setCapturing(true);
     try {
+      let mdContent = composerRef.current?.getPlainText().trim() || '';
+      if (!bodyEmpty && typeof api.stringifyMarkdown === 'function') {
+        try {
+          const res = await api.stringifyMarkdown(docJson);
+          if (typeof res?.markdown === 'string') mdContent = res.markdown.trim();
+        } catch {
+          // Fall back to plain text while still passing lossless content_json
+        }
+      }
       const pending = draft.tagInput.replace(/^#/, '').trim();
-      const tags = pending && !draft.tags.includes(pending) ? [...draft.tags, pending] : draft.tags;
-      await api.captureInbox({ title: title || undefined, content: content || title, tags, pinned: draft.pinned });
+      const inlineTags = extractInlineHashtagsFromDoc(docJson);
+      const tagSet = new Set<string>(draft.tags);
+      if (pending) tagSet.add(pending);
+      for (const t of inlineTags) tagSet.add(t);
+      const tags = Array.from(tagSet);
+
+      await api.captureInbox({
+        title: title || undefined,
+        content_json: !bodyEmpty ? docJson : undefined,
+        content: mdContent || title,
+        tags,
+        pinned: draft.pinned,
+      });
       clearWarmInboxCache();
       setDraft(EMPTY_DRAFT);
-      if (composerRef.current) composerRef.current.style.height = '34px';
+      composerRef.current?.clear();
       if (tab === 'stale') setTab('active');
       await refreshAll();
     } catch (err) {
@@ -261,10 +327,27 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
     if (!editing || editing.saving) return;
     setEditing((e) => (e ? { ...e, saving: true } : null));
     try {
-      const nextTitle = editing.title.trim(), nextBody = editing.body;
-      await api.updateNote(editing.id, { title: nextTitle, markdown: nextBody });
-      clearWarmInboxCache();
-      setStream((s) => ({ ...s, items: s.items.map((it) => (it.id === editing.id ? { ...it, title: nextTitle, markdown: nextBody, excerpt: nextBody } : it)) }));
+      const nextTitle = editing.title.trim();
+      if (!editing.bodyDirty) {
+        const nextBody = editing.initialMarkdown;
+        await api.updateNote(editing.id, { title: nextTitle, markdown: nextBody });
+        clearWarmInboxCache();
+        setStream((s) => ({ ...s, items: s.items.map((it) => (it.id === editing.id ? { ...it, title: nextTitle, markdown: nextBody, excerpt: nextBody } : it)) }));
+      } else {
+        const nextDoc = inlineEditorRef.current?.getJSON() ?? editing.docJson;
+        let nextMd = inlineEditorRef.current?.getPlainText() || '';
+        if (typeof api.stringifyMarkdown === 'function') {
+          try {
+            const res = await api.stringifyMarkdown(nextDoc);
+            if (typeof res?.markdown === 'string') nextMd = res.markdown;
+          } catch {
+            // Fall back to plain text while still sending content_json
+          }
+        }
+        await api.updateNote(editing.id, { title: nextTitle, content_json: nextDoc, markdown: nextMd });
+        clearWarmInboxCache();
+        setStream((s) => ({ ...s, items: s.items.map((it) => (it.id === editing.id ? { ...it, title: nextTitle, markdown: nextMd, excerpt: nextMd } : it)) }));
+      }
       setEditing(null);
       await refreshAll();
     } catch (err) {
@@ -419,8 +502,18 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isActivePane || e.defaultPrevented || commandPaletteOpen || shortcutsOpen || lintModalOpen || triageTargets || policyOpen || cardMenu || lightbox || editing) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
       if (e.key === 'Escape') {
-        if (draft.addingTag) setDraft((d) => ({ ...d, addingTag: false, tagInput: '' }));
+        if (searchOpen || searchQuery) {
+          e.preventDefault();
+          setSearchQuery('');
+          setSearchOpen(false);
+        } else if (draft.addingTag) setDraft((d) => ({ ...d, addingTag: false, tagInput: '' }));
         else if (batchMode || selectedIds.size) { e.preventDefault(); setBatchMode(false); setSelectedIds(new Set()); }
         else if (focusedId) { e.preventDefault(); setFocusedId(null); }
         return;
@@ -451,7 +544,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [batchMode, cardMenu, commandPaletteOpen, draft.addingTag, editing, focusedId, isActivePane, lightbox, lintModalOpen, navigate, openInlineEdit, orderedItems, policyOpen, selectedIds, selectedItems, shortcutsOpen, triageTargets]);
+  }, [batchMode, cardMenu, commandPaletteOpen, draft.addingTag, editing, focusedId, isActivePane, lightbox, lintModalOpen, navigate, openInlineEdit, orderedItems, policyOpen, searchOpen, searchQuery, selectedIds, selectedItems, shortcutsOpen, triageTargets]);
 
   const handleWikiLink = (target: string) => {
     const q = target.trim().toLowerCase();
@@ -473,7 +566,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
     return (q ? pool.filter((t) => t.toLowerCase().includes(q)) : pool).slice(0, 6);
   }, [allTagsInStream, draft.tagInput, draft.tags, workspace?.tags]);
 
-  const canCapture = Boolean(draft.body.trim() || draft.title.trim() || draft.images.length);
+  const canCapture = Boolean(draft.hasBody || draft.title.trim());
   const quickNoteHk = typeof window !== 'undefined' && window.moteDesktop?.isElectron ? formatAcceleratorDisplay(desktopSettings.quicknote_hotkey) : '';
   const iconBtnCls = 'inline-flex h-[24px] w-[24px] items-center justify-center rounded-[7px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer';
   const pillBtnCls = 'inline-flex h-[28px] shrink-0 items-center gap-1 rounded-full px-2.5 max-sm:px-2 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer';
@@ -497,6 +590,54 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
 
   const topbarRight = (
     <div className="flex items-center gap-[4px]">
+      {searchOpen || searchQuery ? (
+        <div className="mote-glass-pill mote-glass-input mote-fade-in inline-flex h-[34px] w-[176px] max-sm:w-[132px] items-center gap-1.5 rounded-full px-3 text-[12px]">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+          <input
+            ref={searchInputRef}
+            autoFocus
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setSearchQuery('');
+                setSearchOpen(false);
+              }
+            }}
+            placeholder="Filter Inbox…"
+            aria-label="Filter Inbox memos"
+            className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/75"
+          />
+          <button
+            type="button"
+            title="Clear search (Esc)"
+            aria-label="Clear search"
+            onClick={() => {
+              setSearchQuery('');
+              setSearchOpen(false);
+            }}
+            className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-testid="inbox-search-trigger"
+          aria-label="Search Inbox"
+          title={`Search Inbox (${modKey('CmdOrCtrl+F')})`}
+          onClick={() => {
+            setSearchOpen(true);
+            window.requestAnimationFrame(() => searchInputRef.current?.focus());
+          }}
+          className="mote-glass-pill inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+      )}
       <SegmentedGlassPill ariaLabel="Inbox filter" value={tab} onChange={setTab} defaultButtonClass="px-3 max-sm:px-2 text-[12px] max-sm:text-[11.5px]" activeTextClass="font-medium text-[var(--mote-fg)]" inactiveTextClass="font-medium text-[var(--mote-muted)] hover:text-[var(--mote-fg)]" options={[{ id: 'active', testId: 'inbox-tab-active', label: `Active${activeCount > 0 ? ` (${activeCount})` : ''}` }, { id: 'stale', testId: 'inbox-tab-stale', label: `Stale${staleCount > 0 ? ` (${staleCount})` : ''}` }, { id: 'all', testId: 'inbox-tab-all', label: 'All' }]} />
       <button type="button" data-testid="inbox-batch-toggle" disabled={orderedItems.length === 0 && !batchMode} aria-label={batchMode ? 'Exit batch selection' : 'Batch select memos'} title={batchMode ? 'Exit selection (Esc)' : 'Select memos for batch triage'} onClick={() => { setBatchMode(!batchMode); if (batchMode) setSelectedIds(new Set()); }} className={`${topBtnCls(batchMode)} min-w-[76px] max-sm:min-w-[34px] justify-center disabled:opacity-40 disabled:pointer-events-none`}>
         <CheckSquare className="h-3.5 w-3.5" /><span className="max-sm:hidden">{batchMode ? 'Done' : 'Select'}</span>
@@ -523,48 +664,76 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
 
       <div data-mote-scroll="primary" className={`flex-1 overflow-y-auto px-6 max-sm:px-3.5 pb-20 ${useGlobalTopbar ? 'pt-[74px]' : 'pt-6'}`} style={{ scrollbarGutter: 'stable' }}>
         <div className="mx-auto w-full max-w-[740px] space-y-4">
-          {/* Compact-by-Default Rich Capture Composer */}
+          {/* Calm Document-Grade Rich Capture Composer */}
           <div
             onDragOver={(e) => { if (Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); setDragActive(true); } }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false); }}
-            onDrop={(e) => { setDragActive(false); const files = Array.from(e.dataTransfer.files || []); if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); void uploadImages(files); } }}
-            className={`mote-card mote-focus-card rounded-[20px] px-4 py-3 transition-colors ${dragActive ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)]/30' : ''}`}
+            onDrop={(e) => { setDragActive(false); const files = Array.from(e.dataTransfer.files || []); if (files.length > 0) { e.preventDefault(); void uploadAttachments(files); } }}
+            className={`mote-card mote-focus-card rounded-[20px] px-4 py-3 ${dragActive ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)]/30' : ''}`}
           >
-            <input
-              type="text" data-testid="inbox-title-input" value={draft.title} placeholder="Title (optional)"
-              onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) { e.preventDefault(); void handleCapture(); }
-                else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); composerRef.current?.focus(); }
-                else if (e.key === 'Escape') e.currentTarget.blur();
-              }}
-              className="mb-1 w-full bg-transparent text-[14px] font-semibold leading-snug text-[var(--mote-fg)] placeholder:font-normal placeholder:text-[var(--mote-muted)]/50 outline-none"
-            />
-            <textarea
-              ref={composerRef} rows={1} data-testid="inbox-composer" value={draft.body} placeholder="Capture a thought… (#tags)"
-              onChange={(e) => { const v = e.target.value; setDraft((d) => ({ ...d, body: v })); resizeComposer(composerRef.current); }}
-              onPaste={(e) => { const imgs = Array.from(e.clipboardData?.items || []).filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter((f): f is File => Boolean(f)); if (imgs.length) { e.preventDefault(); void uploadImages(imgs); } }}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) { e.preventDefault(); void handleCapture(); }
-                else if (e.key === 'Escape') e.currentTarget.blur();
-                else handleListEnter(e, draft.body, (v) => setDraft((d) => ({ ...d, body: v })), resizeComposer);
-              }}
-              className="min-h-[34px] w-full resize-none bg-transparent text-[14px] leading-[1.6] text-[var(--mote-fg)] placeholder:text-[var(--mote-muted)]/65 outline-none"
-            />
-
-            {draft.images.length > 0 && (
-              <div data-testid="inbox-draft-images" className="mt-2 flex flex-wrap items-center gap-2">
-                {draft.images.map((img, idx) => (
-                  <div key={`${img.sha256}-${idx}`} className="group/thumb relative h-[56px] w-[56px] overflow-hidden rounded-[10px] border border-[var(--mote-border)] bg-[var(--mote-wash-subtle)]">
-                    <img src={api.blobUrl(img.sha256)} alt={img.name} className="h-full w-full object-cover" />
-                    <button type="button" aria-label={`Remove ${img.name}`} onClick={() => setDraft((d) => ({ ...d, images: d.images.filter((_, i) => i !== idx) }))} className="absolute top-1 right-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-black/65 text-white opacity-90 hover:bg-black cursor-pointer"><X className="h-2.5 w-2.5" /></button>
-                  </div>
-                ))}
+            {(draft.titleOpen || Boolean(draft.title)) && (
+              <div className="mote-fade-in mb-2 flex items-center gap-2 border-b border-[var(--mote-border)]/55 pb-2">
+                <input
+                  ref={titleInputRef}
+                  type="text"
+                  data-testid="inbox-title-input"
+                  value={draft.title}
+                  placeholder="Title"
+                  onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) { e.preventDefault(); void handleCapture(); }
+                    else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'ArrowDown') { e.preventDefault(); composerRef.current?.focus(); }
+                    else if (e.key === 'Backspace' && !draft.title) { e.preventDefault(); setDraft((d) => ({ ...d, titleOpen: false })); composerRef.current?.focus(); }
+                    else if (e.key === 'Escape') { e.currentTarget.blur(); if (!draft.title.trim()) setDraft((d) => ({ ...d, titleOpen: false })); }
+                  }}
+                  className="min-w-0 flex-1 bg-transparent text-[15.5px] font-semibold tracking-[-0.01em] leading-snug text-[var(--mote-fg)] placeholder:font-medium placeholder:text-[var(--mote-placeholder)] outline-none"
+                />
+                <button
+                  type="button"
+                  title={draft.title ? 'Clear title' : 'Hide title'}
+                  aria-label={draft.title ? 'Clear title' : 'Hide title'}
+                  onClick={() => {
+                    setDraft((d) => ({ ...d, title: '', titleOpen: false }));
+                    composerRef.current?.focus();
+                  }}
+                  className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)]/75 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
               </div>
             )}
 
-            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--mote-border)]/60 pt-2">
-              <div className="relative flex flex-wrap items-center gap-1.5">
+            <InboxRichEditor
+              ref={composerRef}
+              testId="inbox-composer"
+              placeholder="Write a thought, type / for blocks, [[ to link, or @ for dates…"
+              onChange={(_doc, empty) => setDraft((d) => (d.hasBody === !empty ? d : { ...d, hasBody: !empty }))}
+              onSubmit={() => void handleCapture()}
+              onBackspaceAtStart={() => {
+                if (!draft.titleOpen && !draft.title) return false;
+                titleInputRef.current?.focus();
+                const len = titleInputRef.current?.value.length ?? 0;
+                titleInputRef.current?.setSelectionRange(len, len);
+                return true;
+              }}
+            />
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--mote-border)]/60 pt-2">
+              <div className="relative flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="inbox-title-toggle"
+                  title={draft.titleOpen || draft.title ? 'Edit or hide title' : 'Add a title'}
+                  onClick={toggleComposerTitle}
+                  className={`inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                    draft.titleOpen || draft.title
+                      ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
+                      : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                  }`}
+                >
+                  <Type className="h-3 w-3" />
+                  <span>Title</span>
+                </button>
                 {draft.tags.map((t) => (
                   <span key={t} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${tagColorClass(t)}`}>
                     #{t}<button type="button" title={`Remove #${t}`} onClick={() => setDraft((d) => ({ ...d, tags: d.tags.filter((x) => x !== t) }))} className="opacity-60 hover:opacity-100 cursor-pointer"><X className="h-2.5 w-2.5" /></button>
@@ -582,9 +751,19 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
                 ) : (
                   <button type="button" title="Add tag to memo" onClick={() => setDraft((d) => ({ ...d, addingTag: true }))} className="inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.5px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"><Hash className="h-3 w-3" /><span>Tag</span></button>
                 )}
-                <button type="button" title="Insert checklist item" aria-label="Insert checklist item" onClick={insertChecklistAtCursor} className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"><ListTodo className="h-3.5 w-3.5" /></button>
-                <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { const f = Array.from(e.target.files || []); if (f.length) void uploadImages(f); e.target.value = ''; }} />
-                <button type="button" disabled={uploadingImg} title={`Attach image (or paste with ${modKey('CmdOrCtrl+V')})`} aria-label="Attach image" onClick={() => fileInputRef.current?.click()} className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer disabled:opacity-45"><ImagePlus className="h-3.5 w-3.5" /></button>
+                <button
+                  type="button"
+                  data-testid="inbox-slash-trigger"
+                  title="Insert block — headings, table, code, callout, math (/)"
+                  aria-label="Insert block"
+                  onClick={() => composerRef.current?.openSlashMenu()}
+                  className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full font-mono text-[12px] font-semibold text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  /
+                </button>
+                <button type="button" title="Insert checklist item" aria-label="Insert checklist item" onClick={() => composerRef.current?.insertChecklist()} className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"><ListTodo className="h-3.5 w-3.5" /></button>
+                <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => { const f = Array.from(e.target.files || []); if (f.length) void uploadAttachments(f); e.target.value = ''; }} />
+                <button type="button" disabled={uploadingImg} title={`Attach image or file (or paste with ${modKey('CmdOrCtrl+V')})`} aria-label="Attach image or file" onClick={() => fileInputRef.current?.click()} className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer disabled:opacity-45"><Paperclip className="h-3.5 w-3.5" /></button>
                 <button type="button" title={draft.pinned ? 'Starred (exempt from expiration)' : 'Star to exempt from expiration'} aria-label={draft.pinned ? 'Remove star' : 'Star memo'} onClick={() => setDraft((d) => ({ ...d, pinned: !d.pinned }))} className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-full transition-colors cursor-pointer ${draft.pinned ? 'bg-amber-500/15 text-amber-500' : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'}`}><Star className="h-3.5 w-3.5" fill={draft.pinned ? 'currentColor' : 'none'} /></button>
               </div>
               <button type="button" data-testid="inbox-capture-btn" title={`Capture memo (${modKey('CmdOrCtrl+↵')})`} disabled={!canCapture || capturing} onClick={() => void handleCapture()} className="inline-flex items-center gap-1.5 rounded-full bg-[var(--mote-accent)] px-3.5 py-1.5 text-[12px] font-medium text-white shadow-sm transition-opacity hover:opacity-92 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed">
@@ -608,11 +787,11 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
             <div className="py-12 text-center text-[13px] text-[var(--mote-muted)]">Loading Inbox…</div>
           ) : orderedItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center">
-              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--mote-wash-hover)] text-[var(--mote-muted)]"><Inbox className="h-5 w-5" /></div>
-              <div className="text-[14px] font-semibold text-[var(--mote-fg)]">{tagFilter ? `No memos tagged #${tagFilter}` : tab === 'stale' ? 'No Stale Memos' : 'Inbox Zero'}</div>
-              <p className="mt-1 max-w-[360px] text-[12.5px] text-[var(--mote-muted)]">{tagFilter ? 'Clear the tag filter to view other memos in Inbox.' : tab === 'stale' ? 'Everything you captured has been filed or is still fresh.' : quickNoteHk ? `Capture quick thoughts above or press ${quickNoteHk} anywhere. File keepers into a Folder or Collection anytime.` : 'Capture quick thoughts above. File keepers into a Folder or Collection anytime.'}</p>
-              <button type="button" onClick={() => (tagFilter ? setTagFilter('') : tab === 'stale' && activeCount > 0 ? setTab('active') : composerRef.current?.focus())} className="mote-glass-pill mt-4 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer">
-                {tagFilter ? 'Clear filter' : tab === 'stale' && activeCount > 0 ? `View Active (${activeCount})` : 'Write a memo'}
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--mote-wash-hover)] text-[var(--mote-muted)]">{searchQuery.trim() ? <Search className="h-5 w-5" /> : <Inbox className="h-5 w-5" />}</div>
+              <div className="text-[14px] font-semibold text-[var(--mote-fg)]">{searchQuery.trim() ? `No memos matching “${searchQuery.trim()}”` : tagFilter ? `No memos tagged #${tagFilter}` : tab === 'stale' ? 'No Stale Memos' : 'Inbox Zero'}</div>
+              <p className="mt-1 max-w-[360px] text-[12.5px] text-[var(--mote-muted)]">{searchQuery.trim() ? 'Try another keyword or clear the search filter.' : tagFilter ? 'Clear the tag filter to view other memos in Inbox.' : tab === 'stale' ? 'Everything you captured has been filed or is still fresh.' : quickNoteHk ? `Capture quick thoughts above or press ${quickNoteHk} anywhere. File keepers into a Folder or Collection anytime.` : 'Capture quick thoughts above. File keepers into a Folder or Collection anytime.'}</p>
+              <button type="button" onClick={() => (searchQuery.trim() ? (setSearchQuery(''), setSearchOpen(false)) : tagFilter ? setTagFilter('') : tab === 'stale' && activeCount > 0 ? setTab('active') : composerRef.current?.focus())} className="mote-glass-pill mt-4 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer">
+                {searchQuery.trim() ? 'Clear search' : tagFilter ? 'Clear filter' : tab === 'stale' && activeCount > 0 ? `View Active (${activeCount})` : 'Write a memo'}
               </button>
             </div>
           ) : (
@@ -636,7 +815,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
                           ref={(el) => { if (el) cardRefs.current.set(item.id, el); else cardRefs.current.delete(item.id); }}
                           data-testid="inbox-card" data-focused={isFocused ? 'true' : undefined} data-selected={isSelected ? 'true' : undefined}
                           onMouseEnter={() => void prefetchNote(item.id)}
-                          className={`mote-card mote-focus-card group rounded-[18px] px-4 py-3.5 transition-colors ${isSelected ? 'border-[var(--mote-accent)]/65 bg-[var(--mote-accent-soft)]/25' : isFocused ? 'ring-2 ring-[var(--mote-accent)]/50' : isStale && !isEditing ? 'border-amber-500/35 hover:border-amber-500/60 dark:border-amber-400/30 dark:hover:border-amber-400/55' : ''}`}
+                          className={`mote-card mote-focus-card group rounded-[18px] px-4 py-3.5 ${!isEditing ? 'hover:-translate-y-[1.5px] hover:border-[var(--mote-border-strong)]' : ''} ${isSelected ? 'border-[var(--mote-accent)]/65 bg-[var(--mote-accent-soft)]/25' : isFocused ? 'ring-2 ring-[var(--mote-accent)]/50' : isStale && !isEditing ? 'border-amber-500/35 hover:border-amber-500/60 dark:border-amber-400/30 dark:hover:border-amber-400/55' : ''}`}
                         >
                           <div className="mb-1.5 flex min-h-[26px] items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-2 text-[11.5px] text-[var(--mote-muted)]">
@@ -650,6 +829,21 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
 
                             {isEditing ? (
                               <div className="mote-fade-in flex shrink-0 items-center gap-1">
+                                {!editing.titleOpen && !editing.title && (
+                                  <button
+                                    type="button"
+                                    data-testid="inbox-inline-title-toggle"
+                                    title="Add a title"
+                                    onClick={() => {
+                                      setEditing((ed) => (ed ? { ...ed, titleOpen: true } : null));
+                                      window.requestAnimationFrame(() => inlineTitleRef.current?.focus());
+                                    }}
+                                    className="inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                                  >
+                                    <Type className="h-3 w-3" />
+                                    <span>Title</span>
+                                  </button>
+                                )}
                                 <button type="button" title="Open in full editor" aria-label="Open in full editor" onClick={() => navigate({ kind: 'note', noteId: item.id })} className={iconBtnCls}><ExternalLink className="h-3.5 w-3.5" /></button>
                                 <button type="button" title="Cancel editing (Esc)" onClick={() => setEditing(null)} className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">Cancel</button>
                                 <button type="button" data-testid="inbox-inline-save" title={`Save changes (${modKey('CmdOrCtrl+↵')})`} disabled={editing.saving} onClick={() => void saveEdit()} className="inline-flex h-[24px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-50 cursor-pointer">
@@ -672,9 +866,57 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
                           </div>
 
                           {isEditing ? (
-                            <div className="mote-fade-in space-y-1.5" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEditing(null); } else if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) { e.preventDefault(); void saveEdit(); } }}>
-                              <input type="text" autoFocus data-testid="inbox-inline-title" value={editing.title} onChange={(e) => setEditing((ed) => (ed ? { ...ed, title: e.target.value } : null))} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.currentTarget.parentElement?.querySelector('textarea')?.focus(); } }} placeholder="Title (optional)" className="w-full bg-transparent text-[14px] font-semibold leading-snug text-[var(--mote-fg)] placeholder:font-normal placeholder:text-[var(--mote-muted)]/55 outline-none" />
-                              <textarea data-testid="inbox-inline-body" rows={Math.max(2, Math.min(12, editing.body.split('\n').length))} value={editing.body} onChange={(e) => setEditing((ed) => (ed ? { ...ed, body: e.target.value } : null))} onKeyDown={(e) => handleListEnter(e, editing.body, (v) => setEditing((ed) => (ed ? { ...ed, body: v } : null)))} placeholder="Write your memo…" className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--mote-fg)]/92 placeholder:text-[var(--mote-muted)]/55 outline-none" />
+                            <div className="mote-fade-in space-y-2">
+                              {(editing.titleOpen || Boolean(editing.title)) && (
+                                <div className="flex items-center gap-2 border-b border-[var(--mote-border)]/55 pb-1.5">
+                                  <input
+                                    ref={inlineTitleRef}
+                                    type="text"
+                                    autoFocus={Boolean(editing.title)}
+                                    data-testid="inbox-inline-title"
+                                    value={editing.title}
+                                    onChange={(e) => setEditing((ed) => (ed ? { ...ed, title: e.target.value } : null))}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEditing(null); }
+                                      else if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key.toLowerCase() === 's')) { e.preventDefault(); void saveEdit(); }
+                                      else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'ArrowDown') { e.preventDefault(); inlineEditorRef.current?.focus(); }
+                                      else if (e.key === 'Backspace' && !editing.title) { e.preventDefault(); setEditing((ed) => (ed ? { ...ed, titleOpen: false } : null)); inlineEditorRef.current?.focus(); }
+                                    }}
+                                    placeholder="Title"
+                                    className="min-w-0 flex-1 bg-transparent text-[15px] font-semibold tracking-[-0.01em] leading-snug text-[var(--mote-fg)] placeholder:font-medium placeholder:text-[var(--mote-placeholder)] outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    title={editing.title ? 'Clear title' : 'Hide title'}
+                                    aria-label={editing.title ? 'Clear title' : 'Hide title'}
+                                    onClick={() => {
+                                      setEditing((ed) => (ed ? { ...ed, title: '', titleOpen: false } : null));
+                                      inlineEditorRef.current?.focus();
+                                    }}
+                                    className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)]/75 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                              <InboxRichEditor
+                                ref={inlineEditorRef}
+                                testId="inbox-inline-body"
+                                initialContent={editing.docJson}
+                                contentRevision={editing.docRev}
+                                autoFocus={!editing.title}
+                                placeholder="Write your memo, type / for blocks…"
+                                onChange={(doc) => setEditing((ed) => (ed ? { ...ed, docJson: doc, bodyDirty: true } : null))}
+                                onSubmit={() => void saveEdit()}
+                                onEscape={() => setEditing(null)}
+                                onBackspaceAtStart={() => {
+                                  if (!editing.titleOpen && !editing.title) return false;
+                                  inlineTitleRef.current?.focus();
+                                  const len = inlineTitleRef.current?.value.length ?? 0;
+                                  inlineTitleRef.current?.setSelectionRange(len, len);
+                                  return true;
+                                }}
+                              />
                             </div>
                           ) : (
                             <div onClick={(e) => (batchMode ? toggleSelect(item.id, e.shiftKey) : navigate({ kind: 'note', noteId: item.id }))} className="cursor-pointer space-y-1.5">

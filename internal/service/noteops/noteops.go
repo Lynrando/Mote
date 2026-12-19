@@ -540,6 +540,54 @@ func (s *Service) loadWorkspaceMetadata(ctx context.Context) (*workspaceSnapshot
 	return s.loadWorkspaceWithMode(ctx, true)
 }
 
+// loadFullNotesByIDs selectively hydrates full model.Note rows (including ContentJSON and PlainText)
+// for a bounded subset of note IDs after a metadata-only workspace scan.
+func (s *Service) loadFullNotesByIDs(ctx context.Context, ids []string) (map[string]model.Note, error) {
+	out := make(map[string]model.Note, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	if batcher, ok := s.store.(notesBatchLister); ok {
+		const chunkSize = 400
+		for start := 0; start < len(unique); start += chunkSize {
+			end := min(start+chunkSize, len(unique))
+			rows, err := batcher.ListNotesByIDs(ctx, unique[start:end])
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range rows {
+				out[n.ID] = n
+			}
+		}
+		return out, nil
+	}
+	for _, id := range unique {
+		full, err := s.store.GetNote(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if full != nil {
+			out[full.ID] = *full
+		}
+	}
+	return out, nil
+}
+
 type selectiveSearchStore interface {
 	LoadWorkspaceSchemaRaw(ctx context.Context) ([]model.Database, []model.Folder, []model.PropertyDefinition, error)
 	LoadNotesMetadataAndTagValsByIDs(ctx context.Context, ids []string) ([]model.Note, []model.NotePropertyValue, map[string]string, error)

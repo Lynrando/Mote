@@ -4,6 +4,7 @@ import path from 'node:path';
 import { APP_ORIGIN } from './protocol';
 
 const QUICKNOTE_IDLE_RECLAIM_MS = 300_000; // Keep QuickNote warm for 5 min (Spotlight-instant), then reclaim to 0 MB RAM
+const MAIN_IDLE_RECLAIM_MS = Math.max(1000, Number(process.env.MOTE_MAIN_IDLE_RECLAIM_MS) || 300_000); // Reclaim hidden main window after 5 min idle to drop Renderer to 0 MB
 
 export interface WindowManagerOptions {
   preloadPath: string;
@@ -17,6 +18,10 @@ export interface WindowManagerOptions {
 export class WindowManager {
   private opts: WindowManagerOptions;
   private mainWin: BrowserWindow | null = null;
+  private mainIdleTimer: NodeJS.Timeout | null = null;
+  private mainWasReclaimed = false;
+  private mainRendererReady = false;
+  private pendingMainDeepLinks: string[] = [];
   private quickNoteWin: BrowserWindow | null = null;
   private quickNoteIdleTimer: NodeJS.Timeout | null = null;
   private pinnedWins = new Map<string, BrowserWindow>();
@@ -29,10 +34,15 @@ export class WindowManager {
 
   setQuitting(val: boolean): void {
     this.quitting = val;
+    if (val) {
+      this.clearMainIdleTimer();
+      this.clearQuickNoteIdleTimer();
+    }
   }
 
   setHideOnClose(val: boolean): void {
     this.opts.hideOnClose = val;
+    if (!val) this.clearMainIdleTimer();
   }
 
   setSpellcheck(enabled: boolean): void {
@@ -97,8 +107,37 @@ export class WindowManager {
   }
 
   openNoteInMain(noteId: string): void {
-    const main = this.createOrFocusMain();
-    main.webContents.send('mote:deep-link', `mote://note/${encodeURIComponent(noteId)}`);
+    this.sendDeepLinkToMain(`mote://note/${encodeURIComponent(noteId)}`);
+  }
+
+  sendDeepLinkToMain(rawUrl: string): void {
+    this.clearMainIdleTimer();
+    if (this.mainWin && !this.mainWin.isDestroyed()) {
+      if (this.mainWin.isMinimized()) this.mainWin.restore();
+      this.mainWin.show();
+      this.mainWin.focus();
+      if (this.mainRendererReady && !this.mainWin.webContents.isLoading()) {
+        this.mainWin.webContents.send('mote:deep-link', rawUrl);
+      } else {
+        this.pendingMainDeepLinks.push(rawUrl);
+      }
+      return;
+    }
+    this.pendingMainDeepLinks.push(rawUrl);
+    this.createOrFocusMain({ skipResume: true });
+  }
+
+  notifyMainRendererReady(sender: Electron.WebContents): void {
+    if (!this.mainWin || this.mainWin.isDestroyed() || this.mainWin.webContents !== sender) return;
+    this.mainRendererReady = true;
+    if (this.pendingMainDeepLinks.length > 0) {
+      const links = this.pendingMainDeepLinks.splice(0);
+      for (const u of links) {
+        if (!this.mainWin.isDestroyed()) {
+          this.mainWin.webContents.send('mote:deep-link', u);
+        }
+      }
+    }
   }
 
   getMainWindow(): BrowserWindow | null {
@@ -133,14 +172,14 @@ export class WindowManager {
     return `${APP_ORIGIN}/index.html${clean}`;
   }
 
-  private sharedWebPreferences(isPrimary = false): Electron.WebPreferences {
+  private sharedWebPreferences(): Electron.WebPreferences {
     return {
       preload: this.opts.preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       spellcheck: Boolean(this.opts.spellcheck),
-      backgroundThrottling: !isPrimary,
+      backgroundThrottling: true,
       v8CacheOptions: 'code',
     };
   }
@@ -283,7 +322,34 @@ export class WindowManager {
     }
   }
 
-  createOrFocusMain(): BrowserWindow {
+  private clearMainIdleTimer(): void {
+    if (this.mainIdleTimer) {
+      clearTimeout(this.mainIdleTimer);
+      this.mainIdleTimer = null;
+    }
+  }
+
+  private scheduleMainIdleReclaim(): void {
+    this.clearMainIdleTimer();
+    if (process.env.MOTE_E2E || process.env.MOTE_BENCH_OUT) return;
+    this.mainIdleTimer = setTimeout(() => {
+      this.mainIdleTimer = null;
+      const win = this.mainWin;
+      if (this.quitting || !win || win.isDestroyed() || win.isVisible()) return;
+      if (win.isDocumentEdited()) {
+        // Defer reclaim while a save error is flagged on the window
+        this.scheduleMainIdleReclaim();
+        return;
+      }
+      this.mainWasReclaimed = true;
+      this.mainRendererReady = false;
+      win.destroy();
+      this.mainWin = null;
+    }, MAIN_IDLE_RECLAIM_MS);
+  }
+
+  createOrFocusMain(opts?: { skipResume?: boolean }): BrowserWindow {
+    this.clearMainIdleTimer();
     if (this.mainWin && !this.mainWin.isDestroyed()) {
       if (this.mainWin.isMinimized()) this.mainWin.restore();
       this.mainWin.show();
@@ -291,6 +357,9 @@ export class WindowManager {
       return this.mainWin;
     }
 
+    const shouldResume = this.mainWasReclaimed && !opts?.skipResume;
+    this.mainWasReclaimed = false;
+    this.mainRendererReady = false;
     const saved = this.loadSavedMainBounds();
 
     const win = new BrowserWindow({
@@ -312,7 +381,7 @@ export class WindowManager {
             visualEffectState: 'active' as const,
           }
         : {}),
-      webPreferences: this.sharedWebPreferences(true),
+      webPreferences: this.sharedWebPreferences(),
     });
 
     this.mainWin = win;
@@ -328,6 +397,8 @@ export class WindowManager {
     };
     win.on('resize', scheduleSaveBounds);
     win.on('move', scheduleSaveBounds);
+    win.on('show', () => this.clearMainIdleTimer());
+    win.on('focus', () => this.clearMainIdleTimer());
 
     win.once('ready-to-show', () => {
       if (saved.maximized) win.maximize();
@@ -339,16 +410,22 @@ export class WindowManager {
       this.saveMainBounds(win);
       if (!this.quitting && this.opts.hideOnClose && process.platform === 'darwin') {
         event.preventDefault();
-        win.hide();
+        if (!win.isDestroyed()) {
+          win.webContents.send('mote:window-command', 'window-hidden');
+          win.hide();
+          this.scheduleMainIdleReclaim();
+        }
       }
     });
 
     win.on('closed', () => {
       if (boundsTimer) clearTimeout(boundsTimer);
+      this.clearMainIdleTimer();
+      this.mainRendererReady = false;
       this.mainWin = null;
     });
 
-    void win.loadURL(this.routeUrl('/'));
+    void win.loadURL(this.routeUrl(shouldResume ? '/?resume=1' : '/'));
     return win;
   }
 
@@ -602,6 +679,9 @@ export class WindowManager {
   }
 
   destroyAllSecondary(): void {
+    this.clearMainIdleTimer();
+    this.mainWasReclaimed = false;
+    this.pendingMainDeepLinks = [];
     this.clearQuickNoteIdleTimer();
     if (this.quickNoteWin && !this.quickNoteWin.isDestroyed()) {
       this.quickNoteWin.destroy();

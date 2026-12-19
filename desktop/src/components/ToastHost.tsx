@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Info, OctagonX, RotateCcw, X } from 'lucide-react';
 
 export interface ToastItem {

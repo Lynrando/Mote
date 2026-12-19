@@ -1,4 +1,3 @@
-import React from 'react';
 import type { Editor } from '@tiptap/react';
 import { Columns2, Minus, Plus, Rows3, Table2, Trash2 } from 'lucide-react';
 

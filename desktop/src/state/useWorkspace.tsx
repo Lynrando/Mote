@@ -14,22 +14,87 @@ import type {
 } from '../types/mote';
 import type { ToastItem } from '../components/ToastHost';
 import {
+  clearAllWarmViewCaches,
   clearNotePreviewCache,
   clearWarmCollectionTemplatesCache,
-  clearWarmGraphCache,
   clearWarmInboxCache,
   clearWarmNoteRefsCache,
   clearWarmSkillsCache,
   clearWarmWhiteboardCache,
+  markWarmGraphStale,
+  trimWarmCachesForBackground,
 } from './viewWarmCaches';
+import { useWorkspaceBenchmarkBridge } from './workspaceBench';
+
+export const RESUME_ROUTE_STORAGE_KEY = 'mote:resume-route:v1';
+
+export function readResumedRoute(): AppRoute | undefined {
+  if (typeof window === 'undefined' || !window.localStorage) return undefined;
+  try {
+    const raw = window.localStorage.getItem(RESUME_ROUTE_STORAGE_KEY);
+    if (!raw) return undefined;
+    const p = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!p || typeof p !== 'object' || typeof p.kind !== 'string') return undefined;
+    switch (p.kind) {
+      case 'home':
+        return {
+          kind: 'home',
+          folderId: typeof p.folderId === 'string' ? p.folderId : p.folderId === null ? null : undefined,
+          tag: typeof p.tag === 'string' ? p.tag : p.tag === null ? null : undefined,
+          filter: p.filter === 'all' || p.filter === 'favorites' || p.filter === 'tags' ? p.filter : undefined,
+        };
+      case 'inbox':
+        return { kind: 'inbox' };
+      case 'skills':
+        return { kind: 'skills' };
+      case 'note':
+        if (typeof p.noteId !== 'string' || !p.noteId) return { kind: 'home' };
+        return {
+          kind: 'note',
+          noteId: p.noteId,
+          heading: typeof p.heading === 'string' ? p.heading : undefined,
+          blockId: typeof p.blockId === 'string' ? p.blockId : undefined,
+        };
+      case 'collection':
+        if (typeof p.collectionId !== 'string' || !p.collectionId) return { kind: 'home' };
+        return {
+          kind: 'collection',
+          collectionId: p.collectionId,
+          viewId: typeof p.viewId === 'string' ? p.viewId : undefined,
+          recordId: typeof p.recordId === 'string' ? p.recordId : undefined,
+        };
+      case 'whiteboard':
+        if (typeof p.whiteboardId !== 'string' || !p.whiteboardId) return { kind: 'home' };
+        return { kind: 'whiteboard', whiteboardId: p.whiteboardId };
+      case 'graph':
+        return { kind: 'graph', focusId: typeof p.focusId === 'string' ? p.focusId : undefined };
+      case 'settings': {
+        const validTabs = ['appearance', 'workspace', 'sync', 'shortcuts', 'trash', 'data', 'about'] as const;
+        const tab = validTabs.find((t) => t === p.tab);
+        return { kind: 'settings', tab };
+      }
+      case 'hidden':
+      default:
+        // Privacy guard: never auto-reopen Hidden Space after window reclaim
+        return { kind: 'home' };
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function clearResumedRoute(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(RESUME_ROUTE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export function clearAllViewWarmCaches(): void {
-  clearWarmInboxCache();
-  clearWarmSkillsCache();
-  clearWarmCollectionTemplatesCache();
-  clearWarmWhiteboardCache();
-  clearWarmNoteRefsCache();
-  clearWarmGraphCache();
+  clearAllWarmViewCaches();
   clearNotePreviewCache(true);
 }
 
@@ -105,6 +170,8 @@ interface WorkspaceContextValue {
   isDark: boolean;
   route: AppRoute;
   splitRoute: AppRoute | null;
+  activePane: 'primary' | 'secondary';
+  setActivePane: (pane: 'primary' | 'secondary') => void;
   canGoBack: boolean;
   canGoForward: boolean;
   commandPaletteOpen: boolean;
@@ -265,6 +332,30 @@ export function WorkspaceProvider({
   const [lastEvent, setLastEvent] = useState<ChangeEvent | null>(null);
 
   const route = nav.history[nav.idx] ?? { kind: 'home' };
+  const routeRef = useRef<AppRoute>(route);
+  routeRef.current = route;
+  const splitRouteRef = useRef<AppRoute | null>(splitRoute);
+  splitRouteRef.current = splitRoute;
+  const [activePane, setActivePane] = useState<'primary' | 'secondary'>('primary');
+  const activePaneRef = useRef<'primary' | 'secondary'>(activePane);
+  activePaneRef.current = activePane;
+
+  useEffect(() => {
+    if (!splitRoute && activePane !== 'primary') {
+      setActivePane('primary');
+    }
+  }, [activePane, splitRoute]);
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const safeRoute: AppRoute = route.kind === 'hidden' ? { kind: 'home' } : route;
+        window.localStorage.setItem(RESUME_ROUTE_STORAGE_KEY, JSON.stringify(safeRoute));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [route]);
 
   const isDark = useMemo(() => {
     if (prefs.theme_mode === 'dark') return true;
@@ -287,15 +378,96 @@ export function WorkspaceProvider({
     return () => mq.removeEventListener('change', listener);
   }, []);
 
+  const inflightWorkspaceRef = useRef<Promise<WorkspaceSnapshot> | null>(null);
+  const lastWorkspaceFetchStartRef = useRef<number>(0);
+  const latestSseMutationAtRef = useRef<number>(0);
+
   const setNoteCached = useCallback((detail: NoteDetail) => {
     const cache = noteCacheRef.current;
     cache.delete(detail.id);
     cache.set(detail.id, detail);
-    if (cache.size > 32) {
+    if (cache.size > 16) {
       const oldest = cache.keys().next().value;
       if (oldest) cache.delete(oldest);
     }
+    setWorkspace((prev) => {
+      if (!prev) return prev;
+      const idx = prev.notes.findIndex((n) => n.id === detail.id);
+      if (idx === -1) return prev;
+      const cur = prev.notes[idx];
+      const nextFolderId = detail.folder_id ?? null;
+      const curFolderId = cur.folder_id ?? null;
+      const nextCover = detail.cover_blob_hash ?? '';
+      const curCover = cur.cover_blob_hash ?? '';
+      if (
+        cur.title === detail.title &&
+        cur.excerpt === detail.excerpt &&
+        cur.updated_at === detail.updated_at &&
+        Boolean(cur.pinned) === Boolean(detail.pinned) &&
+        curFolderId === nextFolderId &&
+        curCover === nextCover
+      ) {
+        return prev;
+      }
+      const nextNotes = prev.notes.slice();
+      nextNotes[idx] = {
+        ...cur,
+        title: detail.title,
+        excerpt: detail.excerpt,
+        updated_at: detail.updated_at,
+        pinned: detail.pinned,
+        folder_id: detail.folder_id,
+        cover_blob_hash: detail.cover_blob_hash,
+      };
+      return { ...prev, notes: nextNotes };
+    });
   }, []);
+
+  const trimMemoryForBackground = useCallback(() => {
+    const keepIds = new Set<string>();
+    const curRoute = routeRef.current;
+    const curSplit = splitRouteRef.current;
+    if (curRoute.kind === 'note') keepIds.add(curRoute.noteId);
+    if (curSplit?.kind === 'note') keepIds.add(curSplit.noteId);
+    for (const key of Array.from(noteCacheRef.current.keys())) {
+      if (!keepIds.has(key)) noteCacheRef.current.delete(key);
+    }
+    trimWarmCachesForBackground(36);
+    window.moteDesktop?.clearMemoryCache();
+  }, []);
+
+  useEffect(() => {
+    let hideTimer: number | null = null;
+    const cancelTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      cancelTimer();
+      if (document.visibilityState === 'hidden') {
+        hideTimer = window.setTimeout(() => {
+          hideTimer = null;
+          trimMemoryForBackground();
+        }, 30_000);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const offCmd = window.moteDesktop?.onWindowCommand((cmd) => {
+      if (cmd === 'window-hidden') {
+        cancelTimer();
+        trimMemoryForBackground();
+      } else if (cmd === 'privacy-lock') {
+        clearResumedRoute();
+      }
+    });
+    return () => {
+      cancelTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      offCmd?.();
+    };
+  }, [trimMemoryForBackground]);
 
   const getNoteCached = useCallback((id: string): NoteDetail | undefined => {
     const cache = noteCacheRef.current;
@@ -351,14 +523,31 @@ export function WorkspaceProvider({
     setPaletteOpenRaw(open);
   }, []);
 
+  const fetchWorkspaceShared = useCallback((): Promise<WorkspaceSnapshot> => {
+    if (inflightWorkspaceRef.current) return inflightWorkspaceRef.current;
+    lastWorkspaceFetchStartRef.current = Date.now();
+    const pending = apiRef.current
+      .getWorkspace()
+      .then((ws) => {
+        setWorkspace(ws);
+        return ws;
+      })
+      .finally(() => {
+        if (inflightWorkspaceRef.current === pending) {
+          inflightWorkspaceRef.current = null;
+        }
+      });
+    inflightWorkspaceRef.current = pending;
+    return pending;
+  }, []);
+
   const refreshWorkspace = useCallback(async () => {
     try {
-      const ws = await apiRef.current.getWorkspace();
-      setWorkspace(ws);
+      await fetchWorkspaceShared();
     } catch (err) {
       pushToast({ kind: 'error', message: `Failed to sync workspace: ${err instanceof Error ? err.message : String(err)}` });
     }
-  }, [pushToast]);
+  }, [fetchWorkspaceShared, pushToast]);
 
   const refreshRelayStatus = useCallback(async () => {
     try {
@@ -421,7 +610,14 @@ export function WorkspaceProvider({
         : rawNext.kind === 'home' && rawNext.folderId === SYS_FOLDER_INBOX_ID
           ? { kind: 'inbox' }
           : rawNext;
-    if (opts?.split) {
+    if (
+      opts?.split === true ||
+      (opts?.split === undefined &&
+        splitRouteRef.current &&
+        activePaneRef.current === 'secondary' &&
+        next.kind !== 'settings' &&
+        next.kind !== 'hidden')
+    ) {
       setSplitRoute(next);
       return;
     }
@@ -573,15 +769,14 @@ export function WorkspaceProvider({
   const loadAllFromSidecar = useCallback(async () => {
     const api = apiRef.current;
     const skipDesktopOnly = isNonElectronHost();
-    const [ws, loadedPrefs, ds, vaultsRes, meta, relayRes] = await Promise.all([
-      api.getWorkspace(),
+    const [, loadedPrefs, ds, vaultsRes, meta, relayRes] = await Promise.all([
+      fetchWorkspaceShared(),
       api.getUIPrefs().catch(() => DEFAULT_PREFS),
       skipDesktopOnly ? Promise.resolve(DEFAULT_DESKTOP_SETTINGS) : api.getDesktopSettings().catch(() => DEFAULT_DESKTOP_SETTINGS),
       skipDesktopOnly ? Promise.resolve(null) : api.getVaults().catch(() => null),
       api.getMeta().catch(() => null),
       api.getRelayStatus().catch(() => null),
     ]);
-    setWorkspace(ws);
     setPrefs({ ...DEFAULT_PREFS, ...loadedPrefs });
     if (!skipDesktopOnly) {
       setDesktopSettings({ ...DEFAULT_DESKTOP_SETTINGS, ...ds });
@@ -613,6 +808,7 @@ export function WorkspaceProvider({
         noteCacheRef.current.clear();
         inflightNoteRef.current.clear();
         clearAllViewWarmCaches();
+        clearResumedRoute();
         setNav({ history: [{ kind: 'home' }], idx: 0 });
         setSplitRoute(null);
         await loadAllFromSidecar();
@@ -671,22 +867,24 @@ export function WorkspaceProvider({
           if (ev.id) noteCacheRef.current.delete(ev.id);
           clearWarmInboxCache();
           clearWarmNoteRefsCache();
-          clearWarmGraphCache();
+          markWarmGraphStale();
           clearWarmSkillsCache();
         } else if (ev.entity === 'whiteboard') {
           clearWarmWhiteboardCache();
-          clearWarmGraphCache();
+          markWarmGraphStale();
         } else if (ev.entity === 'template') {
           clearWarmCollectionTemplatesCache();
         } else if (ev.entity === 'database' || ev.entity === 'folder') {
           clearWarmInboxCache();
-          clearWarmGraphCache();
+          markWarmGraphStale();
         } else if (ev.entity === 'workspace') {
           clearAllViewWarmCaches();
         }
+        latestSseMutationAtRef.current = Date.now();
         if (refreshTimer) clearTimeout(refreshTimer);
         refreshTimer = setTimeout(() => {
-          void apiRef.current.getWorkspace().then(setWorkspace).catch(() => {});
+          if (lastWorkspaceFetchStartRef.current >= latestSseMutationAtRef.current) return;
+          void fetchWorkspaceShared().catch(() => {});
         }, 90);
       });
     };
@@ -764,6 +962,7 @@ export function WorkspaceProvider({
       noteCacheRef.current.clear();
       inflightNoteRef.current.clear();
       clearAllViewWarmCaches();
+      clearResumedRoute();
       connectSSE();
       void loadAllFromSidecar();
     });
@@ -839,163 +1038,7 @@ export function WorkspaceProvider({
     [navigate, pushToast, refreshWorkspace],
   );
 
-  // Expose lightweight benchmark hook on window for automated real-Electron perf benchmarking
-  useEffect(() => {
-    const pct = (arr: number[], p: number) => {
-      if (arr.length === 0) return 0;
-      const sorted = [...arr].sort((a, b) => a - b);
-      const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
-      return Number(sorted[idx].toFixed(2));
-    };
-
-    window.__moteBench = {
-      navigate: (r) => navigate(r),
-      getState: () => ({
-        route,
-        noteCount: workspace?.notes.filter((n) => !n.deleted_at).length ?? 0,
-        collectionCount: workspace?.databases.filter((d) => !d.deleted_at).length ?? 0,
-        whiteboardCount: workspace?.whiteboards.filter((w) => !w.deleted_at && !w.is_embedded).length ?? 0,
-      }),
-      measureScroll: async (selector = '[data-mote-scroll="primary"]', steps = 120) => {
-        const el = document.querySelector<HTMLElement>(selector) || document.documentElement;
-        const maxScroll = Math.max(400, el.scrollHeight - el.clientHeight);
-        const frameDeltas: number[] = [];
-        const start = performance.now();
-        let prev = start;
-        el.scrollTop = 0;
-
-        for (let i = 1; i <= steps; i++) {
-          await new Promise<void>((resolve) => {
-            requestAnimationFrame((ts) => {
-              frameDeltas.push(ts - prev);
-              prev = ts;
-              const progress = i <= steps / 2 ? i / (steps / 2) : (steps - i) / (steps / 2);
-              el.scrollTop = Math.round(progress * maxScroll);
-              resolve();
-            });
-          });
-        }
-        const durationMs = performance.now() - start;
-        return {
-          frames: frameDeltas.length,
-          durationMs: Number(durationMs.toFixed(1)),
-          avgFps: Number(((frameDeltas.length / durationMs) * 1000).toFixed(1)),
-          p50FrameMs: pct(frameDeltas, 50),
-          p95FrameMs: pct(frameDeltas, 95),
-          p99FrameMs: pct(frameDeltas, 99),
-          droppedFramesOver16ms: frameDeltas.filter((d) => d > 16.7).length,
-          droppedFramesOver33ms: frameDeltas.filter((d) => d > 33.3).length,
-        };
-      },
-      measureCanvasPan: async (steps = 90) => {
-        const svg = document.querySelector<SVGSVGElement>('svg');
-        const frameDeltas: number[] = [];
-        let last = performance.now();
-        const start = last;
-        for (let i = 0; i < steps; i++) {
-          await new Promise<void>((resolve) => {
-            requestAnimationFrame((now) => {
-              frameDeltas.push(now - last);
-              last = now;
-              if (svg) {
-                const zoomStep = i % 15 === 0;
-                svg.dispatchEvent(
-                  new WheelEvent('wheel', {
-                    deltaX: zoomStep ? 0 : 14,
-                    deltaY: zoomStep ? -18 : 8,
-                    ctrlKey: zoomStep,
-                    clientX: 480,
-                    clientY: 360,
-                    cancelable: true,
-                    bubbles: true,
-                  }),
-                );
-              }
-              resolve();
-            });
-          });
-        }
-        const durationMs = performance.now() - start;
-        return {
-          frames: frameDeltas.length,
-          durationMs: Number(durationMs.toFixed(1)),
-          avgFps: Number(((frameDeltas.length / durationMs) * 1000).toFixed(1)),
-          p50FrameMs: pct(frameDeltas, 50),
-          p95FrameMs: pct(frameDeltas, 95),
-          p99FrameMs: pct(frameDeltas, 99),
-          droppedFramesOver16ms: frameDeltas.filter((d) => d > 16.7).length,
-          droppedFramesOver33ms: frameDeltas.filter((d) => d > 33.3).length,
-        };
-      },
-      measureNoteSwitches: async (noteIds) => {
-        const runPass = async (ids: string[]) => {
-          const times: number[] = [];
-          for (const id of ids) {
-            const t0 = performance.now();
-            navigate({ kind: 'note', noteId: id });
-            for (let frame = 0; frame < 60; frame++) {
-              await new Promise<void>((r) => requestAnimationFrame(() => r()));
-              const activeEl = document.querySelector<HTMLElement>('[data-active-note-id]');
-              if (activeEl?.dataset.activeNoteId === id) break;
-            }
-            times.push(performance.now() - t0);
-          }
-          const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
-          return {
-            count: times.length,
-            avgMs: Number(avg.toFixed(2)),
-            p50Ms: pct(times, 50),
-            p95Ms: pct(times, 95),
-          };
-        };
-
-        // Pass 1: Cold uncached switches (clear LRU so every switch fetches over loopback HTTP)
-        noteCacheRef.current.clear();
-        const cold = await runPass(noteIds);
-        // Pass 2: Warm switches (LRU / hover-prefetched hit — zero HTTP wait)
-        const warm = await runPass([...noteIds].reverse());
-        return {
-          ...cold,
-          warmAvgMs: warm.avgMs,
-          warmP50Ms: warm.p50Ms,
-          warmP95Ms: warm.p95Ms,
-        };
-      },
-      measureTyping: async (chars = 60) => {
-        const editorEl = document.querySelector<HTMLElement>('.ProseMirror');
-        const times: number[] = [];
-        if (editorEl) {
-          editorEl.focus();
-          for (let i = 0; i < chars; i++) {
-            const t0 = performance.now();
-            document.execCommand('insertText', false, i % 10 === 9 ? ' ' : 'a');
-            await new Promise<void>((r) => requestAnimationFrame(() => r()));
-            times.push(performance.now() - t0);
-          }
-        }
-        const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
-        return {
-          chars: times.length,
-          avgInputToPaintMs: Number(avg.toFixed(2)),
-          p95InputToPaintMs: pct(times, 95),
-        };
-      },
-      measureSearch: async (queries) => {
-        const times: number[] = [];
-        for (const q of queries) {
-          const t0 = performance.now();
-          await apiRef.current.search(q, { mode: 'hybrid', limit: 20 });
-          times.push(performance.now() - t0);
-        }
-        const avg = times.reduce((a, b) => a + b, 0) / Math.max(1, times.length);
-        return {
-          queries: times.length,
-          avgMs: Number(avg.toFixed(2)),
-          p95Ms: pct(times, 95),
-        };
-      },
-    };
-  }, [navigate, route, workspace]);
+  useWorkspaceBenchmarkBridge({ apiRef, noteCacheRef, route, workspace, navigate });
 
   const value: WorkspaceContextValue = {
     api: apiRef.current,
@@ -1011,6 +1054,8 @@ export function WorkspaceProvider({
     isDark,
     route,
     splitRoute,
+    activePane,
+    setActivePane,
     canGoBack: nav.idx > 0,
     canGoForward: nav.idx < nav.history.length - 1,
     commandPaletteOpen,

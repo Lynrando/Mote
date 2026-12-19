@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FilePlus2, FileText, Search, X } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
 import { Checkbox } from '../../components/Checkbox';

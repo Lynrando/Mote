@@ -101,10 +101,10 @@ func (s *Service) ListTrash(ctx context.Context, vis VisibilityFilter) (*TrashIn
 		})
 	}
 	for _, d := range ws.databases {
-		if d.DeletedAt == nil {
+		if d.DeletedAt != nil {
 			continue
 		}
-		if !vis.Matches(d.HiddenAt != nil) {
+		if !vis.Matches(ws.isDatabaseEffectiveHidden(d.ID)) {
 			continue
 		}
 		inv.Collections = append(inv.Collections, d)
@@ -114,7 +114,7 @@ func (s *Service) ListTrash(ctx context.Context, vis VisibilityFilter) (*TrashIn
 			if w.DeletedAt == nil {
 				continue
 			}
-			if !vis.Matches(w.HiddenAt != nil) {
+			if !vis.Matches(ws.isWhiteboardEffectiveHidden(w.HiddenAt, w.FolderID)) {
 				continue
 			}
 			inv.Whiteboards = append(inv.Whiteboards, w)
@@ -205,6 +205,13 @@ func (s *Service) GetGraph(ctx context.Context, focusRef string, hops int, vis V
 		return nil, err
 	}
 
+	normalizeFolderID := func(fid *string) *string {
+		if fid == nil || strings.TrimSpace(*fid) == "" {
+			return nil
+		}
+		return fid
+	}
+
 	nodeMap := make(map[string]*GraphNode)
 	var activeNoteIDs []string
 	for _, n := range ws.notes {
@@ -219,36 +226,36 @@ func (s *Service) GetGraph(ctx context.Context, focusRef string, hops int, vis V
 			ID:       n.ID,
 			Kind:     "note",
 			Label:    lbl,
-			FolderID: n.FolderID,
+			FolderID: normalizeFolderID(n.FolderID),
 			Tags:     ws.noteTagLabels(n.ID),
 		}
 		activeNoteIDs = append(activeNoteIDs, n.ID)
 	}
 	for _, d := range ws.databases {
-		if d.DeletedAt != nil || !vis.Matches(d.HiddenAt != nil) {
+		if d.DeletedAt != nil || !vis.Matches(ws.isDatabaseEffectiveHidden(d.ID)) {
 			continue
 		}
 		nodeMap[d.ID] = &GraphNode{
 			ID:       d.ID,
 			Kind:     "collection",
 			Label:    d.Name,
-			FolderID: d.FolderID,
+			FolderID: normalizeFolderID(d.FolderID),
 		}
 	}
 	wbs, _ := s.store.ListWhiteboardSummaries(ctx, false, false)
 	for _, w := range wbs {
-		if w.DeletedAt != nil || !vis.Matches(w.HiddenAt != nil) {
+		if w.DeletedAt != nil || w.IsEmbedded || !vis.Matches(ws.isWhiteboardEffectiveHidden(w.HiddenAt, w.FolderID)) {
 			continue
 		}
 		nodeMap[w.ID] = &GraphNode{
 			ID:       w.ID,
 			Kind:     "whiteboard",
 			Label:    w.Title,
-			FolderID: w.FolderID,
+			FolderID: normalizeFolderID(w.FolderID),
 		}
 	}
 
-	var edges []GraphEdge
+	edges := make([]GraphEdge, 0)
 	seenEdge := make(map[string]bool)
 	addEdge := func(src, dst, kind string) {
 		if src == "" || dst == "" || src == dst {
@@ -270,14 +277,30 @@ func (s *Service) GetGraph(ctx context.Context, focusRef string, hops int, vis V
 		nodeMap[dst].Degree++
 	}
 
-	// 1. Wikilinks between notes.
-	for _, nid := range activeNoteIDs {
-		outlinks, lErr := s.store.ListOutlinks(ctx, nid)
-		if lErr != nil {
-			continue
+	// 1. Wikilinks between notes (single batched IN query when supported by store).
+	type batchOutlinksLister interface {
+		ListOutlinksForNotes(ctx context.Context, noteIDs []string) ([]model.NoteLink, error)
+	}
+	batchedOutlinks := false
+	if len(activeNoteIDs) > 0 {
+		if batcher, ok := s.store.(batchOutlinksLister); ok {
+			if outlinks, lErr := batcher.ListOutlinksForNotes(ctx, activeNoteIDs); lErr == nil {
+				batchedOutlinks = true
+				for _, ol := range outlinks {
+					addEdge(ol.SourceNoteID, ol.TargetNoteID, "wikilink")
+				}
+			}
 		}
-		for _, ol := range outlinks {
-			addEdge(ol.SourceNoteID, ol.TargetNoteID, "wikilink")
+	}
+	if !batchedOutlinks {
+		for _, nid := range activeNoteIDs {
+			outlinks, lErr := s.store.ListOutlinks(ctx, nid)
+			if lErr != nil {
+				continue
+			}
+			for _, ol := range outlinks {
+				addEdge(ol.SourceNoteID, ol.TargetNoteID, "wikilink")
+			}
 		}
 	}
 	// 2. Collection membership edges.

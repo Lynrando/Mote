@@ -27,7 +27,7 @@ const appStartEpochMs = Date.now();
 // BALANCED PEAK-FLUIDITY & LOW-OVERHEAD CHROMIUM FLAGS
 // Full V8 TurboFan JIT (no --optimize-for-size throttling) + zero background bloat.
 // ---------------------------------------------------------------------------
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=192');
 app.commandLine.appendSwitch(
   'disable-features',
   [
@@ -36,13 +36,13 @@ app.commandLine.appendSwitch(
     'HardwareMediaKeyHandling',
     'MediaRouter',
     'Translate',
-    'CalculateNativeWinOcclusion',
     'AutofillServerCommunication',
     'CertificateTransparencyComponentUpdater',
     'PreloadMediaEngagementData',
   ].join(','),
 );
 app.commandLine.appendSwitch('renderer-process-limit', '2');
+app.commandLine.appendSwitch('num-raster-threads', '2');
 // Bounded 8 MiB cache allows V8 bytecode codeCache on mote-app:// to persist across restarts without disk bloat.
 app.commandLine.appendSwitch('disk-cache-size', '8388608');
 app.commandLine.appendSwitch('disable-software-rasterizer');
@@ -270,17 +270,8 @@ function buildAppMenu(): void {
 }
 
 function handleDeepLink(rawUrl: string): void {
-  const main = winMgr?.createOrFocusMain();
-  if (main) {
-    if (main.webContents.isLoading()) {
-      main.webContents.once('did-finish-load', () => {
-        if (!main.isDestroyed()) {
-          main.webContents.send('mote:deep-link', rawUrl);
-        }
-      });
-    } else {
-      main.webContents.send('mote:deep-link', rawUrl);
-    }
+  if (winMgr) {
+    winMgr.sendDeepLinkToMain(rawUrl);
   } else {
     pendingDeepLinks.push(rawUrl);
   }
@@ -643,7 +634,8 @@ function registerIpcHandlers(binaryPath: string): void {
     };
   });
 
-  ipcMain.on('mote:renderer-ready', (_ev, payload: { firstPaintMs: number; route: string }) => {
+  ipcMain.on('mote:renderer-ready', (ev, payload: { firstPaintMs: number; route: string }) => {
+    winMgr?.notifyMainRendererReady(ev.sender);
     if (process.env.MOTE_BENCH_LOG === '1') {
       const totalColdMs = Date.now() - appStartEpochMs;
       console.log(
@@ -820,16 +812,10 @@ if (!gotLock) {
     if (allMd.length > 0 && cli.deepLinks.length === 0 && pendingDeepLinks.length === 0) {
       for (const f of allMd) winMgr.openExternalMarkdown(f);
     } else {
-      const mainWin = winMgr.createOrFocusMain();
       const allLinks = [...pendingDeepLinks, ...cli.deepLinks];
       pendingDeepLinks.length = 0;
-      if (allLinks.length > 0) {
-        mainWin.webContents.once('did-finish-load', () => {
-          if (!mainWin.isDestroyed()) {
-            for (const u of allLinks) mainWin.webContents.send('mote:deep-link', u);
-          }
-        });
-      }
+      const mainWin = winMgr.createOrFocusMain({ skipResume: allLinks.length > 0 });
+      for (const u of allLinks) winMgr.sendDeepLinkToMain(u);
 
       // Optional automated end-to-end benchmark harness (zero overhead unless MOTE_BENCH_OUT is set)
       const benchOutPath = process.env.MOTE_BENCH_OUT;
@@ -988,7 +974,7 @@ async function runIntegratedBenchmark(mainWin: BrowserWindow, outPath: string, a
   let firstPaintMs = 0;
 
   await new Promise<void>((resolve) => {
-    const onReady = (_ev: Electron.IpcMainEvent, payload: { firstPaintMs: number }) => {
+    const onReady = (_ev: Electron.IpcMainEvent, _payload: { firstPaintMs: number }) => {
       firstPaintMs = Date.now() - appStartEpochMs;
       ipcMain.removeListener('mote:renderer-ready', onReady);
       resolve();
