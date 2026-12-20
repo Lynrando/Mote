@@ -1,6 +1,6 @@
 {
   "name": "mote-desktop",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "Mote — Local-first Markdown notes, Inbox, Agent Skills, Memory, Collections, and Infinite Canvas (Electron + Go Sidecar)",
   "homepage": "https://github.com/Lynrando/Mote",

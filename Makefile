@@ -2,7 +2,7 @@
 
 SIDECAR_BINARY := bin/mote-sidecar
 CLI_BINARY     := bin/mote
-VERSION        ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "1.0.4-electron")
+VERSION        ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "1.0.5-electron")
 COMMIT         ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 LDFLAGS        := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 

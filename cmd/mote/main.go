@@ -27,7 +27,7 @@ import (
 	"github.com/Lynrando/Mote/internal/syncfolder"
 )
 
-const defaultDevVersion = "1.0.4-dev"
+const defaultDevVersion = "1.0.5-dev"
 
 var (
 	version = defaultDevVersion
