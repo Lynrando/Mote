@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MoteApiClient } from '../api/client';
+import { syncDocumentDark, useDocumentDark } from '../hooks/useDocumentDark';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type {
   AppRoute,
@@ -93,6 +94,45 @@ function clearResumedRoute(): void {
   }
 }
 
+export function areRoutesEqual(a: AppRoute | undefined, b: AppRoute | undefined): boolean {
+  if (!a || !b || a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'home':
+      return (
+        b.kind === 'home' &&
+        (a.folderId ?? null) === (b.folderId ?? null) &&
+        (a.tag ?? null) === (b.tag ?? null) &&
+        (a.filter ?? undefined) === (b.filter ?? undefined)
+      );
+    case 'note':
+      return (
+        b.kind === 'note' &&
+        a.noteId === b.noteId &&
+        (a.heading ?? undefined) === (b.heading ?? undefined) &&
+        (a.blockId ?? undefined) === (b.blockId ?? undefined)
+      );
+    case 'collection':
+      return (
+        b.kind === 'collection' &&
+        a.collectionId === b.collectionId &&
+        (a.recordId ?? undefined) === (b.recordId ?? undefined) &&
+        (a.viewId ?? undefined) === (b.viewId ?? undefined)
+      );
+    case 'whiteboard':
+      return b.kind === 'whiteboard' && a.whiteboardId === b.whiteboardId;
+    case 'graph':
+      return b.kind === 'graph' && (a.focusId ?? undefined) === (b.focusId ?? undefined);
+    case 'settings':
+      return b.kind === 'settings' && (a.tab ?? undefined) === (b.tab ?? undefined);
+    case 'inbox':
+    case 'skills':
+    case 'hidden':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function clearAllViewWarmCaches(): void {
   clearAllWarmViewCaches();
   clearNotePreviewCache(true);
@@ -174,6 +214,8 @@ interface WorkspaceContextValue {
   setActivePane: (pane: 'primary' | 'secondary') => void;
   canGoBack: boolean;
   canGoForward: boolean;
+  previousRoute: AppRoute | null;
+  nextRoute: AppRoute | null;
   commandPaletteOpen: boolean;
   commandPaletteInitial: string;
   shortcutsOpen: boolean;
@@ -357,19 +399,23 @@ export function WorkspaceProvider({
     }
   }, [route]);
 
-  const isDark = useMemo(() => {
+  const prefDark = useMemo(() => {
     if (prefs.theme_mode === 'dark') return true;
     if (prefs.theme_mode === 'light') return false;
     return systemDark;
   }, [prefs.theme_mode, systemDark]);
 
   // Apply theme and font scale attributes to <html> (single unified Liquid Glass style)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = document.documentElement;
-    el.classList.toggle('dark', isDark);
+    el.classList.toggle('dark', prefDark);
+    syncDocumentDark();
     delete el.dataset.opaque;
     el.dataset.fontScale = prefs.ui_font_scale || 'default';
-  }, [isDark, prefs.ui_font_scale]);
+  }, [prefDark, prefs.ui_font_scale]);
+
+  // Reflect live <html class="dark"> state so Canvas, Graph, and SVG renderers stay reactive
+  const isDark = useDocumentDark();
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -510,10 +556,10 @@ export function WorkspaceProvider({
     (toast: Omit<ToastItem, 'id'>) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
-      const ttl = toast.kind === 'undo' ? 6000 : toast.kind === 'error' ? 5000 : 2800;
+      // ToastHost drives snappy hover-aware auto-dismiss (1.7s/3.0s/3.4s); keep a safety ceiling when ToastHost is unmounted.
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, ttl);
+      }, 30000);
     },
     [],
   );
@@ -624,6 +670,7 @@ export function WorkspaceProvider({
     let switchedKind = false;
     setNav((prev) => {
       const cur = prev.history[prev.idx];
+      if (areRoutesEqual(cur, next)) return prev;
       switchedKind = cur?.kind !== next.kind;
       const sliced = prev.history.slice(0, prev.idx + 1);
       const nextHistory = [...sliced.slice(-49), next];
@@ -1058,6 +1105,8 @@ export function WorkspaceProvider({
     setActivePane,
     canGoBack: nav.idx > 0,
     canGoForward: nav.idx < nav.history.length - 1,
+    previousRoute: nav.idx > 0 ? nav.history[nav.idx - 1] ?? null : null,
+    nextRoute: nav.idx < nav.history.length - 1 ? nav.history[nav.idx + 1] ?? null : null,
     commandPaletteOpen,
     commandPaletteInitial,
     shortcutsOpen,

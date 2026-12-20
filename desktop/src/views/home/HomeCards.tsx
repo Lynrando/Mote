@@ -138,7 +138,7 @@ export const HomeFolderCard = React.memo(function HomeFolderCard({
   return (
     <div
       onClick={onClick}
-      className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[20px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] ${
+      className={`group relative flex aspect-[5/6] cursor-pointer flex-col justify-end rounded-[22px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] ${
         checked ? '' : 'hover:-translate-y-[3.5px] hover:scale-[1.008] active:-translate-y-[0.5px] active:scale-[0.986] active:duration-[105ms]'
       }`}
     >
@@ -153,7 +153,7 @@ export const HomeFolderCard = React.memo(function HomeFolderCard({
           </linearGradient>
         </defs>
         <path
-          d="M 20 1 H 80 C 95 1 99 17 114 17 H 230 C 240.5 17 249 25.5 249 36 V 280 C 249 290.5 240.5 299 230 299 H 20 C 9.5 299 1 290.5 1 280 V 20 C 1 9.5 9.5 1 20 1 Z"
+          d="M 22 1 H 80 C 95 1 99 17 114 17 H 228 C 239.6 17 249 26.4 249 38 V 278 C 249 289.6 239.6 299 228 299 H 22 C 10.4 299 1 289.6 1 278 V 22 C 1 10.4 10.4 1 22 1 Z"
           fill={`url(#folder-bg-${f.id})`}
           stroke={checked ? 'var(--mote-accent)' : tone.backStroke}
           strokeWidth={checked ? '1.5' : '0.75'}
@@ -290,7 +290,7 @@ export const HomeFolderCard = React.memo(function HomeFolderCard({
 
       {/* Lower 32% Refined Frosted Acrylic Pocket (low silhouette, soft hairline specular, zero glaring white rim) */}
       <div
-        className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[20px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] group-hover:translate-y-[1.5px]"
+        className="absolute right-0 bottom-0 left-0 z-20 flex h-[32%] origin-bottom flex-col justify-end overflow-hidden rounded-[22px] pt-2.5 pr-[12px] pb-[13px] pl-[15px] transition-transform duration-[280ms] ease-[var(--mote-ease-hover)] group-hover:translate-y-[1.5px]"
         style={{
           background: `linear-gradient(180deg, ${tone.pocketRawTop} 0%, ${tone.pocketRawMid} 52%, ${tone.pocketRawBottom} 100%)`,
           WebkitBackdropFilter: 'blur(16px) saturate(165%)',
@@ -555,7 +555,7 @@ export const HomeCanvasCard = React.memo(function HomeCanvasCard({
       </div>
 
       {/* 2. Inset Studio Artboard Frame (p=3px, 4px crop marks, transparent empty placeholder) */}
-      <div data-mote-card-preview className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[16px] bg-[var(--mote-surface-subtle)] p-[3px]">
+      <div data-mote-card-preview className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[10px] bg-[var(--mote-surface-subtle)] p-[3px]">
         <span aria-hidden className="pointer-events-none absolute top-[4px] left-[4px] h-[5px] w-[5px] border-t border-l border-[var(--mote-muted)]/45" />
         <span aria-hidden className="pointer-events-none absolute top-[4px] right-[4px] h-[5px] w-[5px] border-t border-r border-[var(--mote-muted)]/45" />
         <span aria-hidden className="pointer-events-none absolute bottom-[4px] left-[4px] h-[5px] w-[5px] border-b border-l border-[var(--mote-muted)]/45" />

@@ -64,6 +64,11 @@ export function Collapsible({
       style={{ '--mote-collapse-dur': `${durationMs}ms` } as React.CSSProperties}
       data-open={expanded ? 'true' : 'false'}
       data-settled={settled ? 'true' : 'false'}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && e.propertyName === 'grid-template-rows' && open) {
+          setSettled(true);
+        }
+      }}
       inert={!open || undefined}
     >
       <div className="mote-collapse-inner">{typeof children === 'function' ? children() : children}</div>

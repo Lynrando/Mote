@@ -4,6 +4,7 @@ import {
   Blocks,
   ChevronRight,
   Columns2,
+  Hash,
   History,
   Inbox,
   List,
@@ -52,7 +53,9 @@ import {
   DocumentInfoModal,
   EmbedCollectionModal,
   FindReplaceBar,
+  LinkInspectorPopover,
   NoteDocumentMenu,
+  useEditorLinkInspector,
   useWikilinkAutocomplete,
   WikilinkSuggestionPopup,
   type DateMentionOption,
@@ -97,6 +100,7 @@ export default function NoteEditor({
     isDark,
     updatePrefs,
     navigate,
+    openDeepLink,
     toggleSplit,
     splitRoute,
     setCommandPaletteOpen,
@@ -752,9 +756,14 @@ export default function NoteEditor({
       } else if (matchesShortcutEvent(e, resolveShortcut('focus_mode', sc))) {
         e.preventDefault();
         toggleFocusMode();
-      } else if (mod && e.key.toLowerCase() === 'k' && editor?.isFocused && !editor.state.selection.empty) {
-        e.preventDefault();
-        setBubbleLinkOpen(true);
+      } else if (mod && e.key.toLowerCase() === 'k' && editor?.isFocused) {
+        if (!editor.state.selection.empty) {
+          e.preventDefault();
+          setBubbleLinkOpen(true);
+        } else if (linkInspectorRef.current?.state && !previewingRef.current) {
+          e.preventDefault();
+          linkInspectorRef.current.startEditing();
+        }
       } else if (matchesShortcutEvent(e, resolveShortcut('add_comment', sc))) {
         e.preventDefault();
         if (editor) {
@@ -853,6 +862,20 @@ export default function NoteEditor({
     enabled: !previewRev,
   });
 
+  const linkInspector = useEditorLinkInspector({
+    editor,
+    suppressed:
+      Boolean(bubblePos) ||
+      findOpen ||
+      Boolean(slashState) ||
+      Boolean(wikiState) ||
+      Boolean(dateMentionState),
+    openDeepLink,
+    onToast: pushToast,
+  });
+  const linkInspectorRef = useRef(linkInspector);
+  linkInspectorRef.current = linkInspector;
+
   const handleSelectDateMention = (opt: DateMentionOption) => {
     if (!editor || !dateMentionState) return;
     const { from } = editor.state.selection;
@@ -860,18 +883,38 @@ export default function NoteEditor({
     setDateMentionState(null);
   };
 
-  // Workspace tag autocomplete suggestions
+  // Workspace tag autocomplete suggestions (exact & prefix matches prioritized)
+  const normalizedTagDraft = tagInput.trim().replace(/^#/, '');
   const tagSuggestions = useMemo(() => {
     if (!addingTag) return [];
-    const q = tagInput.trim().replace(/^#/, '').toLowerCase();
-    return (workspace?.tags || [])
-      .filter((t) => !tags.includes(t.label) && (!q || t.label.toLowerCase().includes(q)))
-      .slice(0, 6);
-  }, [addingTag, tagInput, tags, workspace?.tags]);
+    const q = normalizedTagDraft.toLowerCase();
+    const matches = (workspace?.tags || []).filter(
+      (t) => !tags.includes(t.label) && (!q || t.label.toLowerCase().includes(q)),
+    );
+    if (q) {
+      matches.sort((a, b) => {
+        const al = a.label.toLowerCase();
+        const bl = b.label.toLowerCase();
+        const aScore = al === q ? 0 : al.startsWith(q) ? 1 : 2;
+        const bScore = bl === q ? 0 : bl.startsWith(q) ? 1 : 2;
+        return aScore - bScore || b.count - a.count;
+      });
+    }
+    return matches.slice(0, 8);
+  }, [addingTag, normalizedTagDraft, tags, workspace?.tags]);
+
+  const canCreateTag = useMemo(() => {
+    if (!normalizedTagDraft) return false;
+    const q = normalizedTagDraft.toLowerCase();
+    if (tags.some((t) => t.toLowerCase() === q)) return false;
+    return !(workspace?.tags || []).some((t) => t.label.toLowerCase() === q);
+  }, [normalizedTagDraft, tags, workspace?.tags]);
+
+  const tagOptionCount = tagSuggestions.length + (canCreateTag ? 1 : 0);
 
   useEffect(() => {
-    setTagSel(0);
-  }, [tagInput, tagSuggestions.length]);
+    setTagSel(canCreateTag ? tagSuggestions.length : 0);
+  }, [normalizedTagDraft, tagSuggestions.length, canCreateTag]);
 
   const handleAddTag = async (overrideTag?: string) => {
     const clean = (overrideTag ?? tagInput).trim().replace(/^#/, '');
@@ -1450,7 +1493,7 @@ export default function NoteEditor({
               <button
                 type="button"
                 onClick={() => setPreviewDiffMode((v) => !v)}
-                className="inline-flex h-[28px] items-center gap-1 rounded-[10px] px-2.5 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                className="inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
               >
                 <Columns2 className="h-3.5 w-3.5" />
                 {previewDiffMode ? 'Preview' : 'Diff'}
@@ -1461,14 +1504,14 @@ export default function NoteEditor({
                   setPreviewRev(null);
                   setPreviewDiffMode(false);
                 }}
-                className="inline-flex h-[28px] items-center rounded-[10px] border border-[var(--mote-border-strong)] px-2.5 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                className="mote-glass-btn inline-flex h-[28px] items-center rounded-full px-3 text-[12px] font-medium cursor-pointer"
               >
                 Back to current
               </button>
               <button
                 type="button"
                 onClick={() => void handleRestorePreviewedRev()}
-                className="inline-flex h-[28px] items-center gap-1 rounded-[10px] bg-[#171717] px-2.5 text-[12px] font-medium text-white hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#0a0a0a] cursor-pointer"
+                className="mote-glass-accent inline-flex h-[28px] items-center gap-1 rounded-full px-3.5 text-[12px] font-medium cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 Restore this version
@@ -1484,8 +1527,10 @@ export default function NoteEditor({
               focusMode ? 'opacity-25 hover:opacity-100' : 'opacity-100'
             }`}
           >
-            {noteHeaderLeft}
-            {noteHeaderActions}
+            <div className="min-w-0">{noteHeaderLeft}</div>
+            <div className="mote-glass-pill inline-flex h-[32px] shrink-0 items-center rounded-full px-[4px]">
+              {noteHeaderActions}
+            </div>
           </div>
         )}
 
@@ -1659,63 +1704,108 @@ export default function NoteEditor({
                 </span>
               ))}
               {addingTag ? (
-                <div className="mote-pop-in relative">
-                  <input
-                    autoFocus
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    onBlur={() => {
-                      setTimeout(() => {
-                        setTagInput('');
-                        setAddingTag(false);
-                      }, 120);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowDown' && tagSuggestions.length > 0) {
-                        e.preventDefault();
-                        setTagSel((i) => (i + 1) % tagSuggestions.length);
-                      } else if (e.key === 'ArrowUp' && tagSuggestions.length > 0) {
-                        e.preventDefault();
-                        setTagSel((i) => (i - 1 + tagSuggestions.length) % tagSuggestions.length);
-                      } else if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const exact = tagSuggestions[tagSel];
-                        if (exact && (!tagInput.trim() || exact.label.toLowerCase() === tagInput.trim().toLowerCase())) {
-                          void handleAddTag(exact.label);
-                        } else {
-                          void handleAddTag();
+                <div className="relative z-40">
+                  <div className="mote-field-pill mote-pop-in inline-flex h-[24px] w-[156px] items-center gap-1 px-2.5">
+                    <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+                    <input
+                      autoFocus
+                      value={tagInput}
+                      aria-label="Tag name"
+                      onChange={(e) => setTagInput(e.target.value)}
+                      onBlur={() => {
+                        setTimeout(() => {
+                          setTagInput('');
+                          setAddingTag(false);
+                        }, 120);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowDown' && tagOptionCount > 0) {
+                          e.preventDefault();
+                          setTagSel((i) => (i + 1) % tagOptionCount);
+                        } else if (e.key === 'ArrowUp' && tagOptionCount > 0) {
+                          e.preventDefault();
+                          setTagSel((i) => (i - 1 + tagOptionCount) % tagOptionCount);
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const picked = tagSuggestions[tagSel];
+                          if (picked) {
+                            void handleAddTag(picked.label);
+                          } else {
+                            void handleAddTag();
+                          }
+                        } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
+                          e.preventDefault();
+                          void handleRemoveTag(tags[tags.length - 1]);
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setTagInput('');
+                          setAddingTag(false);
                         }
-                      } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
-                        e.preventDefault();
-                        void handleRemoveTag(tags[tags.length - 1]);
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setTagInput('');
-                        setAddingTag(false);
-                      }
-                    }}
-                    placeholder="tag name…"
-                    className="mote-field-pill w-32 px-2.5 py-0.5 text-xs"
-                  />
-                  {tagSuggestions.length > 0 && (
-                    <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-40 mt-1 w-48 rounded-[16px] p-1.5 text-xs">
+                      }}
+                      placeholder="Tag name…"
+                      className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+                    />
+                  </div>
+                  {tagOptionCount > 0 && (
+                    <div
+                      role="listbox"
+                      aria-label="Tag suggestions"
+                      className="mote-glass-popover mote-pop-in absolute left-0 top-full z-40 mt-1.5 max-h-[248px] w-[236px] overflow-y-auto rounded-[14px] p-1 text-[12.5px]"
+                    >
                       {tagSuggestions.map((ts, idx) => (
                         <button
                           key={ts.id}
                           type="button"
+                          role="option"
+                          aria-selected={idx === tagSel}
                           onMouseDown={(e) => {
                             e.preventDefault();
                             void handleAddTag(ts.label);
                           }}
                           onMouseEnter={() => setTagSel(idx)}
-                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left cursor-pointer ${
-                            idx === tagSel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium' : 'hover:bg-zinc-500/10'
+                          className={`flex h-[30px] w-full items-center justify-between gap-2 rounded-[9px] px-2 text-left transition-colors cursor-pointer ${
+                            idx === tagSel
+                              ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
+                              : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
                           }`}
                         >
-                          <span className="truncate">#{ts.label}</span>
-                          <span className="text-[10px] text-[var(--mote-muted)]">{ts.count}</span>
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <Hash className={`h-3 w-3 shrink-0 ${idx === tagSel ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-muted)]'}`} />
+                            <span className="truncate">{ts.label}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-[1px] text-[10.5px] tabular-nums ${
+                              idx === tagSel
+                                ? 'bg-[var(--mote-accent)]/12 text-[var(--mote-accent)]'
+                                : 'bg-[var(--mote-wash)] text-[var(--mote-muted)]'
+                            }`}
+                          >
+                            {ts.count}
+                          </span>
                         </button>
                       ))}
+                      {canCreateTag && (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={tagSel === tagSuggestions.length}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            void handleAddTag(normalizedTagDraft);
+                          }}
+                          onMouseEnter={() => setTagSel(tagSuggestions.length)}
+                          className={`flex h-[30px] w-full items-center gap-1.5 rounded-[9px] px-2 text-left transition-colors cursor-pointer ${
+                            tagSuggestions.length > 0 ? 'mt-0.5' : ''
+                          } ${
+                            tagSel === tagSuggestions.length
+                              ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium'
+                              : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'
+                          }`}
+                        >
+                          <Plus className="h-3 w-3 shrink-0" />
+                          <span className="truncate">Create &ldquo;#{normalizedTagDraft}&rdquo;</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1723,7 +1813,7 @@ export default function NoteEditor({
                 <button
                   type="button"
                   onClick={() => setAddingTag(true)}
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  className="inline-flex h-[22px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                 >
                   <Plus className="h-3 w-3" />
                   Tag
@@ -1820,6 +1910,9 @@ export default function NoteEditor({
           }}
         />
       )}
+
+      {/* Rich Link Preview / Open / Inline Editor Popover */}
+      <LinkInspectorPopover controller={linkInspector} />
 
       {/* Slash Command Menu */}
       {slashState && !previewRev && (

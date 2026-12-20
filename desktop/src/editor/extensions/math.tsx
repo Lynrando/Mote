@@ -135,7 +135,7 @@ function BlockMathView({ node, updateAttributes, editor }: NodeViewProps) {
                 title={`Done (${modKey('CmdOrCtrl+↵')})`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={commit}
-                className="inline-flex h-[24px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 cursor-pointer"
+                className="mote-glass-accent inline-flex h-[24px] items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium cursor-pointer"
               >
                 <span>Done</span>
                 <span className="text-[10px] opacity-80">{modKey('CmdOrCtrl+↵')}</span>

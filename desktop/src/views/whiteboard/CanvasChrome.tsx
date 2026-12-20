@@ -260,7 +260,7 @@ export function CanvasTopChrome({
         </button>
         <AnimatedOverlay
           open={menuOpen}
-          className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-56 rounded-[18px] p-1.5 text-xs"
+          className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-56 rounded-[16px] p-1.5 text-xs"
         >
             <button
               type="button"
@@ -363,7 +363,7 @@ export function CanvasTopChrome({
         <button
           type="button"
           onClick={onCloseModal}
-          className="ml-1 rounded-full bg-[var(--mote-accent)] px-3 py-1 text-xs font-medium text-white hover:opacity-95 cursor-pointer"
+          className="mote-glass-accent ml-1 rounded-full px-3.5 py-1 text-xs font-medium cursor-pointer"
         >
           Done
         </button>
@@ -484,7 +484,7 @@ export function CanvasBottomDock({
       active
         ? dockIndicator
           ? 'text-white'
-          : 'bg-[var(--mote-accent)] text-white shadow-sm'
+          : 'mote-glass-accent text-white'
         : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
     }`;
 
@@ -503,7 +503,7 @@ export function CanvasBottomDock({
               ? 'transform var(--mote-dur-normal) var(--mote-ease-spring), width var(--mote-dur-normal) var(--mote-ease-spring)'
               : 'none',
           }}
-          className="pointer-events-none absolute top-[calc(50%-16px)] left-0 z-0 h-[32px] rounded-full bg-[var(--mote-accent)] shadow-[var(--mote-shadow-accent)]"
+          className="mote-glass-accent pointer-events-none absolute top-[calc(50%-16px)] left-0 z-0 h-[32px] rounded-full"
         />
       )}
       <button ref={setToolBtnRef('select')} type="button" title="Select (V)" onClick={() => onSelectTool('select')} className={btnCls(tool === 'select')}>
@@ -1193,7 +1193,7 @@ export function CanvasContextMenu({
         left: Math.min(pos.x, window.innerWidth - 200),
       }}
       onMouseDown={(e) => e.stopPropagation()}
-      className="mote-glass-popover mote-pop-in fixed z-50 w-48 rounded-[16px] p-1 text-xs"
+      className="mote-glass-popover mote-pop-in fixed z-50 w-48 rounded-[14px] p-1 text-xs"
     >
       {hasSelection ? (
         <>
@@ -1251,6 +1251,21 @@ export function CanvasContextMenu({
 /* -------------------------------------------------------------------------- */
 /* Import Mermaid Modal (Merge vs Replace)                                    */
 /* -------------------------------------------------------------------------- */
+const MERMAID_PRESETS: Array<{ label: string; code: string }> = [
+  {
+    label: 'Flowchart',
+    code: 'flowchart LR\n  A[Start] --> B{Decision}\n  B -->|Yes| C[Ship]\n  B -->|No| D[Iterate]',
+  },
+  {
+    label: 'Sequence',
+    code: 'sequenceDiagram\n  Client->>Server: Request\n  Server-->>Client: Response',
+  },
+  {
+    label: 'State',
+    code: 'stateDiagram-v2\n  [*] --> Draft\n  Draft --> Published\n  Published --> [*]',
+  },
+];
+
 export function ImportMermaidModal({
   onImport,
   onClose,
@@ -1258,9 +1273,11 @@ export function ImportMermaidModal({
   onImport: (code: string, replace: boolean) => Promise<void>;
   onClose: () => void;
 }) {
-  const [code, setCode] = useState('flowchart LR\n  A[Start] --> B{Decision}\n  B -->|Yes| C[Ship]\n  B -->|No| D[Iterate]');
+  const [code, setCode] = useState(MERMAID_PRESETS[0].code);
   const [replace, setReplace] = useState(false);
   const [busy, setBusy] = useState(false);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const lineCount = Math.max(1, code.split('\n').length);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1274,6 +1291,17 @@ export function ImportMermaidModal({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
+  const submit = async () => {
+    if (!code.trim() || busy) return;
+    setBusy(true);
+    try {
+      await onImport(code, replace);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div
@@ -1281,48 +1309,125 @@ export function ImportMermaidModal({
         aria-modal="true"
         aria-label="Import Mermaid Diagram"
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-sheet-in w-full max-w-lg rounded-[26px] p-5 text-xs"
+        className="mote-glass-sheet mote-sheet-in flex max-h-[min(560px,calc(100vh-32px))] w-full max-w-[540px] flex-col overflow-hidden rounded-[24px] p-5 text-xs"
       >
-        <div className="mb-3 flex items-center justify-between">
-          <span className="text-sm font-semibold">Import Mermaid Diagram</span>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
+        <div className="mb-3.5 flex shrink-0 items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
+              <Code className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--mote-fg)]">
+                Import Mermaid Diagram
+              </div>
+              <div className="mt-0.5 text-[11.5px] text-[var(--mote-muted)]">
+                Convert Mermaid syntax directly into editable canvas shapes
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Close modal"
+            onClick={onClose}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <textarea
-          autoFocus
-          rows={8}
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          className="mote-field mb-3 w-full rounded-[14px] p-3 font-mono text-xs leading-relaxed"
-        />
-        <label className="mb-4 flex items-center gap-2 cursor-pointer">
-          <Checkbox
-            checked={replace}
-            onChange={(e) => setReplace(e.target.checked)}
-          />
-          <span>Replace existing canvas elements (unchecked merges into canvas)</span>
-        </label>
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-lg px-3 py-1.5 text-[var(--mote-muted)] cursor-pointer">
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!code.trim() || busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await onImport(code, replace);
-                onClose();
-              } finally {
-                setBusy(false);
-              }
-            }}
-            className="rounded-lg bg-[var(--mote-accent)] px-3.5 py-1.5 font-medium text-white disabled:opacity-45 cursor-pointer"
-          >
-            {busy ? 'Importing…' : replace ? 'Replace Canvas' : 'Merge into Canvas'}
-          </button>
+
+        <div className="mote-code-well mb-3.5 flex min-h-[204px] flex-1 flex-col">
+          <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-[var(--mote-border)]/75 bg-white/45 px-3.5 dark:bg-white/[0.035]">
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-[var(--mote-accent-soft)] px-2 py-[1px] font-mono text-[10px] font-semibold tracking-wider text-[var(--mote-accent)] uppercase">
+                Mermaid
+              </span>
+              <span className="font-mono text-[10.5px] tabular-nums text-[var(--mote-placeholder)]">
+                {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              {MERMAID_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setCode(preset.code)}
+                  className="rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex min-h-0 flex-1">
+            <div
+              ref={gutterRef}
+              aria-hidden="true"
+              className="w-[36px] shrink-0 select-none overflow-hidden border-r border-[var(--mote-border)]/55 bg-white/30 py-3 pr-2 text-right font-mono text-[11.5px] leading-[1.65] tabular-nums text-[var(--mote-placeholder)] dark:bg-white/[0.02]"
+            >
+              {Array.from({ length: Math.max(lineCount, 6) }, (_, i) => (
+                <div key={i}>{i + 1}</div>
+              ))}
+            </div>
+            <textarea
+              autoFocus
+              rows={8}
+              spellCheck={false}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onScroll={(e) => {
+                if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void submit();
+                } else if (e.key === 'Tab') {
+                  e.preventDefault();
+                  const target = e.currentTarget;
+                  const start = target.selectionStart;
+                  const end = target.selectionEnd;
+                  const next = `${code.slice(0, start)}  ${code.slice(end)}`;
+                  setCode(next);
+                  requestAnimationFrame(() => {
+                    target.selectionStart = target.selectionEnd = start + 2;
+                  });
+                }
+              }}
+              placeholder="flowchart LR&#10;  A[Start] --> B[Finish]"
+              className="min-h-[172px] w-full flex-1 resize-none overflow-y-auto bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+            />
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 pt-0.5">
+          <label className="flex min-w-0 items-center gap-2 text-[12px] text-[var(--mote-fg)] cursor-pointer select-none">
+            <Checkbox
+              checked={replace}
+              onChange={(e) => setReplace(e.target.checked)}
+            />
+            <span className="truncate">
+              Replace existing canvas{' '}
+              <span className="text-[var(--mote-muted)]">(unchecked merges)</span>
+            </span>
+          </label>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="mote-glass-btn inline-flex h-[32px] items-center rounded-full px-4 text-[12px] font-medium cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!code.trim() || busy}
+              onClick={() => void submit()}
+              className="mote-glass-accent inline-flex h-[32px] items-center rounded-full px-4 text-[12px] font-medium disabled:opacity-45 cursor-pointer"
+            >
+              {busy ? 'Importing…' : replace ? 'Replace Canvas' : 'Merge into Canvas'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

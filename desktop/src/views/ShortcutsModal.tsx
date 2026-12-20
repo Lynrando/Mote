@@ -40,7 +40,7 @@ export function ShortcutsModal() {
         role="dialog"
         aria-modal="true"
         aria-label="Shortcuts"
-        className={`mote-glass-sheet relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[26px] p-[24px] ${
+        className={`mote-glass-sheet relative flex w-full max-w-[520px] flex-col gap-[20px] rounded-[24px] p-[24px] ${
           closing ? 'mote-sheet-out' : 'mote-sheet-in'
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -52,7 +52,7 @@ export function ShortcutsModal() {
             title="Close (Esc)"
             aria-label="Close shortcuts"
             onClick={() => setShortcutsOpen(false)}
-            className="absolute top-[16px] right-[16px] inline-flex h-[32px] w-[32px] items-center justify-center rounded-[10px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="absolute top-[16px] right-[16px] inline-flex h-[30px] w-[30px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -62,7 +62,7 @@ export function ShortcutsModal() {
           {groups.map((grp) => (
             <div key={grp.title} className="space-y-[8px]">
               <div className="text-[13px] font-medium text-[var(--mote-fg)]">{grp.title}</div>
-              <div className="space-y-[2px] rounded-[12px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[6px]">
+              <div className="mote-glass-well space-y-[2px] rounded-[12px] px-[12px] py-[6px]">
                 {grp.rows.map((row) => (
                   <div key={row.label} className="flex h-[30px] items-center justify-between gap-4">
                     <span className="truncate text-[13.5px] text-[var(--mote-fg)]">{row.label}</span>

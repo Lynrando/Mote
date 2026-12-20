@@ -347,3 +347,140 @@ export function computeSelectionBubblePosition(
     return null;
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* Rich Link Utilities (Normalize, Open, Preview Label, Active Range)         */
+/* -------------------------------------------------------------------------- */
+
+const UNSAFE_SCHEME_RE = /^(?:javascript|data|vbscript|file):/i;
+const EXPLICIT_SCHEME_RE = /^(?:https?:\/\/|mote:\/\/|mailto:|tel:)/i;
+
+export function normalizeEditorLinkHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || UNSAFE_SCHEME_RE.test(trimmed)) return '';
+  if (EXPLICIT_SCHEME_RE.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function openEditorLinkHref(
+  rawHref: string,
+  opts?: { openDeepLink?: (url: string) => void },
+): boolean {
+  const href = normalizeEditorLinkHref(rawHref);
+  if (!href) return false;
+  if (/^mote:\/\//i.test(href) && opts?.openDeepLink) {
+    opts.openDeepLink(href);
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.moteDesktop?.openExternalUrl === 'function') {
+    void window.moteDesktop.openExternalUrl(href);
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(href, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
+}
+
+export interface LinkPreviewParts {
+  host: string;
+  path: string;
+  isDeepLink: boolean;
+  isMail: boolean;
+  full: string;
+}
+
+export function formatLinkPreviewLabel(rawHref: string): LinkPreviewParts {
+  const full = rawHref.trim();
+  if (/^mote:\/\//i.test(full)) {
+    const rest = full.replace(/^mote:\/\//i, '');
+    return { host: 'mote://', path: rest, isDeepLink: true, isMail: false, full };
+  }
+  if (/^mailto:/i.test(full)) {
+    return { host: full.replace(/^mailto:/i, ''), path: '', isDeepLink: false, isMail: true, full };
+  }
+  try {
+    const parsed = new URL(EXPLICIT_SCHEME_RE.test(full) ? full : `https://${full}`);
+    const host = parsed.hostname.replace(/^www\./i, '');
+    const rawPath = `${parsed.pathname === '/' ? '' : parsed.pathname}${parsed.search}${parsed.hash}`;
+    const path = rawPath.length > 42 ? `${rawPath.slice(0, 41)}…` : rawPath;
+    return { host: host || full, path, isDeepLink: false, isMail: false, full };
+  } catch {
+    const concise = full.length > 48 ? `${full.slice(0, 47)}…` : full;
+    return { host: concise, path: '', isDeepLink: false, isMail: false, full };
+  }
+}
+
+export interface ActiveLinkRange {
+  from: number;
+  to: number;
+  href: string;
+  text: string;
+}
+
+/**
+ * Resolves the contiguous ProseMirror range, href, and display text of the link mark
+ * containing `pos` (for hover) or the current collapsed caret (when `pos` is omitted).
+ */
+export function resolveActiveLinkRange(editor: Editor, pos?: number): ActiveLinkRange | null {
+  if (!editor || editor.isDestroyed) return null;
+  const { doc, schema, selection } = editor.state;
+  const linkMarkType = schema.marks.link;
+  if (!linkMarkType) return null;
+
+  const isHoverLookup = typeof pos === 'number';
+  if (!isHoverLookup && !selection.empty) return null;
+
+  const targetPos = Math.max(0, Math.min(doc.content.size, isHoverLookup ? pos : selection.from));
+  const $pos = doc.resolve(targetPos);
+  const parent = $pos.parent;
+  if (!parent.isTextblock) return null;
+
+  const parentStart = $pos.start();
+  const runs: Array<{ from: number; to: number; href: string }> = [];
+  let offset = 0;
+
+  for (let i = 0; i < parent.childCount; i++) {
+    const child = parent.child(i);
+    const childFrom = parentStart + offset;
+    const childTo = childFrom + child.nodeSize;
+    offset += child.nodeSize;
+
+    const mark = child.isText ? child.marks.find((m) => m.type === linkMarkType) : undefined;
+    const href = mark ? String(mark.attrs.href || '') : '';
+    if (mark && href) {
+      const prev = runs[runs.length - 1];
+      if (prev && prev.href === href && prev.to === childFrom) {
+        prev.to = childTo;
+      } else {
+        runs.push({ from: childFrom, to: childTo, href });
+      }
+    }
+  }
+
+  if (runs.length === 0) return null;
+
+  let match = runs.find((r) =>
+    isHoverLookup ? r.from <= targetPos && targetPos < r.to : r.from < targetPos && targetPos < r.to,
+  );
+
+  if (!match) {
+    if (isHoverLookup) {
+      match = runs.find((r) => r.from <= targetPos && targetPos <= r.to);
+    } else if (editor.isActive('link')) {
+      const activeHref = String(editor.getAttributes('link').href || '');
+      match =
+        runs.find((r) => r.from <= targetPos && targetPos <= r.to && (!activeHref || r.href === activeHref)) ||
+        runs.find((r) => r.from <= targetPos && targetPos <= r.to);
+    }
+  }
+
+  if (!match) return null;
+  return {
+    from: match.from,
+    to: match.to,
+    href: match.href,
+    text: doc.textBetween(match.from, match.to, ''),
+  };
+}

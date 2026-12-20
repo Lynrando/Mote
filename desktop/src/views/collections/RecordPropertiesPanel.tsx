@@ -341,12 +341,12 @@ export function RecordSidePeekDrawer({
     /* Transparent click-outside backdrop — NO darkened or blurred viewport scrim (1:1 main!) */
     <div
       inert={closing || undefined}
-      className={`fixed inset-0 z-[55] flex justify-end pt-[74px] pr-[14px] pb-[14px] ${closing ? 'pointer-events-none' : ''}`}
+      className={`fixed inset-0 z-[55] flex justify-end pt-[74px] pr-[10px] pb-[10px] ${closing ? 'pointer-events-none' : ''}`}
       onClick={onClose}
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className={`mote-glass-drawer flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-[var(--mote-dur-sheet)] ease-[var(--mote-ease-spring)] ${
+        className={`mote-glass-drawer flex h-full flex-col overflow-hidden rounded-[14px] transition-[width] duration-[var(--mote-dur-sheet)] ease-[var(--mote-ease-spring)] ${
           closing ? 'mote-slide-out-right' : 'mote-slide-in-right'
         } ${drawerWidthCls}`}
       >

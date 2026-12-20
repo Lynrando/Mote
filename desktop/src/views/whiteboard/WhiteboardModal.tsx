@@ -58,7 +58,7 @@ export function WhiteboardModal({
         aria-modal="true"
         aria-label="Canvas Editor"
         onClick={(e) => e.stopPropagation()}
-        className="mote-sheet-in relative h-[min(840px,90vh)] w-[min(1320px,94vw)] overflow-hidden rounded-[26px] border border-[var(--mote-border-strong)] bg-[var(--mote-bg)] shadow-2xl"
+        className="mote-sheet-in relative h-[min(840px,90vh)] w-[min(1320px,94vw)] overflow-hidden rounded-[24px] border border-[var(--mote-border-strong)] bg-[var(--mote-bg)] shadow-2xl"
       >
         <Suspense
           fallback={

@@ -81,7 +81,7 @@ export function InboxTriageModal({ title, onSelect, onClose }: { title: string; 
 
   return (
     <div data-testid="inbox-triage-modal" className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-[400px] max-sm:max-w-[calc(100vw-24px)] rounded-[26px] p-5 text-xs">
+      <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-[400px] max-sm:max-w-[calc(100vw-24px)] rounded-[24px] p-5 text-xs">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2 text-[14px] font-semibold text-[var(--mote-fg)]">
             <FolderInput className="h-4 w-4 shrink-0 text-[var(--mote-accent)]" /><span className="truncate">{title}</span>
@@ -93,9 +93,14 @@ export function InboxTriageModal({ title, onSelect, onClose }: { title: string; 
           <SegmentedGlassPill ariaLabel="Destination scope" value={scope} onChange={setScope} surfaceClassName="mote-segment-track" className="w-full" heightClass="h-[28px]" defaultButtonClass="flex-1 text-[11.5px]" options={[{ id: 'all', testId: 'triage-scope-all', label: 'All' }, { id: 'folders', testId: 'triage-scope-folders', label: 'Folders' }, { id: 'collections', testId: 'triage-scope-collections', label: 'Collections' }]} />
         </div>
 
-        <div className="mote-field mb-2.5 flex items-center gap-2 rounded-[12px] px-2.5 py-1.5">
+        <div className="mote-field-pill mb-2.5 flex h-[34px] items-center gap-2 px-3">
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
-          <input autoFocus data-testid="inbox-triage-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter folders & collections…" className="w-full bg-transparent text-[12.5px] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/70" />
+          <input autoFocus data-testid="inbox-triage-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter folders & collections…" className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12.5px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]" />
+          {query && (
+            <button type="button" aria-label="Clear filter" onClick={() => setQuery('')} className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
 
         <div ref={listRef} className="max-h-[264px] space-y-0.5 overflow-y-auto pr-0.5">
@@ -108,7 +113,7 @@ export function InboxTriageModal({ title, onSelect, onClose }: { title: string; 
               return (
                 <React.Fragment key={opt.key}>
                   {showHeader && <div className={`px-2.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--mote-muted)] ${idx === 0 ? 'pb-1 pt-0.5' : 'pb-1 pt-2.5'}`}>{opt.section}</div>}
-                  <button type="button" data-triage-idx={idx} data-testid={`triage-opt-${opt.key}`} aria-label={opt.dest.label} disabled={submitting} onMouseEnter={() => setSel(idx)} onClick={() => void commit(opt.dest)} className={`flex w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[12.5px] transition-colors cursor-pointer disabled:opacity-50 ${idx === sel ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]' : 'text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)]'}`}>
+                  <button type="button" data-triage-idx={idx} data-testid={`triage-opt-${opt.key}`} data-active={idx === sel ? 'true' : undefined} aria-label={opt.dest.label} disabled={submitting} onMouseEnter={() => setSel(idx)} onClick={() => void commit(opt.dest)} className={`mote-glass-menu-item flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[12.5px] cursor-pointer disabled:opacity-50 ${idx === sel ? 'font-medium text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'}`}>
                     <span className="inline-flex min-w-0 items-center gap-2"><Icon className="h-3.5 w-3.5 shrink-0 opacity-85" /><span className="truncate">{opt.dest.label}</span></span>
                     {badge && <span className="shrink-0 rounded-full bg-[var(--mote-wash-hover)] px-1.5 py-[1px] text-[10px] font-normal text-[var(--mote-muted)]">{badge}</span>}
                   </button>

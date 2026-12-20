@@ -480,9 +480,9 @@ export default function QuickNoteView() {
           <AnimatedOverlay
             open={destOpen}
             variant="pop-in"
-            className="mote-glass-popover absolute top-full left-0 z-40 mt-1.5 w-[236px] overflow-hidden rounded-[16px] p-1.5 text-[12px]"
+            className="mote-glass-popover absolute top-full left-0 z-40 mt-1.5 w-[240px] rounded-[18px] p-2 text-[12px]"
           >
-            <div className="mote-field mb-1.5 flex items-center gap-1.5 px-2 py-1">
+            <div className="mote-field-pill mb-2 flex h-[28px] items-center gap-1.5 px-2.5">
               <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
               <input
                 autoFocus
@@ -504,7 +504,7 @@ export default function QuickNoteView() {
                   }
                 }}
                 placeholder="Filter destination…"
-                className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none"
+                className="h-full min-w-0 flex-1 bg-transparent p-0 text-[11.5px] leading-none outline-none"
               />
             </div>
             <div className="max-h-[210px] overflow-y-auto space-y-0.5">
@@ -830,32 +830,57 @@ export default function QuickNoteView() {
           ))}
 
           {addingTag ? (
-            <div className="mote-field-pill inline-flex h-[24px] items-center gap-1 px-2.5 text-[11.5px]">
-              <Hash className="h-3 w-3 text-[var(--mote-muted)]" />
-              <input
-                ref={tagInputRef}
-                autoFocus
-                value={tagInput}
-                onFocus={() => setTagMenuOpen(true)}
-                onChange={(e) => {
-                  setTagInput(e.target.value);
-                  setTagMenuOpen(true);
-                }}
-                onKeyDown={(e) => {
-                  if ((e.key === 'Enter' || e.key === ',' || e.key === 'Tab') && tagInput.trim()) {
-                    e.preventDefault();
-                    addTag(tagInput);
-                  } else if (e.key === 'Enter' && !tagInput.trim()) {
-                    e.preventDefault();
-                    setAddingTag(false);
-                    setTagMenuOpen(false);
-                  } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
-                    removeTag(tags[tags.length - 1]);
-                  }
-                }}
-                placeholder="Tag name…"
-                className="w-[92px] bg-transparent text-[11.5px] outline-none"
-              />
+            <div className="relative z-40">
+              <div className="mote-field-pill mote-pop-in inline-flex h-[24px] items-center gap-1 px-2.5 text-[11.5px]">
+                <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+                <input
+                  ref={tagInputRef}
+                  autoFocus
+                  value={tagInput}
+                  onFocus={() => setTagMenuOpen(true)}
+                  onChange={(e) => {
+                    setTagInput(e.target.value);
+                    setTagMenuOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ',' || e.key === 'Tab') && tagInput.trim()) {
+                      e.preventDefault();
+                      addTag(tagInput);
+                    } else if (e.key === 'Enter' && !tagInput.trim()) {
+                      e.preventDefault();
+                      setAddingTag(false);
+                      setTagMenuOpen(false);
+                    } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
+                      removeTag(tags[tags.length - 1]);
+                    }
+                  }}
+                  placeholder="Tag name…"
+                  className="h-full w-[96px] bg-transparent p-0 text-[11.5px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+                />
+              </div>
+              {tagMenuOpen && tagSuggestions.length > 0 && (
+                <div className="mote-glass-popover mote-pop-up absolute right-0 bottom-full z-40 mb-1.5 max-h-[184px] w-48 overflow-y-auto rounded-[14px] p-1">
+                  {tagSuggestions.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        addTag(t.label);
+                      }}
+                      className="flex h-[28px] w-full items-center justify-between gap-2 rounded-[9px] px-2 text-left text-[12px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                    >
+                      <span className="flex min-w-0 items-center gap-1">
+                        <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+                        <span className="truncate">{t.label}</span>
+                      </span>
+                      <span className="shrink-0 rounded-full bg-[var(--mote-wash)] px-1.5 py-[1px] text-[10px] tabular-nums text-[var(--mote-muted)]">
+                        {t.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <button
@@ -865,36 +890,17 @@ export default function QuickNoteView() {
                 setTagMenuOpen(true);
                 setTimeout(() => tagInputRef.current?.focus(), 0);
               }}
-              className="inline-flex h-[24px] items-center gap-1 rounded-full border border-[var(--mote-border)] px-2.5 text-[11.5px] text-[var(--mote-muted)] hover:border-[var(--mote-border-strong)] hover:text-[var(--mote-fg)] cursor-pointer"
+              className="inline-flex h-[24px] items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
             >
               <Plus className="h-3 w-3" />
               <span>Tag</span>
             </button>
           )}
-
-          {addingTag && tagMenuOpen && tagSuggestions.length > 0 && (
-            <div className="mote-glass-popover mote-pop-up absolute bottom-full left-0 z-30 mb-1.5 max-h-40 w-52 overflow-y-auto rounded-[14px] p-1">
-              {tagSuggestions.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    addTag(t.label);
-                  }}
-                  className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-1 text-left text-xs hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <span>#{t.label}</span>
-                  <span className="text-[10.5px] tabular-nums text-[var(--mote-muted)]">{t.count}</span>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Dedicated 44px Frosted Footer */}
-      <footer className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-t border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/55 px-4 text-[12px] backdrop-blur-md">
+      {/* Floating Liquid Glass Footer Capsule */}
+      <footer className="mote-glass-pill mx-3.5 mb-3 flex h-[40px] shrink-0 items-center justify-between gap-2 rounded-full pr-1.5 pl-4 text-[12px]">
         <div className="flex min-w-0 items-center gap-2.5 text-[11.5px] text-[var(--mote-muted)]">
           <span className={`truncate tabular-nums ${status.startsWith('Error:') ? 'font-medium text-[var(--mote-danger)]' : ''}`}>
             {status || `${counts.words} ${counts.words === 1 ? 'word' : 'words'} · ${counts.chars} ${counts.chars === 1 ? 'char' : 'chars'}`}
@@ -915,7 +921,7 @@ export default function QuickNoteView() {
             type="button"
             title={`Save and start another (${modKey('CmdOrCtrl+Shift+↵')})`}
             onClick={() => void save(true)}
-            className="mote-glass-pill h-[28px] rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
+            className="mote-glass-btn h-[28px] rounded-full px-3 text-[12px] font-medium cursor-pointer"
           >
             Save &amp; New
           </button>

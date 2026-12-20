@@ -490,7 +490,7 @@ export function SlashCommandPopup({
         top: Math.max(66, Math.min(position.top, window.innerHeight - 340)),
         left: Math.max(12, Math.min(position.left, window.innerWidth - 280)),
       }}
-      className="mote-glass-popover mote-pop-in fixed z-50 max-h-80 w-68 overflow-y-auto rounded-[18px] p-1.5"
+      className="mote-glass-popover mote-pop-in fixed z-50 max-h-80 w-68 overflow-y-auto rounded-[16px] p-1.5"
     >
       {grouped.map((g, gIdx) => (
         <div key={g.section ?? 'results'} className={gIdx > 0 ? 'mt-1.5 border-t border-[var(--mote-border)] pt-1.5' : ''}>
@@ -506,16 +506,17 @@ export function SlashCommandPopup({
                 itemRefs.current[idx] = el;
               }}
               type="button"
+              data-active={idx === sel ? 'true' : undefined}
               onMouseEnter={() => setSel(idx)}
               onMouseDown={(e) => {
                 e.preventDefault();
                 onSelect(item);
               }}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm cursor-pointer ${
-                idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]' : 'hover:bg-zinc-500/8'
+              className={`mote-glass-menu-item flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left text-sm cursor-pointer ${
+                idx === sel ? 'text-[var(--mote-accent)]' : ''
               }`}
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-[var(--mote-wash-subtle)]">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-[var(--mote-wash-subtle)]">
                 {item.icon}
               </span>
               <span className="min-w-0 flex-1">

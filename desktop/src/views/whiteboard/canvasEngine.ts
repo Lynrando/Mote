@@ -1,5 +1,11 @@
 import { getStroke } from 'perfect-freehand';
 import type { WhiteboardArrowBinding, WhiteboardElement, WhiteboardPoint, WhiteboardScene } from '../../types/mote';
+import {
+  adaptFillHexForDark,
+  adaptStrokeHexForDark,
+  parseHexRgb,
+  relativeLuminance,
+} from '../../utils/svg';
 
 export type CanvasTool =
   | 'select'
@@ -93,16 +99,85 @@ const STROKE_ALIAS_TO_ID: Record<string, string> = {
   '#7c3aed': 'tint-violet',
 };
 
+const DARK_INK_ALIASES = new Set([
+  '',
+  'ink',
+  'default',
+  'black',
+  '#000',
+  '#000000',
+  '#0a0a0a',
+  '#111',
+  '#111111',
+  '#111827',
+  '#0f172a',
+  '#171717',
+  '#18181b',
+  '#191919',
+  '#1e293b',
+  '#1f2329',
+  '#222',
+  '#222222',
+  '#262626',
+  '#27272a',
+  '#333',
+  '#333333',
+  '#334155',
+  '#374151',
+]);
+
+const LIGHT_PAPER_FILL_ALIASES = new Set([
+  'paper',
+  'white',
+  '#fff',
+  '#ffffff',
+  '#fafafa',
+  '#f9f9f9',
+  '#f9fafb',
+  '#f8fafc',
+  '#f8f8f7',
+  '#f4f4f5',
+  '#f3f4f6',
+  '#f1f5f9',
+]);
+
+const LIGHT_TINT_FILL_ALIASES: Record<string, string> = {
+  '#f2f3f5': 'tint-gray',
+  '#edf3ff': 'tint-blue',
+  '#dbeafe': 'tint-blue',
+  '#eff6ff': 'tint-blue',
+  '#eaf7f0': 'tint-green',
+  '#dcfce7': 'tint-green',
+  '#ecfdf5': 'tint-green',
+  '#fcf4e3': 'tint-amber',
+  '#fef3c7': 'tint-amber',
+  '#fef9c3': 'tint-amber',
+  '#ffffde': 'tint-amber',
+  '#fcecef': 'tint-rose',
+  '#fce7f3': 'tint-rose',
+  '#ffe4e6': 'tint-rose',
+  '#f3effd': 'tint-violet',
+  '#f3e8ff': 'tint-violet',
+  '#ede9fe': 'tint-violet',
+  '#ececff': 'tint-violet',
+};
+
 export function resolveCanvasStroke(raw: string | undefined, isDark: boolean): string {
   const s = (raw || '').trim();
   const low = s.toLowerCase();
-  if (!low || low === 'ink' || low === 'default' || low === '#1f2329' || low === '#191919' || low === '#000000' || low === '#0a0a0a') {
+  if (DARK_INK_ALIASES.has(low)) {
     return isDark ? '#e5e7eb' : '#0a0a0a';
   }
-  if (low === 'paper') return isDark ? '#23262e' : '#ffffff';
+  if (low === 'paper' || low === 'white' || low === '#fff' || low === '#ffffff') {
+    return isDark ? '#23262e' : '#ffffff';
+  }
   const canonicalId = STROKE_ALIAS_TO_ID[low] ?? low;
   const hit = STROKE_PALETTE.find((p) => p.id === canonicalId);
   if (hit) return isDark ? hit.dark : hit.light;
+  if (isDark) {
+    const adapted = adaptStrokeHexForDark(low);
+    if (adapted) return adapted;
+  }
   return s;
 }
 
@@ -120,11 +195,17 @@ export function resolveCanvasFill(
   const s = (raw || '').trim();
   const low = s.toLowerCase();
   if (!low || low === 'transparent' || low === 'none') return 'transparent';
-  if (low === 'white' || low === '#ffffff' || low === '#fff') return isDark ? '#23262e' : '#ffffff';
-  if (low === 'ink') return isDark ? '#e5e7eb' : '#0a0a0a';
-  const canonicalId = STROKE_ALIAS_TO_ID[low] ?? low;
+  if (LIGHT_PAPER_FILL_ALIASES.has(low)) return isDark ? '#23262e' : '#ffffff';
+  if (low === 'ink' || low === 'black' || low === '#000' || low === '#000000') {
+    return isDark ? '#e5e7eb' : '#0a0a0a';
+  }
+  const canonicalId = LIGHT_TINT_FILL_ALIASES[low] ?? STROKE_ALIAS_TO_ID[low] ?? low;
   const hit = FILL_PALETTE.find((p) => p.id === canonicalId);
   if (hit) return isDark ? hit.dark : hit.light;
+  if (isDark) {
+    const adapted = adaptFillHexForDark(low);
+    if (adapted) return adapted;
+  }
   return s;
 }
 
@@ -133,6 +214,11 @@ export function resolveElementTextColor(el: WhiteboardElement, isDark: boolean):
     const t = (el.tone || 'sun').trim().toLowerCase();
     const hit = STICKY_TONES.find((x) => x.id === t) ?? STICKY_TONES[0];
     return isDark ? hit.darkText : hit.lightText;
+  }
+  const resolvedFill = resolveCanvasFill(el.fillColor, el.tone, false, isDark);
+  const rgb = parseHexRgb(resolvedFill);
+  if (rgb) {
+    return relativeLuminance(rgb[0], rgb[1], rgb[2]) > 0.50 ? '#0a0a0a' : '#f1f5f9';
   }
   return isDark ? '#f1f5f9' : '#0a0a0a';
 }

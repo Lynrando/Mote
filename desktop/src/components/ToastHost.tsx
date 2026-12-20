@@ -8,12 +8,27 @@ export interface ToastItem {
   onUndo?: () => void | Promise<void>;
 }
 
+/** Snappy auto-dismiss durations; hovering any toast pauses its countdown. */
+export function getToastDurationMs(toast: Pick<ToastItem, 'kind' | 'onUndo'>): number {
+  if (toast.kind === 'undo' || toast.onUndo) return 3000;
+  if (toast.kind === 'error') return 3400;
+  return 1700;
+}
+
+const HOVER_RESUME_MIN_MS = 900;
+
 interface RenderedToast {
   item: ToastItem;
   exiting: boolean;
 }
 
-/** Top-center 356px Sonner-style Liquid Glass toast stack with smooth enter & exit glide. */
+interface AutoDismissEntry {
+  remainingMs: number;
+  startedAt: number | null;
+  timerId: number | null;
+}
+
+/** Bottom-right 356px Sonner-style Liquid Glass toast stack (never covers top titles, tabs, or search pills). */
 export function ToastHost({
   toasts,
   onDismiss,
@@ -23,6 +38,52 @@ export function ToastHost({
 }) {
   const [rendered, setRendered] = useState<RenderedToast[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
+  const autoDismissRef = useRef<Map<string, AutoDismissEntry>>(new Map());
+  const hoveredIdsRef = useRef<Set<string>>(new Set());
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  const scheduleEntry = (id: string, entry: AutoDismissEntry) => {
+    if (entry.timerId !== null) window.clearTimeout(entry.timerId);
+    entry.startedAt = Date.now();
+    entry.timerId = window.setTimeout(() => {
+      autoDismissRef.current.delete(id);
+      onDismissRef.current(id);
+    }, Math.max(0, entry.remainingMs));
+  };
+
+  const pauseAll = () => {
+    const now = Date.now();
+    for (const entry of autoDismissRef.current.values()) {
+      if (entry.timerId !== null) {
+        window.clearTimeout(entry.timerId);
+        entry.timerId = null;
+      }
+      if (entry.startedAt !== null) {
+        entry.remainingMs = Math.max(HOVER_RESUME_MIN_MS, entry.remainingMs - (now - entry.startedAt));
+        entry.startedAt = null;
+      }
+    }
+  };
+
+  const resumeAll = () => {
+    for (const [id, entry] of autoDismissRef.current.entries()) {
+      if (entry.timerId === null) {
+        scheduleEntry(id, entry);
+      }
+    }
+  };
+
+  const handleToastMouseEnter = (id: string) => {
+    const wasEmpty = hoveredIdsRef.current.size === 0;
+    hoveredIdsRef.current.add(id);
+    if (wasEmpty) pauseAll();
+  };
+
+  const handleToastMouseLeave = (id: string) => {
+    hoveredIdsRef.current.delete(id);
+    if (hoveredIdsRef.current.size === 0) resumeAll();
+  };
 
   // Pure state reconciliation (StrictMode-safe; no side effects inside state updater)
   useEffect(() => {
@@ -49,6 +110,35 @@ export function ToastHost({
       }
       return next;
     });
+
+    // Manage hover-aware auto-dismiss timers for live toasts
+    const activeIds = new Set(incoming.map((t) => t.id));
+    for (const hid of Array.from(hoveredIdsRef.current)) {
+      if (!activeIds.has(hid)) hoveredIdsRef.current.delete(hid);
+    }
+    for (const [id, entry] of Array.from(autoDismissRef.current.entries())) {
+      if (!activeIds.has(id)) {
+        if (entry.timerId !== null) window.clearTimeout(entry.timerId);
+        autoDismissRef.current.delete(id);
+      }
+    }
+    const isPaused = hoveredIdsRef.current.size > 0;
+    for (const t of incoming) {
+      if (!autoDismissRef.current.has(t.id)) {
+        const entry: AutoDismissEntry = {
+          remainingMs: getToastDurationMs(t),
+          startedAt: null,
+          timerId: null,
+        };
+        autoDismissRef.current.set(t.id, entry);
+        if (!isPaused) {
+          scheduleEntry(t.id, entry);
+        }
+      }
+    }
+    if (!isPaused) {
+      resumeAll();
+    }
   }, [toasts]);
 
   // Synchronize exit unmount timers cleanly outside state updaters
@@ -78,20 +168,27 @@ export function ToastHost({
 
   useEffect(() => {
     const timers = timersRef.current;
+    const autoTimers = autoDismissRef.current;
     return () => {
       for (const tid of timers.values()) window.clearTimeout(tid);
       timers.clear();
+      for (const entry of autoTimers.values()) {
+        if (entry.timerId !== null) window.clearTimeout(entry.timerId);
+      }
+      autoTimers.clear();
     };
   }, []);
 
   if (rendered.length === 0) return null;
   return (
-    <div className="mote-no-print pointer-events-none fixed top-[74px] left-1/2 z-[80] flex -translate-x-1/2 flex-col items-center gap-2">
+    <div className="mote-no-print pointer-events-none fixed right-[20px] bottom-[20px] z-[80] flex flex-col items-end gap-2">
       {rendered.map(({ item: t, exiting }) => (
         <div
           key={t.id}
           role="status"
           inert={exiting || undefined}
+          onMouseEnter={exiting ? undefined : () => handleToastMouseEnter(t.id)}
+          onMouseLeave={exiting ? undefined : () => handleToastMouseLeave(t.id)}
           className={`mote-glass-popover flex w-[min(356px,92vw)] items-center gap-2.5 rounded-[22px] px-[16px] py-[12px] text-[13px] leading-[19px] ${
             exiting ? 'mote-toast-out pointer-events-none' : 'mote-toast-in pointer-events-auto'
           }`}

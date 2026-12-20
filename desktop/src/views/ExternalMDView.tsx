@@ -12,7 +12,7 @@ import {
   updateFindState,
   type FindOptions,
 } from '../editor/extensions/findReplace';
-import { FindReplaceBar } from '../editor/EditorPopovers';
+import { FindReplaceBar, LinkInspectorPopover, useEditorLinkInspector } from '../editor/EditorPopovers';
 import { buildSlashCommands, SlashCommandPopup, type SlashCommandItem } from '../editor/SlashMenu';
 import { TableAndColumnControls } from '../editor/TableAndColumnControls';
 import { IS_MAC, modKey } from '../utils/format';
@@ -35,6 +35,7 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [status, setStatus] = useState('Loading…');
   const [hasFrontmatter, setHasFrontmatter] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const frontmatterRef = useRef('');
   const lastMtimeRef = useRef(0);
   const loadSeqRef = useRef(0);
@@ -119,6 +120,11 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
 
   const editorRef = useRef(editor);
   editorRef.current = editor;
+
+  const linkInspector = useEditorLinkInspector({
+    editor,
+    suppressed: findOpen || Boolean(slashState),
+  });
 
   const applyFindPatch = useCallback(
     (patch: Partial<FindOptions>) => {
@@ -303,28 +309,43 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
   const filename = filePath.split(/[/\\]/).pop() || filePath;
 
   return (
-    <div className="mote-app-bg flex h-full flex-col">
+    <div className="mote-app-bg relative flex h-full flex-col overflow-hidden">
+      {/* iOS 27.3 Progressive Blur Soft-Pocket Scroll Edge */}
+      <div
+        aria-hidden
+        className={`mote-topbar-scroll-edge mote-no-print pointer-events-none absolute top-0 right-0 left-0 z-[15] h-[76px] transition-opacity duration-[var(--mote-dur-normal)] ease-[var(--mote-ease-fade)] ${
+          scrolled ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+
+      {/* Floating Liquid Glass Topbar Capsules (1:1 Main Window Chrome) */}
       <header
-        className={`mote-chrome mote-drag-region flex h-12 items-center justify-between border-b border-[var(--mote-border)] pr-4 text-xs ${
-          IS_MAC ? 'pl-20' : 'pl-4'
+        className={`mote-drag-region mote-no-print pointer-events-none absolute top-0 right-0 left-0 z-30 flex h-[56px] items-center justify-between gap-2 pr-4 text-xs ${
+          IS_MAC ? 'pl-[84px]' : 'pl-4'
         }`}
       >
-        <div className="flex items-center gap-2 truncate">
-          <span className="font-semibold">{filename}</span>
+        <div className="mote-no-drag mote-glass-pill pointer-events-auto inline-flex h-[34px] min-w-0 items-center gap-2 rounded-full px-3.5">
+          <span className="truncate font-semibold text-[var(--mote-fg)]">{filename}</span>
           {hasFrontmatter && (
-            <span className="rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] text-[var(--mote-muted)]">YAML</span>
+            <span className="shrink-0 rounded-full bg-[var(--mote-accent-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--mote-accent)]">
+              YAML
+            </span>
           )}
-          <span className="text-[var(--mote-muted)]">{dirty ? '• Unsaved' : status}</span>
+          <span className="shrink-0 whitespace-nowrap text-[11.5px] text-[var(--mote-muted)]">
+            {dirty ? '• Unsaved' : status}
+          </span>
         </div>
-        <div className="mote-no-drag flex items-center gap-1.5">
+
+        <div className="mote-no-drag pointer-events-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             title={`Find in file (${modKey('CmdOrCtrl+F')})`}
+            aria-label="Find in file"
             onClick={() => setFindOpen((v) => !v)}
-            className={`mote-pressable inline-flex h-[28px] w-[28px] items-center justify-center rounded-full transition-colors cursor-pointer ${
+            className={`mote-glass-pill mote-pressable inline-flex h-[32px] w-[32px] items-center justify-center rounded-full cursor-pointer ${
               findOpen
-                ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-                : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
+                ? 'text-[var(--mote-accent)]'
+                : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
             <Search className="h-3.5 w-3.5" />
@@ -332,14 +353,14 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
           <button
             type="button"
             onClick={requestReloadFromDisk}
-            className="mote-glass-pill mote-pressable inline-flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+            className="mote-glass-pill mote-pressable inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Reload
           </button>
           <button
             type="button"
             onClick={() => void saveToMote()}
-            className="mote-glass-pill mote-pressable inline-flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer"
+            className="mote-glass-pill mote-pressable inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12px] font-medium text-[var(--mote-fg)] cursor-pointer"
           >
             <FolderInput className="h-3.5 w-3.5" /> Save to Mote
           </button>
@@ -347,9 +368,9 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
             type="button"
             title={`Save to disk (${modKey('CmdOrCtrl+S')})`}
             onClick={() => void saveToDisk()}
-            className={`mote-pressable inline-flex h-[28px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium cursor-pointer ${
+            className={`mote-pressable inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[12px] font-medium cursor-pointer ${
               dirty
-                ? 'mote-glass-accent hover:opacity-92'
+                ? 'mote-glass-accent'
                 : 'mote-glass-pill text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
             }`}
           >
@@ -358,85 +379,91 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
         </div>
       </header>
 
-      {errorMsg && (
-        <div className="flex items-center justify-between border-b border-red-500/35 bg-red-500/12 px-5 py-2 text-xs text-red-600 dark:text-red-400">
-          <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="underline cursor-pointer">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {confirmOverwrite && (
-        <div className="flex items-center justify-between border-b border-red-500/35 bg-red-500/12 px-5 py-2 text-xs">
-          <span>This file changed externally on disk. Overwrite disk copy with your edits?</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              autoFocus
-              onClick={() => setConfirmOverwrite(false)}
-              className="mote-glass-pill rounded-full px-3 py-1 font-medium text-[var(--mote-fg)] cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void saveToDisk(true)}
-              className="rounded-full bg-red-600 px-3 py-1 font-medium text-white cursor-pointer"
-            >
-              Overwrite Disk
-            </button>
-          </div>
-        </div>
-      )}
-
-      {confirmDiscardReload && (
-        <div className="flex items-center justify-between border-b border-red-500/35 bg-red-500/12 px-5 py-2 text-xs">
-          <span>Discard your unsaved edits and reload this file from disk?</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              autoFocus
-              onClick={() => setConfirmDiscardReload(false)}
-              className="mote-glass-pill rounded-full px-3 py-1 font-medium text-[var(--mote-fg)] cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadFromDisk()}
-              className="rounded-full bg-red-600 px-3 py-1 font-medium text-white cursor-pointer"
-            >
-              Discard &amp; Reload
-            </button>
-          </div>
-        </div>
-      )}
-
-      {diskChanged && !confirmOverwrite && !confirmDiscardReload && (
-        <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/12 px-5 py-2 text-xs">
-          <span>This file changed on disk outside Mote.</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setDiskChanged(false)}
-              className="rounded-md border border-[var(--mote-border)] px-2 py-0.5 cursor-pointer"
-            >
-              Keep Mine
-            </button>
-            <button
-              type="button"
-              onClick={requestReloadFromDisk}
-              className="rounded-md bg-amber-600 px-2.5 py-0.5 font-medium text-white cursor-pointer"
-            >
-              Reload from Disk
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div data-mote-scroll="primary" className="mote-stage-veil-prose flex-1 overflow-y-auto px-8 py-6">
+      <div
+        data-mote-scroll="primary"
+        onScroll={(e) => {
+          const next = e.currentTarget.scrollTop > 8;
+          if (next !== scrolled) setScrolled(next);
+        }}
+        className="mote-stage-veil-prose flex-1 overflow-y-auto px-8 pt-[72px] pb-10"
+      >
         <div className="mote-doc-in mx-auto max-w-3xl">
+          {errorMsg && (
+            <div className="mote-glass-popover mb-4 flex items-center justify-between gap-3 rounded-[16px] border-red-500/35 px-4 py-2.5 text-xs text-red-600 dark:text-red-400">
+              <span>{errorMsg}</span>
+              <button type="button" onClick={() => setErrorMsg(null)} className="mote-glass-btn h-[26px] rounded-full px-3 text-[11.5px] font-medium cursor-pointer">
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {confirmOverwrite && (
+            <div className="mote-glass-popover mb-4 flex items-center justify-between gap-3 rounded-[16px] border-red-500/35 px-4 py-2.5 text-xs">
+              <span>This file changed externally on disk. Overwrite disk copy with your edits?</span>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setConfirmOverwrite(false)}
+                  className="mote-glass-btn h-[28px] rounded-full px-3 text-[11.5px] font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveToDisk(true)}
+                  className="mote-glass-danger h-[28px] rounded-full px-3.5 text-[11.5px] font-medium cursor-pointer"
+                >
+                  Overwrite Disk
+                </button>
+              </div>
+            </div>
+          )}
+
+          {confirmDiscardReload && (
+            <div className="mote-glass-popover mb-4 flex items-center justify-between gap-3 rounded-[16px] border-red-500/35 px-4 py-2.5 text-xs">
+              <span>Discard your unsaved edits and reload this file from disk?</span>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setConfirmDiscardReload(false)}
+                  className="mote-glass-btn h-[28px] rounded-full px-3 text-[11.5px] font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadFromDisk()}
+                  className="mote-glass-danger h-[28px] rounded-full px-3.5 text-[11.5px] font-medium cursor-pointer"
+                >
+                  Discard &amp; Reload
+                </button>
+              </div>
+            </div>
+          )}
+
+          {diskChanged && !confirmOverwrite && !confirmDiscardReload && (
+            <div className="mote-glass-popover mb-4 flex items-center justify-between gap-3 rounded-[16px] border-amber-500/35 px-4 py-2.5 text-xs">
+              <span>This file changed on disk outside Mote.</span>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDiskChanged(false)}
+                  className="mote-glass-btn h-[28px] rounded-full px-3 text-[11.5px] font-medium cursor-pointer"
+                >
+                  Keep Mine
+                </button>
+                <button
+                  type="button"
+                  onClick={requestReloadFromDisk}
+                  className="mote-glass-accent h-[28px] rounded-full px-3.5 text-[11.5px] font-medium cursor-pointer"
+                >
+                  Reload from Disk
+                </button>
+              </div>
+            </div>
+          )}
           {findOpen && (
             <FindReplaceBar
               options={findOptions}
@@ -494,6 +521,8 @@ export default function ExternalMDView({ filePath }: { filePath: string }) {
           onClose={() => setSlashState(null)}
         />
       )}
+
+      <LinkInspectorPopover controller={linkInspector} />
     </div>
   );
 }

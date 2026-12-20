@@ -918,7 +918,7 @@ export default function CollectionView({
                   <MoreHorizontal className="h-4 w-4" />
                 </button>
                 {colMenuOpen && (
-                  <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-[18px] p-1.5 text-xs">
+                  <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1 w-52 rounded-[16px] p-1.5 text-xs">
                     {renderCollectionMenuItems()}
                   </div>
                 )}
@@ -1003,7 +1003,7 @@ export default function CollectionView({
                 <MoreHorizontal className="h-4 w-4" />
               </button>
             {colMenuOpen && (
-              <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-52 rounded-[18px] p-1.5 text-xs">
+              <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-50 mt-1.5 w-52 rounded-[16px] p-1.5 text-xs">
                 {renderCollectionMenuItems()}
               </div>
             )}
@@ -1163,14 +1163,14 @@ export default function CollectionView({
 
           {/* Right Toolbar Controls: Uniform 28px height across Search Pill, Filter/Sort/Properties, and +New ▾ */}
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {/* Quick Search Soft Recessed Pill (148×28px) */}
-            <div className="mote-field-pill flex h-[28px] w-[148px] items-center gap-1.5 px-2.5">
+            {/* Quick Search Frosted Liquid Glass Pill (156×28px) */}
+            <div className="mote-glass-pill mote-glass-input flex h-[28px] w-[156px] items-center gap-1.5 rounded-full px-2.5">
               <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search…"
-                className="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+                className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/75"
               />
               {search && (
                 <button type="button" onClick={() => setSearch('')} className="text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer">
@@ -1359,7 +1359,7 @@ export default function CollectionView({
 
         {/* Inline Add Property Bar */}
         {addingProp && (
-          <div className="mote-card mb-3 flex shrink-0 flex-wrap items-center gap-2 rounded-xl p-2.5 text-xs">
+          <div className="mote-card mb-3 flex shrink-0 flex-wrap items-center gap-2 rounded-[16px] p-2.5 text-xs">
             <input
               autoFocus
               value={newPropName}
@@ -1373,21 +1373,21 @@ export default function CollectionView({
                 }
               }}
               placeholder="Property name…"
-              className="mote-field px-2.5 py-1"
+              className="mote-field-pill h-[30px] px-3 text-[12px]"
             />
             <select
               value={newPropType}
               onChange={(e) => setNewPropType(e.target.value as PropertyDefinition['type'])}
-              className="mote-field px-2 py-1"
+              className="mote-field-pill h-[30px] px-3 text-[12px]"
             >
               {PROPERTY_TYPES.map((pt) => (
                 <option key={pt.type} value={pt.type}>{pt.label}</option>
               ))}
             </select>
-            <button type="button" onClick={() => void handleAddProperty()} className="rounded-lg bg-[var(--mote-accent)] px-3 py-1 text-white cursor-pointer">
+            <button type="button" onClick={() => void handleAddProperty()} className="mote-glass-accent inline-flex h-[30px] items-center rounded-full px-3.5 text-[12px] font-medium cursor-pointer">
               Add
             </button>
-            <button type="button" onClick={() => setAddingProp(false)} className="rounded-lg px-2 py-1 text-[var(--mote-muted)] cursor-pointer">
+            <button type="button" onClick={() => setAddingProp(false)} className="inline-flex h-[30px] items-center rounded-full px-2.5 text-[12px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
               Cancel
             </button>
           </div>
@@ -1982,7 +1982,7 @@ export default function CollectionView({
                                     if (e.metaKey || e.ctrlKey) navigate({ kind: 'note', noteId: rec.id });
                                     else setSidePeekNoteId(rec.id);
                                   }}
-                                  className={`mote-card mote-card-interactive cursor-pointer rounded-[14px] p-3 text-xs ${
+                                  className={`mote-card mote-card-interactive cursor-pointer rounded-[16px] p-3 text-xs ${
                                     isPeek ? 'ring-[1.5px] ring-[var(--mote-accent)]' : ''
                                   }`}
                                 >
@@ -2028,7 +2028,7 @@ export default function CollectionView({
                     {groupProp && (
                       <div className="mt-3 w-[236px] shrink-0">
                         {addingGroupOpen ? (
-                          <div className="mote-card mote-focus-card mote-pop-in rounded-[20px] px-3.5 py-2.5 text-xs">
+                          <div className="mote-card mote-focus-card mote-pop-in rounded-[16px] px-3.5 py-2.5 text-xs">
                             <input
                               autoFocus
                               value={addingGroupName}
@@ -2071,7 +2071,7 @@ export default function CollectionView({
                                   setAddingGroupName('');
                                   setAddingGroupOpen(false);
                                 }}
-                                className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+                                className="mote-glass-accent inline-flex h-[24px] items-center rounded-full px-3 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer"
                               >
                                 Add
                               </button>
@@ -2280,7 +2280,7 @@ export default function CollectionView({
         {/* CALENDAR VIEW (Header above unified 22px 0.5px-hairline grid)    */}
         {/* ================================================================ */}
         {activeViewType === 'calendar' && (
-          <div key={activeView?.id ?? 'calendar'} data-mote-scroll={embedded ? undefined : 'primary'} className="mote-view-in min-h-0 flex-1 overflow-y-auto pt-3 pb-16">
+          <div key={activeView?.id ?? 'calendar'} data-mote-scroll={embedded ? undefined : 'primary'} className="mote-view-in -mx-2 min-h-0 flex-1 overflow-y-auto px-2 pt-3 pb-16">
             {!dateProp ? (
               <div className="mote-card flex flex-col items-center justify-center gap-3 rounded-[22px] py-16 text-center text-xs">
                 <CalendarIcon className="h-8 w-8 text-[var(--mote-muted)]/60" />
@@ -2293,7 +2293,7 @@ export default function CollectionView({
                       void persistViewPatch({ filter_json: { ...filterConfig, dateProp: created.id } });
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-accent)] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+                  className="mote-glass-accent inline-flex h-[32px] items-center gap-1 rounded-full px-4 text-xs font-medium cursor-pointer"
                 >
                   <Plus className="h-3.5 w-3.5" /> Create Date property
                 </button>
@@ -2309,7 +2309,7 @@ export default function CollectionView({
                       <select
                         value={dateProp.id}
                         onChange={(e) => void persistViewPatch({ filter_json: { ...filterConfig, dateProp: e.target.value } })}
-                        className="mote-field-pill px-2.5 py-0.5 text-[12px]"
+                        className="mote-field-pill h-[26px] px-2.5 text-[12px]"
                       >
                         {dateProps.map((dp) => (
                           <option key={dp.id} value={dp.id}>By {dp.name}</option>

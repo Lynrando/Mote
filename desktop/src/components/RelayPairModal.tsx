@@ -173,7 +173,7 @@ export function RelayPairModal({
         }`}
       >
         <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[10px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] text-[var(--mote-fg)]">
+          <div className="mote-glass-well mt-0.5 flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[10px] text-[var(--mote-fg)]">
             <Link2 className="h-[15px] w-[15px]" />
           </div>
           <div className="min-w-0 flex-1">
@@ -187,7 +187,7 @@ export function RelayPairModal({
         </div>
 
         {loading && (
-          <div className="mt-4 flex items-center gap-2 rounded-[14px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-3.5 py-3 text-[12.5px] text-[var(--mote-muted)]">
+          <div className="mote-glass-well mt-4 flex items-center gap-2 rounded-[14px] px-3.5 py-3 text-[12.5px] text-[var(--mote-muted)]">
             <RotateCw className="h-[13.5px] w-[13.5px] animate-spin shrink-0" />
             <span>Inspecting remote peer…</span>
           </div>
@@ -204,14 +204,14 @@ export function RelayPairModal({
                 ref={cancelRef}
                 type="button"
                 onClick={handleClose}
-                className="mote-pressable inline-flex h-[32px] items-center justify-center rounded-full bg-[var(--mote-wash-subtle)] px-4 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                className="mote-glass-btn inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium cursor-pointer"
               >
                 Close
               </button>
               <button
                 type="button"
                 onClick={() => setAttempt((n) => n + 1)}
-                className="mote-pressable inline-flex h-[32px] items-center justify-center rounded-full bg-[#171717] px-4 text-[13px] font-medium text-[#fafafa] hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#171717] cursor-pointer"
+                className="mote-glass-accent inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium cursor-pointer"
               >
                 Retry
               </button>
@@ -221,7 +221,7 @@ export function RelayPairModal({
 
         {!loading && !loadError && preview && preview.valid && (
           <div className="mt-4 space-y-3.5">
-            <div className="rounded-[14px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-3.5 py-2.5 text-[12px] text-[var(--mote-muted)]">
+            <div className="mote-glass-well rounded-[14px] px-3.5 py-2.5 text-[12px] text-[var(--mote-muted)]">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-[var(--mote-fg)]">
                   {preview.remote_label || 'Remote peer'}
@@ -300,7 +300,7 @@ export function RelayPairModal({
                 type="button"
                 disabled={connecting}
                 onClick={handleClose}
-                className="mote-pressable inline-flex h-[32px] items-center justify-center rounded-full bg-[var(--mote-wash-subtle)] px-4 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-50 cursor-pointer"
+                className="mote-glass-btn inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -308,7 +308,7 @@ export function RelayPairModal({
                 type="button"
                 disabled={connecting}
                 onClick={() => void handleConnect()}
-                className="mote-pressable inline-flex h-[32px] items-center justify-center gap-1.5 rounded-full bg-[#171717] px-4 text-[13px] font-medium text-[#fafafa] hover:opacity-90 disabled:opacity-50 dark:bg-[#e5e5e5] dark:text-[#171717] cursor-pointer"
+                className="mote-glass-accent inline-flex h-[32px] items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-medium disabled:opacity-50 cursor-pointer"
               >
                 {connecting && <RotateCw className="h-[12.5px] w-[12.5px] animate-spin" />}
                 <span>{connecting ? 'Connecting…' : 'Connect & sync'}</span>

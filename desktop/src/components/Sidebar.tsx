@@ -445,7 +445,7 @@ export function Sidebar({
   };
 
   const rowCls = (active: boolean) =>
-    `mote-nav-row group relative flex h-[32px] w-full cursor-pointer items-center gap-[8px] rounded-[9px] pl-[10px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
+    `mote-nav-row group relative flex h-[32px] w-full cursor-pointer items-center gap-[8px] rounded-[8px] pl-[10px] pr-[6px] text-[13px] leading-[20px] text-[var(--mote-fg)] ${
       active ? 'mote-nav-row-active font-medium' : ''
     }`;
 
@@ -838,9 +838,9 @@ export function Sidebar({
       onMouseLeave={onMouseLeave}
       data-open={floating ? (open ? 'true' : 'false') : undefined}
       style={{ width: sidebarWidth }}
-      className={`mote-glass-sidebar mote-no-print flex flex-col overflow-hidden rounded-[24px] select-none ${
+      className={`mote-glass-sidebar mote-no-print flex flex-col overflow-hidden rounded-[14px] select-none ${
         floating
-          ? 'mote-glass-sidebar-floating mote-sidebar-lens fixed top-[67px] left-[14px] bottom-[14px] z-40'
+          ? 'mote-glass-sidebar-floating mote-sidebar-lens fixed top-[67px] left-[10px] bottom-[10px] z-40'
           : 'relative h-full shrink-0'
       }`}
     >
@@ -865,8 +865,8 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Pinned Top Nav Chrome: Search Trigger + Primary Nav (1:1 mygo-0.1.1 sidebar.go:433-442) */}
-      <div className={`shrink-0 px-[10px] pb-[6px] ${floating ? 'pt-[12px]' : 'pt-0'}`}>
+      {/* Pinned Top Nav Chrome: Search Trigger + Primary Nav (concentric 6px inset inside 14px island -> 8px rows) */}
+      <div className={`shrink-0 px-[6px] pb-[6px] ${floating ? 'pt-[10px]' : 'pt-0'}`}>
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
@@ -975,7 +975,7 @@ export function Sidebar({
         onDragCancel={() => setDraggingItem(null)}
         onDragEnd={handleSidebarDragEnd}
       >
-        <div ref={treeRef} data-mote-scroll="sidebar" onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[10px] py-1">
+        <div ref={treeRef} data-mote-scroll="sidebar" onKeyDown={handleTreeKeyDown} className="flex-1 space-y-3 overflow-y-auto px-[6px] py-1">
 
           {/* Section 1: Favorites (title-case clickable 26px header, 0pt when empty) */}
           {favoriteItems.length > 0 && (
@@ -1238,7 +1238,7 @@ export function Sidebar({
       {/* Bottom Utility Rail: single hairline divider above Hidden (when shown) or Footer (1:1 mygo-0.1.1) */}
       <div className="shrink-0 border-t border-[var(--mote-border)]">
         {desktopSettings.show_hidden_in_sidebar && (
-          <div className="px-[10px] pt-[6px]">
+          <div className="px-[6px] pt-[6px]">
             <button
               type="button"
               data-sidebar-item="true"
@@ -1253,21 +1253,21 @@ export function Sidebar({
           </div>
         )}
 
-        {/* Bottom 46px Footer: Self-evident Workspace Switcher (left) + Settings & Trash icons (right) */}
-        <div className="flex h-[46px] items-center gap-[4px] border-t border-[var(--mote-border)]/60 px-[10px] text-[13px]">
+        {/* Bottom 44px Footer: concentric 6px inset on left/right/bottom -> 8px buttons (14 - 6 = 8) */}
+        <div className="flex h-[44px] items-center gap-[4px] border-t border-[var(--mote-border)]/60 px-[6px] text-[13px]">
           <button
             ref={wsSwitcherBtnRef}
             type="button"
             data-testid="sidebar-workspace-switcher"
             title={`Workspace: ${activeWorkspaceName} — click to switch or create`}
             onClick={openWorkspaceSwitcher}
-            className={`mote-nav-row flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[9px] px-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
+            className={`mote-nav-row flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[8px] px-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
               vaultModalOpen
                 ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
                 : 'text-[var(--mote-fg)]/85 hover:text-[var(--mote-fg)]'
             }`}
           >
-            <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--mote-accent-soft)] text-[11px] font-semibold text-[var(--mote-accent)]">
+            <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-accent-soft)] text-[11px] font-semibold text-[var(--mote-accent)]">
               {(activeWorkspaceName[0] || 'M').toUpperCase()}
             </span>
             <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{activeWorkspaceName}</span>
@@ -1281,7 +1281,7 @@ export function Sidebar({
             onMouseEnter={() => preloadRouteChunk('settings')}
             onFocus={() => preloadRouteChunk('settings')}
             onClick={() => navigate({ kind: 'settings' })}
-            className={`mote-nav-row inline-flex h-[32px] w-[30px] shrink-0 items-center justify-center rounded-[9px] cursor-pointer ${
+            className={`mote-nav-row inline-flex h-[32px] w-[30px] shrink-0 items-center justify-center rounded-[8px] cursor-pointer ${
               route.kind === 'settings' && route.tab !== 'trash'
                 ? 'mote-nav-row-active text-[var(--mote-fg)]'
                 : 'text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
@@ -1297,7 +1297,7 @@ export function Sidebar({
             onMouseEnter={() => preloadRouteChunk('settings')}
             onFocus={() => preloadRouteChunk('settings')}
             onClick={() => navigate({ kind: 'settings', tab: 'trash' })}
-            className={`mote-nav-row inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[9px] cursor-pointer ${
+            className={`mote-nav-row inline-flex h-[32px] shrink-0 items-center justify-center gap-1 rounded-[8px] cursor-pointer ${
               trashCount > 0 ? 'px-2' : 'w-[30px]'
             } ${
               route.kind === 'settings' && route.tab === 'trash'
@@ -1341,7 +1341,7 @@ export function Sidebar({
           <div
             ref={menuRef}
             style={{ left: rowMenu.x, top: rowMenu.y }}
-            className="mote-glass mote-pop-in fixed z-[65] w-[196px] rounded-[18px] p-1.5 text-[12.5px]"
+            className="mote-glass mote-pop-in fixed z-[65] w-[196px] rounded-[16px] p-1.5 text-[12.5px]"
           >
             <div className="truncate border-b border-[var(--mote-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--mote-muted)]">
               {rowMenu.label}
@@ -1418,7 +1418,7 @@ export function Sidebar({
               bottom: wsPopoverPos.bottom,
               width: Math.min(308, Math.max(264, wsPopoverPos.width)),
             }}
-            className="mote-glass-popover mote-pop-up fixed z-[75] overflow-hidden rounded-[20px] p-2 text-[12.5px]"
+            className="mote-glass-popover mote-pop-up fixed z-[75] rounded-[18px] p-2 text-[12.5px]"
           >
             <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
               <span className="text-[11px] font-semibold tracking-wide text-[var(--mote-muted)] uppercase">
@@ -1428,14 +1428,14 @@ export function Sidebar({
             </div>
 
             {allWorkspaces.length >= 5 && (
-              <div className="mote-field mx-1.5 mb-2 flex items-center gap-1.5 px-2.5 py-1 text-[12px]">
-                <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+              <div className="mote-field-pill mx-1 mb-2 flex h-[30px] items-center gap-1.5 px-3 text-[12px]">
+                <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
                 <input
                   autoFocus
                   value={vaultQuery}
                   onChange={(e) => setVaultQuery(e.target.value)}
                   placeholder="Filter workspaces…"
-                  className="flex-1 bg-transparent outline-none"
+                  className="h-full min-w-0 flex-1 bg-transparent p-0 leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
                 />
                 {vaultQuery && (
                   <button
@@ -1459,7 +1459,7 @@ export function Sidebar({
                 filteredVaults.map((v) => (
                   <div
                     key={v.path}
-                    className={`group flex items-center gap-2 rounded-[12px] px-2 py-1.5 transition-colors ${
+                    className={`group flex items-center gap-2 rounded-[10px] px-2 py-1.5 transition-colors ${
                       v.isCurrent ? 'bg-[var(--mote-wash-active)]/70' : 'hover:bg-[var(--mote-wash-hover)]'
                     }`}
                   >
@@ -1472,7 +1472,7 @@ export function Sidebar({
                       className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                     >
                       <span
-                        className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] text-[12px] font-semibold ${
+                        className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[12px] font-semibold ${
                           v.isCurrent
                             ? 'bg-[var(--mote-accent)] text-white'
                             : 'bg-[var(--mote-surface-subtle)] text-[var(--mote-muted)]'

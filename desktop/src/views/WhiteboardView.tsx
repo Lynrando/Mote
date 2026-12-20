@@ -2109,6 +2109,8 @@ export default function WhiteboardView({
       {/* Infinite SVG Canvas */}
       <svg
         ref={svgRef}
+        data-mote-canvas="true"
+        data-theme={isDark ? 'dark' : 'light'}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
@@ -2332,7 +2334,7 @@ export default function WhiteboardView({
                             y={-11}
                             width={labelW}
                             height={22}
-                            rx={6}
+                            rx={11}
                             fill={isDark ? '#1a1d24' : '#ffffff'}
                             stroke={isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)'}
                           />
@@ -2342,31 +2344,33 @@ export default function WhiteboardView({
                         </g>
                       )}
                       {isEditing && (
-                        <foreignObject x={mid.x - 70} y={mid.y - 14} width={140} height={28}>
-                          <input
-                            autoFocus
-                            value={el.label || ''}
-                            onChange={(ev) =>
-                              setScene((prev) => ({
-                                ...prev,
-                                elements: prev.elements.map((x) => (x.id === el.id ? { ...x, label: ev.target.value } : x)),
-                              }))
-                            }
-                            onBlur={() => {
-                              setEditingId(null);
-                              scheduleSave(sceneRef.current);
-                            }}
-                            onKeyDown={(ev) => {
-                              if (ev.key === 'Enter' || ev.key === 'Escape') {
-                                ev.preventDefault();
-                                ev.stopPropagation();
+                        <foreignObject x={mid.x - 80} y={mid.y - 24} width={160} height={48}>
+                          <div className="h-full w-full p-[10px]">
+                            <input
+                              autoFocus
+                              value={el.label || ''}
+                              onChange={(ev) =>
+                                setScene((prev) => ({
+                                  ...prev,
+                                  elements: prev.elements.map((x) => (x.id === el.id ? { ...x, label: ev.target.value } : x)),
+                                }))
+                              }
+                              onBlur={() => {
                                 setEditingId(null);
                                 scheduleSave(sceneRef.current);
-                              }
-                            }}
-                            placeholder="Label…"
-                            className="mote-field h-full w-full rounded-[7px] px-1.5 text-center text-xs"
-                          />
+                              }}
+                              onKeyDown={(ev) => {
+                                if (ev.key === 'Enter' || ev.key === 'Escape') {
+                                  ev.preventDefault();
+                                  ev.stopPropagation();
+                                  setEditingId(null);
+                                  scheduleSave(sceneRef.current);
+                                }
+                              }}
+                              placeholder="Label…"
+                              className="mote-field-pill h-full w-full px-2.5 text-center text-xs"
+                            />
+                          </div>
                         </foreignObject>
                       )}
                     </>
@@ -2516,31 +2520,33 @@ export default function WhiteboardView({
 
                 {/* Frame Inline Title Edit */}
                 {el.type === 'frame' && isEditing && (
-                  <foreignObject x={el.x + 8} y={el.y - 26} width={180} height={24}>
-                    <input
-                      autoFocus
-                      value={el.title || ''}
-                      onPointerDown={(ev) => ev.stopPropagation()}
-                      onChange={(ev) =>
-                        setScene((prev) => ({
-                          ...prev,
-                          elements: prev.elements.map((x) => (x.id === el.id ? { ...x, title: ev.target.value } : x)),
-                        }))
-                      }
-                      onBlur={() => {
-                        setEditingId(null);
-                        scheduleSave(sceneRef.current);
-                      }}
-                      onKeyDown={(ev) => {
-                        if (ev.key === 'Enter' || ev.key === 'Escape') {
-                          ev.preventDefault();
-                          ev.stopPropagation();
+                  <foreignObject x={el.x - 2} y={el.y - 36} width={200} height={44}>
+                    <div className="h-full w-full p-[10px]">
+                      <input
+                        autoFocus
+                        value={el.title || ''}
+                        onPointerDown={(ev) => ev.stopPropagation()}
+                        onChange={(ev) =>
+                          setScene((prev) => ({
+                            ...prev,
+                            elements: prev.elements.map((x) => (x.id === el.id ? { ...x, title: ev.target.value } : x)),
+                          }))
+                        }
+                        onBlur={() => {
                           setEditingId(null);
                           scheduleSave(sceneRef.current);
-                        }
-                      }}
-                      className="mote-field h-full w-full rounded-[7px] px-1.5 text-xs font-semibold"
-                    />
+                        }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === 'Enter' || ev.key === 'Escape') {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            setEditingId(null);
+                            scheduleSave(sceneRef.current);
+                          }
+                        }}
+                        className="mote-field-pill h-full w-full px-2.5 text-xs font-semibold"
+                      />
+                    </div>
                   </foreignObject>
                 )}
 

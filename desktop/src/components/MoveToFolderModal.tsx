@@ -83,7 +83,7 @@ export function MoveToFolderModal({
 
   return (
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-sm rounded-[26px] p-5 text-xs">
+      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-sm rounded-[24px] p-5 text-xs">
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 text-[14px] font-semibold">
             <FolderInput className="h-4 w-4 text-[var(--mote-accent)]" />
@@ -94,15 +94,25 @@ export function MoveToFolderModal({
           </button>
         </div>
 
-        <div className="mote-field mb-2.5 flex items-center gap-2 rounded-[12px] px-2.5 py-1.5">
-          <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+        <div className="mote-field-pill mb-2.5 flex h-[34px] items-center gap-2 px-3">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter folders…"
-            className="w-full bg-transparent text-[12.5px] outline-none"
+            className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12.5px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
           />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear filter"
+              onClick={() => setQuery('')}
+              className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
 
         <div className="max-h-60 space-y-0.5 overflow-y-auto">
@@ -117,10 +127,11 @@ export function MoveToFolderModal({
                 <button
                   key={opt.id ?? '__root'}
                   type="button"
+                  data-active={idx === sel ? 'true' : undefined}
                   onMouseEnter={() => setSel(idx)}
                   onClick={() => void onSelectFolder(opt.id).then(onClose).catch(() => {})}
-                  className={`flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-left text-[12.5px] cursor-pointer ${
-                    idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium' : 'hover:bg-[var(--mote-wash-hover)]'
+                  className={`mote-glass-menu-item flex w-full items-center justify-between px-2.5 py-2 text-left text-[12.5px] cursor-pointer ${
+                    idx === sel ? 'font-medium text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'
                   }`}
                 >
                   <span className="inline-flex min-w-0 items-center gap-2">

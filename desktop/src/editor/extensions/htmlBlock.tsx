@@ -358,7 +358,7 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
             onClick={() => setLightbox(false)}
           >
             <div
-              className="mote-glass-sheet mote-sheet-in relative flex max-h-[calc(100vh-96px)] w-[min(1120px,calc(100vw-96px))] flex-col overflow-hidden rounded-[26px]"
+              className="mote-glass-sheet mote-sheet-in relative flex max-h-[calc(100vh-96px)] w-[min(1120px,calc(100vw-96px))] flex-col overflow-hidden rounded-[24px]"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--mote-border)] px-[14px]">

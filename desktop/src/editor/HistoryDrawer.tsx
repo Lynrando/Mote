@@ -125,7 +125,7 @@ export function HistoryDrawer({
   return (
     <aside
       inert={closing || undefined}
-      className={`mote-glass-drawer fixed top-[74px] right-[18px] bottom-[18px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[24px] ${
+      className={`mote-glass-drawer fixed top-[74px] right-[10px] bottom-[10px] z-30 flex w-[320px] flex-col overflow-hidden rounded-[14px] ${
         closing ? 'mote-slide-out-right' : 'mote-slide-in-right'
       }`}
     >
@@ -172,7 +172,7 @@ export function HistoryDrawer({
       </div>
 
       {/* Day-grouped frameless timeline rows (preview renders cleanly on main editor canvas — 1:1 main) */}
-      <div className="flex-1 space-y-4 overflow-y-auto p-[12px]">
+      <div className="flex-1 space-y-4 overflow-y-auto p-[8px]">
         {loadError && (
           <div className="flex items-center justify-between rounded-[9px] border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-xs text-red-600 dark:text-red-400">
             <span className="truncate">{loadError}</span>
@@ -196,7 +196,7 @@ export function HistoryDrawer({
                   pushToast({ kind: 'error', message: `Snapshot failed: ${err instanceof Error ? err.message : String(err)}` });
                 }
               }}
-              className="mote-glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] cursor-pointer"
+              className="mote-glass-btn inline-flex h-[28px] items-center gap-1.5 rounded-full px-3.5 text-[11.5px] font-medium cursor-pointer"
             >
               <Bookmark className="h-3 w-3" /> Save snapshot
             </button>
@@ -214,9 +214,10 @@ export function HistoryDrawer({
                   <button
                     key={rev.id}
                     type="button"
+                    data-active={isSel ? 'true' : undefined}
                     onClick={() => void selectRev(rev)}
-                    className={`block w-full cursor-pointer rounded-[8px] px-[10px] py-[8px] text-left transition-colors ${
-                      isSel ? 'bg-[var(--mote-wash-active)]' : 'hover:bg-[var(--mote-wash-hover)]'
+                    className={`mote-glass-menu-item block w-full cursor-pointer rounded-[8px] px-[10px] py-[8px] text-left ${
+                      isSel ? 'font-medium' : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">

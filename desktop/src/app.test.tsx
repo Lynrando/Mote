@@ -1,10 +1,11 @@
 import React from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import ExternalMDView from './views/ExternalMDView';
-import { RESUME_ROUTE_STORAGE_KEY, parseMoteDeepLink, readResumedRoute } from './state/useWorkspace';
+import { RESUME_ROUTE_STORAGE_KEY, areRoutesEqual, parseMoteDeepLink, readResumedRoute } from './state/useWorkspace';
 import {
   clearNotePreviewCache,
   notePreviewCacheMap,
@@ -39,7 +40,15 @@ import {
   resolveOptionDotClass,
 } from './views/collections/collectionQuery';
 import { MoteApiClient } from './api/client';
-import { buildMoteEditorExtensions, looksLikeMarkdown } from './editor/editorCore';
+import {
+  buildMoteEditorExtensions,
+  formatLinkPreviewLabel,
+  looksLikeMarkdown,
+  normalizeEditorLinkHref,
+  openEditorLinkHref,
+} from './editor/editorCore';
+import { LinkInspectorPopover, useEditorLinkInspector } from './editor/EditorPopovers';
+import { ToastHost, getToastDurationMs } from './components/ToastHost';
 import { extractRawOutgoingRefsFromJSON } from './editor/NoteReferencesFooter';
 import { MiniNotePreview } from './components/MiniNotePreview';
 import { SegmentedGlassPill } from './components/SegmentedGlassPill';
@@ -50,8 +59,12 @@ import {
   buildConnectorPath,
   distributeElements,
   isLikelyMermaidSource,
+  resolveCanvasFill,
+  resolveCanvasStroke,
+  resolveElementTextColor,
   wrapSvgText,
 } from './views/whiteboard/canvasEngine';
+import { syncDocumentDark, useDocumentDark } from './hooks/useDocumentDark';
 import type { WhiteboardElement } from './types/mote';
 
 describe('Mote Electron Frontend Core', () => {
@@ -405,6 +418,63 @@ describe('Mote Electron Frontend Core', () => {
     expect(adapted).toContain('fill="#f1f5f9"');
     expect(adapted).toContain('stroke="#94a3b8"');
     expect(adapted).not.toContain('#1f2329');
+
+    // Perceptual dark-mode adaptation for Mermaid/custom dark strokes & light pastel fills
+    expect(resolveCanvasStroke('#111', true)).toBe('#e5e7eb');
+    expect(resolveCanvasStroke('#333333', true)).toBe('#e5e7eb');
+    expect(resolveCanvasStroke('#0f172a', true)).toBe('#e5e7eb');
+    const liftedNavy = resolveCanvasStroke('#1e3a8a', true);
+    expect(liftedNavy).not.toBe('#1e3a8a');
+    expect(liftedNavy).toMatch(/^#[0-9a-f]{6}$/);
+
+    expect(resolveCanvasFill('#f8fafc', undefined, false, true)).toBe('#23262e');
+    expect(resolveCanvasFill('#ececff', undefined, false, true)).toBe('#2c233f');
+    expect(resolveCanvasFill('#ffffde', undefined, false, true)).toBe('#382f1e');
+    const adaptedCyan = resolveCanvasFill('#e6f7ff', undefined, false, true);
+    expect(adaptedCyan).not.toBe('#e6f7ff');
+    expect(adaptedCyan).toMatch(/^#[0-9a-f]{6}$/);
+
+    // Text color adapts for high-contrast readability on both dark and bright custom fills
+    expect(
+      resolveElementTextColor(
+        { id: 't1', type: 'rect', x: 0, y: 0, width: 100, height: 50, strokeColor: 'ink', fillColor: 'paper', strokeWidth: 2, strokeStyle: 'solid', opacity: 1, zIndex: 0 },
+        true,
+      ),
+    ).toBe('#f1f5f9');
+    expect(
+      resolveElementTextColor(
+        { id: 't2', type: 'rect', x: 0, y: 0, width: 100, height: 50, strokeColor: 'ink', fillColor: '#facc15', strokeWidth: 2, strokeStyle: 'solid', opacity: 1, zIndex: 0 },
+        true,
+      ),
+    ).toBe('#0a0a0a');
+
+    // adaptSvgForDarkMode also lifts unmapped dark custom strokes & dampens unmapped pastel fills
+    const customSvg = `<svg><rect fill="#e6f7ff" stroke="#1e3a8a"/><path stroke="#333"/></svg>`;
+    const adaptedCustom = adaptSvgForDarkMode(customSvg, true);
+    expect(adaptedCustom).not.toContain('#e6f7ff');
+    expect(adaptedCustom).not.toContain('#1e3a8a');
+    expect(adaptedCustom).toContain('stroke="#e2e8f0"');
+
+    // useDocumentDark reacts immediately to <html class="dark"> changes
+    function ThemeProbe() {
+      const dark = useDocumentDark();
+      return <span data-testid="doc-dark-probe">{dark ? 'dark' : 'light'}</span>;
+    }
+    document.documentElement.classList.remove('dark');
+    syncDocumentDark();
+    const probeView = render(<ThemeProbe />);
+    expect(probeView.getByTestId('doc-dark-probe').textContent).toBe('light');
+    act(() => {
+      document.documentElement.classList.add('dark');
+      syncDocumentDark();
+    });
+    expect(probeView.getByTestId('doc-dark-probe').textContent).toBe('dark');
+    act(() => {
+      document.documentElement.classList.remove('dark');
+      syncDocumentDark();
+    });
+    expect(probeView.getByTestId('doc-dark-probe').textContent).toBe('light');
+    probeView.unmount();
 
     // CJK wrapping breaks long Chinese labels within narrow box width
     const wrapped = wrapSvgText('人工智能知识库架构设计方案', 110, 14);
@@ -790,5 +860,174 @@ describe('Mote Electron Frontend Core', () => {
       { noteId: 'note-legacy', fallbackLabel: 'Legacy', heading: undefined },
       { noteId: 'note-embed', fallbackLabel: 'Embedded Note', heading: 'Intro' },
     ]);
+  });
+
+  it('auto-dismisses toasts snappily and pauses countdown while hovered', () => {
+    expect(getToastDurationMs({ kind: 'info' })).toBe(1700);
+    expect(getToastDurationMs({ kind: 'success' })).toBe(1700);
+    expect(getToastDurationMs({ kind: 'undo' })).toBe(3000);
+    expect(getToastDurationMs({ kind: 'info', onUndo: () => {} })).toBe(3000);
+    expect(getToastDurationMs({ kind: 'error' })).toBe(3400);
+
+    vi.useFakeTimers();
+    try {
+      const onDismiss = vi.fn();
+      const { getByText, rerender } = render(
+        <ToastHost toasts={[{ id: 't1', kind: 'info', message: 'Saved' }]} onDismiss={onDismiss} />,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(1699);
+      });
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(onDismiss).toHaveBeenCalledWith('t1');
+
+      onDismiss.mockClear();
+      rerender(
+        <ToastHost
+          toasts={[{ id: 't2', kind: 'undo', message: 'Moved memo to Trash', onUndo: () => {} }]}
+          onDismiss={onDismiss}
+        />,
+      );
+      const statusEl = getByText('Moved memo to Trash').closest('[role="status"]') as HTMLElement;
+      expect(statusEl).not.toBeNull();
+
+      // Advance 1000ms then hover — timer must stay paused indefinitely while hovered
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      fireEvent.mouseEnter(statusEl);
+      act(() => {
+        vi.advanceTimersByTime(4500);
+      });
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      // Leaving resumes the remaining ~2000ms countdown
+      fireEvent.mouseLeave(statusEl);
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(onDismiss).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(onDismiss).toHaveBeenCalledWith('t2');
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates consecutive identical routes and keeps global Back navigation visible with docked sidebar', () => {
+    expect(areRoutesEqual({ kind: 'home' }, { kind: 'home', folderId: null, tag: null })).toBe(true);
+    expect(areRoutesEqual({ kind: 'home', folderId: 'f1' }, { kind: 'home', folderId: 'f2' })).toBe(false);
+    expect(areRoutesEqual({ kind: 'note', noteId: 'n1' }, { kind: 'note', noteId: 'n1' })).toBe(true);
+    expect(areRoutesEqual({ kind: 'note', noteId: 'n1', heading: 'Intro' }, { kind: 'note', noteId: 'n1' })).toBe(false);
+    expect(areRoutesEqual({ kind: 'graph', focusId: 'n1' }, { kind: 'graph', focusId: 'n1' })).toBe(true);
+    expect(areRoutesEqual({ kind: 'graph', focusId: 'n1' }, { kind: 'graph' })).toBe(false);
+    expect(areRoutesEqual({ kind: 'settings', tab: 'sync' }, { kind: 'settings', tab: 'sync' })).toBe(true);
+    expect(areRoutesEqual({ kind: 'inbox' }, { kind: 'inbox' })).toBe(true);
+    expect(areRoutesEqual({ kind: 'skills' }, { kind: 'hidden' })).toBe(false);
+
+    const appShellSrc = fs.readFileSync(path.resolve(__dirname, 'components/AppShell.tsx'), 'utf8');
+    expect(appShellSrc).not.toContain('!dockedSidebar && (canGoBack || canGoForward)');
+    expect(appShellSrc).toContain("(canGoBack || canGoForward) && route.kind !== 'settings' && route.kind !== 'hidden'");
+
+    const settingsSrc = fs.readFileSync(path.resolve(__dirname, 'views/SettingsView.tsx'), 'utf8');
+    expect(settingsSrc).toContain("if (canGoBack) goBack();");
+    expect(settingsSrc).toContain("else navigate({ kind: 'home' });");
+  });
+
+  it('previews, opens, edits (text + URL), and unlinks rich links via LinkInspectorPopover', async () => {
+    expect(normalizeEditorLinkHref('example.com/path')).toBe('https://example.com/path');
+    expect(normalizeEditorLinkHref('mote://note/n1')).toBe('mote://note/n1');
+    expect(normalizeEditorLinkHref('mailto:hi@example.com')).toBe('mailto:hi@example.com');
+    expect(normalizeEditorLinkHref('javascript:alert(1)')).toBe('');
+    expect(normalizeEditorLinkHref('data:text/html,hi')).toBe('');
+
+    expect(formatLinkPreviewLabel('https://www.huggingface.co/spaces/open-llm')).toMatchObject({
+      host: 'huggingface.co',
+      path: '/spaces/open-llm',
+      isDeepLink: false,
+      isMail: false,
+    });
+
+    const prevDesktop = window.moteDesktop;
+    const mockOpenExternalUrl = vi.fn(async () => {});
+    const mockOpenDeepLink = vi.fn();
+    Object.defineProperty(window, 'moteDesktop', {
+      value: { ...(prevDesktop || {}), openExternalUrl: mockOpenExternalUrl },
+      configurable: true,
+      writable: true,
+    });
+
+    expect(openEditorLinkHref('mote://note/abc', { openDeepLink: mockOpenDeepLink })).toBe(true);
+    expect(mockOpenDeepLink).toHaveBeenCalledWith('mote://note/abc');
+
+    let exposedEditor: Editor | null = null;
+    function LinkHarness() {
+      const editor = useEditor({
+        immediatelyRender: true,
+        extensions: buildMoteEditorExtensions(),
+        content: '<p>Read <a href="https://huggingface.co/spaces/open-llm">Open LLM 排行榜近况</a> today</p>',
+      });
+      exposedEditor = editor;
+      const inspector = useEditorLinkInspector({ editor, openDeepLink: mockOpenDeepLink });
+      return (
+        <div>
+          <EditorContent editor={editor} />
+          <LinkInspectorPopover controller={inspector} />
+        </div>
+      );
+    }
+
+    try {
+      const { getByTestId, getByLabelText, getByRole, queryByTestId } = render(<LinkHarness />);
+      await waitFor(() => expect(exposedEditor).not.toBeNull());
+
+      // Place collapsed caret inside the link ("Open LLM 排行榜近况")
+      act(() => {
+        exposedEditor!.commands.setTextSelection(10);
+      });
+
+      const pop = await waitFor(() => getByTestId('editor-link-inspector'));
+      expect(pop.textContent).toContain('huggingface.co');
+      expect(pop.textContent).toContain('/spaces/open-llm');
+
+      // 1-click Open in browser
+      fireEvent.click(getByLabelText('Open link https://huggingface.co/spaces/open-llm'));
+      expect(mockOpenExternalUrl).toHaveBeenCalledWith('https://huggingface.co/spaces/open-llm');
+
+      // Inline Edit: update both display text and URL
+      fireEvent.click(getByLabelText('Edit link'));
+      const textInput = getByLabelText('Link text') as HTMLInputElement;
+      const urlInput = getByLabelText('Link URL') as HTMLInputElement;
+      expect(textInput.value).toBe('Open LLM 排行榜近况');
+      expect(urlInput.value).toBe('https://huggingface.co/spaces/open-llm');
+
+      fireEvent.change(textInput, { target: { value: 'Open LLM Leaderboard' } });
+      fireEvent.change(urlInput, { target: { value: 'huggingface.co/open-llm-v2' } });
+      fireEvent.click(getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => {
+        expect(exposedEditor!.getText()).toBe('Read Open LLM Leaderboard today');
+        expect(exposedEditor!.getHTML()).toContain('href="https://huggingface.co/open-llm-v2"');
+      });
+
+      // Unlink removes mark while keeping text intact
+      fireEvent.click(getByLabelText('Remove link'));
+      await waitFor(() => {
+        expect(queryByTestId('editor-link-inspector')).toBeNull();
+      });
+      expect(exposedEditor!.getText()).toBe('Read Open LLM Leaderboard today');
+      expect(exposedEditor!.getHTML()).not.toContain('<a ');
+    } finally {
+      cleanup();
+      Object.defineProperty(window, 'moteDesktop', { value: prevDesktop, configurable: true, writable: true });
+    }
   });
 });

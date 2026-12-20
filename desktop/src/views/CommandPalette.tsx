@@ -725,7 +725,7 @@ export function CommandPalette() {
             setCommandPaletteOpen(false);
           }
         }}
-        className={`mote-glass-sheet w-[min(560px,92vw)] overflow-hidden rounded-[26px] p-4 ${
+        className={`mote-glass-sheet w-[min(560px,92vw)] overflow-hidden rounded-[24px] p-4 ${
           closing ? 'mote-sheet-out' : 'mote-sheet-in'
         }`}
       >
@@ -836,7 +836,7 @@ export function CommandPalette() {
                     splitModRef.current = false;
                     setCommandPaletteOpen(false);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-[12px] border-[0.75px] border-transparent px-2.5 py-2 text-left text-[var(--mote-fg)] transition-colors cursor-pointer data-[selected=true]:border-[var(--mote-accent)]/55 data-[selected=true]:bg-[var(--mote-accent)]/[0.08] hover:bg-black/[0.035] dark:hover:bg-white/[0.05]"
+                  className="mote-glass-menu-item flex w-full items-center gap-2.5 rounded-[12px] px-2.5 py-2 text-left text-[var(--mote-fg)] cursor-pointer"
                 >
                   <span className="shrink-0">{entry.icon}</span>
                   <div className="min-w-0 flex-1">

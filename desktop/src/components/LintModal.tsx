@@ -119,7 +119,7 @@ export function LintModal() {
         aria-label="Workspace Lint"
         data-testid="lint-modal"
         onClick={(e) => e.stopPropagation()}
-        className={`mote-glass-sheet flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[26px] ${
+        className={`mote-glass-sheet flex max-h-[78vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[24px] ${
           closing ? 'mote-sheet-out' : 'mote-sheet-in'
         }`}
       >
@@ -162,7 +162,7 @@ export function LintModal() {
                 data-testid="lint-autofix-btn"
                 disabled={fixing}
                 onClick={() => void handleAutoFix()}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-accent)] px-3 py-1 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-50 cursor-pointer"
+                className="mote-glass-accent inline-flex h-[28px] items-center gap-1 rounded-full px-3.5 text-[11.5px] font-medium disabled:opacity-50 cursor-pointer"
               >
                 <Wrench className="h-3 w-3" />
                 <span>{fixing ? 'Fixing…' : `Fix Safe (${report.summary.auto_fixable})`}</span>
@@ -192,7 +192,7 @@ export function LintModal() {
               <button
                 type="button"
                 onClick={() => void runLint(scope)}
-                className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[var(--mote-accent)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-92 cursor-pointer"
+                className="mote-glass-accent mt-1 inline-flex h-[32px] items-center gap-1.5 rounded-full px-4 text-[12px] font-medium cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" /> Retry
               </button>
@@ -217,8 +217,8 @@ export function LintModal() {
                       if (!inSplit) setLintModalOpen(false);
                     }
                   }}
-                  className={`group flex items-start gap-2.5 rounded-[12px] border border-[var(--mote-border)] bg-[var(--mote-card)] px-3 py-2.5 text-[12.5px] ${
-                    f.note_id ? 'cursor-pointer hover:border-[var(--mote-accent)]/50' : ''
+                  className={`mote-glass-well group flex items-start gap-2.5 rounded-[12px] px-3.5 py-2.5 text-[12.5px] transition-[border-color,background-color] ${
+                    f.note_id ? 'cursor-pointer hover:border-[var(--mote-accent)]/45' : ''
                   }`}
                 >
                   {f.severity === 'error' ? (

@@ -669,7 +669,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
             onDragOver={(e) => { if (Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); setDragActive(true); } }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragActive(false); }}
             onDrop={(e) => { setDragActive(false); const files = Array.from(e.dataTransfer.files || []); if (files.length > 0) { e.preventDefault(); void uploadAttachments(files); } }}
-            className={`mote-card mote-focus-card rounded-[20px] px-4 py-3 ${dragActive ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)]/30' : ''}`}
+            className={`mote-card mote-focus-card rounded-[18px] px-4 py-3 ${dragActive ? 'border-[var(--mote-accent)] bg-[var(--mote-accent-soft)]/30' : ''}`}
           >
             {(draft.titleOpen || Boolean(draft.title)) && (
               <div className="mote-fade-in mb-2 flex items-center gap-2 border-b border-[var(--mote-border)]/55 pb-2">
@@ -740,11 +740,43 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
                   </span>
                 ))}
                 {draft.addingTag ? (
-                  <div className="relative">
-                    <input autoFocus value={draft.tagInput} onChange={(e) => setDraft((d) => ({ ...d, tagInput: e.target.value }))} onBlur={() => window.setTimeout(() => commitTagDraft(), 120)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); commitTagDraft(); } else if (e.key === 'Escape') setDraft((d) => ({ ...d, tagInput: '', addingTag: false })); }} placeholder="tag…" className="mote-field-pill mote-pop-in w-24 px-2.5 py-0.5 text-[11.5px]" />
+                  <div className="relative z-40">
+                    <div className="mote-field-pill mote-pop-in inline-flex h-[24px] w-[132px] items-center gap-1 px-2.5">
+                      <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+                      <input
+                        autoFocus
+                        value={draft.tagInput}
+                        aria-label="Tag name"
+                        onChange={(e) => setDraft((d) => ({ ...d, tagInput: e.target.value }))}
+                        onBlur={() => window.setTimeout(() => commitTagDraft(), 120)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ',') {
+                            e.preventDefault();
+                            commitTagDraft();
+                          } else if (e.key === 'Escape') {
+                            setDraft((d) => ({ ...d, tagInput: '', addingTag: false }));
+                          }
+                        }}
+                        placeholder="Tag name…"
+                        className="h-full min-w-0 flex-1 bg-transparent p-0 text-[11.5px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+                      />
+                    </div>
                     {tagSuggestions.length > 0 && (
-                      <div className="mote-glass-popover absolute left-0 top-full z-40 mt-1 flex min-w-[140px] flex-col rounded-[12px] p-1">
-                        {tagSuggestions.map((t) => <button key={t} type="button" onMouseDown={(e) => { e.preventDefault(); commitTagDraft(t); }} className="flex items-center gap-1 rounded-[8px] px-2 py-1 text-left text-[11.5px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"><span className="opacity-55">#</span><span className="truncate">{t}</span></button>)}
+                      <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-40 mt-1.5 flex w-[184px] max-h-[200px] flex-col overflow-y-auto rounded-[14px] p-1">
+                        {tagSuggestions.map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              commitTagDraft(t);
+                            }}
+                            className="flex h-[28px] items-center gap-1.5 rounded-[8px] px-2 text-left text-[12px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                          >
+                            <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+                            <span className="truncate">{t}</span>
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -766,7 +798,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
                 <button type="button" disabled={uploadingImg} title={`Attach image or file (or paste with ${modKey('CmdOrCtrl+V')})`} aria-label="Attach image or file" onClick={() => fileInputRef.current?.click()} className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer disabled:opacity-45"><Paperclip className="h-3.5 w-3.5" /></button>
                 <button type="button" title={draft.pinned ? 'Starred (exempt from expiration)' : 'Star to exempt from expiration'} aria-label={draft.pinned ? 'Remove star' : 'Star memo'} onClick={() => setDraft((d) => ({ ...d, pinned: !d.pinned }))} className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-full transition-colors cursor-pointer ${draft.pinned ? 'bg-amber-500/15 text-amber-500' : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'}`}><Star className="h-3.5 w-3.5" fill={draft.pinned ? 'currentColor' : 'none'} /></button>
               </div>
-              <button type="button" data-testid="inbox-capture-btn" title={`Capture memo (${modKey('CmdOrCtrl+↵')})`} disabled={!canCapture || capturing} onClick={() => void handleCapture()} className="inline-flex items-center gap-1.5 rounded-full bg-[var(--mote-accent)] px-3.5 py-1.5 text-[12px] font-medium text-white shadow-sm transition-opacity hover:opacity-92 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed">
+              <button type="button" data-testid="inbox-capture-btn" title={`Capture memo (${modKey('CmdOrCtrl+↵')})`} disabled={!canCapture || capturing} onClick={() => void handleCapture()} className="mote-glass-accent inline-flex h-[30px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed">
                 <Plus className="h-3.5 w-3.5" /><span>{capturing ? 'Saving…' : 'Capture'}</span><span className="ml-0.5 text-[10.5px] opacity-80 max-md:hidden">{modKey('CmdOrCtrl+↵')}</span>
               </button>
             </div>
@@ -846,7 +878,7 @@ export default function InboxView({ useGlobalTopbar = false, isActivePane = true
                                 )}
                                 <button type="button" title="Open in full editor" aria-label="Open in full editor" onClick={() => navigate({ kind: 'note', noteId: item.id })} className={iconBtnCls}><ExternalLink className="h-3.5 w-3.5" /></button>
                                 <button type="button" title="Cancel editing (Esc)" onClick={() => setEditing(null)} className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">Cancel</button>
-                                <button type="button" data-testid="inbox-inline-save" title={`Save changes (${modKey('CmdOrCtrl+↵')})`} disabled={editing.saving} onClick={() => void saveEdit()} className="inline-flex h-[24px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-50 cursor-pointer">
+                                <button type="button" data-testid="inbox-inline-save" title={`Save changes (${modKey('CmdOrCtrl+↵')})`} disabled={editing.saving} onClick={() => void saveEdit()} className="mote-glass-accent inline-flex h-[24px] items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium disabled:opacity-50 cursor-pointer">
                                   <span>{editing.saving ? 'Saving…' : 'Save'}</span><span className="text-[10px] opacity-80 max-md:hidden">{modKey('CmdOrCtrl+↵')}</span>
                                 </button>
                               </div>

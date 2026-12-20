@@ -238,7 +238,7 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
   return (
     /* 1:1 main: full-screen Tahoe aurora stage (.mote-app-bg), no dimmed workspace behind */
     <div className="mote-app-bg fixed inset-0 z-[90] flex items-center justify-center p-6">
-      <div className="mote-glass-sheet mote-sheet-in flex w-[min(604px,94vw)] flex-col overflow-hidden rounded-[26px]">
+      <div className="mote-glass-sheet mote-sheet-in flex w-[min(604px,94vw)] flex-col overflow-hidden rounded-[24px]">
         {/* Header: animated pill progress bars left + Skip right */}
         <div className="flex items-center justify-between px-6 pt-5 pb-1">
           <div className="flex items-center gap-1.5">
@@ -332,8 +332,8 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                 </p>
               </div>
 
-              {/* Grouped 14px Sync Folder + Quick Note panel */}
-              <div className="divide-y divide-[var(--mote-border)] overflow-hidden rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/65 text-[12.5px]">
+              {/* Grouped 16px Glass Well Sync Folder + Quick Note panel */}
+              <div className="mote-glass-well divide-y divide-[var(--mote-border)] overflow-hidden rounded-[14px] text-[12.5px]">
                 <div className="space-y-2 px-4 py-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -364,14 +364,14 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                         value={passphrase}
                         onChange={(e) => setPassphrase(e.target.value)}
                         placeholder="Passphrase (min 8 chars)"
-                        className="mote-field px-2.5 py-1.5 text-xs"
+                        className="mote-field-pill h-[32px] px-3.5 text-xs"
                       />
                       <input
                         type="password"
                         value={confirmPassphrase}
                         onChange={(e) => setConfirmPassphrase(e.target.value)}
                         placeholder="Confirm passphrase"
-                        className="mote-field px-2.5 py-1.5 text-xs"
+                        className="mote-field-pill h-[32px] px-3.5 text-xs"
                       />
                     </div>
                   )}
@@ -404,21 +404,21 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                               setRecordingHotkey(true);
                             }
                           }}
-                          className={`mote-shortcut-field relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] cursor-pointer ${
+                          className={`mote-shortcut-field relative inline-flex h-[30px] select-none items-center justify-center rounded-full cursor-pointer ${
                             recordingHotkey
-                              ? 'min-w-[116px]'
+                              ? 'min-w-[120px]'
                               : tokens.length > 0
                                 ? ''
-                                : 'min-w-[104px]'
+                                : 'min-w-[108px]'
                           }`}
                         >
                           {recordingHotkey ? (
-                            <span className="px-[10px] text-[11.5px] font-medium text-[var(--mote-accent)]">
+                            <span className="px-[12px] text-[11.5px] font-medium text-[var(--mote-accent)]">
                               Press shortcut…
                             </span>
                           ) : tokens.length > 0 ? (
                             <>
-                              <span className="inline-flex items-center gap-[3px] pr-[24px] pl-[6px]">
+                              <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[9px]">
                                 {tokens.map((tok, i) => (
                                   <KbdCap key={i}>{tok}</KbdCap>
                                 ))}
@@ -432,13 +432,13 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                                   setHotkeyError('');
                                   void updateDesktopSettings({ quicknote_hotkey: '' });
                                 }}
-                                className="absolute top-1/2 right-[4px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                                className="absolute top-1/2 right-[5px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                               >
                                 <X className="h-[11px] w-[11px]" />
                               </button>
                             </>
                           ) : (
-                            <span className="px-[10px] text-[11.5px] text-[var(--mote-placeholder)]">
+                            <span className="px-[12px] text-[11.5px] text-[var(--mote-placeholder)]">
                               Click to set…
                             </span>
                           )}
@@ -503,8 +503,8 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
                 </p>
               </div>
 
-              {/* Grouped 14px Markdown Import + Demo Workspace Switch */}
-              <div className="divide-y divide-[var(--mote-border)] overflow-hidden rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/65 text-[12.5px]">
+              {/* Grouped 16px Glass Well Markdown Import + Demo Workspace Switch */}
+              <div className="mote-glass-well divide-y divide-[var(--mote-border)] overflow-hidden rounded-[14px] text-[12.5px]">
                 <div className="space-y-2.5 px-4 py-3.5">
                   <div className="font-semibold text-[var(--mote-fg)]">Import Markdown or Backup</div>
                   <div className="flex flex-wrap gap-2">
@@ -567,22 +567,22 @@ export function OnboardingView({ onComplete }: { onComplete: () => void }) {
 
               {/* 3-Column Capability Strip: Notes | Collections | Canvases */}
               <div className="grid grid-cols-3 gap-2.5 text-center">
-                <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/50 px-3 py-3">
-                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-[8px] bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                <div className="mote-glass-well rounded-[14px] px-3 py-3">
+                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-blue-500/12 text-blue-600 dark:text-blue-400">
                     <FileText className="h-3.5 w-3.5" />
                   </div>
                   <div className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Notes</div>
                   <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">Rich prose, links &amp; code</div>
                 </div>
-                <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/50 px-3 py-3">
-                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-[8px] bg-purple-500/12 text-purple-600 dark:text-purple-400">
+                <div className="mote-glass-well rounded-[14px] px-3 py-3">
+                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-purple-500/12 text-purple-600 dark:text-purple-400">
                     <Layers className="h-3.5 w-3.5" />
                   </div>
                   <div className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Collections</div>
                   <div className="mt-0.5 text-[11px] text-[var(--mote-muted)]">Tables, boards &amp; calendars</div>
                 </div>
-                <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)]/50 px-3 py-3">
-                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-[8px] bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                <div className="mote-glass-well rounded-[14px] px-3 py-3">
+                  <div className="mx-auto mb-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-amber-500/12 text-amber-600 dark:text-amber-400">
                     <Shapes className="h-3.5 w-3.5" />
                   </div>
                   <div className="text-[12.5px] font-semibold text-[var(--mote-fg)]">Canvases</div>

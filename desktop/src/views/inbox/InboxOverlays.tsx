@@ -56,7 +56,7 @@ export function InboxPolicyPopover({ open, policy, sweeping, onPatch, onSweep }:
             </div>
             <div className="flex items-center justify-between border-t border-[var(--mote-border)] pt-2.5">
               <span className="text-[11px] text-[var(--mote-muted)]">Filed notes are never expired</span>
-              <button type="button" disabled={sweeping} title="Run auto-expiration check right now" onClick={onSweep} className="inline-flex items-center gap-1 rounded-full bg-[var(--mote-wash-hover)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-active)] cursor-pointer disabled:opacity-50">
+              <button type="button" disabled={sweeping} title="Run auto-expiration check right now" onClick={onSweep} className="mote-glass-btn inline-flex h-[26px] items-center gap-1 rounded-full px-3 text-[11.5px] font-medium cursor-pointer disabled:opacity-50">
                 <RefreshCw className={`h-3 w-3 ${sweeping ? 'animate-spin' : ''}`} /><span>Sweep now</span>
               </button>
             </div>
@@ -72,7 +72,7 @@ export function InboxCardMenu({ menuRef, item, x, y, selected, snoozeDays, onAct
   onAction: (action: 'open' | 'archive' | 'snooze' | 'memory' | 'select' | 'star' | 'trash') => void;
 }) {
   const isStale = item.inbox_state === 'stale';
-  const baseCls = 'h-[30px] w-full items-center gap-2 rounded-[10px] px-2.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer';
+  const baseCls = 'mote-glass-menu-item h-[30px] w-full items-center gap-2 px-2.5 cursor-pointer';
   const rows: Array<{ id: 'open' | 'archive' | 'snooze' | 'memory' | 'select'; icon: React.ComponentType<{ className?: string }>; label: string }> = [
     { id: 'open', icon: ExternalLink, label: 'Open in Note Editor' },
     { id: 'archive', icon: isStale ? RotateCcw : Archive, label: isStale ? 'Restore to Active' : 'Archive to Stale' },

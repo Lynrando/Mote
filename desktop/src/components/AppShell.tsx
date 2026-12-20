@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
-import type { AppRoute } from '../types/mote';
+import type { AppRoute, WorkspaceSnapshot } from '../types/mote';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
 import { TopbarProvider, useTopbarTargets } from './TopbarSlot';
@@ -47,6 +47,38 @@ const ShortcutsModal = lazy(() => import('../views/ShortcutsModal').then((m) => 
 const OnboardingView = lazy(() => import('../views/OnboardingView').then((m) => ({ default: m.OnboardingView })));
 const LintModal = lazy(loadLintModal);
 const RelayPairModal = lazy(() => import('./RelayPairModal').then((m) => ({ default: m.RelayPairModal })));
+
+function describeRouteLabel(r: AppRoute | null, workspace: WorkspaceSnapshot | null): string | null {
+  if (!r) return null;
+  switch (r.kind) {
+    case 'home': {
+      if (r.folderId) {
+        return workspace?.folders.find((f) => f.id === r.folderId)?.name || 'Folder';
+      }
+      if (r.tag) return `#${r.tag}`;
+      if (r.filter === 'favorites') return 'Favorites';
+      return 'Workspace';
+    }
+    case 'inbox':
+      return 'Inbox';
+    case 'skills':
+      return 'Skills';
+    case 'note':
+      return workspace?.notes.find((n) => n.id === r.noteId)?.title || 'Note';
+    case 'collection':
+      return workspace?.databases.find((d) => d.id === r.collectionId)?.name || 'Collection';
+    case 'whiteboard':
+      return workspace?.whiteboards.find((w) => w.id === r.whiteboardId)?.title || 'Canvas';
+    case 'graph':
+      return 'Graph';
+    case 'hidden':
+      return 'Hidden Space';
+    case 'settings':
+      return 'Settings';
+    default:
+      return null;
+  }
+}
 
 function RouteSurface({
   r,
@@ -103,6 +135,8 @@ function AppShellInner() {
     setActivePane,
     canGoBack,
     canGoForward,
+    previousRoute,
+    nextRoute,
     toasts,
     updatePrefs,
     navigate,
@@ -463,7 +497,7 @@ function AppShellInner() {
               onMouseEnter={openHoverSidebar}
               onMouseLeave={scheduleCloseHoverSidebar}
               style={{ width: Math.max(180, (prefs.sidebar_width || 220) + 16) }}
-              className="fixed top-[54px] left-[14px] z-30 h-[18px]"
+              className="fixed top-[54px] left-[10px] z-30 h-[18px]"
             />
           )}
           <Sidebar
@@ -518,30 +552,38 @@ function AppShellInner() {
                   </button>
                 )}
 
-                {!dockedSidebar && (canGoBack || canGoForward) && (
-                  <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] shrink-0 items-center rounded-full px-[3px] text-[var(--mote-fg)]">
-                    <button
-                      type="button"
-                      disabled={!canGoBack}
-                      aria-label="Back"
-                      title={`Back${formatShortcutDisplay('nav_back', prefs.shortcuts) ? ` (${formatShortcutDisplay('nav_back', prefs.shortcuts)})` : ''}`}
-                      onClick={() => goBack()}
-                      className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
-                    >
-                      <ChevronLeft className="h-[15px] w-[15px]" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canGoForward}
-                      aria-label="Forward"
-                      title={`Forward${formatShortcutDisplay('nav_forward', prefs.shortcuts) ? ` (${formatShortcutDisplay('nav_forward', prefs.shortcuts)})` : ''}`}
-                      onClick={() => goForward()}
-                      className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
-                    >
-                      <ChevronRight className="h-[15px] w-[15px]" />
-                    </button>
-                  </div>
-                )}
+                {(canGoBack || canGoForward) && route.kind !== 'settings' && route.kind !== 'hidden' && (() => {
+                  const backTarget = describeRouteLabel(previousRoute, workspace);
+                  const forwardTarget = describeRouteLabel(nextRoute, workspace);
+                  const backShortcut = formatShortcutDisplay('nav_back', prefs.shortcuts);
+                  const forwardShortcut = formatShortcutDisplay('nav_forward', prefs.shortcuts);
+                  const backTitle = `${backTarget ? `Back to ${backTarget}` : 'Back'}${backShortcut ? ` (${backShortcut})` : ''}`;
+                  const forwardTitle = `${forwardTarget ? `Forward to ${forwardTarget}` : 'Forward'}${forwardShortcut ? ` (${forwardShortcut})` : ''}`;
+                  return (
+                    <div className="mote-glass-pill mote-no-drag inline-flex h-[34px] shrink-0 items-center rounded-full px-[3px] text-[var(--mote-fg)]">
+                      <button
+                        type="button"
+                        disabled={!canGoBack}
+                        aria-label="Back"
+                        title={backTitle}
+                        onClick={() => goBack()}
+                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                      >
+                        <ChevronLeft className="h-[15px] w-[15px]" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canGoForward}
+                        aria-label="Forward"
+                        title={forwardTitle}
+                        onClick={() => goForward()}
+                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                      >
+                        <ChevronRight className="h-[15px] w-[15px]" />
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* Contextual Left Liquid Glass Slot (All|Favorites / Breadcrumb / Canvas Title / Settings Back) */}
                 <div ref={setLeftEl} data-mote-topbar-slot="left" className="mote-no-drag flex min-w-0 items-center gap-2" />
@@ -592,51 +634,70 @@ function AppShellInner() {
               ref={primaryPaneRef}
               onMouseDown={() => setActivePane('primary')}
               style={splitRoute ? { width: `${splitRatio}%` } : undefined}
-              className={`relative min-w-0 overflow-hidden ${splitRoute ? 'shrink-0 pt-[65px]' : 'flex-1'}`}
+              className={`relative min-w-0 overflow-hidden ${splitRoute ? 'flex shrink-0 flex-col pt-[65px]' : 'flex-1'}`}
             >
               {splitRoute && (
-                <div
-                  aria-hidden
-                  className={`pointer-events-none absolute top-[65px] right-0 left-0 z-20 h-[1.5px] transition-opacity duration-150 ${
-                    activePane === 'primary' ? 'bg-[var(--mote-accent)] opacity-80' : 'opacity-0'
-                  }`}
-                />
+                <div className="mote-no-print mx-3 mt-1 mb-1 flex h-[34px] shrink-0 items-center justify-between gap-2 px-0.5 text-[12px]">
+                  <div
+                    className={`mote-glass-pill inline-flex h-[30px] min-w-0 items-center gap-2 rounded-full px-3 transition-[border-color] ${
+                      activePane === 'primary' ? '!border-[var(--mote-accent)]/40' : ''
+                    }`}
+                  >
+                    <span
+                      aria-hidden
+                      className={`h-[6px] w-[6px] shrink-0 rounded-full transition-colors ${
+                        activePane === 'primary' ? 'bg-[var(--mote-accent)]' : 'bg-[var(--mote-muted)]/40'
+                      }`}
+                    />
+                    <span className="truncate font-semibold text-[var(--mote-fg)]">
+                      {routeLabel(route)}
+                    </span>
+                  </div>
+                </div>
               )}
-              <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} isActivePane={!splitRoute || activePane === 'primary'} />
+              <div className={splitRoute ? 'min-h-0 flex-1 overflow-hidden' : 'h-full w-full overflow-hidden'}>
+                <RouteSurface r={route} scrollTarget="primary" useGlobalTopbar={!splitRoute} isActivePane={!splitRoute || activePane === 'primary'} />
+              </div>
             </div>
 
             {splitRoute && (
               <>
-                {/* Draggable Split Divider (32%–68%, transparent 6px hit-strip + centered hairline) */}
+                {/* Draggable Split Divider (32%–68%, transparent 8px hit-strip + refined optical glass hairline) */}
                 <div
                   onMouseDown={startSplitResize}
                   title="Drag to resize split view"
-                  className="mote-no-print group mt-[65px] flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
+                  className="mote-no-print group mt-[68px] mb-3 flex w-[8px] shrink-0 cursor-col-resize items-center justify-center"
                 >
-                  <div className="h-full w-[1px] bg-[var(--mote-border)] transition-[width,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] group-hover:w-[2px] group-hover:bg-[var(--mote-accent)]/70" />
+                  <div className="h-full w-[1px] rounded-full bg-[var(--mote-border)]/85 transition-[width,background-color] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-snappy)] group-hover:w-[3px] group-hover:bg-[var(--mote-accent)]/65" />
                 </div>
 
                 <div
                   onMouseDown={() => setActivePane('secondary')}
                   className="mote-fade-in relative mt-[65px] flex min-w-0 flex-1 flex-col overflow-hidden"
                 >
-                  <div
-                    aria-hidden
-                    className={`pointer-events-none absolute top-0 right-0 left-0 z-20 h-[1.5px] transition-opacity duration-150 ${
-                      activePane === 'secondary' ? 'bg-[var(--mote-accent)] opacity-80' : 'opacity-0'
-                    }`}
-                  />
-                  {/* Secondary Pane Header (transparent 36px, subtle bottom hairline — 1:1 split_view.go) */}
-                  <div className="mote-no-print flex h-[36px] shrink-0 items-center justify-between border-b border-[var(--mote-border)] px-3 text-[12.5px] text-[var(--mote-muted)]">
-                    <span className={`truncate font-semibold ${activePane === 'secondary' ? 'text-[var(--mote-accent)]' : 'text-[var(--mote-fg)]'}`}>
-                      {routeLabel(splitRoute)}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-0.5">
+                  {/* Floating Liquid Glass Secondary Pane Header Capsules */}
+                  <div className="mote-no-print mx-3 mt-1 mb-1 flex h-[34px] shrink-0 items-center justify-between gap-2 px-0.5 text-[12px]">
+                    <div
+                      className={`mote-glass-pill inline-flex h-[30px] min-w-0 items-center gap-2 rounded-full px-3 transition-[border-color] ${
+                        activePane === 'secondary' ? '!border-[var(--mote-accent)]/40' : ''
+                      }`}
+                    >
+                      <span
+                        aria-hidden
+                        className={`h-[6px] w-[6px] shrink-0 rounded-full transition-colors ${
+                          activePane === 'secondary' ? 'bg-[var(--mote-accent)]' : 'bg-[var(--mote-muted)]/40'
+                        }`}
+                      />
+                      <span className="truncate font-semibold text-[var(--mote-fg)]">
+                        {routeLabel(splitRoute)}
+                      </span>
+                    </div>
+                    <div className="mote-glass-pill flex h-[30px] shrink-0 items-center gap-0.5 rounded-full px-1 text-[var(--mote-muted)]">
                       <button
                         type="button"
                         title="Swap left and right panes"
                         onClick={swapSplitPanes}
-                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                       >
                         <ArrowLeftRight className="h-3.5 w-3.5" />
                       </button>
@@ -644,7 +705,7 @@ function AppShellInner() {
                         type="button"
                         title="Promote to full view"
                         onClick={promoteSplitToPrimary}
-                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                        className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                       >
                         <Maximize2 className="h-3.5 w-3.5" />
                       </button>
@@ -652,7 +713,7 @@ function AppShellInner() {
                         type="button"
                         title="Close split view"
                         onClick={closeSplit}
-                        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full hover:bg-red-500/12 hover:text-red-500 cursor-pointer"
+                        className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full hover:bg-red-500/12 hover:text-red-500 cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>

@@ -17,6 +17,8 @@ import { TableAndColumnControls } from '../../editor/TableAndColumnControls';
 import {
   BubbleFormattingToolbar,
   DateMentionPopup,
+  LinkInspectorPopover,
+  useEditorLinkInspector,
   useWikilinkAutocomplete,
   WikilinkSuggestionPopup,
   type DateMentionOption,
@@ -236,6 +238,7 @@ export const InboxRichEditor = forwardRef<InboxRichEditorHandle, InboxRichEditor
   overlayActiveRef.current = Boolean(slashState || wikiState || dateMentionState || bubbleLinkOpen);
 
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const linkInspectorRef = useRef<ReturnType<typeof useEditorLinkInspector> | null>(null);
 
   const insertUploadedFiles = useCallback(
     async (files: File[]) => {
@@ -269,10 +272,17 @@ export const InboxRichEditor = forwardRef<InboxRichEditorHandle, InboxRichEditor
           onSubmitRef.current();
           return true;
         }
-        if (mod && event.key.toLowerCase() === 'k' && !view.state.selection.empty) {
-          event.preventDefault();
-          setBubbleLinkOpen(true);
-          return true;
+        if (mod && event.key.toLowerCase() === 'k') {
+          if (!view.state.selection.empty) {
+            event.preventDefault();
+            setBubbleLinkOpen(true);
+            return true;
+          }
+          if (linkInspectorRef.current?.state) {
+            event.preventDefault();
+            linkInspectorRef.current.startEditing();
+            return true;
+          }
         }
         if (event.key === 'Escape') {
           if (overlayActiveRef.current) {
@@ -427,6 +437,18 @@ export const InboxRichEditor = forwardRef<InboxRichEditorHandle, InboxRichEditor
     onToast: pushToast,
   });
 
+  const linkInspector = useEditorLinkInspector({
+    editor,
+    suppressed:
+      Boolean(bubblePos) ||
+      Boolean(slashState) ||
+      Boolean(wikiState) ||
+      Boolean(dateMentionState),
+    openDeepLink: ws?.openDeepLink,
+    onToast: pushToast,
+  });
+  linkInspectorRef.current = linkInspector;
+
   const handleSelectDateMention = (opt: DateMentionOption) => {
     if (!editor || !dateMentionState) return;
     const { from } = editor.state.selection;
@@ -444,6 +466,8 @@ export const InboxRichEditor = forwardRef<InboxRichEditorHandle, InboxRichEditor
           onSetLinkOpen={setBubbleLinkOpen}
         />
       )}
+
+      <LinkInspectorPopover controller={linkInspector} />
 
       {slashState && (
         <SlashCommandPopup

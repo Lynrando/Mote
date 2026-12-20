@@ -46,7 +46,7 @@ export function SplitNewRecordButton({
       open={open}
       onOpenChange={handleOpenChange}
       placement="bottom-end"
-      className="mote-glass-popover mote-pop-in w-68 rounded-[18px] p-1.5 text-xs"
+      className="mote-glass-popover mote-pop-in w-68 rounded-[16px] p-1.5 text-xs"
       trigger={({ ref, getReferenceProps }) => (
         <div ref={ref} {...getReferenceProps()} className="mote-glass-accent inline-flex h-[28px] items-stretch overflow-hidden rounded-full">
           <button
@@ -295,10 +295,10 @@ export function CollectionTemplateEditorDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-[65] flex justify-end pt-[74px] pr-[14px] pb-[14px]" onClick={onClose}>
+    <div className="fixed inset-0 z-[65] flex justify-end pt-[74px] pr-[10px] pb-[10px]" onClick={onClose}>
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-drawer mote-slide-in-right flex h-full w-[min(560px,90vw)] flex-col overflow-hidden rounded-[24px]"
+        className="mote-glass-drawer mote-slide-in-right flex h-full w-[min(560px,90vw)] flex-col overflow-hidden rounded-[14px]"
       >
         <div className="flex h-[46px] shrink-0 items-center justify-between border-b-[0.5px] border-[var(--mote-border)] px-5">
           <div className="flex items-center gap-2 text-sm font-semibold">
@@ -319,7 +319,7 @@ export function CollectionTemplateEditorDrawer({
               title="Save template"
               disabled={!name.trim() || saving}
               onClick={() => void handleSave()}
-              className="inline-flex h-[26px] items-center gap-1 rounded-full bg-[var(--mote-accent)] px-3 text-xs font-medium text-white hover:opacity-92 disabled:opacity-45 cursor-pointer"
+              className="mote-glass-accent inline-flex h-[28px] items-center gap-1 rounded-full px-3.5 text-xs font-medium disabled:opacity-45 cursor-pointer"
             >
               <Check className="h-3.5 w-3.5" />
               {saving ? 'Saving…' : 'Save Template'}
@@ -329,7 +329,7 @@ export function CollectionTemplateEditorDrawer({
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
           <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+            <label className="mb-1 block pl-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               Template Name
             </label>
             <input
@@ -337,19 +337,19 @@ export function CollectionTemplateEditorDrawer({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Sprint Task, Meeting Notes…"
-              className="mote-field w-full rounded-[12px] px-3 py-2 text-sm font-semibold"
+              className="mote-field-pill h-[36px] w-full px-3.5 text-[13.5px] font-semibold"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
+            <label className="mb-1 block pl-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               Record Title Pattern
             </label>
             <input
               value={titlePattern}
               onChange={(e) => setTitlePattern(e.target.value)}
               placeholder="e.g., Standup — @Today"
-              className="mote-field w-full rounded-[12px] px-3 py-1.5 text-xs"
+              className="mote-field-pill h-[34px] w-full px-3.5 text-[12.5px]"
             />
             <div className="mt-1.5 flex flex-wrap items-center gap-1">
               {MENTION_CHIPS.map((chip) => (
@@ -364,7 +364,7 @@ export function CollectionTemplateEditorDrawer({
               ))}
             </div>
             {titlePattern.trim() && (
-              <div className="mt-2 rounded-[10px] border border-[var(--mote-border)]/75 bg-[var(--mote-surface-subtle)] px-2.5 py-1.5 text-[11px]">
+              <div className="mote-glass-well mt-2 rounded-[12px] px-3 py-1.5 text-[11px]">
                 <span className="text-[var(--mote-muted)]">Preview: </span>
                 <span className="font-medium text-[var(--mote-fg)]">{resolveTemplateTitle(titlePattern)}</span>
               </div>
@@ -380,7 +380,7 @@ export function CollectionTemplateEditorDrawer({
           </label>
 
           {/* Default Properties */}
-          <div className="rounded-[14px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] p-3">
+          <div className="mote-glass-well rounded-[12px] p-3.5">
             <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
               Default Properties
             </div>
@@ -409,21 +409,29 @@ export function CollectionTemplateEditorDrawer({
           {/* Template Body */}
           <div>
             <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--mote-muted)]">
-              Default Content (Markdown)
+              Default Content
             </label>
-            <textarea
-              rows={9}
-              value={bodyMd}
-              onChange={(e) => setBodyMd(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && name.trim()) {
-                  e.preventDefault();
-                  void handleSave();
-                }
-              }}
-              placeholder={'## Agenda\n- \n\n## Action Items\n- [ ] '}
-              className="mote-field w-full rounded-[14px] p-3 font-mono text-xs leading-relaxed"
-            />
+            <div className="mote-code-well">
+              <div className="flex h-[26px] items-center justify-between border-b border-[var(--mote-border)]/70 bg-black/[0.018] px-3 dark:bg-white/[0.025]">
+                <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--mote-muted)] uppercase">
+                  Markdown
+                </span>
+                <span className="font-mono text-[10px] text-[var(--mote-placeholder)]">⌘↵ to save</span>
+              </div>
+              <textarea
+                rows={9}
+                value={bodyMd}
+                onChange={(e) => setBodyMd(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && name.trim()) {
+                    e.preventDefault();
+                    void handleSave();
+                  }
+                }}
+                placeholder={'## Agenda\n- \n\n## Action Items\n- [ ] '}
+                className="w-full resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+              />
+            </div>
           </div>
         </div>
       </aside>

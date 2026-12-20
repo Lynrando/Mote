@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { DayPicker } from 'react-day-picker';
-import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Plus, Search, X } from 'lucide-react';
+import { Calendar as CalendarIcon, Check, Copy, ExternalLink, Hash, Plus, Search, X } from 'lucide-react';
 import type { NoteSummary, PropertyDefinition } from '../../types/mote';
 import { formatHumanDate, formatRelativeTime, tagColorClass } from '../../utils/format';
 import {
@@ -299,8 +299,8 @@ export function OptionPickerCell({
       )}
     >
       <div data-mote-child-overlay="true">
-        <div className="mote-field mb-1.5 flex items-center gap-1.5 px-2.5 py-1">
-          <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+        <div className="mote-field-pill mb-2 flex h-[30px] items-center gap-1.5 px-3">
+          <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
           <input
             autoFocus
             value={query}
@@ -323,7 +323,7 @@ export function OptionPickerCell({
               }
             }}
             placeholder="Search or create option…"
-            className="w-full bg-transparent text-xs outline-none"
+            className="h-full w-full bg-transparent p-0 text-xs leading-none outline-none"
           />
         </div>
 
@@ -497,32 +497,38 @@ export function RecordTagsCell({
             ))}
           </div>
         )}
-        <input
-          autoFocus
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              addTag(input);
-            } else if (e.key === 'Backspace' && !input && tags.length > 0) {
-              onChangeTags(tags.slice(0, -1));
-            }
-          }}
-          placeholder="Add tag…"
-          className="mote-field w-full px-2.5 py-1 text-xs"
-        />
+        <div className="mote-field-pill flex h-[30px] items-center gap-1.5 px-3">
+          <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+          <input
+            autoFocus
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addTag(input);
+              } else if (e.key === 'Backspace' && !input && tags.length > 0) {
+                onChangeTags(tags.slice(0, -1));
+              }
+            }}
+            placeholder="Tag name…"
+            className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+          />
+        </div>
         {suggestions.length > 0 && (
-          <div className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto">
+          <div className="mt-1.5 max-h-36 space-y-0.5 overflow-y-auto">
             {suggestions.map((s) => (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => addTag(s.label)}
-                className="flex w-full items-center justify-between rounded-[8px] px-2 py-1 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                className="flex h-[28px] w-full items-center justify-between gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
               >
-                <span className="truncate">#{s.label}</span>
-                <span className="text-[10px] tabular-nums text-[var(--mote-muted)]">{s.count}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Hash className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+                  <span className="truncate">{s.label}</span>
+                </span>
+                <span className="shrink-0 rounded-full bg-[var(--mote-wash)] px-1.5 py-[1px] text-[10px] tabular-nums text-[var(--mote-muted)]">{s.count}</span>
               </button>
             ))}
           </div>

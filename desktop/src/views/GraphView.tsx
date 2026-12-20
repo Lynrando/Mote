@@ -11,7 +11,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from 'd3-force';
-import { AlertCircle, ChevronRight, Columns2, FilePlus, Plus, RotateCcw, Search, Share2, X } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, ChevronRight, Columns2, FilePlus, Plus, RotateCcw, Search, Share2, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import {
   getWarmGraphCache,
@@ -697,7 +697,7 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
     }
   };
 
-  const openNode = (node: SimNode, split: boolean) => {
+  const openNode = (node: { id: string; kind: 'note' | 'collection' | 'whiteboard' }, split: boolean) => {
     persistGraphCache();
     if (node.kind === 'note') navigate({ kind: 'note', noteId: node.id }, { split });
     else if (node.kind === 'collection') navigate({ kind: 'collection', collectionId: node.id }, { split });
@@ -739,8 +739,8 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
   };
 
   const isCameraMoved = zoomPct !== 100 || panned;
-  const focusedNodeLabel = useMemo(
-    () => (activeFocusId && data ? data.nodes.find((n) => n.id === activeFocusId)?.label || null : null),
+  const focusedNode = useMemo(
+    () => (activeFocusId && data ? data.nodes.find((n) => n.id === activeFocusId) ?? null : null),
     [activeFocusId, data],
   );
 
@@ -856,7 +856,7 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
           )}
         </div>
 
-        {activeFocusId && focusedNodeLabel && (
+        {activeFocusId && focusedNode && (
           <div className="flex shrink-0 items-center gap-1">
             <SegmentedGlassPill
               ariaLabel="Graph scope"
@@ -872,19 +872,31 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
                 { id: 'local', label: 'Local' },
               ]}
             />
-            <button
-              type="button"
-              title={`Clear focus (${focusedNodeLabel})`}
-              aria-label="Clear focused node"
-              onClick={() => {
-                setActiveFocusId(null);
-                setScopeMode('all');
-              }}
-              className="mote-glass-pill inline-flex h-[36px] max-w-[148px] items-center gap-1 rounded-full px-2.5 text-[11.5px] text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-            >
-              <span className="truncate">{focusedNodeLabel}</span>
-              <X className="h-3 w-3 shrink-0" />
-            </button>
+            <div className="mote-glass-pill inline-flex h-[36px] max-w-[196px] items-center rounded-full p-[3px] text-[11.5px]">
+              <button
+                type="button"
+                title={`Open ${focusedNode.label}`}
+                aria-label={`Open ${focusedNode.label}`}
+                onClick={(e) => openNode(focusedNode, e.metaKey || e.ctrlKey)}
+                className="inline-flex h-full min-w-0 items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] transition-colors hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              >
+                <span className="truncate">{focusedNode.label}</span>
+                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+              </button>
+              <span className="h-[14px] w-[0.75px] shrink-0 bg-[var(--mote-border-strong)]" />
+              <button
+                type="button"
+                title={`Clear focus (${focusedNode.label})`}
+                aria-label="Clear focused node"
+                onClick={() => {
+                  setActiveFocusId(null);
+                  setScopeMode('all');
+                }}
+                className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -949,6 +961,8 @@ export default function GraphView({ focusId, useGlobalTopbar = false }: { focusI
       ) : (
         <canvas
           ref={canvasRef}
+          data-mote-graph="true"
+          data-theme={isDark ? 'dark' : 'light'}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}

@@ -670,7 +670,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
               <button type="button" title="Cancel (Esc)" onMouseDown={(e) => e.preventDefault()} onClick={() => { setCreatingFolder(false); setFolderDraft(''); }} className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11.5px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer">
                 Cancel
               </button>
-              <button type="button" title="Create folder (↵)" disabled={!folderDraft.trim()} onMouseDown={(e) => e.preventDefault()} onClick={() => void commitHiddenFolder()} className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer">
+              <button type="button" title="Create folder (↵)" disabled={!folderDraft.trim()} onMouseDown={(e) => e.preventDefault()} onClick={() => void commitHiddenFolder()} className="mote-glass-accent inline-flex h-[24px] items-center rounded-full px-3 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer">
                 Create
               </button>
             </div>
@@ -693,7 +693,7 @@ export default function HiddenSpaceView({ useGlobalTopbar = false }: { useGlobal
                     <button type="button" autoFocus onClick={() => setConfirmPurgeTrash(false)} className="mote-glass-pill rounded-full px-3 py-1 cursor-pointer">
                       Cancel
                     </button>
-                    <button type="button" onClick={() => void handlePurgeTrash()} className="rounded-full bg-red-600 px-3 py-1 font-medium text-white cursor-pointer">
+                    <button type="button" onClick={() => void handlePurgeTrash()} className="mote-glass-danger rounded-full px-3.5 py-1 font-medium cursor-pointer">
                       Delete Forever
                     </button>
                   </div>

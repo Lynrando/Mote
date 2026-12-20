@@ -3,18 +3,22 @@ import type { Editor } from '@tiptap/react';
 import {
   Bold,
   Calendar,
+  Check,
   ChevronDown,
   ChevronUp,
   Code,
   Copy,
   Download,
   Eraser,
+  ExternalLink,
   EyeOff,
   FileCode2,
   FilePlus2,
   Files,
+  FileText,
   FolderInput,
   Focus,
+  Globe,
   Highlighter,
   History,
   Home,
@@ -23,9 +27,11 @@ import {
   Layers,
   Link2,
   List,
+  Mail,
   MessageSquare,
   MoreHorizontal,
   Palette,
+  Pencil,
   Printer,
   Search,
   Share2,
@@ -38,6 +44,13 @@ import {
 } from 'lucide-react';
 import type { MoteApiClient } from '../api/client';
 import type { Database, FolderInfo, NoteDetail, NoteSummary } from '../types/mote';
+import {
+  formatLinkPreviewLabel,
+  normalizeEditorLinkHref,
+  openEditorLinkHref,
+  resolveActiveLinkRange,
+  safeEditorCoordsAtPos,
+} from './editorCore';
 import type { FindOptions } from './extensions/findReplace';
 import { FloatingPopover } from '../components/FloatingPopover';
 import { Collapsible } from '../components/Collapsible';
@@ -106,9 +119,16 @@ export function FindReplaceBar({
         : `${options.activeIndex + 1} / ${matchCount}`;
 
   return (
-    <div className={`mote-glass mote-pop-in mote-no-print sticky z-30 mx-auto mb-3 max-w-xl rounded-[18px] px-3 py-2 ${topOffset ? 'top-[62px]' : 'top-2'}`}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <div className="mote-field-pill flex min-w-[160px] flex-1 items-center gap-1.5 px-2.5 py-1">
+    <div
+      data-testid="find-replace-bar"
+      className={`mote-glass mote-pop-in mote-no-print z-30 rounded-[22px] px-3 py-2.5 ${
+        topOffset
+          ? 'fixed top-[60px] right-[20px] w-[min(528px,calc(100vw-32px))]'
+          : 'sticky top-2 ml-auto mb-3 w-[min(528px,100%)]'
+      }`}
+    >
+      <div className="flex items-center gap-1.5">
+        <div className="mote-field-pill flex h-[28px] min-w-[160px] flex-1 items-center gap-1.5 px-2.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
           <input
             ref={inputRef}
@@ -125,7 +145,7 @@ export function FindReplaceBar({
               }
             }}
             placeholder="Find in note…"
-            className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+            className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
           />
         </div>
 
@@ -144,10 +164,10 @@ export function FindReplaceBar({
           type="button"
           title="Match Case"
           onClick={() => onChangeOptions({ caseSensitive: !options.caseSensitive, activeIndex: 0 })}
-          className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
+          className={`inline-flex h-[24px] items-center rounded-full px-2 font-mono text-[11px] font-semibold cursor-pointer ${
             options.caseSensitive
               ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-              : 'text-[var(--mote-muted)] hover:bg-zinc-500/10'
+              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
           }`}
         >
           Aa
@@ -156,10 +176,10 @@ export function FindReplaceBar({
           type="button"
           title="Whole Word"
           onClick={() => onChangeOptions({ wholeWord: !options.wholeWord, activeIndex: 0 })}
-          className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
+          className={`inline-flex h-[24px] items-center rounded-full px-2 font-mono text-[11px] font-semibold cursor-pointer ${
             options.wholeWord
               ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-              : 'text-[var(--mote-muted)] hover:bg-zinc-500/10'
+              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
           }`}
         >
           Ab
@@ -168,10 +188,10 @@ export function FindReplaceBar({
           type="button"
           title="Use Regular Expression"
           onClick={() => onChangeOptions({ useRegex: !options.useRegex, activeIndex: 0 })}
-          className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold cursor-pointer ${
+          className={`inline-flex h-[24px] items-center rounded-full px-2 font-mono text-[11px] font-semibold cursor-pointer ${
             options.useRegex
               ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]'
-              : 'text-[var(--mote-muted)] hover:bg-zinc-500/10'
+              : 'text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)]'
           }`}
         >
           .*
@@ -184,7 +204,7 @@ export function FindReplaceBar({
           title="Previous match (⇧↵)"
           disabled={matchCount === 0}
           onClick={onPrev}
-          className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
+          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
         >
           <ChevronUp className="h-3.5 w-3.5" />
         </button>
@@ -193,7 +213,7 @@ export function FindReplaceBar({
           title="Next match (↵)"
           disabled={matchCount === 0}
           onClick={onNext}
-          className="rounded p-1 text-[var(--mote-muted)] hover:bg-zinc-500/10 hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
+          className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] disabled:opacity-35 cursor-pointer"
         >
           <ChevronDown className="h-3.5 w-3.5" />
         </button>
@@ -202,7 +222,7 @@ export function FindReplaceBar({
           type="button"
           title={showReplace ? 'Hide replace row' : 'Show replace row'}
           onClick={onToggleReplace}
-          className="rounded-full px-2 py-0.5 text-[11px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          className="inline-flex h-[24px] items-center rounded-full px-2.5 text-[11px] font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
           {showReplace ? 'Hide' : 'Replace'}
         </button>
@@ -221,46 +241,48 @@ export function FindReplaceBar({
         <div className="mt-1.5 truncate font-mono text-[11px] text-red-500">{regexError}</div>
       )}
 
-      <Collapsible open={showReplace}>
-        <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--mote-border)]/70 pt-2">
-          <div className="mote-field-pill flex min-w-[160px] flex-1 items-center gap-1.5 px-2.5 py-1">
-            <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] text-[var(--mote-muted)]">
-              →
-            </span>
-            <input
-              value={replaceQuery}
-              onChange={(e) => onChangeReplace(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  onClose();
-                } else if (e.key === 'Enter') {
-                  e.preventDefault();
-                  onReplaceOne();
-                }
-              }}
-              placeholder="Replace with…"
-              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
-            />
+      <Collapsible open={showReplace} durationMs={200} className="-mx-2.5 -mb-2">
+        <div className="mt-2 px-2.5 pb-2">
+          <div className="flex items-center gap-1.5 border-t border-[var(--mote-border)]/70 pt-2">
+            <div className="mote-field-pill flex h-[28px] min-w-[160px] flex-1 items-center gap-1.5 px-2.5">
+              <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] text-[var(--mote-muted)]">
+                →
+              </span>
+              <input
+                value={replaceQuery}
+                onChange={(e) => onChangeReplace(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    onClose();
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onReplaceOne();
+                  }
+                }}
+                placeholder="Replace with…"
+                className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+              />
+            </div>
+            <button
+              type="button"
+              title="Replace current match (↵)"
+              disabled={matchCount === 0}
+              onClick={onReplaceOne}
+              className="mote-glass-btn inline-flex h-[26px] items-center rounded-full px-3 text-[11.5px] font-medium disabled:opacity-35 cursor-pointer"
+            >
+              Replace
+            </button>
+            <button
+              type="button"
+              title="Replace all matches"
+              disabled={matchCount === 0}
+              onClick={onReplaceAll}
+              className="mote-glass-accent inline-flex h-[26px] items-center rounded-full px-3 text-[11.5px] font-medium disabled:opacity-35 cursor-pointer"
+            >
+              Replace all
+            </button>
           </div>
-          <button
-            type="button"
-            title="Replace current match (↵)"
-            disabled={matchCount === 0}
-            onClick={onReplaceOne}
-            className="rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
-          >
-            Replace
-          </button>
-          <button
-            type="button"
-            title="Replace all matches"
-            disabled={matchCount === 0}
-            onClick={onReplaceAll}
-            className="rounded-full bg-[var(--mote-accent)] px-2.5 py-1 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-35 cursor-pointer"
-          >
-            Replace all
-          </button>
         </div>
       </Collapsible>
     </div>
@@ -377,10 +399,10 @@ export function NoteDocumentMenu({
                   key={opt.id}
                   type="button"
                   onClick={() => onSetPageWidth(opt.id)}
-                  className={`flex flex-col items-center gap-1 rounded-[10px] border px-1.5 py-2 cursor-pointer transition-[border-color,background-color,color,box-shadow,scale] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] ${
+                  className={`flex flex-col items-center gap-1 rounded-[10px] px-1.5 py-2 cursor-pointer transition-[border-color,background-color,color,box-shadow,scale] duration-[var(--mote-dur-fast)] ease-[var(--mote-ease-spring)] ${
                     noteWidth === opt.id
-                      ? 'border-[var(--mote-accent)]/50 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] shadow-[0_0_0_2px_rgba(0,122,255,0.16)]'
-                      : 'border-transparent bg-black/[0.025] shadow-[0_0_0_0px_rgba(0,122,255,0)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
+                      ? 'border border-[var(--mote-accent)]/50 bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_8px_-2px_rgba(0,122,255,0.20)]'
+                      : 'mote-glass-well text-[var(--mote-muted)] hover:text-[var(--mote-fg)]'
                   }`}
                 >
                   <span className="flex h-5 w-12 flex-col items-center justify-center gap-0.5 rounded border border-current/20 bg-white/40 dark:bg-white/[0.06]">
@@ -398,7 +420,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onToggleFocusMode)}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center justify-between px-2.5 py-1.5 cursor-pointer"
           >
             <span className="inline-flex items-center gap-2">
               <Focus className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -410,7 +432,7 @@ export function NoteDocumentMenu({
             <button
               type="button"
               onClick={() => runAndClose(onToggleToc)}
-              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              className="mote-glass-menu-item flex w-full items-center justify-between px-2.5 py-1.5 cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <List className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -421,7 +443,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onOpenFind)}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center justify-between px-2.5 py-1.5 cursor-pointer"
           >
             <span className="inline-flex items-center gap-2">
               <Search className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -432,7 +454,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onOpenHistory)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <History className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Version History
@@ -443,7 +465,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onDuplicate)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Copy className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Duplicate Note
@@ -453,7 +475,7 @@ export function NoteDocumentMenu({
             <button
               type="button"
               onClick={() => setMoveOpen((v) => !v)}
-              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              className="mote-glass-menu-item flex w-full items-center justify-between px-2.5 py-1.5 cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <FolderInput className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -466,7 +488,7 @@ export function NoteDocumentMenu({
                 <button
                   type="button"
                   onClick={() => runAndClose(() => onMoveToFolder(null))}
-                  className={`block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer ${
+                  className={`mote-glass-menu-item block w-full truncate px-2 py-1 text-left text-[11px] cursor-pointer ${
                     !note?.folder_id ? 'font-semibold text-[var(--mote-accent)]' : ''
                   }`}
                 >
@@ -477,7 +499,7 @@ export function NoteDocumentMenu({
                     key={f.id}
                     type="button"
                     onClick={() => runAndClose(() => onMoveToFolder(f.id))}
-                    className={`block w-full truncate rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--mote-accent-soft)] cursor-pointer ${
+                    className={`mote-glass-menu-item block w-full truncate px-2 py-1 text-left text-[11px] cursor-pointer ${
                       note?.folder_id === f.id ? 'font-semibold text-[var(--mote-accent)]' : ''
                     }`}
                   >
@@ -491,7 +513,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onSaveAsTemplate)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Files className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Save as Template
@@ -499,7 +521,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onToggleHomeNote)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Home className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             {isHomeNote ? 'Remove as Home Note' : 'Set as Home Note'}
@@ -510,7 +532,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onCopyDeepLink)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Link2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Copy Deep Link
@@ -518,7 +540,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onCopyMarkdown)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Copy className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Copy Markdown
@@ -526,7 +548,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onExportMD)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Export Markdown (.md)
@@ -534,7 +556,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onExportHTML)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <FileCode2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Export HTML (.html)
@@ -542,7 +564,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onExportPDF)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Export PDF (.pdf)
@@ -551,7 +573,7 @@ export function NoteDocumentMenu({
             <button
               type="button"
               onClick={(e) => runAndClose(() => onOpenGraph(e.metaKey || e.ctrlKey))}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+              className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
             >
               <Share2 className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
               Local Graph
@@ -560,7 +582,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onOpenInfo)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <Info className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             Document Info
@@ -571,7 +593,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onToggleHidden)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+            className="mote-glass-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 cursor-pointer"
           >
             <EyeOff className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
             {note?.hidden_at ? 'Unhide Note' : 'Move to Hidden Space'}
@@ -579,7 +601,7 @@ export function NoteDocumentMenu({
           <button
             type="button"
             onClick={() => runAndClose(onDelete)}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
+            className="flex w-full items-center gap-2 rounded-[11px] px-2.5 py-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Move to Trash
@@ -634,7 +656,7 @@ export function DocumentInfoModal({
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="mote-glass-sheet mote-sheet-in w-full max-w-[520px] rounded-[26px] p-6"
+        className="mote-glass-sheet mote-sheet-in w-full max-w-[520px] rounded-[24px] p-6"
       >
         <div className="mb-5 flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -655,11 +677,11 @@ export function DocumentInfoModal({
           <div>
             <div className="mb-2 text-[11px] font-semibold text-[var(--mote-muted)]">Overview</div>
             <div className="grid grid-cols-2 gap-2">
-              <div className="flex h-[44px] flex-col justify-center rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+              <div className="mote-glass-well flex h-[46px] flex-col justify-center rounded-[14px] px-3.5">
                 <span className="text-[10.5px] text-[var(--mote-muted)]">Created</span>
                 <span className="truncate text-[12px] font-medium text-[var(--mote-fg)]">{fmtDate(note.created_at)}</span>
               </div>
-              <div className="flex h-[44px] flex-col justify-center rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+              <div className="mote-glass-well flex h-[46px] flex-col justify-center rounded-[14px] px-3.5">
                 <span className="text-[10.5px] text-[var(--mote-muted)]">Last edited</span>
                 <span className="truncate text-[12px] font-medium text-[var(--mote-fg)]">{fmtDate(note.updated_at)}</span>
               </div>
@@ -669,19 +691,19 @@ export function DocumentInfoModal({
           <div>
             <div className="mb-2 text-[11px] font-semibold text-[var(--mote-muted)]">Statistics</div>
             <div className="grid grid-cols-2 gap-2">
-              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+              <div className="mote-glass-well flex h-[50px] items-center justify-between rounded-[14px] px-3.5">
                 <span className="text-[12px] text-[var(--mote-muted)]">Words</span>
                 <span className="text-[18px] font-semibold tabular-nums text-[var(--mote-fg)]">{words.toLocaleString()}</span>
               </div>
-              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+              <div className="mote-glass-well flex h-[50px] items-center justify-between rounded-[14px] px-3.5">
                 <span className="text-[12px] text-[var(--mote-muted)]">Characters</span>
                 <span className="text-[18px] font-semibold tabular-nums text-[var(--mote-fg)]">{chars.toLocaleString()}</span>
               </div>
-              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+              <div className="mote-glass-well flex h-[50px] items-center justify-between rounded-[14px] px-3.5">
                 <span className="text-[12px] text-[var(--mote-muted)]">Blocks</span>
                 <span className="text-[18px] font-semibold tabular-nums text-[var(--mote-fg)]">{blockCount}</span>
               </div>
-              <div className="flex h-[48px] items-center justify-between rounded-[12px] bg-[var(--mote-surface-subtle)] px-3">
+              <div className="mote-glass-well flex h-[50px] items-center justify-between rounded-[14px] px-3.5">
                 <span className="text-[12px] text-[var(--mote-muted)]">Reading time</span>
                 <span className="text-[15px] font-semibold tabular-nums text-[var(--mote-fg)]">~{mins} min</span>
               </div>
@@ -799,17 +821,28 @@ export function BubbleFormattingToolbar({
                 }
               }}
               placeholder="https://…"
-              className="w-48 bg-transparent text-xs text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-muted)]/65"
+              className="h-full w-48 bg-transparent p-0 text-[12px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
             />
           </div>
           <button
             type="button"
             title="Apply link (↵)"
             onClick={applyLink}
-            className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 cursor-pointer"
+            className="mote-glass-accent inline-flex h-[26px] items-center rounded-full px-3 text-[11.5px] font-medium cursor-pointer"
           >
             Apply
           </button>
+          {linkDraft.trim() && (
+            <button
+              type="button"
+              title="Open link in browser"
+              aria-label="Open link in browser"
+              onClick={() => openEditorLinkHref(linkDraft)}
+              className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </button>
+          )}
           {editor.isActive('link') && (
             <button
               type="button"
@@ -1122,13 +1155,14 @@ export function DateMentionPopup({
         <button
           key={opt.id}
           type="button"
+          data-active={idx === sel ? 'true' : undefined}
           onMouseEnter={() => setSel(idx)}
           onMouseDown={(e) => {
             e.preventDefault();
             onSelect(opt);
           }}
-          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs cursor-pointer ${
-            idx === sel ? 'bg-[var(--mote-accent-soft)] text-[var(--mote-accent)] font-medium' : 'hover:bg-zinc-500/10'
+          className={`mote-glass-menu-item flex w-full items-center justify-between px-2.5 py-1.5 text-xs cursor-pointer ${
+            idx === sel ? 'font-medium text-[var(--mote-accent)]' : ''
           }`}
         >
           <span className="inline-flex items-center gap-1.5">
@@ -1352,15 +1386,16 @@ export function WikilinkSuggestionPopup({ controller }: { controller: WikilinkAu
             if (idx === selectedIndex && el) el.scrollIntoView?.({ block: 'nearest' });
           }}
           type="button"
+          data-active={idx === selectedIndex ? 'true' : undefined}
           onMouseEnter={() => setSelectedIndex(idx)}
           onMouseDown={(e) => {
             e.preventDefault();
             insertWikilink(n.id, n.title || 'Untitled', parsedQuery.headingPart);
           }}
-          className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs cursor-pointer ${
+          className={`mote-glass-menu-item block w-full truncate px-2.5 py-1.5 text-left text-xs cursor-pointer ${
             idx === selectedIndex
-              ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-              : 'hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-accent)]'
+              ? 'font-medium text-[var(--mote-accent)]'
+              : 'hover:text-[var(--mote-accent)]'
           }`}
         >
           {n.title || 'Untitled'}
@@ -1369,15 +1404,14 @@ export function WikilinkSuggestionPopup({ controller }: { controller: WikilinkAu
       {canCreateTarget && (
         <button
           type="button"
+          data-active={selectedIndex === candidates.length ? 'true' : undefined}
           onMouseEnter={() => setSelectedIndex(candidates.length)}
           onMouseDown={(e) => {
             e.preventDefault();
             void createAndLink();
           }}
-          className={`mt-1 flex w-full items-center gap-1.5 rounded-lg border-t border-[var(--mote-border)] px-2.5 py-1.5 text-left text-xs cursor-pointer ${
-            selectedIndex === candidates.length
-              ? 'bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-              : 'text-[var(--mote-accent)] hover:bg-[var(--mote-accent-soft)]'
+          className={`mote-glass-menu-item mt-1 flex w-full items-center gap-1.5 border-t border-[var(--mote-border)] px-2.5 py-1.5 text-left text-xs text-[var(--mote-accent)] cursor-pointer ${
+            selectedIndex === candidates.length ? 'font-medium' : ''
           }`}
         >
           <FilePlus2 className="h-3.5 w-3.5 shrink-0" />
@@ -1432,7 +1466,7 @@ export function EmbedCollectionModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`mote-glass-sheet w-full max-w-md rounded-[26px] p-5 text-xs ${
+        className={`mote-glass-sheet w-full max-w-md rounded-[24px] p-5 text-xs ${
           presence.closing ? 'mote-sheet-out' : 'mote-sheet-in'
         }`}
       >
@@ -1489,18 +1523,18 @@ export function EmbedCollectionModal({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Collection name…"
-            className="mote-field mb-2 w-full px-2.5 py-1.5 text-xs"
+            className="mote-field-pill mb-2.5 h-[34px] w-full px-3.5 text-[12.5px]"
           />
-          <div className="mb-3 grid grid-cols-4 gap-1">
+          <div className="mb-3 grid grid-cols-4 gap-1.5">
             {(['tasks', 'reading', 'meetings', 'blank'] as const).map((item) => (
               <button
                 key={item}
                 type="button"
                 onClick={() => setTpl(item)}
-                className={`rounded-[9px] border py-1.5 capitalize transition-colors cursor-pointer ${
+                className={`rounded-full border py-1.5 capitalize transition-colors cursor-pointer ${
                   tpl === item
                     ? 'border-[var(--mote-accent)]/40 bg-[var(--mote-accent-soft)] font-medium text-[var(--mote-accent)]'
-                    : 'border-transparent bg-black/[0.025] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035]'
+                    : 'border-transparent bg-black/[0.03] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.04]'
                 }`}
               >
                 {item}
@@ -1511,7 +1545,7 @@ export function EmbedCollectionModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg px-3 py-1.5 text-[var(--mote-muted)] cursor-pointer"
+              className="mote-glass-btn inline-flex h-[30px] items-center rounded-full px-3.5 text-[12px] font-medium cursor-pointer"
             >
               Cancel
             </button>
@@ -1540,13 +1574,671 @@ export function EmbedCollectionModal({
                   });
                 }
               }}
-              className="rounded-lg bg-[var(--mote-accent)] px-3.5 py-1.5 font-medium text-white cursor-pointer"
+              className="mote-glass-accent inline-flex h-[30px] items-center rounded-full px-4 text-[12px] font-medium cursor-pointer"
             >
               Create &amp; Embed
             </button>
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rich Link Inspector Popover (Preview, Open in Browser, Copy, Edit, Unlink) */
+/* -------------------------------------------------------------------------- */
+
+export interface LinkInspectorState {
+  from: number;
+  to: number;
+  href: string;
+  text: string;
+  rect: { top: number; bottom: number; left: number; right: number };
+  source: 'caret' | 'hover';
+  editing: boolean;
+}
+
+export interface EditorLinkInspectorController {
+  state: LinkInspectorState | null;
+  editable: boolean;
+  popoverRef: React.RefObject<HTMLDivElement | null>;
+  onPopoverMouseEnter: () => void;
+  onPopoverMouseLeave: () => void;
+  openLink: (hrefOverride?: string) => void;
+  copyLink: () => Promise<boolean>;
+  startEditing: () => void;
+  cancelEditing: () => void;
+  saveLink: (nextText: string, nextUrl: string) => void;
+  removeLink: () => void;
+  close: () => void;
+}
+
+function measureLinkRangeRect(
+  editor: Editor,
+  from: number,
+  to: number,
+  anchorEl?: HTMLAnchorElement | null,
+): { top: number; bottom: number; left: number; right: number } {
+  const fromAnchor = anchorEl?.getBoundingClientRect();
+  if (fromAnchor && (fromAnchor.width > 0 || fromAnchor.height > 0)) {
+    return {
+      top: fromAnchor.top,
+      bottom: fromAnchor.bottom,
+      left: fromAnchor.left,
+      right: fromAnchor.right,
+    };
+  }
+  try {
+    const probePos = Math.min(from + 1, to);
+    const domAt = editor.view.domAtPos(probePos);
+    const el =
+      domAt.node instanceof HTMLElement ? domAt.node : domAt.node.parentElement;
+    const foundAnchor = el?.closest<HTMLAnchorElement>('a[href]');
+    const anchorRect = foundAnchor?.getBoundingClientRect();
+    if (anchorRect && (anchorRect.width > 0 || anchorRect.height > 0)) {
+      return {
+        top: anchorRect.top,
+        bottom: anchorRect.bottom,
+        left: anchorRect.left,
+        right: anchorRect.right,
+      };
+    }
+  } catch {
+    // fall back to ProseMirror coords below
+  }
+  const start = safeEditorCoordsAtPos(editor, from);
+  const end = safeEditorCoordsAtPos(editor, to);
+  return {
+    top: Math.min(start.top, end.top),
+    bottom: Math.max(start.bottom, end.bottom),
+    left: Math.min(start.left, end.left),
+    right: Math.max(start.right, end.right),
+  };
+}
+
+export function useEditorLinkInspector({
+  editor,
+  suppressed = false,
+  openDeepLink,
+  onToast,
+}: {
+  editor: Editor | null;
+  suppressed?: boolean;
+  openDeepLink?: (url: string) => void;
+  onToast?: (toast: { kind: 'info' | 'success' | 'error'; message: string }) => void;
+}): EditorLinkInspectorController {
+  const [state, setState] = useState<LinkInspectorState | null>(null);
+  const stateRef = useRef<LinkInspectorState | null>(null);
+  stateRef.current = state;
+
+  const suppressedRef = useRef(suppressed);
+  suppressedRef.current = suppressed;
+
+  const openDeepLinkRef = useRef(openDeepLink);
+  openDeepLinkRef.current = openDeepLink;
+
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const popoverHoveredRef = useRef(false);
+  const hoveredAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      const cur = stateRef.current;
+      if (cur && cur.source === 'hover' && !cur.editing && !popoverHoveredRef.current) {
+        setState(null);
+      }
+    }, 220);
+  }, []);
+
+  const syncFromCaret = useCallback(
+    (ed: Editor) => {
+      if (suppressedRef.current) {
+        setState(null);
+        return;
+      }
+      if (stateRef.current?.editing) return;
+      const range = resolveActiveLinkRange(ed);
+      if (range) {
+        clearHoverTimers();
+        const rect = measureLinkRangeRect(ed, range.from, range.to);
+        setState({
+          ...range,
+          rect,
+          source: 'caret',
+          editing: false,
+        });
+      } else if (stateRef.current?.source === 'caret') {
+        setState(null);
+      }
+    },
+    [clearHoverTimers],
+  );
+
+  // Immediately hide when suppressed (e.g. selection bubble, slash menu, find bar)
+  useEffect(() => {
+    if (suppressed) {
+      clearHoverTimers();
+      hoveredAnchorRef.current = null;
+      setState(null);
+    }
+  }, [suppressed, clearHoverTimers]);
+
+  // Wire TipTap selection/transaction events + DOM hover/click listeners
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+
+    const handleSelection = () => syncFromCaret(editor);
+    editor.on('selectionUpdate', handleSelection);
+    editor.on('transaction', handleSelection);
+
+    let dom: HTMLElement | null = null;
+    try {
+      dom = editor.view.dom;
+    } catch {
+      dom = null;
+    }
+
+    const resolveFromAnchor = (anchor: HTMLAnchorElement) => {
+      try {
+        const rawPos = editor.view.posAtDOM(anchor, 0);
+        const byPos =
+          resolveActiveLinkRange(editor, rawPos) ||
+          resolveActiveLinkRange(editor, Math.min(editor.state.doc.content.size, rawPos + 1));
+        if (byPos) return byPos;
+      } catch {
+        // ignore and check fallback below
+      }
+      const href = anchor.getAttribute('href') || '';
+      if (!href) return null;
+      return { from: 0, to: 0, href, text: anchor.textContent || href };
+    };
+
+    const onClick = (e: MouseEvent) => {
+      const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href]');
+      if (!anchor) return;
+      const href = anchor.getAttribute('href') || '';
+      if (!href) return;
+      if (e.metaKey || e.ctrlKey || !editor.isEditable) {
+        e.preventDefault();
+        e.stopPropagation();
+        openEditorLinkHref(href, { openDeepLink: openDeepLinkRef.current });
+        return;
+      }
+      // Prevent native navigation in Electron while letting ProseMirror position the caret inside the link
+      e.preventDefault();
+      queueMicrotask(() => {
+        if (!editor.isDestroyed) syncFromCaret(editor);
+      });
+    };
+
+    const onMouseOver = (e: MouseEvent) => {
+      if (suppressedRef.current || stateRef.current?.editing) return;
+      const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href]');
+      if (!anchor) return;
+      if (hoveredAnchorRef.current === anchor) {
+        if (hoverCloseTimerRef.current !== null) {
+          window.clearTimeout(hoverCloseTimerRef.current);
+          hoverCloseTimerRef.current = null;
+        }
+        return;
+      }
+      hoveredAnchorRef.current = anchor;
+      clearHoverTimers();
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        hoverOpenTimerRef.current = null;
+        if (editor.isDestroyed || suppressedRef.current || stateRef.current?.editing) return;
+        const resolved = resolveFromAnchor(anchor);
+        if (!resolved) return;
+        const rect = measureLinkRangeRect(editor, resolved.from, resolved.to, anchor);
+        setState((cur) => {
+          if (cur?.editing) return cur;
+          return {
+            ...resolved,
+            rect,
+            source: 'hover',
+            editing: false,
+          };
+        });
+      }, 140);
+    };
+
+    const onMouseOut = (e: MouseEvent) => {
+      const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href]');
+      if (!anchor) return;
+      if (e.relatedTarget instanceof Node && anchor.contains(e.relatedTarget)) return;
+      if (hoveredAnchorRef.current === anchor) {
+        hoveredAnchorRef.current = null;
+      }
+      if (hoverOpenTimerRef.current !== null) {
+        window.clearTimeout(hoverOpenTimerRef.current);
+        hoverOpenTimerRef.current = null;
+      }
+      scheduleHoverClose();
+    };
+
+    dom?.addEventListener('click', onClick);
+    dom?.addEventListener('mouseover', onMouseOver);
+    dom?.addEventListener('mouseout', onMouseOut);
+
+    return () => {
+      clearHoverTimers();
+      hoveredAnchorRef.current = null;
+      editor.off('selectionUpdate', handleSelection);
+      editor.off('transaction', handleSelection);
+      dom?.removeEventListener('click', onClick);
+      dom?.removeEventListener('mouseover', onMouseOver);
+      dom?.removeEventListener('mouseout', onMouseOut);
+    };
+  }, [editor, clearHoverTimers, scheduleHoverClose, syncFromCaret]);
+
+  // Outside click, Escape key, and scroll tracking while open
+  useEffect(() => {
+    if (!state) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      try {
+        if (editor && !editor.isDestroyed && editor.view.dom.contains(target)) return;
+      } catch {
+        // ignore
+      }
+      setState(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const cur = stateRef.current;
+      if (!cur) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.editing) {
+        setState({ ...cur, editing: false });
+      } else {
+        setState(null);
+      }
+      editor?.commands.focus();
+    };
+    const onScroll = () => {
+      const cur = stateRef.current;
+      if (!cur || !editor || editor.isDestroyed) return;
+      if (cur.source === 'hover' && !cur.editing) {
+        setState(null);
+        return;
+      }
+      const nextRect = measureLinkRangeRect(editor, cur.from, cur.to);
+      if (nextRect.bottom < 48 || nextRect.top > window.innerHeight - 24) {
+        setState(null);
+      } else {
+        setState((prev) => (prev ? { ...prev, rect: nextRect } : null));
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [editor, Boolean(state)]);
+
+  const openLink = useCallback((hrefOverride?: string) => {
+    const target = hrefOverride ?? stateRef.current?.href ?? '';
+    openEditorLinkHref(target, { openDeepLink: openDeepLinkRef.current });
+  }, []);
+
+  const copyLink = useCallback(async (): Promise<boolean> => {
+    const href = stateRef.current?.href;
+    if (!href) return false;
+    try {
+      await navigator.clipboard?.writeText(href);
+      onToastRef.current?.({ kind: 'success', message: 'Link copied' });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const startEditing = useCallback(() => {
+    clearHoverTimers();
+    setState((prev) => (prev ? { ...prev, editing: true } : null));
+  }, [clearHoverTimers]);
+
+  const cancelEditing = useCallback(() => {
+    setState((prev) => (prev ? { ...prev, editing: false } : null));
+    editor?.commands.focus();
+  }, [editor]);
+
+  const removeLink = useCallback(() => {
+    const cur = stateRef.current;
+    if (!editor || editor.isDestroyed || !cur) return;
+    const linkType = editor.state.schema.marks.link;
+    if (!linkType) return;
+    if (cur.to > cur.from) {
+      const tr = editor.state.tr.removeMark(cur.from, cur.to, linkType);
+      editor.view.dispatch(tr);
+    } else {
+      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    }
+    setState(null);
+    editor.commands.focus();
+  }, [editor]);
+
+  const saveLink = useCallback(
+    (nextTextRaw: string, nextUrlRaw: string) => {
+      const cur = stateRef.current;
+      if (!editor || editor.isDestroyed || !cur) return;
+      const linkType = editor.state.schema.marks.link;
+      if (!linkType) return;
+
+      const normalizedHref = normalizeEditorLinkHref(nextUrlRaw);
+      if (!normalizedHref) {
+        removeLink();
+        return;
+      }
+
+      const nextText = nextTextRaw.trim() || normalizedHref;
+      const docSize = editor.state.doc.content.size;
+      const from = Math.max(0, Math.min(cur.from, docSize));
+      const to = Math.max(from, Math.min(cur.to, docSize));
+
+      if (to > from) {
+        const probePos = Math.min(from + 1, to);
+        const preservedMarks = editor.state.doc
+          .resolve(probePos)
+          .marks()
+          .filter((m) => m.type !== linkType);
+        const linkMark = linkType.create({ href: normalizedHref });
+        const tr = editor.state.tr;
+        if (nextText !== cur.text) {
+          tr.replaceWith(from, to, editor.state.schema.text(nextText, [...preservedMarks, linkMark]));
+        } else {
+          tr.removeMark(from, to, linkType).addMark(from, to, linkMark);
+        }
+        editor.view.dispatch(tr);
+        const nextTo = from + nextText.length;
+        const rect = measureLinkRangeRect(editor, from, nextTo);
+        setState({
+          from,
+          to: nextTo,
+          href: normalizedHref,
+          text: nextText,
+          rect,
+          source: 'caret',
+          editing: false,
+        });
+      } else {
+        editor.chain().focus().extendMarkRange('link').setLink({ href: normalizedHref }).run();
+        setState(null);
+      }
+    },
+    [editor, removeLink],
+  );
+
+  const onPopoverMouseEnter = useCallback(() => {
+    popoverHoveredRef.current = true;
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const onPopoverMouseLeave = useCallback(() => {
+    popoverHoveredRef.current = false;
+    scheduleHoverClose();
+  }, [scheduleHoverClose]);
+
+  const close = useCallback(() => {
+    clearHoverTimers();
+    setState(null);
+  }, [clearHoverTimers]);
+
+  return {
+    state,
+    editable: Boolean(editor?.isEditable),
+    popoverRef,
+    onPopoverMouseEnter,
+    onPopoverMouseLeave,
+    openLink,
+    copyLink,
+    startEditing,
+    cancelEditing,
+    saveLink,
+    removeLink,
+    close,
+  };
+}
+
+export function LinkInspectorPopover({
+  controller,
+}: {
+  controller: EditorLinkInspectorController;
+}) {
+  const { state, editable, popoverRef } = controller;
+  const [textDraft, setTextDraft] = useState('');
+  const [urlDraft, setUrlDraft] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (state?.editing) {
+      setTextDraft(state.text);
+      setUrlDraft(state.href);
+    }
+  }, [state?.editing, state?.from, state?.to, state?.href, state?.text]);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [state?.href, state?.from]);
+
+  if (!state) return null;
+
+  const preview = formatLinkPreviewLabel(state.href);
+  const popWidth = state.editing ? 320 : 360;
+  const popHeight = state.editing ? 166 : 38;
+  const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+  const fitsBelow = state.rect.bottom + 8 + popHeight <= viewportH - 12;
+  const top = fitsBelow
+    ? Math.max(52, state.rect.bottom + 8)
+    : Math.max(52, state.rect.top - popHeight - 8);
+  const left = Math.max(12, Math.min(viewportW - popWidth - 12, state.rect.left));
+
+  if (state.editing) {
+    return (
+      <div
+        ref={popoverRef}
+        data-testid="editor-link-inspector"
+        style={{ top, left }}
+        onMouseEnter={controller.onPopoverMouseEnter}
+        onMouseLeave={controller.onPopoverMouseLeave}
+        className="mote-glass-popover mote-pop-in mote-no-print fixed z-40 w-[min(324px,calc(100vw-24px))] rounded-[18px] p-3.5 text-[12px]"
+      >
+        <div className="space-y-2.5">
+          <label className="block">
+            <span className="mb-1 block pl-1 text-[11px] font-medium text-[var(--mote-muted)]">Text</span>
+            <div className="mote-field-pill flex h-[32px] items-center px-3">
+              <input
+                value={textDraft}
+                aria-label="Link text"
+                placeholder="Display text"
+                onChange={(e) => setTextDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    controller.saveLink(textDraft, urlDraft);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    controller.cancelEditing();
+                  }
+                }}
+                className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12.5px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+              />
+            </div>
+          </label>
+          <label className="block">
+            <span className="mb-1 block pl-1 text-[11px] font-medium text-[var(--mote-muted)]">URL</span>
+            <div className="mote-field-pill flex h-[32px] items-center gap-1.5 px-3">
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--mote-muted)]" />
+              <input
+                autoFocus
+                value={urlDraft}
+                aria-label="Link URL"
+                placeholder="https://example.com"
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setUrlDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    controller.saveLink(textDraft, urlDraft);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    controller.cancelEditing();
+                  }
+                }}
+                className="h-full min-w-0 flex-1 bg-transparent p-0 text-[12.5px] leading-none text-[var(--mote-fg)] outline-none placeholder:text-[var(--mote-placeholder)]"
+              />
+            </div>
+          </label>
+        </div>
+
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            {urlDraft.trim() && (
+              <button
+                type="button"
+                title="Open link in browser"
+                aria-label="Open link in browser"
+                onClick={() => controller.openLink(urlDraft)}
+                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title="Remove link"
+              aria-label="Remove link"
+              onClick={controller.removeLink}
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-red-500 transition-colors hover:bg-red-500/10 cursor-pointer"
+            >
+              <Unlink className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={controller.cancelEditing}
+              className="mote-glass-btn inline-flex h-[26px] items-center rounded-full px-3 text-[11.5px] font-medium cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => controller.saveLink(textDraft, urlDraft)}
+              className="mote-glass-accent inline-flex h-[26px] items-center rounded-full px-3.5 text-[11.5px] font-medium cursor-pointer"
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={popoverRef}
+      data-testid="editor-link-inspector"
+      style={{ top, left }}
+      onMouseDown={(e) => e.preventDefault()}
+      onMouseEnter={controller.onPopoverMouseEnter}
+      onMouseLeave={controller.onPopoverMouseLeave}
+      className="mote-glass-popover mote-pop-in mote-no-print fixed z-40 flex h-[38px] max-w-[min(420px,calc(100vw-24px))] items-center gap-1 rounded-full px-1.5 text-[12px]"
+    >
+      <button
+        type="button"
+        title={`Open ${preview.full} (${modKey('CmdOrCtrl+Click')})`}
+        aria-label={`Open link ${preview.full}`}
+        onClick={() => controller.openLink()}
+        className="flex h-[28px] min-w-0 max-w-[248px] items-center gap-1.5 rounded-full px-2.5 text-left transition-colors hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+      >
+        {preview.isDeepLink ? (
+          <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+        ) : preview.isMail ? (
+          <Mail className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+        ) : (
+          <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--mote-accent)]" />
+        )}
+        <span className="truncate font-medium text-[var(--mote-fg)]">{preview.host}</span>
+        {preview.path && <span className="truncate text-[var(--mote-muted)]">{preview.path}</span>}
+        <ExternalLink className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
+      </button>
+
+      <span className="h-[14px] w-px shrink-0 bg-[var(--mote-border)]" />
+
+      <button
+        type="button"
+        title={copied ? 'Copied' : 'Copy link'}
+        aria-label="Copy link"
+        onClick={() => {
+          void controller.copyLink().then((ok) => {
+            if (ok) {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1400);
+            }
+          });
+        }}
+        className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+      >
+        {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+      </button>
+
+      {editable && (
+        <>
+          <button
+            type="button"
+            title="Edit link"
+            aria-label="Edit link"
+            onClick={controller.startEditing}
+            className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Remove link"
+            aria-label="Remove link"
+            onClick={controller.removeLink}
+            className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] transition-colors hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+          >
+            <Unlink className="h-3.5 w-3.5" />
+          </button>
+        </>
+      )}
     </div>
   );
 }

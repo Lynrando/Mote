@@ -630,3 +630,44 @@ func TestWhiteboardMermaidSequenceAndTintStrokesAndDarkSVG(t *testing.T) {
 		t.Fatalf("expected dark bg (#19191b) and lifted dark blue stroke (#60a5fa), got:\n%s", darkSVG)
 	}
 }
+
+func TestWhiteboardDarkSVGPerceptualColorAdaptation(t *testing.T) {
+	ops, _ := setupWhiteboardOpsTest(t)
+	ctx := context.Background()
+
+	scene := []byte(`{
+		"version": 1,
+		"viewport": {"x": 0, "y": 0, "zoom": 1},
+		"elements": [
+			{"id": "n1", "type": "rect", "x": 0, "y": 0, "width": 160, "height": 70, "strokeColor": "#111", "fillColor": "#f8fafc", "strokeWidth": 2, "strokeStyle": "solid", "opacity": 1, "text": "Light Paper"},
+			{"id": "n2", "type": "rect", "x": 220, "y": 0, "width": 160, "height": 70, "strokeColor": "#1e3a8a", "fillColor": "#e6f7ff", "strokeWidth": 2, "strokeStyle": "solid", "opacity": 1, "text": "Custom Pastel"},
+			{"id": "n3", "type": "rect", "x": 440, "y": 0, "width": 160, "height": 70, "strokeColor": "#333333", "fillColor": "#facc15", "strokeWidth": 2, "strokeStyle": "solid", "opacity": 1, "text": "Bright Gold"},
+			{"id": "a1", "type": "arrow", "x": 160, "y": 35, "width": 60, "height": 0, "startPoint": {"x": 160, "y": 35}, "endPoint": {"x": 220, "y": 35}, "endArrowhead": "arrow", "strokeColor": "#0f172a", "fillColor": "transparent", "strokeWidth": 2, "strokeStyle": "solid", "opacity": 1}
+		]
+	}`)
+
+	wb, err := ops.CreateWhiteboard(ctx, noteops.CreateWhiteboardInput{
+		Title:     "Dark Contrast Audit",
+		SceneJSON: scene,
+	})
+	if err != nil {
+		t.Fatalf("CreateWhiteboard: %v", err)
+	}
+
+	darkSVG, err := ops.ExportWhiteboardSVGWithTheme(ctx, wb.ID, true)
+	if err != nil {
+		t.Fatalf("ExportWhiteboardSVGWithTheme(dark): %v", err)
+	}
+	for _, forbidden := range []string{`stroke="#111"`, `stroke="#333333"`, `stroke="#0f172a"`, `stroke="#1e3a8a"`, `fill="#f8fafc"`, `fill="#e6f7ff"`} {
+		if strings.Contains(darkSVG, forbidden) {
+			t.Fatalf("dark SVG leaked unadapted low-contrast color %s:\n%s", forbidden, darkSVG)
+		}
+	}
+	if !strings.Contains(darkSVG, `fill="#232326"`) || !strings.Contains(darkSVG, `stroke="#f4f4f5"`) {
+		t.Fatalf("expected adapted dark surface (#232326) and light ink stroke (#f4f4f5), got:\n%s", darkSVG)
+	}
+	// Bright gold fill (#facc15) stays vivid and automatically gets dark ink text (#1f2329) for contrast
+	if !strings.Contains(darkSVG, `fill="#facc15"`) || !strings.Contains(darkSVG, `fill="#1f2329">Bright Gold</text>`) {
+		t.Fatalf("expected dark contrast text (#1f2329) on bright #facc15 fill, got:\n%s", darkSVG)
+	}
+}

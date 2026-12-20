@@ -6,19 +6,19 @@ import { Check, Copy, Eye, EyeOff } from 'lucide-react';
 /* -------------------------------------------------------------------------- */
 
 export const BTN_OUTLINE_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--mote-border-strong)] bg-white/75 px-[10px] text-[13px] font-medium text-[var(--mote-fg)] shadow-[0_1px_2px_rgba(15,28,56,0.05)] transition-[background-color,border-color,box-shadow,scale] hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
+  'mote-glass-btn inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-full px-[14px] text-[12.5px] font-medium text-[var(--mote-fg)] disabled:opacity-45 cursor-pointer';
 
 export const BTN_OUTLINE_XS =
-  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] border border-[var(--mote-border-strong)] bg-white/75 px-[8px] text-[12px] font-medium text-[var(--mote-fg)] transition-[background-color,border-color,scale] hover:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.11] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
+  'mote-glass-btn inline-flex h-[26px] shrink-0 items-center justify-center gap-1 rounded-full px-[11px] text-[12px] font-medium text-[var(--mote-fg)] disabled:opacity-45 cursor-pointer';
 
 export const BTN_PRIMARY_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-[#171717] px-[12px] text-[13px] font-medium text-[#fafafa] transition-[filter,scale,opacity] hover:brightness-115 dark:bg-[#e5e5e5] dark:text-[#171717] dark:hover:brightness-95 active:scale-[0.965] disabled:opacity-50 cursor-pointer';
+  'mote-glass-accent inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-full px-[14px] text-[12.5px] font-medium text-white disabled:opacity-45 cursor-pointer';
 
 export const BTN_GHOST_SM =
-  'inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-[8px] px-[10px] text-[13px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[30px] shrink-0 items-center justify-center gap-1.5 rounded-full px-[12px] text-[12.5px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] duration-[var(--mote-dur-fast)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-45 cursor-pointer';
 
 export const BTN_GHOST_XS =
-  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-[8px] px-[8px] text-[12px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-50 cursor-pointer';
+  'inline-flex h-[24px] shrink-0 items-center justify-center gap-1 rounded-full px-[10px] text-[12px] font-medium text-[var(--mote-muted)] transition-[background-color,color,scale] duration-[var(--mote-dur-fast)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] active:scale-[0.965] disabled:opacity-45 cursor-pointer';
 
 export function PasswordField({
   value,
@@ -40,7 +40,7 @@ export function PasswordField({
   const [visible, setVisible] = useState(false);
   return (
     <div
-      className={`mote-field relative flex h-[32px] w-full items-center rounded-[8px] ${
+      className={`mote-field-pill relative flex h-[36px] w-full items-center ${
         invalid ? 'mote-field-invalid' : ''
       }`}
     >
@@ -57,16 +57,16 @@ export function PasswordField({
           }
         }}
         placeholder={placeholder}
-        className="h-full min-w-0 flex-1 bg-transparent pl-[10px] pr-[30px] text-[12.5px] text-[var(--mote-fg)] placeholder:text-[var(--mote-placeholder)] outline-none"
+        className="h-full min-w-0 flex-1 bg-transparent py-0 pr-[36px] pl-[14px] text-[12.5px] leading-none text-[var(--mote-fg)] placeholder:text-[var(--mote-placeholder)] outline-none"
       />
       <button
         type="button"
         tabIndex={-1}
         aria-label={visible ? 'Hide passphrase' : 'Show passphrase'}
         onClick={() => setVisible((v) => !v)}
-        className="absolute right-[5px] inline-flex h-[22px] w-[22px] items-center justify-center rounded-[6px] text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+        className="absolute right-[6px] inline-flex h-[24px] w-[24px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
       >
-        {visible ? <EyeOff className="h-[13px] w-[13px]" /> : <Eye className="h-[13px] w-[13px]" />}
+        {visible ? <EyeOff className="h-[13.5px] w-[13.5px]" /> : <Eye className="h-[13.5px] w-[13.5px]" />}
       </button>
     </div>
   );
@@ -100,7 +100,7 @@ export function DevSnippetBox({
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="m-0 overflow-x-auto rounded-[12px] border-[0.75px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[12px] py-[9px] font-mono text-[11.5px] leading-[17px] text-[var(--mote-fg)] select-all">
+      <pre className="mote-glass-well m-0 overflow-x-auto rounded-[14px] px-[12px] py-[9px] font-mono text-[11.5px] leading-[17px] text-[var(--mote-fg)] select-all">
         {code}
       </pre>
     </div>

@@ -2218,6 +2218,8 @@ func writeWBElementSVG(b *strings.Builder, el WhiteboardElement, dark bool, byID
 		accentHex = "#60a5fa"
 	}
 
+	shapeTextHex := wbTextColorForFill(dark, fill, inkHex)
+
 	switch el.Type {
 	case "frame":
 		frameBg := "rgba(255,255,255,0.45)"
@@ -2248,7 +2250,7 @@ func writeWBElementSVG(b *strings.Builder, el WhiteboardElement, dark bool, byID
 			el.X, el.Y, el.Width, el.Height, cr, fill, stroke, sw, dashAttr)
 		if strings.TrimSpace(el.Text) != "" {
 			fs := wbElementFontSize(el, 14)
-			writeWBCenteredMultilineSVGText(b, el.Text, el.X+el.Width/2, el.Y+el.Height/2, el.Width-20, fs, inkHex, fontFamily)
+			writeWBCenteredMultilineSVGText(b, el.Text, el.X+el.Width/2, el.Y+el.Height/2, el.Width-20, fs, shapeTextHex, fontFamily)
 		}
 		b.WriteString(`</g>`)
 
@@ -2262,7 +2264,7 @@ func writeWBElementSVG(b *strings.Builder, el WhiteboardElement, dark bool, byID
 			cx, cy, rx, ry, fill, stroke, sw, dashAttr)
 		if strings.TrimSpace(el.Text) != "" {
 			fs := wbElementFontSize(el, 14)
-			writeWBCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.72, fs, inkHex, fontFamily)
+			writeWBCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.72, fs, shapeTextHex, fontFamily)
 		}
 		b.WriteString(`</g>`)
 
@@ -2276,7 +2278,7 @@ func writeWBElementSVG(b *strings.Builder, el WhiteboardElement, dark bool, byID
 			pts, fill, stroke, sw, dashAttr)
 		if strings.TrimSpace(el.Text) != "" {
 			fs := wbElementFontSize(el, 14)
-			writeWBCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.58, fs, inkHex, fontFamily)
+			writeWBCenteredMultilineSVGText(b, el.Text, cx, cy, el.Width*0.58, fs, shapeTextHex, fontFamily)
 		}
 		b.WriteString(`</g>`)
 
@@ -3105,15 +3107,165 @@ func wbBuildRoundedOrthoSVGPathD(pts []WhiteboardPoint, cornerRadius float64) st
 	return d.String()
 }
 
+func wbParseHexRGB(raw string) (uint8, uint8, uint8, bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "#") {
+		return 0, 0, 0, false
+	}
+	hex := s[1:]
+	if len(hex) == 3 {
+		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
+	}
+	if len(hex) != 6 {
+		return 0, 0, 0, false
+	}
+	var r, g, b uint8
+	if _, err := fmt.Sscanf(hex, "%02x%02x%02x", &r, &g, &b); err != nil {
+		return 0, 0, 0, false
+	}
+	return r, g, b, true
+}
+
+func wbRelativeLuminance(r, g, b uint8) float64 {
+	toLin := func(v uint8) float64 {
+		c := float64(v) / 255.0
+		if c <= 0.03928 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	return 0.2126*toLin(r) + 0.7152*toLin(g) + 0.0722*toLin(b)
+}
+
+func wbRGBToHSL(r, g, b uint8) (float64, float64, float64) {
+	rn, gn, bn := float64(r)/255.0, float64(g)/255.0, float64(b)/255.0
+	mx := math.Max(rn, math.Max(gn, bn))
+	mn := math.Min(rn, math.Min(gn, bn))
+	l := (mx + mn) / 2.0
+	if mx == mn {
+		return 0, 0, l
+	}
+	d := mx - mn
+	var s float64
+	if l > 0.5 {
+		s = d / (2.0 - mx - mn)
+	} else {
+		s = d / (mx + mn)
+	}
+	var h float64
+	switch mx {
+	case rn:
+		h = (gn - bn) / d
+		if gn < bn {
+			h += 6
+		}
+	case gn:
+		h = (bn-rn)/d + 2
+	default:
+		h = (rn-gn)/d + 4
+	}
+	return h / 6.0, s, l
+}
+
+func wbHSLToHex(h, s, l float64) string {
+	hue2rgb := func(p, q, t float64) float64 {
+		if t < 0 {
+			t += 1
+		}
+		if t > 1 {
+			t -= 1
+		}
+		if t < 1.0/6.0 {
+			return p + (q-p)*6*t
+		}
+		if t < 0.5 {
+			return q
+		}
+		if t < 2.0/3.0 {
+			return p + (q-p)*(2.0/3.0-t)*6
+		}
+		return p
+	}
+	var r, g, b float64
+	if s == 0 {
+		r, g, b = l, l, l
+	} else {
+		var q float64
+		if l < 0.5 {
+			q = l * (1 + s)
+		} else {
+			q = l + s - l*s
+		}
+		p := 2*l - q
+		r = hue2rgb(p, q, h+1.0/3.0)
+		g = hue2rgb(p, q, h)
+		b = hue2rgb(p, q, h-1.0/3.0)
+	}
+	clampByte := func(v float64) uint8 {
+		n := math.Round(v * 255.0)
+		if n < 0 {
+			return 0
+		}
+		if n > 255 {
+			return 255
+		}
+		return uint8(n)
+	}
+	return fmt.Sprintf("#%02x%02x%02x", clampByte(r), clampByte(g), clampByte(b))
+}
+
+func wbAdaptStrokeHexForDark(hex string) (string, bool) {
+	r, g, b, ok := wbParseHexRGB(hex)
+	if !ok || wbRelativeLuminance(r, g, b) >= 0.16 {
+		return "", false
+	}
+	h, s, l := wbRGBToHSL(r, g, b)
+	if s < 0.22 {
+		if l < 0.22 {
+			return "#e5e7eb", true
+		}
+		return "#cbd5e1", true
+	}
+	liftedL := wbClampFloat(0.68+(0.28-math.Min(0.28, l))*0.25, 0.64, 0.78)
+	liftedS := wbClampFloat(s, 0.56, 0.88)
+	return wbHSLToHex(h, liftedS, liftedL), true
+}
+
+func wbAdaptFillHexForDark(hex string) (string, bool) {
+	r, g, b, ok := wbParseHexRGB(hex)
+	if !ok || wbRelativeLuminance(r, g, b) <= 0.72 {
+		return "", false
+	}
+	h, s, _ := wbRGBToHSL(r, g, b)
+	if s < 0.14 {
+		return "#23262e", true
+	}
+	darkS := wbClampFloat(s*0.42, 0.22, 0.42)
+	return wbHSLToHex(h, darkS, 0.20), true
+}
+
+func wbTextColorForFill(dark bool, resolvedFill, defaultInk string) string {
+	if r, g, b, ok := wbParseHexRGB(resolvedFill); ok {
+		if wbRelativeLuminance(r, g, b) > 0.50 {
+			return "#1f2329"
+		}
+		return "#f4f4f5"
+	}
+	return defaultInk
+}
+
 func resolveWBStrokeHex(dark bool, raw string) string {
 	c := strings.ToLower(strings.TrimSpace(raw))
-	if c == "" || c == "ink" || c == "#1f2329" || c == "#191919" || c == "#000000" || c == "#0a0a0a" {
+	switch c {
+	case "", "ink", "default", "black",
+		"#000", "#000000", "#0a0a0a", "#111", "#111111", "#111827", "#0f172a",
+		"#171717", "#18181b", "#191919", "#1e293b", "#1f2329",
+		"#222", "#222222", "#262626", "#27272a", "#333", "#333333", "#334155", "#374151":
 		if dark {
 			return "#f4f4f5"
 		}
 		return "#1f2329"
-	}
-	if c == "paper" {
+	case "paper", "white", "#fff", "#ffffff":
 		if dark {
 			return "#23262e"
 		}
@@ -3153,6 +3305,11 @@ func resolveWBStrokeHex(dark bool, raw string) string {
 		return "#7c3aed"
 	}
 	if hex, ok := sanitizeHexColor(c); ok {
+		if dark {
+			if adapted, changed := wbAdaptStrokeHexForDark(hex); changed {
+				return adapted
+			}
+		}
 		return hex
 	}
 	if dark {
@@ -3166,8 +3323,21 @@ func resolveWBFillHex(dark bool, raw string) string {
 	if c == "" || c == "transparent" || c == "none" {
 		return "none"
 	}
-	if c == "#ffffff" || c == "#fff" {
+	switch c {
+	case "white", "#ffffff", "#fff", "#fafafa", "#f9f9f9", "#f9fafb", "#f8fafc", "#f8f8f7", "#f4f4f5", "#f3f4f6", "#f1f5f9":
 		c = "paper"
+	case "#f2f3f5":
+		c = "tint-gray"
+	case "#edf3ff", "#dbeafe", "#eff6ff":
+		c = "tint-blue"
+	case "#eaf7f0", "#dcfce7", "#ecfdf5":
+		c = "tint-green"
+	case "#fcf4e3", "#fef3c7", "#fef9c3", "#ffffde":
+		c = "tint-amber"
+	case "#fcecef", "#fce7f3", "#ffe4e6":
+		c = "tint-rose"
+	case "#f3effd", "#f3e8ff", "#ede9fe", "#ececff":
+		c = "tint-violet"
 	}
 	if dark {
 		switch c {
@@ -3205,6 +3375,11 @@ func resolveWBFillHex(dark bool, raw string) string {
 		}
 	}
 	if hex, ok := sanitizeHexColor(c); ok {
+		if dark {
+			if adapted, changed := wbAdaptFillHexForDark(hex); changed {
+				return adapted
+			}
+		}
 		return hex
 	}
 	return "none"

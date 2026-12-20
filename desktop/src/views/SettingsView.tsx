@@ -76,9 +76,15 @@ export default function SettingsView({
     refreshWorkspace,
     refreshRelayStatus,
     navigate,
+    canGoBack,
     goBack,
     pushToast,
   } = useWorkspace();
+
+  const handleBack = () => {
+    if (canGoBack) goBack();
+    else navigate({ kind: 'home' });
+  };
 
   const [tab, setTab] = useState<SettingsTab>(() => normalizeTab(initialTab));
   useEffect(() => {
@@ -188,11 +194,12 @@ export default function SettingsView({
         return;
       }
       e.preventDefault();
-      goBack();
+      if (canGoBack) goBack();
+      else navigate({ kind: 'home' });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirmDisconnectSync, goBack, recordingShortcut, syncAuthMode, syncMenuOpen, trashDialogOpen]);
+  }, [canGoBack, confirmDisconnectSync, goBack, navigate, recordingShortcut, syncAuthMode, syncMenuOpen, trashDialogOpen]);
 
   const pendingRecoveryKey = (syncStatus?.pending_recovery_key || syncStatus?.recovery_key || '').trim();
   const lastSyncedAt = syncStatus?.last_synced_at || syncStatus?.last_sync_at || 0;
@@ -467,7 +474,7 @@ export default function SettingsView({
           <button
             type="button"
             title="Back to workspace (Esc)"
-            onClick={() => goBack()}
+            onClick={handleBack}
             className="inline-flex h-[24px] items-center gap-1 rounded-full px-[8px] text-[var(--mote-muted)] transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             <ArrowLeft className="h-[12px] w-[12px]" />
@@ -614,7 +621,7 @@ export default function SettingsView({
                         <AnimatedOverlay
                           open={syncMenuOpen}
                           variant="pop-in"
-                          className="mote-glass-popover absolute right-0 top-full z-50 mt-1.5 w-[224px] rounded-[18px] p-[4px] text-[13px]"
+                          className="mote-glass-popover absolute right-0 top-full z-50 mt-1.5 w-[224px] rounded-[14px] p-[4px] text-[13px]"
                         >
                           <button
                             type="button"
@@ -1057,7 +1064,7 @@ export default function SettingsView({
                     return (
                       <div
                         key={v.path}
-                        className="flex min-h-[40px] items-center gap-[10px] rounded-[14px] border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[10px] py-[6px]"
+                        className="mote-glass-well flex min-h-[42px] items-center gap-[10px] rounded-[12px] px-[12px] py-[7px]"
                       >
                         <FolderOpen
                           className={`h-[14.5px] w-[14.5px] shrink-0 ${

@@ -94,7 +94,7 @@ export function TrashTab({
               <button
                 type="button"
                 onClick={() => setConfirmEmptyTrash(true)}
-                className="inline-flex h-[24px] shrink-0 items-center rounded-[8px] bg-red-500/10 px-[8px] text-[12px] font-medium text-[var(--mote-danger)] transition-colors hover:bg-red-500/18 cursor-pointer"
+                className="inline-flex h-[26px] shrink-0 items-center rounded-full bg-red-500/12 px-[11px] text-[12px] font-medium text-[var(--mote-danger)] transition-colors hover:bg-red-500/20 cursor-pointer"
               >
                 Empty Trash
               </button>
@@ -144,7 +144,7 @@ export function TrashTab({
                       <button
                         type="button"
                         onClick={() => setConfirmPermanentItem({ kind: item.kind, id: item.id, label: item.label })}
-                        className="inline-flex h-[24px] shrink-0 items-center rounded-[8px] px-[8px] text-[12px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-red-500/10 hover:text-[var(--mote-danger)] cursor-pointer"
+                        className="inline-flex h-[24px] shrink-0 items-center rounded-full px-[10px] text-[12px] font-medium text-[var(--mote-muted)] transition-colors hover:bg-red-500/10 hover:text-[var(--mote-danger)] cursor-pointer"
                       >
                         Delete permanently
                       </button>

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import type { MoteApiClient } from '../api/client';
+import { syncDocumentDark } from './useDocumentDark';
 
 /**
  * Applies user's Theme (system/light/dark) and Text Size
@@ -14,6 +15,7 @@ export function useStandaloneTheme(api: MoteApiClient, ready: boolean): void {
     const applyDark = () => {
       const dark = mode === 'dark' || (mode === 'system' && mq.matches);
       document.documentElement.classList.toggle('dark', dark);
+      syncDocumentDark();
     };
 
     applyDark();

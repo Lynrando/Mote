@@ -77,7 +77,7 @@ export function AlertDialog({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="mote-pressable inline-flex h-[32px] items-center justify-center rounded-full bg-[var(--mote-wash-subtle)] px-4 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-50 cursor-pointer"
+            className="mote-glass-btn inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium disabled:opacity-50 cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -85,10 +85,8 @@ export function AlertDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`mote-pressable inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium disabled:opacity-50 cursor-pointer ${
-              destructive
-                ? 'bg-red-600 text-white hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600'
-                : 'bg-[#171717] text-[#fafafa] hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#171717]'
+            className={`inline-flex h-[32px] items-center justify-center rounded-full px-4 text-[13px] font-medium disabled:opacity-50 cursor-pointer ${
+              destructive ? 'mote-glass-danger' : 'mote-glass-accent'
             }`}
           >
             {confirmLabel}

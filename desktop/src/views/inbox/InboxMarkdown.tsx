@@ -14,6 +14,7 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { Checkbox } from '../../components/Checkbox';
+import { openEditorLinkHref } from '../../editor/editorCore';
 import { tagColorClass } from '../../utils/format';
 import { useRenderedLatex } from '../../utils/katex';
 
@@ -447,10 +448,45 @@ function renderInline(rawText: string, onTagClick?: (t: string) => void, onWikiL
       nodes.push(<button key={k++} type="button" onClick={(e) => { e.stopPropagation(); onWikiLinkClick?.((rawTarget || '').trim()); }} className="mx-0.5 inline-flex items-center gap-0.5 rounded-[6px] bg-[var(--mote-accent-soft)] px-1.5 py-[0.5px] text-[12.5px] font-medium text-[var(--mote-accent)] hover:underline cursor-pointer"><FileText className="h-3 w-3 shrink-0 opacity-75" /><span>{(rawAlias || rawTarget || '').trim()}</span></button>);
     } else if (tok.startsWith('[')) {
       const idx = tok.indexOf('](');
-      nodes.push(<a key={k++} href={tok.slice(idx + 2, -1)} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className={LINK_CLS}>{tok.slice(1, idx)}</a>);
+      const href = tok.slice(idx + 2, -1);
+      nodes.push(
+        <a
+          key={k++}
+          href={href}
+          title={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openEditorLinkHref(href);
+          }}
+          className={LINK_CLS}
+        >
+          {tok.slice(1, idx)}
+        </a>,
+      );
     } else if (tok.startsWith('http://') || tok.startsWith('https://')) {
       const href = tok.replace(/[.,;:!?]+$/, '');
-      nodes.push(<React.Fragment key={k++}><a href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className={`break-all ${LINK_CLS}`}>{href}</a>{tok.slice(href.length)}</React.Fragment>);
+      nodes.push(
+        <React.Fragment key={k++}>
+          <a
+            href={href}
+            title={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openEditorLinkHref(href);
+            }}
+            className={`break-all ${LINK_CLS}`}
+          >
+            {href}
+          </a>
+          {tok.slice(href.length)}
+        </React.Fragment>,
+      );
     } else if (tok.startsWith('**')) nodes.push(<strong key={k++} className="font-semibold text-[var(--mote-fg)]">{tok.slice(2, -2)}</strong>);
     else if (tok.startsWith('~~')) nodes.push(<del key={k++} className="opacity-60">{tok.slice(2, -2)}</del>);
     else if (tok.startsWith('==')) nodes.push(<mark key={k++} className="rounded-[4px] bg-[var(--mote-comment-fill)] px-1 text-[var(--mote-fg)]">{tok.slice(2, -2)}</mark>);

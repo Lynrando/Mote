@@ -666,7 +666,7 @@ export default function HomeView({
           <AnimatedOverlay
             open={sortOpen}
             variant="pop-in"
-            className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-[224px] rounded-[18px] p-[4px] text-[13px]"
+            className="mote-glass-popover absolute right-0 top-full z-50 mt-2 w-[224px] rounded-[14px] p-[4px] text-[13px]"
           >
             {(
               [
@@ -944,7 +944,7 @@ export default function HomeView({
                   <button
                     type="button"
                     onClick={() => setTagFilterQuery('')}
-                    className="inline-flex h-[32px] items-center rounded-[10px] border border-[var(--mote-border-strong)] bg-white/75 px-3.5 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-white dark:bg-white/10 cursor-pointer"
+                    className="mote-glass-btn inline-flex h-[32px] items-center rounded-full px-4 text-[13px] font-medium cursor-pointer"
                   >
                     Clear filter
                   </button>
@@ -952,7 +952,7 @@ export default function HomeView({
                   <button
                     type="button"
                     onClick={() => void createAndOpenNote()}
-                    className="inline-flex h-[32px] items-center gap-1.5 rounded-[10px] bg-[#171717] px-3.5 text-[13px] font-medium text-[#fafafa] hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#171717] cursor-pointer"
+                    className="mote-glass-accent inline-flex h-[32px] items-center gap-1.5 rounded-full px-4 text-[13px] font-medium cursor-pointer"
                   >
                     New Note
                   </button>
@@ -1076,7 +1076,7 @@ export default function HomeView({
                     disabled={!renamingTag.draft.trim()}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => void commitTagRename()}
-                    className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+                    className="mote-glass-accent inline-flex h-[24px] items-center rounded-full px-3 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer"
                   >
                     Rename
                   </button>
@@ -1146,7 +1146,7 @@ export default function HomeView({
                   disabled={!folderDraft.trim()}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void commitFolder()}
-                  className="inline-flex h-[24px] items-center rounded-full bg-[var(--mote-accent)] px-2.5 text-[11.5px] font-medium text-white hover:opacity-92 disabled:opacity-40 cursor-pointer"
+                  className="mote-glass-accent inline-flex h-[24px] items-center rounded-full px-3 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer"
                 >
                   Create
                 </button>
@@ -1167,7 +1167,7 @@ export default function HomeView({
                   <button
                     type="button"
                     onClick={() => navigate({ kind: 'home' })}
-                    className="mt-4 inline-flex h-[32px] items-center rounded-[10px] border border-[var(--mote-border-strong)] bg-white/55 px-3.5 text-[13px] font-medium text-[var(--mote-fg)] hover:bg-white/80 dark:bg-white/10 dark:hover:bg-white/15 cursor-pointer"
+                    className="mote-glass-btn mt-4 inline-flex h-[32px] items-center rounded-full px-4 text-[13px] font-medium cursor-pointer"
                   >
                     View all
                   </button>
@@ -1183,14 +1183,14 @@ export default function HomeView({
                     <button
                       type="button"
                       onClick={() => void createAndOpenNote({ folderId })}
-                      className="inline-flex h-[32px] items-center gap-1.5 rounded-[10px] bg-[#171717] px-3.5 text-[13px] font-medium text-white hover:opacity-90 dark:bg-[#e5e5e5] dark:text-[#0a0a0a] cursor-pointer"
+                      className="mote-glass-accent inline-flex h-[32px] items-center gap-1.5 rounded-full px-4 text-[13px] font-medium cursor-pointer"
                     >
                       New Note
                     </button>
                     <button
                       type="button"
                       onClick={() => navigate({ kind: 'home' })}
-                      className="inline-flex h-[32px] items-center rounded-[10px] border border-[var(--mote-border-strong)] bg-white/55 px-3.5 text-[13px] font-medium text-[var(--mote-fg)] dark:bg-white/10 cursor-pointer"
+                      className="mote-glass-btn inline-flex h-[32px] items-center rounded-full px-4 text-[13px] font-medium cursor-pointer"
                     >
                       Back to Workspace
                     </button>
@@ -1593,47 +1593,53 @@ export default function HomeView({
         <AnimatedOverlay
           open={batchMode}
           variant="pop-up"
-          className="mote-glass-popover fixed bottom-[20px] left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px]"
+          className="mote-glass-popover fixed bottom-[20px] left-1/2 z-[60] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12.5px]"
         >
-          <span className="font-semibold tabular-nums text-[var(--mote-fg)]">{selectedKeys.size} selected</span>
-          <div className="h-3.5 w-px bg-[var(--mote-border)]" />
+          <span className="shrink-0 whitespace-nowrap font-semibold tabular-nums text-[var(--mote-fg)]">
+            {selectedKeys.size} selected
+          </span>
+          <div className="h-3.5 w-px shrink-0 bg-[var(--mote-border)]" />
           <button
             type="button"
+            title="Add to Favorites"
             disabled={selectedKeys.size === 0}
             onClick={() => void handleBatchFavorite()}
-            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
+            className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
           >
-            <Star className="h-3.5 w-3.5" /> Add to Favorites
+            <Star className="h-3.5 w-3.5 shrink-0" /> Favorite
           </button>
           <button
             type="button"
+            title="Move to folder"
             disabled={selectedKeys.size === 0}
             onClick={() => setMoveModal({ items: parseBatchKeys(), title: `Move ${selectedKeys.size} item(s)` })}
-            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
+            className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
           >
-            <FolderInput className="h-3.5 w-3.5" /> Move
+            <FolderInput className="h-3.5 w-3.5 shrink-0" /> Move
           </button>
           <button
             type="button"
+            title="Move to Hidden Space"
             disabled={selectedKeys.size === 0}
             onClick={() => void handleBatchHide()}
-            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
+            className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] disabled:opacity-35 cursor-pointer"
           >
-            <EyeOff className="h-3.5 w-3.5" /> Hide
+            <EyeOff className="h-3.5 w-3.5 shrink-0" /> Hide
           </button>
           <button
             type="button"
+            title="Move to Trash"
             disabled={selectedKeys.size === 0}
             onClick={() => void handleBatchDelete()}
-            className="inline-flex h-[28px] items-center gap-1 rounded-full px-2.5 font-medium text-[var(--mote-danger)] hover:bg-red-500/12 disabled:opacity-35 cursor-pointer"
+            className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 font-medium text-[var(--mote-danger)] hover:bg-red-500/12 disabled:opacity-35 cursor-pointer"
           >
-            <Trash2 className="h-3.5 w-3.5" /> Move to Trash
+            <Trash2 className="h-3.5 w-3.5 shrink-0" /> Trash
           </button>
-          <div className="h-3.5 w-px bg-[var(--mote-border)]" />
+          <div className="h-3.5 w-px shrink-0 bg-[var(--mote-border)]" />
           <button
             type="button"
             onClick={selectAllVisible}
-            className="inline-flex h-[28px] items-center rounded-full px-2 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            className="inline-flex h-[28px] shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
           >
             Select all
           </button>
@@ -1643,7 +1649,7 @@ export default function HomeView({
               setSelectedKeys(new Set());
               setBatchMode(false);
             }}
-            className="inline-flex h-[28px] items-center rounded-full border border-[var(--mote-border-strong)] px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+            className="inline-flex h-[28px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--mote-border-strong)] px-2.5 text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
           >
             Cancel
           </button>
@@ -1657,7 +1663,7 @@ export default function HomeView({
           <div
             ref={menuRef}
             style={{ left: cardMenu.x, top: cardMenu.y }}
-            className="mote-glass-popover mote-pop-in fixed z-[65] w-[224px] rounded-[18px] p-1.5 text-[12.5px]"
+            className="mote-glass-popover mote-pop-in fixed z-[65] w-[224px] rounded-[16px] p-1.5 text-[12.5px]"
           >
             <button
               type="button"

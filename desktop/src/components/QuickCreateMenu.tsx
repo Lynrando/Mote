@@ -196,10 +196,10 @@ export function QuickCreateMenu({
             role="menuitem"
             data-testid={`quick-create-${item.id}`}
             onClick={item.onClick}
-            className="mote-pressable group flex flex-col items-start gap-1.5 rounded-[12px] border border-transparent bg-black/[0.025] px-2.5 py-2 text-left transition-colors hover:border-[var(--mote-border-strong)] hover:bg-[var(--mote-wash-hover)] dark:bg-white/[0.035] cursor-pointer"
+            className="mote-glass-well mote-pressable group flex flex-col items-start gap-1.5 rounded-[10px] px-2.5 py-2 text-left transition-[border-color,background-color,box-shadow,scale] hover:border-[var(--mote-border-strong)] hover:brightness-105 cursor-pointer"
           >
             <div className="flex w-full items-center justify-between gap-1">
-              <span className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-[8px] ${item.badgeCls}`}>
+              <span className={`inline-flex h-[26px] w-[26px] items-center justify-center rounded-full ${item.badgeCls}`}>
                 {item.icon}
               </span>
               {item.hint && (
@@ -218,7 +218,7 @@ export function QuickCreateMenu({
             <button
               type="button"
               onClick={() => setTplOpen((v) => !v)}
-              className="flex h-[30px] w-full items-center justify-between rounded-[10px] px-2 text-[12.5px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+              className="mote-glass-menu-item flex h-[30px] w-full items-center justify-between px-2 text-[12.5px] text-[var(--mote-fg)] cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <Files className="h-[14px] w-[14px] text-[var(--mote-muted)]" />
@@ -245,7 +245,7 @@ export function QuickCreateMenu({
                         });
                       }
                     }}
-                    className="block w-full truncate rounded-[8px] px-2 py-1 text-left text-[12px] text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                    className="mote-glass-menu-item block w-full truncate px-2 py-1 text-left text-[12px] text-[var(--mote-fg)] cursor-pointer"
                   >
                     {tpl.name}
                   </button>

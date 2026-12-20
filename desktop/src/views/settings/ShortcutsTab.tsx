@@ -197,21 +197,21 @@ export function ShortcutsTab({
                               setRecordingShortcutId(rowId);
                             }
                           }}
-                          className={`mote-shortcut-field relative inline-flex h-[28px] select-none items-center justify-center rounded-[10px] cursor-pointer ${
+                          className={`mote-shortcut-field relative inline-flex h-[30px] select-none items-center justify-center rounded-full cursor-pointer ${
                             isRecording
-                              ? 'min-w-[122px]'
+                              ? 'min-w-[126px]'
                               : tokens.length > 0
                                 ? ''
                                 : 'min-w-[116px]'
                           }`}
                         >
                           {isRecording ? (
-                            <span className="px-[10px] text-[12px] font-medium text-[var(--mote-accent)]">
+                            <span className="px-[12px] text-[12px] font-medium text-[var(--mote-accent)]">
                               Press shortcut…
                             </span>
                           ) : tokens.length > 0 ? (
                             <>
-                              <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[6px]">
+                              <span className="inline-flex items-center gap-[3px] pr-[26px] pl-[9px]">
                                 {tokens.map((tok, i) => (
                                   <KbdCap key={i}>{tok}</KbdCap>
                                 ))}
@@ -227,13 +227,13 @@ export function ShortcutsTab({
                                   if (recordingShortcutId === rowId) setRecordingShortcutId(null);
                                   void saveShortcutBinding(rowId, '', 'disabled');
                                 }}
-                                className="absolute top-1/2 right-[4px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+                                className="absolute top-1/2 right-[5px] inline-flex h-[18px] w-[18px] -translate-y-1/2 items-center justify-center rounded-full text-[var(--mote-muted)]/78 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
                               >
                                 <X className="h-[11px] w-[11px]" />
                               </button>
                             </>
                           ) : (
-                            <span className="px-[10px] text-[12px] text-[var(--mote-placeholder)]">
+                            <span className="px-[12px] text-[12px] text-[var(--mote-placeholder)]">
                               Click to set…
                             </span>
                           )}

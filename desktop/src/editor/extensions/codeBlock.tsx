@@ -18,6 +18,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
+import { useDocumentDark } from '../../hooks/useDocumentDark';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
 
 interface HastNode {
@@ -254,11 +255,14 @@ function resolveLanguageId(raw: string): string {
 
 let mermaidInitDone = false;
 let mermaidPromise: Promise<typeof import('mermaid')> | null = null;
-function loadMermaid(dark: boolean): Promise<typeof import('mermaid')> {
+let mermaidRenderQueue: Promise<unknown> = Promise.resolve();
+
+function renderMermaidSerialized(id: string, code: string, dark: boolean): Promise<{ svg: string }> {
   if (!mermaidPromise) {
     mermaidPromise = import('mermaid');
   }
-  return mermaidPromise.then((m) => {
+  const job = mermaidRenderQueue.then(async () => {
+    const m = await mermaidPromise!;
     const api = m.default ?? m;
     api.initialize({
       startOnLoad: false,
@@ -266,8 +270,10 @@ function loadMermaid(dark: boolean): Promise<typeof import('mermaid')> {
       securityLevel: 'strict',
     });
     mermaidInitDone = true;
-    return m;
+    return api.render(id, code);
   });
+  mermaidRenderQueue = job.catch(() => {});
+  return job;
 }
 
 function detectConvertibleMermaid(code: string): { convertible: boolean; title: string } {
@@ -299,7 +305,8 @@ type MermaidMode = 'split' | 'preview' | 'code';
 
 function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
   const ws = useOptionalWorkspace();
-  const isDark = ws ? ws.isDark : typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const docDark = useDocumentDark();
+  const isDark = ws ? ws.isDark : docDark;
   const language = resolveLanguageId(String(node.attrs.language || 'plaintext'));
   const isMermaid = language === 'mermaid';
   const showLineNumbers = Boolean(node.attrs.lineNumbers);
@@ -313,7 +320,9 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
   const [langPickerOpen, setLangPickerOpen] = useState(false);
   const [langQuery, setLangQuery] = useState('');
   const [svgHtml, setSvgHtml] = useState('');
+  const [renderedTheme, setRenderedTheme] = useState<'light' | 'dark'>(isDark ? 'dark' : 'light');
   const [mmErr, setMmErr] = useState<string | null>(null);
+  const lastRenderedCodeRef = useRef<string | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const diagramId = useId().replace(/:/g, '');
   const codeText = node.textContent;
@@ -327,23 +336,27 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Render Mermaid diagram in preview or split mode (150ms debounced)
+  // Render Mermaid diagram in preview or split mode (0ms on theme flip, 150ms debounced while typing)
   useEffect(() => {
     if (!isMermaid || mermaidMode === 'code' || !codeText.trim()) {
       if (!codeText.trim()) {
         setSvgHtml('');
         setMmErr(null);
+        lastRenderedCodeRef.current = null;
       }
       return;
     }
     let cancelled = false;
-    const timer = setTimeout(() => {
-      void loadMermaid(isDark)
-        .then(async (mod) => {
-          const m = mod.default ?? mod;
-          const res = await m.render(`mm_${diagramId}_${Date.now()}`, codeText);
+    const isThemeOnlyUpdate = lastRenderedCodeRef.current === codeText;
+    const delayMs = isThemeOnlyUpdate ? 0 : mermaidInitDone ? 150 : 30;
+    const targetTheme: 'light' | 'dark' = isDark ? 'dark' : 'light';
+    const runRender = () => {
+      void renderMermaidSerialized(`mm_${diagramId}_${Date.now()}`, codeText, isDark)
+        .then((res) => {
           if (!cancelled) {
+            lastRenderedCodeRef.current = codeText;
             setSvgHtml(res.svg);
+            setRenderedTheme(targetTheme);
             setMmErr(null);
           }
         })
@@ -352,7 +365,14 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
             setMmErr(err instanceof Error ? err.message : String(err));
           }
         });
-    }, mermaidInitDone ? 150 : 30);
+    };
+    if (delayMs === 0) {
+      runRender();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = setTimeout(runRender, delayMs);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -488,9 +508,9 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
           </button>
 
           {langPickerOpen && (
-            <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-40 mt-1 w-48 rounded-[16px] p-1.5">
-              <div className="mote-field mb-1 flex items-center gap-1.5 px-2 py-1">
-                <Search className="h-3 w-3 text-[var(--mote-muted)]" />
+            <div className="mote-glass-popover mote-pop-in absolute right-0 top-full z-40 mt-1 w-52 rounded-[18px] p-2">
+              <div className="mote-field-pill mb-1.5 flex h-[28px] items-center gap-1.5 px-2.5">
+                <Search className="h-3 w-3 shrink-0 text-[var(--mote-muted)]" />
                 <input
                   autoFocus
                   value={langQuery}
@@ -502,7 +522,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                     }
                   }}
                   placeholder="Language or alias (ts, py…)"
-                  className="w-full bg-transparent text-[11px] text-[var(--mote-fg)] outline-none"
+                  className="h-full w-full bg-transparent p-0 text-[11.5px] leading-none text-[var(--mote-fg)] outline-none"
                 />
               </div>
               <div className="max-h-52 overflow-y-auto">
@@ -640,6 +660,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                 </div>
               ) : svgHtml ? (
                 <div
+                  data-mote-mermaid-theme={renderedTheme}
                   onClick={() => setZoomOpen(true)}
                   title="Click to zoom diagram"
                   className="inline-block max-w-full cursor-zoom-in"

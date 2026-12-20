@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { MoteApiClient } from '../../api/client';
 import { AnimatedOverlay } from '../../components/AnimatedOverlay';
+import { useDocumentDark } from '../../hooks/useDocumentDark';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
 
 const standaloneApi = new MoteApiClient();
@@ -868,7 +869,7 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
                   setImgError(false);
                   setRetryKey((k) => k + 1);
                 }}
-                className="rounded-md border border-red-500/35 px-2.5 py-1 text-[11px] hover:bg-red-500/10 cursor-pointer"
+                className="mote-glass-btn rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer"
               >
                 Retry
               </button>
@@ -876,7 +877,7 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="rounded-md bg-[var(--mote-accent)] px-2.5 py-1 text-[11px] text-white cursor-pointer"
+                  className="mote-glass-accent rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer"
                 >
                   Replace
                 </button>
@@ -1427,7 +1428,8 @@ export const MoteCollectionExtension = Node.create({
 function MoteWhiteboardEmbedView({ node, deleteNode, editor }: NodeViewProps) {
   const ws = useOptionalWorkspace();
   const workspace = ws?.workspace ?? null;
-  const isDark = ws ? ws.isDark : typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const docDark = useDocumentDark();
+  const isDark = ws ? ws.isDark : docDark;
   const navigate = ws?.navigate ?? noop;
   const wbId = String(node.attrs.whiteboardId || '');
   const wb = workspace?.whiteboards.find((w) => !w.deleted_at && w.id === wbId);

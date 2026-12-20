@@ -2,6 +2,7 @@ import { test, expect, _electron as electron, type ElectronApplication, type Pag
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createVisualAuditor } from './visualAudit';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const electronExecutablePath = require('electron') as string;
@@ -20,6 +21,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
   const apiHeaders = (): Record<string, string> => (apiToken ? { 'X-Mote-Token': apiToken } : {});
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  const auditor = createVisualAuditor();
 
   test.beforeAll(async () => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mote-e2e-'));
@@ -70,6 +72,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
   });
 
   test.afterAll(async () => {
+    auditor.flushReport();
     if (app) {
       await app.close();
     }
@@ -85,17 +88,20 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Switch theme card visually to Dark and back to Light
     await page.getByRole('button', { name: 'Dark' }).click();
     await expect(page.locator('html')).toHaveClass(/dark/);
+    await auditor.auditFrame(page, 'onboarding-step1-dark');
     await page.getByRole('button', { name: 'Light' }).click();
     await expect(page.locator('html')).not.toHaveClass(/dark/);
 
     // Advance to Step 2
     await page.getByRole('button', { name: /Next/i }).click();
     await expect(page.getByRole('heading', { name: 'Bring your existing notes' })).toBeVisible();
+    await auditor.auditFrame(page, 'onboarding-step2-light');
 
     // Complete onboarding (demo seed is enabled by default -> Home shows "Welcome to Mote" demo note)
     await page.getByRole('button', { name: /Get started/i }).click();
     await expect(page.getByRole('heading', { name: 'Bring your existing notes' })).toBeHidden();
     await expect(page.getByText('Welcome to Mote').first()).toBeVisible();
+    await auditor.auditFrame(page, 'home-initial');
 
     // Verify Go sidecar persisted onboarding_completed=true
     const prefs = await page.evaluate(
@@ -129,15 +135,37 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press('Enter');
     await page.keyboard.type('/callout');
     await expect(page.getByRole('button', { name: /Callout/i }).first()).toBeVisible();
+    await auditor.auditFrame(page, 'editor-slash-menu');
     await page.keyboard.press('Enter');
     await page.keyboard.type('Callout content verified');
 
     // Add a tag chip
     await page.getByRole('button', { name: 'Tag', exact: true }).click();
-    const tagInput = page.locator('input[placeholder="tag name…"]');
+    const tagInput = page.locator('input[placeholder="Tag name…"]');
     await tagInput.fill('e2e-tag');
+    await auditor.auditFrame(page, 'editor-tag-selector');
     await tagInput.press('Enter');
     await expect(page.getByRole('button', { name: '#e2e-tag', exact: true })).toBeVisible();
+
+    // Rich Link Preview, Open & Inline Edit (autolink -> click -> inspect -> edit text + URL)
+    await prose.click();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Visit https://example.com/docs ');
+    const autoLink = prose.locator('a[href="https://example.com/docs"]');
+    await expect(autoLink).toBeVisible();
+    await autoLink.click();
+    const linkInspector = page.getByTestId('editor-link-inspector');
+    await expect(linkInspector).toBeVisible();
+    await expect(linkInspector).toContainText('example.com');
+    await auditor.auditFrame(page, 'editor-link-preview', { clipSelector: '[data-testid="editor-link-inspector"]' });
+    await linkInspector.getByRole('button', { name: 'Edit link' }).click();
+    await linkInspector.getByLabel('Link text').fill('Example Guide');
+    await linkInspector.getByLabel('Link URL').fill('https://example.com/guide');
+    await auditor.auditFrame(page, 'editor-link-inline-edit', { clipSelector: '[data-testid="editor-link-inspector"]' });
+    await linkInspector.getByRole('button', { name: 'Save' }).click();
+    const editedLink = prose.locator('a[href="https://example.com/guide"]');
+    await expect(editedLink).toBeVisible();
+    await expect(editedLink).toHaveText('Example Guide');
 
     // Force immediate save (Cmd/Ctrl+S) and verify persisted in Go SQLite sidecar
     await page.keyboard.press(`${MOD}+s`);
@@ -162,6 +190,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Expand Replace & Replace All
     await page.getByRole('button', { name: 'Replace', exact: true }).click();
     await page.locator('input[placeholder="Replace with…"]').fill('omega');
+    await auditor.auditFrame(page, 'editor-find-replace', { clipSelector: '[data-testid="find-replace-bar"]' });
     await page.getByRole('button', { name: 'Replace all', exact: true }).click();
     await expect(page.locator('.mote-prose')).toContainText('omega beta omega');
     await findInput.press('Escape');
@@ -174,22 +203,27 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await commentBox.fill('E2E comment verified');
     await commentBox.press(`${MOD}+Enter`);
     await expect(page.getByText('E2E comment verified')).toBeVisible();
+    await auditor.auditFrame(page, 'editor-comments-drawer');
     // Close comments drawer cleanly with Escape
     await page.keyboard.press('Escape');
     await expect(commentBox).toBeHidden();
 
     // 3. Version History via calm Document ⋯ Menu
     await page.getByRole('button', { name: 'Document actions' }).click();
+    await expect(page.getByRole('button', { name: /Version history/i })).toBeVisible();
+    await auditor.auditFrame(page, 'editor-document-menu');
     await page.getByRole('button', { name: /Version history/i }).click();
     await expect(page.locator('aside').getByText('Version history', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Manual').first()).toBeVisible();
+    await auditor.auditFrame(page, 'editor-history-drawer');
     await page.keyboard.press('Escape');
     await expect(page.getByText('Version history')).toBeHidden();
 
     // 4. Focus Mode (Cmd/Ctrl+.)
     await page.keyboard.press(`${MOD}+.`);
     await expect(page.getByRole('button', { name: /Exit focus/i })).toBeVisible();
+    await auditor.auditFrame(page, 'editor-focus-mode');
     await page.keyboard.press(`${MOD}+.`);
     await expect(page.getByRole('button', { name: /Exit focus/i })).toBeHidden();
   });
@@ -230,12 +264,14 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const closePeekBtn = page.getByRole('button', { name: 'Close side peek' });
     await expect(closePeekBtn).toBeVisible();
     await expect(page.locator('textarea[placeholder="Untitled"], input[placeholder="Untitled"]').first()).toBeVisible();
+    await auditor.auditFrame(page, 'collection-side-peek');
     await page.keyboard.press('Escape');
     await expect(closePeekBtn).toBeHidden();
 
     // Create a saved Board view via "+ View" popover
     await page.locator('button[title="Add saved view"]').click();
     await expect(page.getByText('New Saved View')).toBeVisible();
+    await auditor.auditFrame(page, 'collection-add-view-popover');
     await page.getByRole('button', { name: /Board/i }).first().click();
     await page.getByRole('button', { name: /Create View/i }).click();
 
@@ -247,6 +283,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
         return ws.views.some((v) => v.view_type === 'board');
       })
       .toBe(true);
+    await auditor.auditFrame(page, 'collection-board-view');
 
     // Switch back to Table view cleanly
     await page.getByRole('button', { name: /Table/i }).first().click();
@@ -283,24 +320,67 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.getByRole('button', { name: /Import Mermaid/i }).click();
     await expect(page.getByText('Import Mermaid Diagram')).toBeVisible();
     await page.locator('textarea').last().fill('flowchart LR\n  A[Idea] --> B[Ship]');
+    await auditor.auditFrame(page, 'canvas-import-mermaid-modal', { clipSelector: '.mote-glass-sheet' });
     await page.getByRole('button', { name: /Merge into Canvas|Replace Canvas/i }).click();
 
-    // Verify rendered Mermaid labels & persisted elements in Go sidecar
+    // Verify rendered Mermaid labels, dark-mode stroke/fill adaptation & persisted elements in Go sidecar
     await expect(page.getByText('Idea').first()).toBeVisible();
     await expect(page.getByText('Ship').first()).toBeVisible();
+    await auditor.auditFrame(page, 'canvas-diagram-rendered');
+
+    // Verify reactive Dark Mode adaptation on live Canvas SVG (Mermaid paper fill + ink connector stroke)
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark');
+    });
+    const canvasSvg = page.locator('svg[data-mote-canvas="true"]').first();
+    await expect(canvasSvg).toHaveAttribute('data-theme', 'dark');
+    const darkCanvasCheck = await canvasSvg.evaluate((el) => {
+      const fills = Array.from(el.querySelectorAll('rect'))
+        .map((r) => (r.getAttribute('fill') || '').toLowerCase())
+        .filter((f) => f && !f.startsWith('url('));
+      const strokes = Array.from(el.querySelectorAll('path, line, rect'))
+        .map((p) => (p.getAttribute('stroke') || '').toLowerCase())
+        .filter(Boolean);
+      const texts = Array.from(el.querySelectorAll('text'))
+        .map((t) => (t.getAttribute('fill') || '').toLowerCase())
+        .filter(Boolean);
+      return { fills, strokes, texts };
+    });
+    expect(darkCanvasCheck.fills).toContain('#23262e');
+    expect(darkCanvasCheck.fills).not.toContain('#ffffff');
+    expect(darkCanvasCheck.strokes).toContain('#e5e7eb');
+    expect(darkCanvasCheck.strokes).not.toContain('#0a0a0a');
+    expect(darkCanvasCheck.texts).toContain('#f1f5f9');
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark');
+    });
+    await expect(canvasSvg).toHaveAttribute('data-theme', 'light');
+
     await page.keyboard.press(`${MOD}+s`);
+    let savedBoardId = '';
     await expect
       .poll(async () => {
         const res = await fetch(`${apiBaseUrl}/api/v1/workspace`, { headers: apiHeaders() });
         const ws = (await res.json()) as { whiteboards: Array<{ id: string; title: string; is_embedded?: boolean }> };
         const wb = ws.whiteboards.find((w) => !w.is_embedded && w.title === 'Untitled Canvas') ?? ws.whiteboards[0];
         if (!wb) return 0;
+        savedBoardId = wb.id;
         const det = (await (await fetch(`${apiBaseUrl}/api/v1/whiteboards/${wb.id}`, { headers: apiHeaders() })).json()) as {
           scene_json?: { elements?: unknown[] };
         };
         return det.scene_json?.elements?.length ?? 0;
       })
       .toBeGreaterThanOrEqual(3);
+
+    // Verify Go sidecar dark SVG export matches adaptive dark theme (no dark ink or white paper leak)
+    expect(savedBoardId).not.toBe('');
+    const darkSvgRes = await fetch(`${apiBaseUrl}/api/v1/whiteboards/${savedBoardId}/svg?dark=1`, { headers: apiHeaders() });
+    expect(darkSvgRes.ok).toBe(true);
+    const darkSvgText = await darkSvgRes.text();
+    expect(darkSvgText).toContain('#19191b');
+    expect(darkSvgText).toContain('#f4f4f5');
+    expect(darkSvgText).not.toContain('stroke="#1f2329"');
+    expect(darkSvgText).not.toContain('fill="#ffffff"');
   });
 
   test('E2E-06: Sidebar Tree, Folders, Knowledge Graph & Split View', async () => {
@@ -333,6 +413,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(wsPop).toBeVisible();
     await expect(wsPop.getByText('Workspaces')).toBeVisible();
     await expect(wsPop.getByText('Open or Create Workspace…')).toBeVisible();
+    await auditor.auditFrame(page, 'sidebar-workspace-switcher');
     await page.keyboard.press('Escape');
     await expect(wsPop).toBeHidden();
 
@@ -344,8 +425,45 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await paletteHit.click();
     await expect(page.locator('textarea[placeholder="Untitled"], input[placeholder="Untitled"]').first()).toHaveValue('E2E Architecture Note');
 
+    // Regression: Note -> Graph while docked sidebar is open must show global Back button for 1-click return
+    await expect(page.locator('aside').first()).toBeVisible();
+    await page.keyboard.press(`${MOD}+k`);
+    await paletteInput.fill('>Open Graph');
+    await paletteInput.press('Enter');
+    await expect(page.locator('input[aria-label="Search graph nodes"]')).toBeVisible();
+    await expect(page.locator('aside').first()).toBeVisible();
+    const globalBackBtn = page.getByRole('button', { name: 'Back', exact: true });
+    await expect(globalBackBtn).toBeVisible();
+    // Verify GraphView canvas reacts immediately when theme toggles to Dark Mode
+    const graphCanvas = page.locator('canvas[data-mote-graph="true"]').first();
+    await expect(graphCanvas).toHaveAttribute('data-theme', 'light');
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark');
+    });
+    await expect(graphCanvas).toHaveAttribute('data-theme', 'dark');
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark');
+    });
+    await expect(graphCanvas).toHaveAttribute('data-theme', 'light');
+    await auditor.auditFrame(page, 'graph-with-docked-sidebar-and-back');
+    await globalBackBtn.click();
+    await expect(page.locator('textarea[placeholder="Untitled"], input[placeholder="Untitled"]').first()).toHaveValue('E2E Architecture Note');
+
     await page.keyboard.press(`${MOD}+Alt+\\`);
     await expect(page.locator('button[title="Swap left and right panes"]')).toBeVisible();
+    // Verify inline Mermaid code block inside Welcome to Mote re-renders cleanly in Dark Mode
+    const splitMermaid = page.locator('[data-mote-mermaid-theme]').first();
+    await expect(splitMermaid).toBeVisible();
+    await expect(splitMermaid).toHaveAttribute('data-mote-mermaid-theme', 'light');
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark');
+    });
+    await expect(splitMermaid).toHaveAttribute('data-mote-mermaid-theme', 'dark');
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark');
+    });
+    await expect(splitMermaid).toHaveAttribute('data-mote-mermaid-theme', 'light');
+    await auditor.auditFrame(page, 'editor-split-view');
     await page.locator('button[title="Close split view"]').click();
     await expect(page.locator('button[title="Swap left and right panes"]')).toBeHidden();
 
@@ -394,6 +512,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press(`${MOD}+Shift+h`);
     await expect(page.getByRole('heading', { name: 'Hidden' })).toBeVisible();
     await expect(page.getByText('Secret E2E Note')).toBeVisible();
+    await auditor.auditFrame(page, 'hidden-space');
 
     // Unhide the note and verify it moves out of Hidden Space and appears in Sidebar Workspace tree
     await page.getByRole('button', { name: /Unhide/i }).first().click();
@@ -416,6 +535,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const settingsH1 = page.getByRole('heading', { name: 'Settings' });
     const appearH1Box = await settingsH1.boundingBox();
     expect(appearH1Box).not.toBeNull();
+    await auditor.auditFrame(page, 'settings-appearance');
 
     // Sync & Data tab (1:1 progressive Sync folder + Workspaces + Data & backup + Hidden Space + Updates + Developer tools)
     await page.getByRole('button', { name: /Sync & Data/i }).click();
@@ -431,6 +551,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.getByRole('button', { name: /Replay welcome setup/i })).toBeVisible();
     const syncH1Box = await settingsH1.boundingBox();
     expect(Math.abs((syncH1Box?.x ?? 0) - (appearH1Box?.x ?? 0))).toBeLessThanOrEqual(0.5);
+    await auditor.auditFrame(page, 'settings-sync-data');
 
     // Shortcuts tab: zero horizontal jump + ALL global & in-app shortcuts editable with × clear & Reset
     await page.getByRole('button', { name: /Shortcuts/i }).click();
@@ -439,6 +560,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(page.getByText('Global Quick Note Hotkey')).toHaveCount(0);
     const shortcutsH1Box = await settingsH1.boundingBox();
     expect(Math.abs((shortcutsH1Box?.x ?? 0) - (appearH1Box?.x ?? 0))).toBeLessThanOrEqual(0.5);
+    await auditor.auditFrame(page, 'settings-shortcuts');
 
     // Verify in-app shortcut (New Note) can be cleared & reset cleanly
     await expect(page.getByTestId('shortcut-input-new_note')).toBeVisible();
@@ -478,6 +600,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await tagBox.fill('quickcap');
     await tagBox.press('Enter');
     await expect(qnWin.getByText('#quickcap')).toBeVisible();
+    await auditor.auditFrame(qnWin, 'window-quick-note');
 
     // Click Save & New -> note persists in Go SQLite inside Inbox and form clears cleanly
     await qnWin.getByRole('button', { name: /Save & New/i }).click();
@@ -528,6 +651,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await mdWin.keyboard.type(' Edited in Mote.');
     await mdWin.getByRole('button', { name: /^Save$/i }).click();
     await expect(mdWin.getByText('Saved to disk')).toBeVisible();
+    await auditor.auditFrame(mdWin, 'window-external-md');
 
     // Verify disk file preserved exact YAML frontmatter AND saved edit
     const savedRaw = fs.readFileSync(extPath, 'utf8');
@@ -583,6 +707,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(pop.getByRole('button', { name: 'Off', exact: true })).toHaveCount(0);
     await expect(pop.getByRole('switch', { name: 'Enable Inbox auto-lifecycle' })).toHaveCount(0);
     await pop.getByRole('button', { name: '14d', exact: true }).first().click();
+    await auditor.auditFrame(page, 'inbox-stream-and-policy');
 
     await expect
       .poll(async () => {
@@ -607,6 +732,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const firstCard = page.getByTestId('inbox-card').filter({ hasText: 'Quick E2E Capture' }).first();
     await firstCard.hover();
     await firstCard.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Workspace Root' })).toBeVisible();
+    await auditor.auditFrame(page, 'inbox-move-triage-modal');
     await page.getByRole('button', { name: 'Workspace Root' }).click();
 
     await expect
@@ -654,6 +781,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.getByTestId('skills-new-btn').click();
     await page.getByTestId('skill-slug-input').fill('e2e-custom-skill');
     await page.getByTestId('skill-desc-input').fill('Skill created in Playwright E2E');
+    await auditor.auditFrame(page, 'skills-create-modal');
     await page.getByTestId('skill-create-submit').click();
     await expect(page.locator('.mote-prose')).toBeVisible();
     // Skill editor topbar exposes direct Sync pill without returning to Skills Hub
@@ -673,6 +801,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await expect(syncPop.getByText(/Auto-sync on edit/i)).toBeVisible();
     // Verify Tahoe unified checkbox inside popover
     await expect(syncPop.locator('input.mote-checkbox')).toHaveCount(1);
+    await auditor.auditFrame(page, 'skills-hub-sync-popover');
     await syncPop.locator('input[placeholder="Optional custom folder path…"]').fill(syncOutDir);
     await page.getByTestId('skills-sync-now-btn').click();
 
@@ -714,6 +843,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // Verify ZERO unstyled raw checkboxes exist anywhere in the DOM
     const unstyledCheckboxes = await page.locator('input[type="checkbox"]:not(.mote-checkbox)').count();
     expect(unstyledCheckboxes).toBe(0);
+    await auditor.auditFrame(page, 'memory-collection-side-peek');
     await page.keyboard.press('Escape');
 
     // Verify cross-agent recall directly against Mote's single Memory source of truth
@@ -736,6 +866,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.getByText('Lint Workspace', { exact: true }).first().click();
     await expect(page.getByTestId('lint-modal')).toBeVisible();
     await expect(page.getByText(/notes · \d+ms/)).toBeVisible();
+    await auditor.auditFrame(page, 'workspace-lint-modal');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('lint-modal')).toBeHidden();
 
@@ -873,6 +1004,13 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(srcDoc).toContain('System Throughput');
     expect(srcDoc).toContain('99.98%');
 
+    await auditor.auditFrame(page, 'home-miniature-cards-light');
+    if (auditor.enabled) {
+      await page.evaluate(() => document.documentElement.classList.add('dark'));
+      await auditor.auditFrame(page, 'home-miniature-cards-dark');
+      await page.evaluate(() => document.documentElement.classList.remove('dark'));
+    }
+
     // Verify Electron preload exposes relaunchAfterUpdate for auto-update Restart button
     const hasRelaunchBridge = await page.evaluate(() => typeof window.moteDesktop?.relaunchAfterUpdate === 'function');
     expect(hasRelaunchBridge).toBe(true);
@@ -935,6 +1073,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.locator('button[aria-label="Select items"]').click();
     const batchBar = page.locator('.mote-pop-up', { hasText: 'selected' }).first();
     await expect(batchBar).toBeVisible();
+    await auditor.auditFrame(page, 'home-batch-select-bar');
     await page.keyboard.press('Escape');
     await expect(batchBar).toBeHidden();
 
@@ -1006,11 +1145,13 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     // 7. Centered modal sheets use .mote-sheet-in (Command Palette & Shortcuts Modal)
     await page.keyboard.press(`${MOD}+k`);
     await expect(page.locator('.mote-glass-sheet.mote-sheet-in').first()).toBeVisible();
+    await auditor.auditFrame(page, 'command-palette-modal');
     await page.keyboard.press('Escape');
     await expect(page.locator('.mote-glass-sheet.mote-sheet-in')).toHaveCount(0);
 
     await page.keyboard.press(`${MOD}+/`);
     await expect(page.locator('.mote-glass-sheet.mote-sheet-in', { hasText: 'Shortcuts' })).toBeVisible();
+    await auditor.auditFrame(page, 'shortcuts-modal');
     await page.keyboard.press('Escape');
     await expect(page.locator('.mote-glass-sheet.mote-sheet-in')).toHaveCount(0);
 
@@ -1084,8 +1225,9 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     const graphFocusShadow = await graphSearchPill.evaluate((el) => getComputedStyle(el).boxShadow);
     expect(graphFocusShadow).not.toEqual(graphRestShadow);
 
-    // Final global invariants: zero page errors & zero console errors across all 16 E2E tests!
+    // Final global invariants: zero page errors, zero console errors, and zero geometric/visual regressions!
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
+    expect(auditor.getViolations()).toEqual([]);
   });
 });
