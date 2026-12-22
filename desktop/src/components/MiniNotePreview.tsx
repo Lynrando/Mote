@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, FileText, GitBranch, Image as ImageIcon, Layers, Paperclip, Shapes } from 'lucide-react';
-import type { MoteApiClient } from '../api/client';
+import { BLOB_URLS_UPDATED_EVENT, type MoteApiClient } from '../api/client';
 import { useRenderedLatex } from '../utils/katex';
 import type { NotePreview, PreviewBlock, PreviewInlineSeg } from '../types/mote';
 import {
@@ -497,7 +497,7 @@ a{color:var(--mote-link);}
 </style>${scriptShim}`;
 
   const rewritten = rawHTML.replace(
-    /(["'(])(?:\.?\/)?assets\/([a-fA-F0-9]{32,64})(?=["')?#])/g,
+    /(["'(])(?:(?:\.?\/)?assets\/|mote-asset:\/\/|(?:https?:\/\/[^"')\s/]+)?\/api\/v1\/blobs\/)([a-fA-F0-9]{64})(?:\.[a-zA-Z0-9]+)?(?=["')?#])/g,
     (_m, prefix: string, sha: string) => `${prefix}${blobUrl(sha)}`,
   );
   const trimmed = rewritten.trim();
@@ -707,7 +707,18 @@ export const MiniNotePreview = React.memo(function MiniNotePreview({
   isDark,
   blobUrl,
 }: MiniNotePreviewProps) {
+  const [blobUrlVersion, setBlobUrlVersion] = useState(0);
   const visible = blocks.slice(0, maxBlocks);
+  const hasMediaBlocks = visible.some((b) => b.kind === 'image' || b.kind === 'html');
+
+  useEffect(() => {
+    if (!hasMediaBlocks || typeof window === 'undefined') return;
+    const onUpdated = () => setBlobUrlVersion((v) => v + 1);
+    window.addEventListener(BLOB_URLS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(BLOB_URLS_UPDATED_EVENT, onUpdated);
+  }, [hasMediaBlocks]);
+
+  void blobUrlVersion;
   const resolvedDark =
     typeof isDark === 'boolean'
       ? isDark

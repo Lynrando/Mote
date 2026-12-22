@@ -27,7 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { MoteApiClient } from '../../api/client';
+import { BLOB_URLS_UPDATED_EVENT, MoteApiClient } from '../../api/client';
 import { AnimatedOverlay } from '../../components/AnimatedOverlay';
 import { useDocumentDark } from '../../hooks/useDocumentDark';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
@@ -725,6 +725,39 @@ export const NoteLinkExtension = Node.create({
   },
 });
 
+const BARE_SHA256_RE = /^[0-9a-f]{64}$/i;
+const BLOB_REF_SHA256_RE =
+  /^(?:(?:https?:\/\/[^/\s]+)?(?:\/api\/v1\/blobs\/|\/blobs\/[a-z0-9_-]{1,64}\/)|mote-asset:\/\/|(?:\.?\/)?assets\/)([0-9a-f]{64})(?:\.[a-z0-9]+)?$/i;
+
+function extractBlobSha256(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  const qIdx = s.search(/[?#]/);
+  if (qIdx >= 0) s = s.slice(0, qIdx);
+  s = s.trim();
+  if (BARE_SHA256_RE.test(s)) return s.toLowerCase();
+  const match = BLOB_REF_SHA256_RE.exec(s);
+  return match?.[1] ? match[1].toLowerCase() : '';
+}
+
+function isSafeExternalImageUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim();
+  return /^https?:\/\/\S+$/i.test(s) ? s : '';
+}
+
+function useBlobUrlVersion(): number {
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onUpdated = () => setVersion((v) => v + 1);
+    window.addEventListener(BLOB_URLS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(BLOB_URLS_UPDATED_EVENT, onUpdated);
+  }, []);
+  return version;
+}
+
 /* -------------------------------------------------------------------------- */
 /* moteImage (1-step autoPick, hover pill, error fallback, Esc lightbox)      */
 /* -------------------------------------------------------------------------- */
@@ -732,7 +765,12 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
   const ws = useOptionalWorkspace();
   const api = ws?.api ?? standaloneApi;
   const pushToast = ws?.pushToast ?? noop;
-  const sha = String(node.attrs.sha256 || '');
+  const blobUrlVersion = useBlobUrlVersion();
+  const sha =
+    extractBlobSha256(node.attrs.sha256) ||
+    extractBlobSha256(node.attrs.src) ||
+    extractBlobSha256(node.attrs.url);
+  const externalSrc = !sha ? isSafeExternalImageUrl(node.attrs.src) || isSafeExternalImageUrl(node.attrs.url) : '';
   const caption = String(node.attrs.caption || '');
   const [captionDraft, setCaptionDraft] = useState(caption);
   const [lightbox, setLightbox] = useState(false);
@@ -740,14 +778,21 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
   const [retryKey, setRetryKey] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoPickedRef = useRef(false);
+  const lastFailedSrcRef = useRef('');
 
   useEffect(() => {
     setCaptionDraft(caption);
   }, [caption]);
 
+  useEffect(() => {
+    setImgError(false);
+    setRetryKey(0);
+    lastFailedSrcRef.current = '';
+  }, [sha, externalSrc]);
+
   // 1-step upload when inserted via /image
   useEffect(() => {
-    if (!sha && node.attrs.autoPick && !autoPickedRef.current && editor.isEditable) {
+    if (!sha && !externalSrc && node.attrs.autoPick && !autoPickedRef.current && editor.isEditable) {
       autoPickedRef.current = true;
       updateAttributes({ autoPick: false });
       setTimeout(() => {
@@ -775,8 +820,11 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
     try {
       const up = await api.uploadBlob(file);
       setImgError(false);
+      setRetryKey(0);
+      lastFailedSrcRef.current = '';
       updateAttributes({
         sha256: up.sha256,
+        src: '',
         mimeType: up.mime_type,
         width: up.width ?? null,
         height: up.height ?? null,
@@ -801,7 +849,22 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
     />
   );
 
-  if (!sha) {
+  // Re-evaluate src whenever blob URLs refresh or retryKey increments.
+  void blobUrlVersion;
+  const src = sha
+    ? retryKey > 0
+      ? api.retryBlobUrl(sha, retryKey)
+      : api.blobUrl(sha)
+    : externalSrc;
+
+  // Automatically recover from an earlier error if a refreshed blob URL became available.
+  useEffect(() => {
+    if (imgError && src && src !== lastFailedSrcRef.current) {
+      setImgError(false);
+    }
+  }, [imgError, src]);
+
+  if (!sha && !externalSrc) {
     return (
       <NodeViewWrapper className="my-3" contentEditable={false}>
         {hiddenPicker}
@@ -816,8 +879,6 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
       </NodeViewWrapper>
     );
   }
-
-  const src = retryKey > 0 ? `${api.blobUrl(sha)}?r=${retryKey}` : api.blobUrl(sha);
 
   return (
     <NodeViewWrapper className="group relative my-3 text-center" contentEditable={false}>
@@ -866,6 +927,7 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
               <button
                 type="button"
                 onClick={() => {
+                  lastFailedSrcRef.current = '';
                   setImgError(false);
                   setRetryKey((k) => k + 1);
                 }}
@@ -889,7 +951,10 @@ function MoteImageView({ node, updateAttributes, deleteNode, editor }: NodeViewP
             src={src}
             alt={caption || 'Note image'}
             loading="lazy"
-            onError={() => setImgError(true)}
+            onError={() => {
+              lastFailedSrcRef.current = src;
+              setImgError(true);
+            }}
             onClick={() => setLightbox(true)}
             className="mx-auto max-h-[520px] max-w-full cursor-zoom-in rounded-xl border border-[var(--mote-border)] object-contain"
           />
@@ -954,6 +1019,7 @@ export const MoteImageExtension = Node.create({
   addAttributes() {
     return {
       sha256: { default: '' },
+      src: { default: '' },
       caption: { default: '' },
       width: { default: null },
       height: { default: null },
@@ -973,7 +1039,7 @@ export const MoteImageExtension = Node.create({
 });
 
 /* -------------------------------------------------------------------------- */
-/* moteAttachment (1-step /file upload + in-app PDF Preview + Open/Reveal)    */
+/* moteAttachment (1-step /file upload + in-app PDF/Media Preview + Download) */
 /* -------------------------------------------------------------------------- */
 function friendlyMimeLabel(mime: string, filename: string): string {
   const m = mime.toLowerCase();
@@ -994,13 +1060,21 @@ function MoteAttachmentView({ node, updateAttributes, editor }: NodeViewProps) {
   const ws = useOptionalWorkspace();
   const api = ws?.api ?? standaloneApi;
   const pushToast = ws?.pushToast ?? noop;
-  const sha = String(node.attrs.sha256 || '');
+  const blobUrlVersion = useBlobUrlVersion();
+  const sha =
+    extractBlobSha256(node.attrs.sha256) ||
+    extractBlobSha256(node.attrs.src) ||
+    extractBlobSha256(node.attrs.url);
   const filename = String(node.attrs.filename || 'Attachment');
   const mime = String(node.attrs.mimeType || '');
   const sizeBytes = Number(node.attrs.sizeBytes || 0);
+  void blobUrlVersion;
   const url = sha ? api.blobUrl(sha) : '';
-  const isAudio = mime.startsWith('audio/');
-  const isPdf = mime.toLowerCase() === 'application/pdf' || filename.toLowerCase().endsWith('.pdf');
+  const lowerMime = mime.toLowerCase();
+  const lowerName = filename.toLowerCase();
+  const isAudio = lowerMime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(lowerName);
+  const isVideo = lowerMime.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(lowerName);
+  const isPdf = lowerMime === 'application/pdf' || lowerName.endsWith('.pdf');
   const label = friendlyMimeLabel(mime, filename);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1033,6 +1107,7 @@ function MoteAttachmentView({ node, updateAttributes, editor }: NodeViewProps) {
       const up = await api.uploadBlob(file);
       updateAttributes({
         sha256: up.sha256,
+        src: '',
         filename: file.name,
         mimeType: up.mime_type,
         sizeBytes: up.size_bytes,
@@ -1070,97 +1145,124 @@ function MoteAttachmentView({ node, updateAttributes, editor }: NodeViewProps) {
 
   return (
     <NodeViewWrapper className="my-2.5" contentEditable={false}>
-      <div className="mote-card flex items-center justify-between gap-3 rounded-xl px-4 py-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
-            <Paperclip className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-medium">{filename}</div>
-            <div className="text-xs text-[var(--mote-muted)]">
-              {label} {sizeBytes > 0 ? `· ${(sizeBytes / 1024).toFixed(1)} KB` : ''}
+      <div className="mote-card flex flex-col gap-2.5 rounded-xl px-4 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--mote-accent-soft)] text-[var(--mote-accent)]">
+              <Paperclip className="h-4 w-4" />
             </div>
-            {isAudio && url && <audio controls src={url} className="mt-2 h-8 max-w-xs" />}
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium">{filename}</div>
+              <div className="text-xs text-[var(--mote-muted)]">
+                {label} {sizeBytes > 0 ? `· ${(sizeBytes / 1024).toFixed(1)} KB` : ''}
+              </div>
+              {isAudio && url && <audio controls preload="metadata" src={url} className="mt-2 h-8 max-w-xs" />}
+            </div>
           </div>
-        </div>
-        {sha && (
-          <div className="flex shrink-0 items-center gap-1.5">
-            {isPdf && url && (
-              <button
-                type="button"
-                onClick={() => setPdfPreviewOpen(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                Preview
-              </button>
-            )}
-            {window.moteDesktop ? (
-              <>
+          {sha && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {isPdf && url && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const res = await window.moteDesktop?.openBlob(sha, filename);
-                    if (res && !res.ok) pushToast({ kind: 'error', message: res.error || 'Could not open attachment' });
-                  }}
+                  onClick={() => setPdfPreviewOpen(true)}
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)] cursor-pointer"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open
+                  <Eye className="h-3.5 w-3.5" />
+                  Preview
                 </button>
-                <button
-                  type="button"
-                  title="Reveal in Folder"
-                  onClick={async () => {
-                    const res = await window.moteDesktop?.revealBlob(sha);
-                    if (res && !res.ok) pushToast({ kind: 'error', message: res.error || 'File not found on disk' });
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                </button>
-              </>
-            ) : (
-              url && (
-                <a
-                  href={url}
-                  download={filename}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download
-                </a>
-              )
-            )}
-          </div>
+              )}
+              {window.moteDesktop ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await window.moteDesktop?.openBlob(sha, filename);
+                      if (res && !res.ok) pushToast({ kind: 'error', message: res.error || 'Could not open attachment' });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)] cursor-pointer"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    title="Reveal in Folder"
+                    onClick={async () => {
+                      const res = await window.moteDesktop?.revealBlob(sha);
+                      if (res && !res.ok) pushToast({ kind: 'error', message: res.error || 'File not found on disk' });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              ) : (
+                url && (
+                  <a
+                    href={url}
+                    download={filename}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--mote-accent-soft)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download
+                  </a>
+                )
+              )}
+            </div>
+          )}
+        </div>
+        {isVideo && url && (
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            src={url}
+            className="max-h-[420px] w-full rounded-lg border border-[var(--mote-border)] bg-black/85 object-contain"
+          />
         )}
       </div>
 
       {/* In-app PDF Preview Lightbox */}
-      {pdfPreviewOpen && url && (
-        <div
-          className="mote-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
-          onClick={() => setPdfPreviewOpen(false)}
-        >
+      {pdfPreviewOpen &&
+        url &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="mote-sheet-in flex h-[88vh] w-[min(960px,92vw)] flex-col overflow-hidden rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] shadow-2xl"
+            className="mote-fade-in fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
+            onClick={() => setPdfPreviewOpen(false)}
           >
-            <div className="flex items-center justify-between border-b border-[var(--mote-border)] px-4 py-2.5">
-              <div className="truncate text-sm font-semibold">{filename}</div>
-              <button
-                type="button"
-                aria-label="Close PDF preview"
-                onClick={() => setPdfPreviewOpen(false)}
-                className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="mote-sheet-in flex h-[88vh] w-[min(960px,92vw)] flex-col overflow-hidden rounded-[22px] border border-[var(--mote-border)] bg-[var(--mote-surface-solid)] shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--mote-border)] px-4 py-2.5">
+                <div className="truncate text-sm font-semibold">{filename}</div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <a
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open in new tab"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--mote-border)] px-2 py-1 text-xs font-medium text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open
+                  </a>
+                  <button
+                    type="button"
+                    aria-label="Close PDF preview"
+                    onClick={() => setPdfPreviewOpen(false)}
+                    className="rounded-lg p-1 text-[var(--mote-muted)] hover:text-[var(--mote-fg)] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <iframe title={filename} src={url} className="h-full w-full flex-1 border-0 bg-white" />
             </div>
-            <iframe title={filename} src={url} className="h-full w-full flex-1 border-0 bg-white" />
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </NodeViewWrapper>
   );
 }
@@ -1172,6 +1274,7 @@ export const MoteAttachmentExtension = Node.create({
   addAttributes() {
     return {
       sha256: { default: '' },
+      src: { default: '' },
       filename: { default: '' },
       mimeType: { default: '' },
       sizeBytes: { default: 0 },

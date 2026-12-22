@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Node, mergeAttributes, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { Code, Maximize2, MessageSquare, X } from 'lucide-react';
+import { BLOB_URLS_UPDATED_EVENT } from '../../api/client';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
 
 export interface HtmlBlockContextCallbacks {
@@ -19,7 +20,10 @@ function themeVarsCss(dark: boolean): string {
 }
 
 function rewriteLocalAssets(html: string): string {
-  return html.replace(/(["'(])(?:\.?\/)?assets\/([a-fA-F0-9]{32,64})(?=["')?#])/g, '$1mote-asset://$2');
+  return html.replace(
+    /(["'(])(?:(?:\.?\/)?assets\/|\/api\/v1\/blobs\/)([a-fA-F0-9]{64})(?:\.[a-zA-Z0-9]+)?(?=["')?#])/g,
+    '$1mote-asset://$2',
+  );
 }
 
 function buildSrcDoc(rawHTML: string, stateJson: string, dark: boolean, nonce: string): string {
@@ -175,23 +179,39 @@ function HtmlBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
   const [lightboxHeight, setLightboxHeight] = useState<number | null>(null);
   const [hovered, setHovered] = useState(false);
   const [lightbox, setLightbox] = useState(false);
+  const [blobUrlVersion, setBlobUrlVersion] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lightboxIframeRef = useRef<HTMLIFrameElement | null>(null);
   const nonceRef = useRef(`mhb-${Math.random().toString(36).slice(2, 10)}`);
   const initialDarkRef = useRef(isDark);
 
+  const hasLocalAssets =
+    rawHTML.includes('assets/') || rawHTML.includes('mote-asset://') || rawHTML.includes('/blobs/');
+
+  useEffect(() => {
+    if (!hasLocalAssets || typeof window === 'undefined') return;
+    const onUpdated = () => setBlobUrlVersion((v) => v + 1);
+    window.addEventListener(BLOB_URLS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(BLOB_URLS_UPDATED_EVENT, onUpdated);
+  }, [hasLocalAssets]);
+
+  const resolvedAssetHTML = useMemo(() => {
+    void blobUrlVersion;
+    return hasLocalAssets ? rewriteLocalAssets(rawHTML) : rawHTML;
+  }, [rawHTML, hasLocalAssets, blobUrlVersion]);
+
   const srcDoc = useMemo(
-    () => buildSrcDoc(rawHTML, stateJson, initialDarkRef.current, nonceRef.current),
+    () => buildSrcDoc(resolvedAssetHTML, stateJson, initialDarkRef.current, nonceRef.current),
     // Keep iframe alive across state & theme changes (theme updates via postMessage without destroying JS state!)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rawHTML],
+    [resolvedAssetHTML],
   );
 
   // Build fresh Lightbox srcDoc with current live stateJson when lightbox opens
   const lightboxSrcDoc = useMemo(
-    () => (lightbox ? buildSrcDoc(rawHTML, stateJson, isDark, nonceRef.current) : ''),
+    () => (lightbox ? buildSrcDoc(resolvedAssetHTML, stateJson, isDark, nonceRef.current) : ''),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [lightbox, rawHTML],
+    [lightbox, resolvedAssetHTML],
   );
 
   // Live theme sync without reloading iframe

@@ -20,7 +20,6 @@ var (
 	directiveKVRe       = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_-]*)=("[^"]*"|'[^']*'|[^\s:]+)`)
 	casImageLineRe      = regexp.MustCompile(`^!\[((?:\\.|[^\]])*)\]\(([^)]+)\)$`)
 	casAttachLineRe     = regexp.MustCompile(`^\[((?:\\.|[^\]])+)\]\(([^)]+)\)$`)
-	assetSHA256Re       = regexp.MustCompile(`(?:^|/)assets/([0-9a-fA-F]{64})(?:\.[a-zA-Z0-9]+)?$`)
 )
 
 const (
@@ -1590,26 +1589,42 @@ func parseNestedListBlock(lines []string, startIdx, minIndent int, resolveImage 
 
 // --- Standalone CAS Media Lines ---
 
+func stripMarkdownLinkTitle(rawTarget string) string {
+	t := strings.TrimSpace(rawTarget)
+	if strings.HasPrefix(t, "<") {
+		if end := strings.IndexByte(t, '>'); end > 1 {
+			return strings.TrimSpace(t[1:end])
+		}
+	}
+	if sp := strings.IndexAny(t, " \t"); sp > 0 {
+		rest := strings.TrimSpace(t[sp:])
+		if len(rest) >= 2 && ((rest[0] == '"' && rest[len(rest)-1] == '"') || (rest[0] == '\'' && rest[len(rest)-1] == '\'')) {
+			return strings.TrimSpace(t[:sp])
+		}
+	}
+	return t
+}
+
 func tryParseStandaloneCASMedia(trimmed string) (map[string]any, bool) {
 	if m := casImageLineRe.FindStringSubmatch(trimmed); len(m) == 3 {
-		if sm := assetSHA256Re.FindStringSubmatch(strings.TrimSpace(m[2])); len(sm) == 2 {
+		if sha := ExtractBlobSHA256(stripMarkdownLinkTitle(m[2])); sha != "" {
 			alt := strings.NewReplacer(`\[`, "[", `\]`, "]").Replace(m[1])
 			return map[string]any{
 				"type": "moteImage",
 				"attrs": map[string]any{
-					"sha256":  strings.ToLower(sm[1]),
+					"sha256":  sha,
 					"caption": alt,
 				},
 			}, true
 		}
 	}
 	if m := casAttachLineRe.FindStringSubmatch(trimmed); len(m) == 3 {
-		if sm := assetSHA256Re.FindStringSubmatch(strings.TrimSpace(m[2])); len(sm) == 2 {
+		if sha := ExtractBlobSHA256(stripMarkdownLinkTitle(m[2])); sha != "" {
 			fn := strings.NewReplacer(`\[`, "[", `\]`, "]").Replace(m[1])
 			return map[string]any{
 				"type": "moteAttachment",
 				"attrs": map[string]any{
-					"sha256":   strings.ToLower(sm[1]),
+					"sha256":   sha,
 					"filename": fn,
 				},
 			}, true

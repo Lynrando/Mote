@@ -45,6 +45,8 @@ import type {
   WorkspaceStatusSummary,
 } from '../types/mote';
 
+export const BLOB_URLS_UPDATED_EVENT = 'mote:blob-urls-updated';
+
 export class MoteApiError extends Error {
   status: number;
   code: string;
@@ -90,6 +92,13 @@ export class MoteApiClient {
     if (this.token) params.set('token', this.token);
     const qs = params.toString();
     return `${this.baseUrl}/api/v1/blobs/${encodeURIComponent(sha256)}${qs ? `?${qs}` : ''}`;
+  }
+
+  retryBlobUrl(sha256: string, attempt: number, thumb?: number): string {
+    const base = this.blobUrl(sha256, thumb);
+    if (!base || attempt <= 0) return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}r=${encodeURIComponent(String(attempt))}`;
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {

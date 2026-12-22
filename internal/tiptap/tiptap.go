@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	sha256Re       = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	orderedItemRe  = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
+	sha256Re           = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	blobRefSHA256Re    = regexp.MustCompile(`^(?:(?:https?://[^/\s]+)?(?:/api/v1/blobs/|/blobs/[a-zA-Z0-9_-]{1,64}/)|mote-asset://|(?:\.?/)?assets/)([0-9a-fA-F]{64})(?:\.[a-zA-Z0-9]+)?$`)
+	orderedItemRe      = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
 	hrRe           = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	backtickRunRe  = regexp.MustCompile("`+")
 	fenceRunRe     = regexp.MustCompile("`{3,}")
@@ -83,7 +84,7 @@ func NormalizeDocJSON(raw []byte) ([]byte, error) {
 	if empty {
 		return EmptyDocBytes(), nil
 	}
-	if isCanonicalDocJSON(trimmed) {
+	if !needsMediaAttrNormalization(trimmed) && isCanonicalDocJSON(trimmed) {
 		return bytes.Clone(trimmed), nil
 	}
 	doc, err := unmarshalNormalizedDocObject(trimmed)
@@ -93,7 +94,106 @@ func NormalizeDocJSON(raw []byte) ([]byte, error) {
 	if doc == nil {
 		return EmptyDocBytes(), nil
 	}
+	normalizeDocMediaNodes(doc)
 	return json.Marshal(doc)
+}
+
+// ExtractBlobSHA256 extracts a canonical lowercase 64-hex blob SHA-256 digest from:
+//   - a bare 64-hex digest
+//   - assets/<sha256>[.ext] (optional ./ or / prefix)
+//   - mote-asset://<sha256>[.ext]
+//   - /api/v1/blobs/<sha256> or http(s)://<host>/api/v1/blobs/<sha256>
+//   - /blobs/<tenant>/<sha256> or http(s)://<host>/blobs/<tenant>/<sha256>
+//
+// Any query string or fragment is stripped before matching. Returns "" if no digest is found.
+func ExtractBlobSHA256(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimSpace(s)
+	if sha256Re.MatchString(s) {
+		return strings.ToLower(s)
+	}
+	if m := blobRefSHA256Re.FindStringSubmatch(s); len(m) == 2 {
+		return strings.ToLower(m[1])
+	}
+	return ""
+}
+
+// NormalizeMediaNodeAttrs normalizes sha256/src/url attributes on moteImage and moteAttachment
+// nodes in-place so URL-style references become canonical lowercase sha256 digests.
+func NormalizeMediaNodeAttrs(nodeType string, attrs map[string]any) bool {
+	if attrs == nil || (nodeType != "moteImage" && nodeType != "moteAttachment") {
+		return false
+	}
+	changed := false
+	rawSha, _ := attrs["sha256"].(string)
+	sha := ExtractBlobSHA256(rawSha)
+	if sha == "" {
+		for _, k := range []string{"src", "url"} {
+			if raw, ok := attrs[k].(string); ok {
+				if extracted := ExtractBlobSHA256(raw); extracted != "" {
+					sha = extracted
+					break
+				}
+			}
+		}
+	}
+	if sha != "" {
+		if rawSha != sha {
+			attrs["sha256"] = sha
+			changed = true
+		}
+		for _, k := range []string{"src", "url"} {
+			if raw, ok := attrs[k].(string); ok && ExtractBlobSHA256(raw) == sha {
+				delete(attrs, k)
+				changed = true
+			}
+		}
+		if autoPick, ok := attrs["autoPick"].(bool); ok && autoPick {
+			attrs["autoPick"] = false
+			changed = true
+		}
+	}
+	return changed
+}
+
+func needsMediaAttrNormalization(b []byte) bool {
+	if !bytes.Contains(b, []byte(`"moteImage"`)) && !bytes.Contains(b, []byte(`"moteAttachment"`)) {
+		return false
+	}
+	return bytes.Contains(b, []byte(`"src"`)) ||
+		bytes.Contains(b, []byte(`"url"`)) ||
+		bytes.Contains(b, []byte(`mote-asset://`)) ||
+		bytes.Contains(b, []byte(`/api/v1/blobs/`)) ||
+		bytes.Contains(b, []byte(`assets/`)) ||
+		bytes.Contains(b, []byte(`/blobs/`))
+}
+
+func normalizeDocMediaNodes(node map[string]any) {
+	if node == nil {
+		return
+	}
+	t, _ := node["type"].(string)
+	if t == "moteImage" || t == "moteAttachment" {
+		if attrs, ok := node["attrs"].(map[string]any); ok {
+			NormalizeMediaNodeAttrs(t, attrs)
+		}
+	}
+	if children, ok := node["content"].([]any); ok {
+		for _, ch := range children {
+			if m, ok := ch.(map[string]any); ok {
+				normalizeDocMediaNodes(m)
+			}
+		}
+	}
 }
 
 func unwrapDocJSON(raw []byte) (trimmed []byte, empty bool, err error) {
@@ -1703,11 +1803,19 @@ func normalizeSHA256(v any) string {
 	if !ok {
 		return ""
 	}
-	s = strings.TrimSpace(s)
-	if !sha256Re.MatchString(s) {
+	return ExtractBlobSHA256(s)
+}
+
+func extractNodeMediaSHA256(attrs map[string]any) string {
+	if attrs == nil {
 		return ""
 	}
-	return strings.ToLower(s)
+	for _, k := range []string{"sha256", "src", "url"} {
+		if sha := normalizeSHA256(attrs[k]); sha != "" {
+			return sha
+		}
+	}
+	return ""
 }
 
 func collectBlobs(node *pmPlainNode, cover *string, seen map[string]struct{}, out *[]string) {
@@ -1716,7 +1824,7 @@ func collectBlobs(node *pmPlainNode, cover *string, seen map[string]struct{}, ou
 	}
 	switch node.Type {
 	case "moteImage":
-		if sha := normalizeSHA256(node.Attrs["sha256"]); sha != "" {
+		if sha := extractNodeMediaSHA256(node.Attrs); sha != "" {
 			if *cover == "" {
 				*cover = sha
 			}
@@ -1727,7 +1835,7 @@ func collectBlobs(node *pmPlainNode, cover *string, seen map[string]struct{}, ou
 		}
 		return
 	case "moteAttachment":
-		if sha := normalizeSHA256(node.Attrs["sha256"]); sha != "" {
+		if sha := extractNodeMediaSHA256(node.Attrs); sha != "" {
 			if _, ok := seen[sha]; !ok {
 				seen[sha] = struct{}{}
 				*out = append(*out, sha)
@@ -1737,14 +1845,11 @@ func collectBlobs(node *pmPlainNode, cover *string, seen map[string]struct{}, ou
 	case "moteWhiteboard", "moteCollection":
 		return
 	case "htmlBlock":
-		if raw, ok := node.Attrs["html"].(string); ok && strings.Contains(raw, "assets/") {
-			for _, m := range htmlAssetSHA256Re.FindAllStringSubmatch(raw, -1) {
-				if len(m) >= 2 {
-					sha := strings.ToLower(m[1])
-					if _, exists := seen[sha]; !exists {
-						seen[sha] = struct{}{}
-						*out = append(*out, sha)
-					}
+		if raw, ok := node.Attrs["html"].(string); ok {
+			for _, sha := range ExtractHTMLAssetHashes(raw) {
+				if _, exists := seen[sha]; !exists {
+					seen[sha] = struct{}{}
+					*out = append(*out, sha)
 				}
 			}
 		}

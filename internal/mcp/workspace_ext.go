@@ -479,7 +479,7 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "upload_blob",
-			Description: "Upload an image or file into Mote's content-addressed blob store. Supports: (1) url (remote http/https image URL), (2) base64 (small files <= 100 KB; accepts raw base64 or data:...;base64,...), (3) chunked base64 (chunk_base64 + sequential chunk_index starting at 0, pass upload_id on subsequent chunks, set final=true on last chunk), or (4) file_path (local Mote server only). For large local files when shell/HTTP upload is available, prefer create_blob_upload_url for direct binary HTTP PUT/multipart upload without base64.",
+			Description: "Upload an image or file into Mote's content-addressed blob store. Supports: (1) url (remote http/https image URL), (2) base64 (small files <= 100 KB; accepts raw base64 or data:...;base64,...), (3) chunked base64 (chunk_base64 + sequential chunk_index starting at 0, pass upload_id on subsequent chunks, set final=true on last chunk), or (4) file_path (local Mote server only). For large local files when shell/HTTP upload is available, prefer create_blob_upload_url for direct binary HTTP PUT/multipart upload without base64. Embed the returned sha256 into notes via Markdown `![caption](/api/v1/blobs/<sha256>)` / `![caption](assets/<sha256>)` or via insert_note_blocks `{type: 'moteImage', sha256: '<sha256>', caption: '...'}` (or `type: 'moteAttachment'` with `sha256` + `filename`).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -496,7 +496,7 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_blob_upload_url",
-			Description: "Generate a short-lived (5 min), single-use HTTP upload URL for uploading large local images or files directly via HTTP PUT (raw binary) or POST (multipart/form-data field 'file') without sending base64 in tool arguments. Upload the binary file to upload_url and use the returned /api/v1/blobs/<sha256> URL inside notes.",
+			Description: "Generate a short-lived (5 min), single-use HTTP upload URL for uploading large local images or files directly via HTTP PUT (raw binary) or POST (multipart/form-data field 'file') without sending base64 in tool arguments. After uploading, embed the returned sha256 in notes using Markdown `![caption](/api/v1/blobs/<sha256>)` (or `assets/<sha256>`) or structured insert_note_blocks `{type: 'moteImage', sha256: '<sha256>', caption: '...'}` / `{type: 'moteAttachment', sha256: '<sha256>', filename: '...'}`.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1132,6 +1132,7 @@ func (e *Engine) handleWorkspaceExtToolCall(ctx context.Context, reqID json.RawM
 			"expires_in_seconds": int(blob.UploadTicketTTL / 1e9),
 			"expires_at":         ticket.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
 			"curl_example":       fmt.Sprintf("curl -sS -X PUT --data-binary @%s -H 'Content-Type: %s' '%s'", fileHint, ctHint, uploadURL),
+			"embed_hint":         "After uploading, insert into a note via Markdown `![caption](/api/v1/blobs/<sha256>)` or insert_note_blocks `{type: 'moteImage', sha256: '<sha256>', caption: '...'}` (for files: `{type: 'moteAttachment', sha256: '<sha256>', filename: '...'}`).",
 		}, nil), true
 
 	case "fetch_blob_url":

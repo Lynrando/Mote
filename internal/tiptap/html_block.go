@@ -14,21 +14,29 @@ import (
 	"golang.org/x/net/html"
 )
 
-var htmlAssetSHA256Re = regexp.MustCompile(`(?:^|["'(\s/])assets/([0-9a-fA-F]{64})(?:\.[a-zA-Z0-9]+)?`)
+var htmlAssetSHA256Re = regexp.MustCompile(`(?:^|["'(\s/])(?:assets/|mote-asset://|(?:https?://[^"')\s/]+)?(?:/api/v1/blobs/|/blobs/[a-zA-Z0-9_-]{1,64}/))([0-9a-fA-F]{64})(?:\.[a-zA-Z0-9]+)?`)
 
-// ExtractHTMLAssetHashes returns all lowercase 64-hex CAS asset SHA-256 hashes referenced inside raw HTML.
+// ExtractHTMLAssetHashes returns all unique lowercase 64-hex CAS asset SHA-256 hashes referenced inside raw HTML.
 func ExtractHTMLAssetHashes(raw string) []string {
-	if raw == "" || !strings.Contains(raw, "assets/") {
+	if raw == "" ||
+		(!strings.Contains(raw, "assets/") &&
+			!strings.Contains(raw, "mote-asset://") &&
+			!strings.Contains(raw, "/blobs/")) {
 		return nil
 	}
 	matches := htmlAssetSHA256Re.FindAllStringSubmatch(raw, -1)
 	if len(matches) == 0 {
 		return nil
 	}
+	seen := make(map[string]struct{}, len(matches))
 	out := make([]string, 0, len(matches))
 	for _, m := range matches {
 		if len(m) >= 2 {
-			out = append(out, strings.ToLower(m[1]))
+			sha := strings.ToLower(m[1])
+			if _, ok := seen[sha]; !ok {
+				seen[sha] = struct{}{}
+				out = append(out, sha)
+			}
 		}
 	}
 	return out

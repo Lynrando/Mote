@@ -87,8 +87,13 @@ type BlockSpecInput struct {
 	Title          string             `json:"title,omitempty"`
 	Height         int                `json:"height,omitempty"`
 	SHA256         string             `json:"sha256,omitempty"`
+	Src            string             `json:"src,omitempty"`
+	URL            string             `json:"url,omitempty"`
 	Caption        string             `json:"caption,omitempty"`
 	Filename       string             `json:"filename,omitempty"`
+	MimeType       string             `json:"mime_type,omitempty"`
+	Width          *int               `json:"width,omitempty"`
+	SizeBytes      int64              `json:"size_bytes,omitempty"`
 	Children       []BlockSpecInput   `json:"children,omitempty"`
 	Attrs          map[string]any     `json:"attrs,omitempty"`
 }
@@ -117,9 +122,17 @@ type UpdateBlockInput struct {
 	Variant  *string        `json:"variant,omitempty"`
 	Emoji    *string        `json:"emoji,omitempty"`
 	Hue      *string        `json:"hue,omitempty"`
-	Title    *string        `json:"title,omitempty"`
-	Height   *int           `json:"height,omitempty"`
-	Ratios   []float64      `json:"ratios,omitempty"`
+	Title     *string        `json:"title,omitempty"`
+	Height    *int           `json:"height,omitempty"`
+	Width     *int           `json:"width,omitempty"`
+	SHA256    *string        `json:"sha256,omitempty"`
+	Src       *string        `json:"src,omitempty"`
+	URL       *string        `json:"url,omitempty"`
+	Caption   *string        `json:"caption,omitempty"`
+	Filename  *string        `json:"filename,omitempty"`
+	MimeType  *string        `json:"mime_type,omitempty"`
+	SizeBytes *int64         `json:"size_bytes,omitempty"`
+	Ratios    []float64      `json:"ratios,omitempty"`
 	Cells    [][]string     `json:"cells,omitempty"`
 	Attrs    map[string]any `json:"attrs,omitempty"`
 }
@@ -1357,9 +1370,9 @@ func normalizeBlockKindAlias(raw string, explicitLevel int) (kind string, level 
 		return "moteCollection", 0, 0
 	case "motewhiteboard", "whiteboard", "canvas", "board":
 		return "moteWhiteboard", 0, 0
-	case "moteimage", "image":
+	case "moteimage", "image", "img":
 		return "moteImage", 0, 0
-	case "moteattachment", "attachment":
+	case "moteattachment", "attachment", "file":
 		return "moteAttachment", 0, 0
 	default:
 		return t, explicitLevel, 0
@@ -1739,40 +1752,90 @@ func (s *Service) buildDocBlocksFromSpec(ctx context.Context, ws *workspaceSnaps
 		}}, "", nil
 
 	case "moteImage":
-		sha := strings.ToLower(strings.TrimSpace(sp.SHA256))
-		caption := sp.Caption
-		if caption == "" {
-			caption = bodyText
-		}
 		attrs := cloneAnyMap(sp.Attrs)
 		if attrs == nil {
 			attrs = map[string]any{}
 		}
+		sha := ""
+		for _, candidate := range []string{sp.SHA256, sp.Src, sp.URL} {
+			if s := tiptap.ExtractBlobSHA256(candidate); s != "" {
+				sha = s
+				break
+			}
+		}
 		if sha != "" {
 			attrs["sha256"] = sha
+		} else if rawExt := strings.TrimSpace(firstNonEmptyStr(sp.Src, sp.URL)); rawExt != "" {
+			attrs["src"] = rawExt
+		}
+		tiptap.NormalizeMediaNodeAttrs("moteImage", attrs)
+		caption := sp.Caption
+		if caption == "" {
+			if existingCap, ok := attrs["caption"].(string); ok && existingCap != "" {
+				caption = existingCap
+			} else {
+				caption = bodyText
+			}
 		}
 		attrs["caption"] = caption
+		if strings.TrimSpace(sp.MimeType) != "" {
+			attrs["mimeType"] = strings.TrimSpace(sp.MimeType)
+		}
+		if sp.Width != nil && *sp.Width > 0 {
+			attrs["width"] = *sp.Width
+		}
+		if sp.Height > 0 {
+			attrs["height"] = sp.Height
+		}
 		return []*docBlockNode{{Type: "moteImage", Attrs: attrs}}, "", nil
 
 	case "moteAttachment":
-		sha := strings.ToLower(strings.TrimSpace(sp.SHA256))
-		fn := sp.Filename
-		if fn == "" {
-			fn = bodyText
-		}
 		attrs := cloneAnyMap(sp.Attrs)
 		if attrs == nil {
 			attrs = map[string]any{}
 		}
+		sha := ""
+		for _, candidate := range []string{sp.SHA256, sp.Src, sp.URL} {
+			if s := tiptap.ExtractBlobSHA256(candidate); s != "" {
+				sha = s
+				break
+			}
+		}
 		if sha != "" {
 			attrs["sha256"] = sha
+		} else if rawExt := strings.TrimSpace(firstNonEmptyStr(sp.Src, sp.URL)); rawExt != "" {
+			attrs["src"] = rawExt
+		}
+		tiptap.NormalizeMediaNodeAttrs("moteAttachment", attrs)
+		fn := sp.Filename
+		if fn == "" {
+			if existingFn, ok := attrs["filename"].(string); ok && existingFn != "" {
+				fn = existingFn
+			} else {
+				fn = bodyText
+			}
 		}
 		attrs["filename"] = fn
+		if strings.TrimSpace(sp.MimeType) != "" {
+			attrs["mimeType"] = strings.TrimSpace(sp.MimeType)
+		}
+		if sp.SizeBytes > 0 {
+			attrs["sizeBytes"] = sp.SizeBytes
+		}
 		return []*docBlockNode{{Type: "moteAttachment", Attrs: attrs}}, "", nil
 
 	default:
 		return nil, "", &BadRequestError{Message: fmt.Sprintf("unsupported block type %q", sp.Type)}
 	}
+}
+
+func firstNonEmptyStr(values ...string) string {
+	for _, v := range values {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func canInsertInsideBlock(blockType string) bool {
@@ -2153,8 +2216,92 @@ func applyUpdateToBlockNode(loc *docBlockLoc, in UpdateBlockInput) (string, erro
 		}
 
 	case "moteImage":
-		if textInput != nil {
+		if in.SHA256 != nil {
+			n.Attrs["sha256"] = strings.TrimSpace(*in.SHA256)
+		} else if in.Src != nil {
+			if s := tiptap.ExtractBlobSHA256(*in.Src); s != "" {
+				n.Attrs["sha256"] = s
+				delete(n.Attrs, "src")
+			} else {
+				n.Attrs["src"] = strings.TrimSpace(*in.Src)
+			}
+		} else if in.URL != nil {
+			if s := tiptap.ExtractBlobSHA256(*in.URL); s != "" {
+				n.Attrs["sha256"] = s
+				delete(n.Attrs, "url")
+			} else {
+				n.Attrs["src"] = strings.TrimSpace(*in.URL)
+			}
+		} else if in.Attrs != nil {
+			if _, hasExplicitSha := in.Attrs["sha256"]; !hasExplicitSha {
+				for _, k := range []string{"src", "url"} {
+					if raw, ok := in.Attrs[k].(string); ok {
+						if s := tiptap.ExtractBlobSHA256(raw); s != "" {
+							n.Attrs["sha256"] = s
+							delete(n.Attrs, k)
+							break
+						}
+					}
+				}
+			}
+		}
+		tiptap.NormalizeMediaNodeAttrs("moteImage", n.Attrs)
+		if in.Caption != nil {
+			n.Attrs["caption"] = strings.TrimSpace(*in.Caption)
+		} else if textInput != nil {
 			n.Attrs["caption"] = strings.TrimSpace(*textInput)
+		}
+		if in.MimeType != nil {
+			n.Attrs["mimeType"] = strings.TrimSpace(*in.MimeType)
+		}
+		if in.Width != nil && *in.Width > 0 {
+			n.Attrs["width"] = *in.Width
+		}
+		if in.Height != nil && *in.Height > 0 {
+			n.Attrs["height"] = *in.Height
+		}
+
+	case "moteAttachment":
+		if in.SHA256 != nil {
+			n.Attrs["sha256"] = strings.TrimSpace(*in.SHA256)
+		} else if in.Src != nil {
+			if s := tiptap.ExtractBlobSHA256(*in.Src); s != "" {
+				n.Attrs["sha256"] = s
+				delete(n.Attrs, "src")
+			} else {
+				n.Attrs["src"] = strings.TrimSpace(*in.Src)
+			}
+		} else if in.URL != nil {
+			if s := tiptap.ExtractBlobSHA256(*in.URL); s != "" {
+				n.Attrs["sha256"] = s
+				delete(n.Attrs, "url")
+			} else {
+				n.Attrs["src"] = strings.TrimSpace(*in.URL)
+			}
+		} else if in.Attrs != nil {
+			if _, hasExplicitSha := in.Attrs["sha256"]; !hasExplicitSha {
+				for _, k := range []string{"src", "url"} {
+					if raw, ok := in.Attrs[k].(string); ok {
+						if s := tiptap.ExtractBlobSHA256(raw); s != "" {
+							n.Attrs["sha256"] = s
+							delete(n.Attrs, k)
+							break
+						}
+					}
+				}
+			}
+		}
+		tiptap.NormalizeMediaNodeAttrs("moteAttachment", n.Attrs)
+		if in.Filename != nil {
+			n.Attrs["filename"] = strings.TrimSpace(*in.Filename)
+		} else if textInput != nil {
+			n.Attrs["filename"] = strings.TrimSpace(*textInput)
+		}
+		if in.MimeType != nil {
+			n.Attrs["mimeType"] = strings.TrimSpace(*in.MimeType)
+		}
+		if in.SizeBytes != nil && *in.SizeBytes > 0 {
+			n.Attrs["sizeBytes"] = *in.SizeBytes
 		}
 	}
 
