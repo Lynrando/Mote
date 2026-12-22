@@ -1074,3 +1074,110 @@ func TestRelayDeferredDependencyOrdering(t *testing.T) {
 		t.Fatalf("expected deferred comment message applied cleanly, got %+v err=%v", msg, err)
 	}
 }
+
+func TestRelaySSEIdleWatchdogReconnectAndRecoveryRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	peer := newMockRelayPeer(t)
+	store, ops, blobSvc, dataDir := newTestRelayStack(t)
+
+	appliedCh := make(chan RelayReport, 4)
+	rm, err := NewRelayManager(RelayOptions{
+		Store:          store,
+		DataDir:        dataDir,
+		DeviceID:       "dev_sse_watchdog",
+		NoteOps:        ops,
+		BlobService:    blobSvc,
+		DebounceDelay:  30 * time.Millisecond,
+		PollInterval:   30 * time.Second,
+		SSEIdleTimeout: 150 * time.Millisecond,
+		OnRemoteApplied: func(rep RelayReport) {
+			appliedCh <- rep
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelayManager: %v", err)
+	}
+	defer rm.Close()
+	rm.Start(ctx)
+
+	if _, err := rm.ConnectWithCode(ctx, peer.server.URL, peer.validCode, "merge"); err != nil {
+		t.Fatalf("ConnectWithCode: %v", err)
+	}
+
+	// Wait for initial SSE connection and let any post-connect debounce settle.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && peer.sseConnectCount.Load() < 1 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if peer.sseConnectCount.Load() < 1 {
+		t.Fatalf("expected initial SSE connection")
+	}
+	time.Sleep(100 * time.Millisecond)
+	for {
+		select {
+		case <-appliedCh:
+		default:
+			goto drained
+		}
+	}
+drained:
+	connectsBefore := peer.sseConnectCount.Load()
+
+	// Enqueue a remote note WITHOUT sending SSE events; the 150ms idle watchdog must abort the
+	// silent/half-open stream, reconnect, and trigger an automatic catch-up pull!
+	missedID := model.NewUUIDv7()
+	now := time.Now().UnixMilli()
+	peer.addRemoteOp(OpRecord{
+		HLC:        "1796050000888-0000-dev_other",
+		DeviceID:   "dev_other",
+		EntityType: db.SyncEntityNote,
+		EntityID:   missedID,
+		OpType:     db.SyncOpUpsert,
+		Payload: mustMarshalRaw(t, model.Note{
+			ID:        missedID,
+			Title:     "Recovered After Idle SSE Reconnect",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}),
+	})
+
+	select {
+	case rep := <-appliedCh:
+		if rep.PulledOps == 0 {
+			t.Fatalf("expected catch-up pull on SSE reconnect, got %+v", rep)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timed out waiting for SSE idle watchdog reconnect + catch-up pull (sseConnects=%d)", peer.sseConnectCount.Load())
+	}
+	if peer.sseConnectCount.Load() <= connectsBefore {
+		t.Fatalf("expected SSE to reconnect after idle timeout, got connects=%d (before=%d)", peer.sseConnectCount.Load(), connectsBefore)
+	}
+	if n, _ := store.GetNote(ctx, missedID); n == nil || n.Title != "Recovered After Idle SSE Reconnect" {
+		t.Fatalf("expected missed note recovered after SSE reconnect, got %+v", n)
+	}
+
+	// Simulate transient 401 -> background session cancels -> auth recovers -> SyncNow must restart background SSE session!
+	peer.mu.Lock()
+	peer.revoked = true
+	peer.mu.Unlock()
+	if _, err := rm.SyncNow(ctx); !errors.Is(err, ErrRelayUnauthorized) {
+		t.Fatalf("expected ErrRelayUnauthorized, got %v", err)
+	}
+
+	beforeConnects := peer.sseConnectCount.Load()
+	peer.mu.Lock()
+	peer.revoked = false
+	peer.mu.Unlock()
+	if _, err := rm.SyncNow(ctx); err != nil {
+		t.Fatalf("recovery SyncNow failed: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && peer.sseConnectCount.Load() <= beforeConnects {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if peer.sseConnectCount.Load() <= beforeConnects {
+		t.Fatalf("expected background SSE session to restart after SyncNow recovery (before=%d, after=%d)", beforeConnects, peer.sseConnectCount.Load())
+	}
+}

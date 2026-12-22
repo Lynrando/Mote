@@ -445,16 +445,28 @@ type WorkspacePref struct {
 
 // Canonical synced workspace preference keys persisted in workspace_prefs.
 const (
-	PrefKeyNotePageWidthPrefix = "note_page_width:"
-	PrefKeyManualOrder         = "manual_order"
-	PrefKeyHomeNoteID          = "home_note_id"
-	PrefKeyHomeViewMode        = "home_view_mode"
-	PrefKeyHomeSortMode        = "home_sort_mode"
-	PrefKeyLastCodeLanguage    = "last_code_language"
-	PrefKeyExpandedFolderIDs   = "expanded_folder_ids"
-	PrefKeyRecentNoteIDs       = "recent_note_ids"
-	PrefKeyShowHiddenInSidebar = "show_hidden_in_sidebar"
-	PrefKeyQuickNoteDraft      = "quick_note_draft"
+	PrefKeyNotePageWidthPrefix   = "note_page_width:"
+	PrefKeyManualOrder           = "manual_order"
+	PrefKeyHomeNoteID            = "home_note_id"
+	PrefKeyHomeViewMode          = "home_view_mode"
+	PrefKeyHomeSortMode          = "home_sort_mode"
+	PrefKeyLastCodeLanguage      = "last_code_language"
+	PrefKeyExpandedFolderIDs     = "expanded_folder_ids"
+	PrefKeyRecentNoteIDs         = "recent_note_ids"
+	PrefKeyShowHiddenInSidebar   = "show_hidden_in_sidebar"
+	PrefKeyQuickNoteDraft        = "quick_note_draft"
+	PrefKeyThemeMode             = "theme_mode"
+	PrefKeySurfaceMaterial       = "surface_material"
+	PrefKeyPaperWidth            = "paper_width"
+	PrefKeyPageWidth             = "page_width"
+	PrefKeyLanguage              = "language"
+	PrefKeyStartupOpen           = "startup_open"
+	PrefKeyBackspaceToTitle      = "backspace_to_title"
+	PrefKeyQuickCreateDefault    = "quick_create_default"
+	PrefKeyLastCreatedKind       = "last_created_kind"
+	PrefKeyUIFontScale           = "ui_font_scale"
+	PrefKeyCollectionDetailsOpen = "collection_details_open"
+	PrefKeyShortcuts             = "shortcuts"
 )
 
 // ChangeEvent is the real-time notification payload published on GET /api/v1/events (SSE).

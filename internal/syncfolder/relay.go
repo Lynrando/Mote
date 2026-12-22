@@ -32,9 +32,10 @@ const (
 	builtinSystemIDPrefix = "00000000-0000-7000-8000-"
 	starterDemoIDPrefix   = "01950000-0000-7"
 
-	relayDefaultDebounceDelay = 300 * time.Millisecond
-	relayDefaultPollInterval  = 25 * time.Second
-	relayPullPageLimit        = 200
+	relayDefaultDebounceDelay  = 300 * time.Millisecond
+	relayDefaultPollInterval   = 25 * time.Second
+	relayDefaultSSEIdleTimeout = 65 * time.Second
+	relayPullPageLimit         = 200
 	relayPushBatchLimit       = 200
 	relayMaxPullPages         = 500
 	relayMaxJSONResponseBytes = 32 << 20
@@ -139,6 +140,7 @@ type RelayOptions struct {
 	SSEClient            *http.Client
 	DebounceDelay        time.Duration
 	PollInterval         time.Duration
+	SSEIdleTimeout       time.Duration
 	OnRemoteApplied      func(RelayReport)
 	OnRemoteNotesApplied func(context.Context)
 	OnStatusChange       func(RelayStatus)
@@ -156,6 +158,7 @@ type RelayManager struct {
 	sseClient            *http.Client
 	debounceDelay        time.Duration
 	pollInterval         time.Duration
+	sseIdleTimeout       time.Duration
 	onRemoteApplied      func(RelayReport)
 	onRemoteNotesApplied func(context.Context)
 	onStatusChange       func(RelayStatus)
@@ -314,6 +317,10 @@ func NewRelayManager(opts RelayOptions) (*RelayManager, error) {
 	if poll <= 0 {
 		poll = relayDefaultPollInterval
 	}
+	sseIdleTimeout := opts.SSEIdleTimeout
+	if sseIdleTimeout <= 0 {
+		sseIdleTimeout = relayDefaultSSEIdleTimeout
+	}
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
 		httpClient = defaultRelayHTTPClient()
@@ -334,6 +341,7 @@ func NewRelayManager(opts RelayOptions) (*RelayManager, error) {
 		sseClient:            sseClient,
 		debounceDelay:        debounce,
 		pollInterval:         poll,
+		sseIdleTimeout:       sseIdleTimeout,
 		onRemoteApplied:      opts.OnRemoteApplied,
 		onRemoteNotesApplied: opts.OnRemoteNotesApplied,
 		onStatusChange:       opts.OnStatusChange,
@@ -1064,7 +1072,8 @@ func (r *RelayManager) seedLocalUserEntitiesForMergeLocked(ctx context.Context) 
 			}
 		case db.SyncEntityWorkspacePref:
 			if pref, ok := payload.(model.WorkspacePref); ok {
-				if !strings.HasPrefix(pref.Key, "skill_meta."+builtinSystemIDPrefix) {
+				if !strings.HasPrefix(pref.Key, "skill.meta."+builtinSystemIDPrefix) &&
+					!strings.HasPrefix(pref.Key, "skill_meta."+builtinSystemIDPrefix) {
 					include = true
 				}
 			}
@@ -1141,6 +1150,9 @@ func (r *RelayManager) syncNowLocked(ctx context.Context) (*RelayReport, error) 
 	r.status.AuthRevoked = false
 	r.status.LastPushedOps = rep.PushedOps
 	r.status.LastPulledOps = rep.PulledOps
+	if r.started && !r.closed && r.cfg.Enabled && r.sessionCancel == nil {
+		r.startSessionLocked()
+	}
 	r.mu.Unlock()
 
 	if remoteNotesApplied && r.onRemoteNotesApplied != nil {
@@ -1910,6 +1922,7 @@ func (r *RelayManager) runSSELoop(ctx context.Context) {
 
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
+	hadDisconnect := false
 
 	for {
 		if ctx.Err() != nil {
@@ -1923,7 +1936,11 @@ func (r *RelayManager) runSSELoop(ctx context.Context) {
 			return
 		}
 
-		unauth, connected, err := r.consumeSSEOnce(ctx, cfg)
+		unauth, connected, err := r.consumeSSEOnce(ctx, cfg, func() {
+			if hadDisconnect {
+				r.triggerSSEWake()
+			}
+		})
 		if unauth {
 			r.syncMu.Lock()
 			r.markUnauthorizedLocked(cfg)
@@ -1933,6 +1950,7 @@ func (r *RelayManager) runSSELoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		hadDisconnect = true
 		if connected {
 			backoff = time.Second
 		}
@@ -1951,8 +1969,11 @@ func (r *RelayManager) runSSELoop(ctx context.Context) {
 	}
 }
 
-func (r *RelayManager) consumeSSEOnce(ctx context.Context, cfg config.RelayConfig) (unauthorized bool, connected bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Endpoint+"/api/v1/events", nil)
+func (r *RelayManager) consumeSSEOnce(ctx context.Context, cfg config.RelayConfig, onOpen func()) (unauthorized bool, connected bool, err error) {
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cfg.Endpoint+"/api/v1/events", nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -1973,10 +1994,27 @@ func (r *RelayManager) consumeSSEOnce(ctx context.Context, cfg config.RelayConfi
 	if resp.StatusCode != http.StatusOK {
 		return false, false, fmt.Errorf("SSE returned HTTP %d", resp.StatusCode)
 	}
+	if onOpen != nil {
+		onOpen()
+	}
+
+	// Guard against half-open TCP sockets after host sleep/wake or network handoffs.
+	// Any incoming byte/line (including server ": keepalive" comments) resets the watchdog.
+	idleTimeout := r.sseIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = relayDefaultSSEIdleTimeout
+	}
+	var idleTimer *time.Timer
+	idleTimer = time.AfterFunc(idleTimeout, func() {
+		cancel()
+		_ = resp.Body.Close()
+	})
+	defer idleTimer.Stop()
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	for scanner.Scan() {
+		idleTimer.Reset(idleTimeout)
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, ":") {
 			continue

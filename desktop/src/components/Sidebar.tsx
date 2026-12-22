@@ -104,6 +104,18 @@ export function Sidebar({
   } = useWorkspace();
 
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefs.expanded_folder_ids || []));
+  const expandedKey = (prefs.expanded_folder_ids || []).join(',');
+  useEffect(() => {
+    const incoming = prefs.expanded_folder_ids;
+    if (!Array.isArray(incoming)) return;
+    setExpanded((prev) => {
+      if (prev.size === incoming.length && incoming.every((id) => prev.has(id))) {
+        return prev;
+      }
+      return new Set(incoming);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expandedKey]);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [vaultQuery, setVaultQuery] = useState('');
   const [treeFilter, setTreeFilter] = useState<SidebarFilter>('all');

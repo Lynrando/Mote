@@ -663,7 +663,7 @@ export function WorkspaceProvider({
       }
       try {
         const next = await apiRef.current.patchUIPrefs(patch);
-        setPrefs((prev) => ({ ...prev, ...next }));
+        setPrefs({ ...DEFAULT_PREFS, ...next });
       } catch (err) {
         pushToast({ kind: 'error', message: `Failed to save preference: ${err instanceof Error ? err.message : String(err)}` });
       }
@@ -939,8 +939,8 @@ export function WorkspaceProvider({
               onUndo: firstNoteId ? () => navigate({ kind: 'note', noteId: firstNoteId }) : undefined,
             });
           }
-          if (ev.entity === 'ui_prefs') {
-            void apiRef.current.getUIPrefs().then((p) => setPrefs((cur) => ({ ...cur, ...p }))).catch(() => {});
+          if (ev.entity === 'ui_prefs' || ev.entity === 'workspace_pref') {
+            void apiRef.current.getUIPrefs().then((p) => setPrefs({ ...DEFAULT_PREFS, ...p })).catch(() => {});
             return;
           }
           if (ev.entity === 'desktop_settings') {
@@ -973,6 +973,9 @@ export function WorkspaceProvider({
           } else if (ev.entity === 'workspace') {
             noteCacheRef.current.clear();
             clearAllViewWarmCaches();
+            if (ev.action === 'sync' || ev.id === 'prefs') {
+              void apiRef.current.getUIPrefs().then((p) => setPrefs({ ...DEFAULT_PREFS, ...p })).catch(() => {});
+            }
           }
           emitChangeEvent(ev);
           setLastEvent(ev);
@@ -994,6 +997,7 @@ export function WorkspaceProvider({
             setLastEvent(ev);
             setSseTick((t) => t + 1);
             void fetchWorkspaceShared().catch(() => {});
+            void apiRef.current.getUIPrefs().then((p) => setPrefs({ ...DEFAULT_PREFS, ...p })).catch(() => {});
           },
         },
       );

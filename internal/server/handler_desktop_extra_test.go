@@ -691,3 +691,140 @@ func TestHandleGetGraphUnified(t *testing.T) {
 		}
 	}
 }
+
+func TestUIPrefsSyncSplitAndTombstone(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.DataDir = dir
+
+	store, err := sqlite.Open(t.Context(), cfg.DBPath())
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.EnableSyncCapture(t.Context(), "dev_prefs_test"); err != nil {
+		t.Fatalf("EnableSyncCapture: %v", err)
+	}
+
+	ls, err := local.New(dir)
+	if err != nil {
+		t.Fatalf("local.New: %v", err)
+	}
+	broker := events.NewBroker()
+	blobSvc := blob.NewService(store, ls, cfg.MaxBlobBytes(), cfg.ThumbCacheDir(), cfg.ThumbCacheMB)
+	ops := noteops.NewService(store, broker)
+	srv := server.New(server.Dependencies{
+		Config:      cfg,
+		Store:       store,
+		Broker:      broker,
+		BlobService: blobSvc,
+		NoteOps:     ops,
+		Version:     "test",
+	})
+	h := srv.Handler()
+
+	doReq := func(method, body string) map[string]any {
+		t.Helper()
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, "/api/v1/ui-prefs", strings.NewReader(body))
+		} else {
+			r = httptest.NewRequest(method, "/api/v1/ui-prefs", nil)
+		}
+		r.Host = "127.0.0.1:5230"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s /api/v1/ui-prefs status=%d body=%s", method, w.Code, w.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode ui-prefs: %v", err)
+		}
+		return out
+	}
+
+	// Patch a mix of synced workspace prefs and device-local prefs.
+	got := doReq(http.MethodPatch, `{
+		"theme_mode": "dark",
+		"home_note_id": "note-home-1",
+		"page_width": "wide",
+		"note_page_widths": {"note-1": "full", "note-2": "wide"},
+		"shortcuts": {"new_note": "CmdOrCtrl+Shift+N"},
+		"sidebar_width": 310,
+		"sidebar_collapsed": false
+	}`)
+	if got["theme_mode"] != "dark" || got["home_note_id"] != "note-home-1" || got["page_width"] != "wide" {
+		t.Fatalf("unexpected synced prefs response: %+v", got)
+	}
+	if got["sidebar_width"] != float64(310) || got["sidebar_collapsed"] != false {
+		t.Fatalf("unexpected local prefs response: %+v", got)
+	}
+
+	// Verify synced keys landed in workspace_prefs + sync_outbox, while device-local keys did NOT.
+	wsPrefs, err := ops.ListWorkspacePrefs(t.Context())
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs: %v", err)
+	}
+	for _, wantKey := range []string{
+		"theme_mode",
+		"home_note_id",
+		"page_width",
+		"shortcuts",
+		"note_page_width:note-1",
+		"note_page_width:note-2",
+	} {
+		if _, ok := wsPrefs[wantKey]; !ok {
+			t.Fatalf("expected synced key %q in workspace_prefs, got %+v", wantKey, wsPrefs)
+		}
+	}
+	for _, localOnly := range []string{"sidebar_width", "sidebar_collapsed"} {
+		if _, ok := wsPrefs[localOnly]; ok {
+			t.Fatalf("device-local key %q must NOT be written to workspace_prefs", localOnly)
+		}
+	}
+
+	entries, err := store.ListSyncOutbox(t.Context(), 100)
+	if err != nil {
+		t.Fatalf("ListSyncOutbox: %v", err)
+	}
+	outboxKeys := map[string]db.SyncOpType{}
+	for _, e := range entries {
+		if e.EntityType == db.SyncEntityWorkspacePref {
+			outboxKeys[e.EntityID] = e.OpType
+		}
+	}
+	if outboxKeys["home_note_id"] != db.SyncOpUpsert || outboxKeys["note_page_width:note-1"] != db.SyncOpUpsert {
+		t.Fatalf("expected sync_outbox upserts for synced prefs, got %+v", outboxKeys)
+	}
+
+	// Clearing home_note_id and removing note-2 width must tombstone them in workspace_prefs.
+	afterDel := doReq(http.MethodPatch, `{"home_note_id": null, "note_page_widths": {"note-1": "standard"}}`)
+	if _, exists := afterDel["home_note_id"]; exists {
+		t.Fatalf("expected cleared home_note_id absent from effective prefs, got %+v", afterDel)
+	}
+	widths, _ := afterDel["note_page_widths"].(map[string]any)
+	if len(widths) != 1 || widths["note-1"] != "standard" {
+		t.Fatalf("unexpected note_page_widths after update: %+v", widths)
+	}
+
+	wsAfter, err := ops.ListWorkspacePrefs(t.Context())
+	if err != nil {
+		t.Fatalf("ListWorkspacePrefs after delete: %v", err)
+	}
+	if _, exists := wsAfter["home_note_id"]; exists {
+		t.Fatalf("expected home_note_id deleted from workspace_prefs")
+	}
+	if _, exists := wsAfter["note_page_width:note-2"]; exists {
+		t.Fatalf("expected note_page_width:note-2 deleted from workspace_prefs")
+	}
+
+	// Re-reading GET /api/v1/ui-prefs must match identically (no disk resurrection).
+	reloaded := doReq(http.MethodGet, "")
+	if _, exists := reloaded["home_note_id"]; exists {
+		t.Fatalf("home_note_id resurrected on GET: %+v", reloaded)
+	}
+	if reloaded["theme_mode"] != "dark" || reloaded["sidebar_width"] != float64(310) {
+		t.Fatalf("unexpected reloaded prefs: %+v", reloaded)
+	}
+}

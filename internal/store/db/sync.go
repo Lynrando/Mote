@@ -922,7 +922,8 @@ func (s *SQLStore) ResetSyncBookkeeping(ctx context.Context) error {
 // WithSyncReplayTx so zero tombstones are emitted and built-in system spaces remain intact.
 func (s *SQLStore) WipeNonBuiltinDataForSyncReplace(ctx context.Context, builtinPrefix string) error {
 	likePattern := builtinPrefix + "%"
-	skillPrefPattern := "skill_meta." + builtinPrefix + "%"
+	skillPrefDotPattern := "skill.meta." + builtinPrefix + "%"
+	skillPrefLegacyPattern := "skill_meta." + builtinPrefix + "%"
 	return s.WithSyncReplayTx(ctx, func(tx Tx) error {
 		stx := tx.(*sqlTx)
 		type stmt struct {
@@ -944,7 +945,7 @@ func (s *SQLStore) WipeNonBuiltinDataForSyncReplace(ctx context.Context, builtin
 			{`DELETE FROM databases WHERE id NOT LIKE ?`, []any{likePattern}},
 			{`DELETE FROM folders WHERE id NOT LIKE ?`, []any{likePattern}},
 			{`DELETE FROM blobs`, nil},
-			{`DELETE FROM workspace_prefs WHERE key NOT LIKE ? AND key <> 'inbox_policy'`, []any{skillPrefPattern}},
+			{`DELETE FROM workspace_prefs WHERE key NOT LIKE ? AND key NOT LIKE ? AND key NOT IN ('inbox.policy', 'inbox_policy')`, []any{skillPrefDotPattern, skillPrefLegacyPattern}},
 			{`DELETE FROM sync_outbox`, nil},
 			{`DELETE FROM sync_entity_state`, nil},
 			{`DELETE FROM sync_tombstones`, nil},

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -18,6 +19,37 @@ import (
 )
 
 var uiPrefsMu sync.Mutex
+
+// syncedUIPrefKeys lists UI preference keys that represent workspace-level or user-level
+// preferences synchronized across peers via the workspace_prefs table.
+// Device-local keys (sidebar_width, sidebar_collapsed, sidebar_hover_default_v1,
+// opaque_window, onboarding_completed, demo_seeded) remain in local ui_prefs.json only.
+var syncedUIPrefKeys = map[string]struct{}{
+	model.PrefKeyHomeNoteID:            {},
+	model.PrefKeyManualOrder:           {},
+	model.PrefKeyHomeViewMode:          {},
+	model.PrefKeyHomeSortMode:          {},
+	model.PrefKeyLastCodeLanguage:      {},
+	model.PrefKeyExpandedFolderIDs:     {},
+	model.PrefKeyRecentNoteIDs:         {},
+	model.PrefKeyThemeMode:             {},
+	model.PrefKeySurfaceMaterial:       {},
+	model.PrefKeyPaperWidth:            {},
+	model.PrefKeyPageWidth:             {},
+	model.PrefKeyLanguage:              {},
+	model.PrefKeyStartupOpen:           {},
+	model.PrefKeyBackspaceToTitle:      {},
+	model.PrefKeyQuickCreateDefault:    {},
+	model.PrefKeyLastCreatedKind:       {},
+	model.PrefKeyUIFontScale:           {},
+	model.PrefKeyCollectionDetailsOpen: {},
+	model.PrefKeyShortcuts:             {},
+}
+
+func isSyncedUIPrefKey(key string) bool {
+	_, ok := syncedUIPrefKeys[key]
+	return ok
+}
 
 func uiPrefsFilePath(dataDir string) string {
 	return filepath.Join(dataDir, "ui_prefs.json")
@@ -47,8 +79,8 @@ func defaultUIPrefsMap() map[string]any {
 	}
 }
 
-func readUIPrefsMap(dataDir string) map[string]any {
-	out := defaultUIPrefsMap()
+func readDiskUIPrefsRaw(dataDir string) map[string]any {
+	out := make(map[string]any)
 	if strings.TrimSpace(dataDir) == "" {
 		return out
 	}
@@ -64,6 +96,62 @@ func readUIPrefsMap(dataDir string) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+func readUIPrefsMap(dataDir string) map[string]any {
+	out := defaultUIPrefsMap()
+	for k, v := range readDiskUIPrefsRaw(dataDir) {
+		out[k] = v
+	}
+	return out
+}
+
+func overlaySyncedWorkspacePrefs(ctx context.Context, ops *noteops.Service, out map[string]any) {
+	if ops == nil {
+		return
+	}
+	wsPrefs, err := ops.ListWorkspacePrefs(ctx)
+	if err != nil || len(wsPrefs) == 0 {
+		return
+	}
+
+	var syncedWidths map[string]any
+	if existing, ok := out["note_page_widths"].(map[string]any); ok && len(existing) > 0 {
+		syncedWidths = make(map[string]any, len(existing))
+		for k, v := range existing {
+			syncedWidths[k] = v
+		}
+	}
+
+	for key, entry := range wsPrefs {
+		if strings.HasPrefix(key, model.PrefKeyNotePageWidthPrefix) {
+			noteID := strings.TrimSpace(strings.TrimPrefix(key, model.PrefKeyNotePageWidthPrefix))
+			if noteID == "" {
+				continue
+			}
+			var widthVal any
+			if err := json.Unmarshal([]byte(entry.ValueJSON), &widthVal); err == nil {
+				if s, ok := widthVal.(string); ok && s != "" {
+					if syncedWidths == nil {
+						syncedWidths = make(map[string]any)
+					}
+					syncedWidths[noteID] = s
+				}
+			}
+			continue
+		}
+		if !isSyncedUIPrefKey(key) {
+			continue
+		}
+		var parsed any
+		if err := json.Unmarshal([]byte(entry.ValueJSON), &parsed); err != nil {
+			continue
+		}
+		out[key] = parsed
+	}
+	if len(syncedWidths) > 0 {
+		out["note_page_widths"] = syncedWidths
+	}
 }
 
 func writeUIPrefsAtomic(dataDir string, prefs map[string]any) error {
@@ -95,10 +183,11 @@ func writeUIPrefsAtomic(dataDir string, prefs map[string]any) error {
 	return os.Rename(tmpName, uiPrefsFilePath(dataDir))
 }
 
-func (s *Server) handleGetUIPrefs(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGetUIPrefs(w http.ResponseWriter, r *http.Request) {
 	uiPrefsMu.Lock()
-	defer uiPrefsMu.Unlock()
 	prefs := readUIPrefsMap(s.cfg.DataDir)
+	uiPrefsMu.Unlock()
+	overlaySyncedWorkspacePrefs(r.Context(), s.noteOps, prefs)
 	writeJSON(w, http.StatusOK, prefs)
 }
 
@@ -108,21 +197,128 @@ func (s *Server) handlePatchUIPrefs(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	uiPrefsMu.Lock()
-	cur := readUIPrefsMap(s.cfg.DataDir)
-	for k, v := range patch {
-		if v == nil {
-			delete(cur, k)
-		} else {
-			cur[k] = v
+
+	var (
+		syncedUpserts []model.WorkspacePref
+		syncedDeletes []string
+	)
+	useSyncedStore := s.noteOps != nil
+
+	if useSyncedStore {
+		var existingWS map[string]model.WorkspacePref
+		if _, hasWidths := patch["note_page_widths"]; hasWidths {
+			existingWS, _ = s.noteOps.ListWorkspacePrefs(r.Context())
+		}
+		for k, v := range patch {
+			if k == "note_page_widths" {
+				if v == nil {
+					for ek := range existingWS {
+						if strings.HasPrefix(ek, model.PrefKeyNotePageWidthPrefix) {
+							syncedDeletes = append(syncedDeletes, ek)
+						}
+					}
+					continue
+				}
+				rawMap, ok := v.(map[string]any)
+				if !ok {
+					continue
+				}
+				desired := make(map[string]string, len(rawMap))
+				for rawNoteID, rawWidth := range rawMap {
+					nid := strings.TrimSpace(rawNoteID)
+					if nid == "" {
+						continue
+					}
+					widthStr, ok := rawWidth.(string)
+					widthStr = strings.TrimSpace(widthStr)
+					if !ok || widthStr == "" {
+						syncedDeletes = append(syncedDeletes, model.PrefKeyNotePageWidthPrefix+nid)
+						continue
+					}
+					desired[model.PrefKeyNotePageWidthPrefix+nid] = widthStr
+				}
+				for ek := range existingWS {
+					if strings.HasPrefix(ek, model.PrefKeyNotePageWidthPrefix) {
+						if _, keep := desired[ek]; !keep {
+							syncedDeletes = append(syncedDeletes, ek)
+						}
+					}
+				}
+				for prefKey, widthStr := range desired {
+					encoded, err := json.Marshal(widthStr)
+					if err != nil {
+						continue
+					}
+					syncedUpserts = append(syncedUpserts, model.WorkspacePref{
+						Key:       prefKey,
+						ValueJSON: string(encoded),
+					})
+				}
+				continue
+			}
+
+			if !isSyncedUIPrefKey(k) {
+				continue
+			}
+			if v == nil {
+				syncedDeletes = append(syncedDeletes, k)
+				continue
+			}
+			encoded, err := json.Marshal(v)
+			if err != nil {
+				continue
+			}
+			syncedUpserts = append(syncedUpserts, model.WorkspacePref{
+				Key:       k,
+				ValueJSON: string(encoded),
+			})
+		}
+
+		if len(syncedUpserts) > 0 || len(syncedDeletes) > 0 {
+			if _, err := s.noteOps.ApplyWorkspacePrefChanges(r.Context(), syncedUpserts, syncedDeletes); err != nil {
+				writeErrorJSON(w, http.StatusInternalServerError, "prefs_write_failed", err.Error())
+				return
+			}
 		}
 	}
-	err := writeUIPrefsAtomic(s.cfg.DataDir, cur)
+
+	uiPrefsMu.Lock()
+	diskRaw := readDiskUIPrefsRaw(s.cfg.DataDir)
+	diskDirty := false
+	for k, v := range patch {
+		if useSyncedStore && (isSyncedUIPrefKey(k) || k == "note_page_widths") {
+			// Remove migrated/deleted synced keys from disk so stale ui_prefs.json never shadows workspace_prefs.
+			if _, existed := diskRaw[k]; existed {
+				delete(diskRaw, k)
+				diskDirty = true
+			}
+			continue
+		}
+		if v == nil {
+			if _, existed := diskRaw[k]; existed {
+				delete(diskRaw, k)
+				diskDirty = true
+			}
+		} else {
+			diskRaw[k] = v
+			diskDirty = true
+		}
+	}
+	var writeErr error
+	if diskDirty {
+		writeErr = writeUIPrefsAtomic(s.cfg.DataDir, diskRaw)
+	}
+	effective := defaultUIPrefsMap()
+	for k, v := range diskRaw {
+		effective[k] = v
+	}
 	uiPrefsMu.Unlock()
-	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, "prefs_write_failed", err.Error())
+	if writeErr != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "prefs_write_failed", writeErr.Error())
 		return
 	}
+
+	overlaySyncedWorkspacePrefs(r.Context(), s.noteOps, effective)
 	if s.broker != nil {
 		s.broker.Publish(model.ChangeEvent{
 			Entity: "ui_prefs",
@@ -130,7 +326,7 @@ func (s *Server) handlePatchUIPrefs(w http.ResponseWriter, r *http.Request) {
 			Action: "upsert",
 		})
 	}
-	writeJSON(w, http.StatusOK, cur)
+	writeJSON(w, http.StatusOK, effective)
 }
 
 func (s *Server) handleGetVaults(w http.ResponseWriter, _ *http.Request) {

@@ -324,6 +324,29 @@ func isConcurrentEntityOp(entType db.SyncEntityType, entID, localHead string, op
 	return localHead == "" || !isCausalForward
 }
 
+// MergeHiddenAtFailClosed merges two hidden_at timestamps conservatively (fail-closed:
+// if either concurrent branch hid an item, the merged result remains hidden).
+func MergeHiddenAtFailClosed(local, remote *int64) *int64 {
+	return mergeHiddenAtFailClosed(local, remote)
+}
+
+// ApplyInboxGraduationPreference ensures explicit graduation out of Inbox wins over
+// a concurrent automated Inbox lifecycle sweep.
+func ApplyInboxGraduationPreference(local, remote model.Note, target *model.Note) bool {
+	return applyInboxGraduationPreference(local, remote, target)
+}
+
+// RebuildNoteLinksTx recomputes outgoing note_links for n inside tx from its ContentJSON.
+func RebuildNoteLinksTx(ctx context.Context, tx db.Tx, n model.Note, nowMs int64) error {
+	return rebuildNoteLinksTx(ctx, tx, n, nowMs)
+}
+
+// MergePropertyConfigOptions union-merges select/multi_select/status/Tags option sets across two
+// concurrent property definition configs without dropping options added on either side.
+func MergePropertyConfigOptions(localJSON, remoteJSON string, remoteWins bool) (string, bool) {
+	return mergePropertyConfigOptions(localJSON, remoteJSON, remoteWins)
+}
+
 func mergeHiddenAtFailClosed(local, remote *int64) *int64 {
 	switch {
 	case local == nil && remote == nil:
