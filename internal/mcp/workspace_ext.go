@@ -3,7 +3,6 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -20,12 +19,26 @@ import (
 // EngineExtras attaches optional non-noteops capabilities (blobs, sync, vaults, desktop deep links)
 // so MCP tools can manage the entire Mote application surface in both HTTP and direct stdio modes.
 type EngineExtras struct {
-	BlobService  *blob.Service
-	SyncStatusFn func() any
-	SyncNowFn    func(ctx context.Context) (any, error)
-	SyncGCFn     func(ctx context.Context, dryRun bool) (any, error)
-	DataDir      string
-	OpenURLFn    func(rawURL string) error
+	BlobService   *blob.Service
+	UploadManager *blob.UploadManager
+	PublicBaseURL string
+	SyncStatusFn  func() any
+	SyncNowFn     func(ctx context.Context) (any, error)
+	SyncGCFn      func(ctx context.Context, dryRun bool) (any, error)
+	DataDir       string
+	OpenURLFn     func(rawURL string) error
+}
+
+func (e *Engine) uploadManager() *blob.UploadManager {
+	if e.extras.UploadManager != nil {
+		return e.extras.UploadManager
+	}
+	e.uploadMgrMu.Lock()
+	defer e.uploadMgrMu.Unlock()
+	if e.fallbackUploadMgr == nil {
+		e.fallbackUploadMgr = blob.NewUploadManager(0, "")
+	}
+	return e.fallbackUploadMgr
 }
 
 // SetExtras configures optional host capabilities on the MCP Engine.
@@ -466,19 +479,35 @@ func (e *Engine) workspaceExtToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "upload_blob",
-			Description: "Upload an image/file attachment from a local file_path or base64 content into Mote's content-addressed local blob store.",
+			Description: "Upload an image or file into Mote's content-addressed blob store. Supports: (1) url (remote http/https image URL), (2) base64 (small files <= 100 KB; accepts raw base64 or data:...;base64,...), (3) chunked base64 (chunk_base64 + sequential chunk_index starting at 0, pass upload_id on subsequent chunks, set final=true on last chunk), or (4) file_path (local Mote server only). For large local files when shell/HTTP upload is available, prefer create_blob_upload_url for direct binary HTTP PUT/multipart upload without base64.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"file_path":    map[string]any{"type": "string", "description": "Absolute local file path to upload"},
-					"base64":       map[string]any{"type": "string", "description": "Alternative base64-encoded binary content"},
-					"content_type": map[string]any{"type": "string", "description": "MIME type (e.g. image/png)"},
+					"url":          map[string]any{"type": "string", "description": "Remote http(s):// image URL to download and localize"},
+					"file_path":    map[string]any{"type": "string", "description": "Absolute local file path to upload (local server only)"},
+					"base64":       map[string]any{"type": "string", "description": "Single-shot base64 binary content (best for small files <= 100 KB)"},
+					"upload_id":    map[string]any{"type": "string", "description": "Chunked upload session ID returned by chunk 0"},
+					"chunk_base64": map[string]any{"type": "string", "description": "Base64-encoded slice for multi-step chunked upload"},
+					"chunk_index":  map[string]any{"type": "integer", "description": "Zero-based sequential chunk index (0, 1, 2, ...)"},
+					"final":        map[string]any{"type": "boolean", "description": "Set true on the last chunk (or alone with upload_id) to finalize and store the blob"},
+					"content_type": map[string]any{"type": "string", "description": "Optional MIME type (e.g. image/png, image/webp); auto-detected if omitted"},
+				},
+			},
+		},
+		{
+			Name:        "create_blob_upload_url",
+			Description: "Generate a short-lived (5 min), single-use HTTP upload URL for uploading large local images or files directly via HTTP PUT (raw binary) or POST (multipart/form-data field 'file') without sending base64 in tool arguments. Upload the binary file to upload_url and use the returned /api/v1/blobs/<sha256> URL inside notes.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"content_type": map[string]any{"type": "string", "description": "Optional MIME type hint (e.g. image/png, image/jpeg, image/webp, application/pdf)"},
+					"filename":     map[string]any{"type": "string", "description": "Optional filename hint (e.g. diagram.png)"},
 				},
 			},
 		},
 		{
 			Name:        "fetch_blob_url",
-			Description: "Download and localize a remote image URL into Mote's content-addressed local blob store.",
+			Description: "Download and localize a remote http(s) image URL into Mote's content-addressed blob store. For local files, use create_blob_upload_url (direct HTTP PUT/multipart) or chunked upload_blob.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -994,30 +1023,116 @@ func (e *Engine) handleWorkspaceExtToolCall(ctx context.Context, reqID json.RawM
 			return toolResp(reqID, nil, fmt.Errorf("blob service unavailable")), true
 		}
 		var a struct {
+			URL         string `json:"url"`
 			FilePath    string `json:"file_path"`
 			Base64      string `json:"base64"`
+			UploadID    string `json:"upload_id"`
+			ChunkBase64 string `json:"chunk_base64"`
+			ChunkIndex  int    `json:"chunk_index"`
+			Final       bool   `json:"final"`
 			ContentType string `json:"content_type"`
 		}
 		if err := json.Unmarshal(rawArgs, &a); err != nil {
 			return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
 		}
+		// Mode 1: Disk-backed chunked base64 upload (for pure-MCP clients uploading larger binaries).
+		if strings.TrimSpace(a.UploadID) != "" || strings.TrimSpace(a.ChunkBase64) != "" || a.Final {
+			mgr := e.uploadManager()
+			uploadID := strings.TrimSpace(a.UploadID)
+			ct := strings.TrimSpace(a.ContentType)
+			var progress blob.ChunkAppendResult
+			if strings.TrimSpace(a.ChunkBase64) != "" || uploadID == "" {
+				decoded, detectedCT, decErr := blob.DecodeBase64Payload(a.ChunkBase64, ct)
+				if decErr != nil {
+					return toolResp(reqID, nil, fmt.Errorf("invalid chunk_base64: %w", decErr)), true
+				}
+				ct = detectedCT
+				if len(decoded) == 0 && !a.Final {
+					return errorResp(reqID, ErrCodeInvalidParams, "chunk_base64 is required when final is false"), true
+				}
+				if len(decoded) > 0 || uploadID == "" {
+					var appErr error
+					progress, appErr = mgr.AppendChunk(uploadID, a.ChunkIndex, decoded, ct)
+					if appErr != nil {
+						return toolResp(reqID, nil, appErr), true
+					}
+					uploadID = progress.UploadID
+				}
+			}
+			if !a.Final {
+				return toolResp(reqID, progress, nil), true
+			}
+			res, finErr := mgr.FinalizeChunkSession(ctx, e.extras.BlobService, uploadID, ct)
+			return toolResp(reqID, res, finErr), true
+		}
+		// Mode 2: Remote image URL localization.
+		if strings.TrimSpace(a.URL) != "" {
+			res, err := e.extras.BlobService.FetchURL(ctx, a.URL)
+			return toolResp(reqID, res, err), true
+		}
+		// Mode 3: Local file path (local server only) or single-shot base64.
 		var data []byte
 		var err error
+		ct := strings.TrimSpace(a.ContentType)
 		if strings.TrimSpace(a.FilePath) != "" {
 			data, err = os.ReadFile(a.FilePath)
 			if err != nil {
 				return toolResp(reqID, nil, err), true
 			}
 		} else if strings.TrimSpace(a.Base64) != "" {
-			data, err = base64.StdEncoding.DecodeString(a.Base64)
+			data, ct, err = blob.DecodeBase64Payload(a.Base64, ct)
 			if err != nil {
 				return toolResp(reqID, nil, err), true
 			}
 		} else {
-			return errorResp(reqID, ErrCodeInvalidParams, "file_path or base64 is required"), true
+			return errorResp(reqID, ErrCodeInvalidParams, "provide url, chunk_base64, base64, or file_path (or call create_blob_upload_url for direct HTTP upload)"), true
 		}
-		res, err := e.extras.BlobService.Upload(ctx, a.ContentType, bytes.NewReader(data), nil, nil)
+		res, err := e.extras.BlobService.Upload(ctx, ct, bytes.NewReader(data), nil, nil)
 		return toolResp(reqID, res, err), true
+
+	case "create_blob_upload_url":
+		if e.extras.BlobService == nil {
+			return toolResp(reqID, nil, fmt.Errorf("blob service unavailable")), true
+		}
+		var a struct {
+			ContentType string `json:"content_type"`
+			Filename    string `json:"filename"`
+		}
+		if len(bytes.TrimSpace(rawArgs)) > 0 {
+			if err := json.Unmarshal(rawArgs, &a); err != nil {
+				return errorResp(reqID, ErrCodeInvalidParams, err.Error()), true
+			}
+		}
+		baseURL := RequestBaseURLFromContext(ctx)
+		if baseURL == "" {
+			baseURL = strings.TrimRight(strings.TrimSpace(e.extras.PublicBaseURL), "/")
+		}
+		if baseURL == "" {
+			return toolResp(reqID, nil, fmt.Errorf("HTTP upload URL is unavailable in stdio mode; use upload_blob with file_path, url, or chunk_base64")), true
+		}
+		ticket, err := e.uploadManager().CreateTicket("", a.ContentType, a.Filename)
+		if err != nil {
+			return toolResp(reqID, nil, err), true
+		}
+		uploadURL := baseURL + "/api/v1/blobs/upload/" + ticket.Token
+		ctHint := strings.TrimSpace(a.ContentType)
+		if ctHint == "" {
+			ctHint = "application/octet-stream"
+		}
+		fileHint := strings.TrimSpace(a.Filename)
+		if fileHint == "" {
+			fileHint = "image.png"
+		}
+		return toolResp(reqID, map[string]any{
+			"upload_url":         uploadURL,
+			"method":             "PUT",
+			"accepts":            []string{"PUT (raw binary body)", "POST (multipart/form-data field 'file' or raw binary body)"},
+			"content_type":       ctHint,
+			"max_bytes":          ticket.MaxBytes,
+			"expires_in_seconds": int(blob.UploadTicketTTL / 1e9),
+			"expires_at":         ticket.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
+			"curl_example":       fmt.Sprintf("curl -sS -X PUT --data-binary @%s -H 'Content-Type: %s' '%s'", fileHint, ctHint, uploadURL),
+		}, nil), true
 
 	case "fetch_blob_url":
 		if e.extras.BlobService == nil {

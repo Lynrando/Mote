@@ -15,6 +15,29 @@ import (
 )
 
 func (s *Server) handleBlobUpload(w http.ResponseWriter, r *http.Request) {
+	s.streamBlobUpload(w, r, "", s.cfg.MaxBlobBytes())
+}
+
+// handleBlobTicketUpload accepts a single-use capability-signed HTTP upload (raw PUT/POST or multipart/form-data)
+// minted via MCP create_blob_upload_url so external tools can stream large binaries directly without base64.
+func (s *Server) handleBlobTicketUpload(w http.ResponseWriter, r *http.Request) {
+	if s.blobSvc == nil || s.uploadMgr == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "blob service unavailable")
+		return
+	}
+	ticket, ok := s.uploadMgr.ConsumeTicket(r.PathValue("ticket"))
+	if !ok {
+		writeErrorJSON(w, http.StatusUnauthorized, "invalid_upload_ticket", blob.ErrInvalidUploadTicket.Error())
+		return
+	}
+	maxBytes := ticket.MaxBytes
+	if maxBytes <= 0 || maxBytes > s.cfg.MaxBlobBytes() {
+		maxBytes = s.cfg.MaxBlobBytes()
+	}
+	s.streamBlobUpload(w, r, ticket.ContentType, maxBytes)
+}
+
+func (s *Server) streamBlobUpload(w http.ResponseWriter, r *http.Request, fallbackContentType string, maxBytes int64) {
 	if s.blobSvc == nil {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "unavailable", "blob service unavailable")
 		return
@@ -32,7 +55,9 @@ func (s *Server) handleBlobUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	maxBytes := s.cfg.MaxBlobBytes()
+	if maxBytes <= 0 {
+		maxBytes = s.cfg.MaxBlobBytes()
+	}
 	var (
 		reader      io.Reader
 		contentType string
@@ -79,6 +104,9 @@ func (s *Server) handleBlobUpload(w http.ResponseWriter, r *http.Request) {
 	} else {
 		reader = http.MaxBytesReader(w, r.Body, maxBytes+1)
 		contentType = ctHeader
+	}
+	if strings.TrimSpace(contentType) == "" || strings.EqualFold(strings.TrimSpace(contentType), "application/x-www-form-urlencoded") {
+		contentType = fallbackContentType
 	}
 
 	res, err := s.blobSvc.Upload(r.Context(), contentType, reader, width, height)

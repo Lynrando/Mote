@@ -16,6 +16,7 @@ import (
 
 	"github.com/Lynrando/Mote/internal/export"
 	"github.com/Lynrando/Mote/internal/model"
+	"github.com/Lynrando/Mote/internal/service/blob"
 	"github.com/Lynrando/Mote/internal/service/events"
 	"github.com/Lynrando/Mote/internal/service/noteops"
 )
@@ -238,6 +239,9 @@ type Engine struct {
 
 	subMu sync.RWMutex
 	subs  map[string]map[string]string
+
+	uploadMgrMu       sync.Mutex
+	fallbackUploadMgr *blob.UploadManager
 }
 
 // NewEngine constructs an MCP protocol engine backed by noteops.Service.

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -1278,6 +1279,137 @@ func TestWhiteboardAttachDetachRESTAndServerInfoLifecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(cfg.ServerInfoPath()); !os.IsNotExist(err) {
 		t.Fatalf("expected server.json removed after graceful shutdown, stat err=%v", err)
+	}
+}
+
+func TestMCPPresignedBlobUploadChunkedAndURL(t *testing.T) {
+	_, ts := setupTestServer(t)
+
+	// Generate a valid 16x12 PNG in memory.
+	img := image.NewRGBA(image.Rect(0, 0, 16, 12))
+	img.Set(0, 0, color.RGBA{R: 12, G: 120, B: 240, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	pngBytes := pngBuf.Bytes()
+
+	callMCP := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		resp := doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/mcp", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      name,
+				"arguments": args,
+			},
+		})
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("MCP %s status=%d", name, resp.StatusCode)
+		}
+		var env struct {
+			Error  any `json:"error"`
+			Result struct {
+				IsError           bool           `json:"isError"`
+				StructuredContent map[string]any `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+			t.Fatalf("decode MCP %s: %v", name, err)
+		}
+		if env.Error != nil || env.Result.IsError {
+			t.Fatalf("MCP %s returned error: %+v", name, env)
+		}
+		return env.Result.StructuredContent
+	}
+
+	// 1. One-time presigned HTTP PUT upload URL
+	ticketRes := callMCP("create_blob_upload_url", map[string]any{
+		"content_type": "image/png",
+		"filename":     "diagram.png",
+	})
+	uploadURL, _ := ticketRes["upload_url"].(string)
+	if !strings.HasPrefix(uploadURL, ts.URL+"/api/v1/blobs/upload/mote_up_") {
+		t.Fatalf("unexpected upload_url: %q", uploadURL)
+	}
+
+	putReq, _ := http.NewRequest(http.MethodPut, uploadURL, bytes.NewReader(pngBytes))
+	putReq.Header.Set("Content-Type", "image/png")
+	putResp, err := ts.Client().Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT presigned upload: %v", err)
+	}
+	var putBlob blob.UploadResult
+	_ = json.NewDecoder(putResp.Body).Decode(&putBlob)
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusCreated || putBlob.SHA256 == "" || putBlob.Width == nil || *putBlob.Width != 16 {
+		t.Fatalf("PUT presigned upload failed: status=%d blob=%+v", putResp.StatusCode, putBlob)
+	}
+
+	// Reusing the same one-time URL MUST be rejected (401)
+	reuseReq, _ := http.NewRequest(http.MethodPut, uploadURL, bytes.NewReader(pngBytes))
+	reuseResp, err := ts.Client().Do(reuseReq)
+	if err != nil {
+		t.Fatalf("PUT reuse: %v", err)
+	}
+	_ = reuseResp.Body.Close()
+	if reuseResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("reused ticket expected 401, got %d", reuseResp.StatusCode)
+	}
+
+	// 2. Multipart POST to a second presigned upload URL
+	ticket2 := callMCP("create_blob_upload_url", map[string]any{"filename": "photo.png"})
+	uploadURL2, _ := ticket2["upload_url"].(string)
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("file", "photo.png")
+	_, _ = fw.Write(pngBytes)
+	_ = mw.Close()
+	postReq, _ := http.NewRequest(http.MethodPost, uploadURL2, &mp)
+	postReq.Header.Set("Content-Type", mw.FormDataContentType())
+	postResp, err := ts.Client().Do(postReq)
+	if err != nil {
+		t.Fatalf("POST multipart presigned upload: %v", err)
+	}
+	var postBlob blob.UploadResult
+	_ = json.NewDecoder(postResp.Body).Decode(&postBlob)
+	_ = postResp.Body.Close()
+	if postResp.StatusCode != http.StatusCreated || postBlob.SHA256 != putBlob.SHA256 {
+		t.Fatalf("multipart presigned upload mismatch: status=%d blob=%+v", postResp.StatusCode, postBlob)
+	}
+
+	// 3. Chunked base64 upload via upload_blob (chunk 0 -> chunk 1 final=true)
+	mid := len(pngBytes) / 2
+	c0 := callMCP("upload_blob", map[string]any{
+		"chunk_base64": base64.StdEncoding.EncodeToString(pngBytes[:mid]),
+		"chunk_index":  0,
+		"content_type": "image/png",
+	})
+	uid, _ := c0["upload_id"].(string)
+	if uid == "" || c0["completed"] != false {
+		t.Fatalf("unexpected chunk 0 progress: %+v", c0)
+	}
+	c1 := callMCP("upload_blob", map[string]any{
+		"upload_id":    uid,
+		"chunk_base64": base64.StdEncoding.EncodeToString(pngBytes[mid:]),
+		"chunk_index":  1,
+		"final":        true,
+	})
+	if c1["sha256"] != putBlob.SHA256 || c1["url"] != "/api/v1/blobs/"+putBlob.SHA256 {
+		t.Fatalf("chunked upload sha mismatch: got %+v want %s", c1, putBlob.SHA256)
+	}
+
+	// 4. Direct URL mode on upload_blob
+	remoteImg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer remoteImg.Close()
+	urlRes := callMCP("upload_blob", map[string]any{"url": remoteImg.URL + "/pic.png"})
+	if urlRes["sha256"] != putBlob.SHA256 {
+		t.Fatalf("upload_blob(url) sha mismatch: got %+v want %s", urlRes, putBlob.SHA256)
 	}
 }
 

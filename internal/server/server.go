@@ -44,6 +44,7 @@ type Server struct {
 	store           db.Store
 	broker          *events.Broker
 	blobSvc         *blob.Service
+	uploadMgr       *blob.UploadManager
 	noteOps         *noteops.Service
 	desktopSettings *config.DesktopSettingsStore
 	syncMgr         *syncfolder.Manager
@@ -106,6 +107,7 @@ func New(deps Dependencies) *Server {
 		store:                deps.Store,
 		broker:               deps.Broker,
 		blobSvc:              deps.BlobService,
+		uploadMgr:            blob.NewUploadManager(deps.Config.MaxBlobBytes(), ""),
 		noteOps:              ops,
 		desktopSettings:      desktopSettings,
 		syncMgr:              deps.SyncManager,
@@ -124,8 +126,9 @@ func New(deps Dependencies) *Server {
 			dataDir = deps.Config.DataDir
 		}
 		ext := mcp.EngineExtras{
-			BlobService: deps.BlobService,
-			DataDir:     dataDir,
+			BlobService:   deps.BlobService,
+			UploadManager: s.uploadMgr,
+			DataDir:       dataDir,
 			OpenURLFn: func(rawURL string) error {
 				if fn := s.getDesktopOpenURLHandler(); fn != nil {
 					return fn(rawURL)
@@ -405,8 +408,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/import/markdown", s.handleImportMarkdown)
 	mux.HandleFunc("POST /api/v1/demo/seed", s.handleSeedDemo)
 
-	// Content-addressed local blobs & external image localization
+	// Content-addressed local blobs, one-time upload tickets & external image localization
 	mux.HandleFunc("POST /api/v1/blobs", s.handleBlobUpload)
+	mux.HandleFunc("PUT /api/v1/blobs/upload/{ticket}", s.handleBlobTicketUpload)
+	mux.HandleFunc("POST /api/v1/blobs/upload/{ticket}", s.handleBlobTicketUpload)
 	mux.HandleFunc("POST /api/v1/blobs/fetch-url", s.handleBlobFetchURL)
 	mux.HandleFunc("GET /api/v1/blobs/{sha256}", s.handleBlobGet)
 

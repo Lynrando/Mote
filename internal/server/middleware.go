@@ -199,6 +199,11 @@ func SessionTokenMiddleware(token string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
+			// One-time capability-signed upload URLs authenticate via their single-use ticket.
+			if (r.Method == http.MethodPut || r.Method == http.MethodPost) && strings.HasPrefix(r.URL.Path, "/api/v1/blobs/upload/") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			got := strings.TrimSpace(r.Header.Get("X-Mote-Token"))
 			if got == "" {
 				got = strings.TrimSpace(r.URL.Query().Get("token"))

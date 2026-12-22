@@ -207,6 +207,40 @@ func (h *HTTPHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type mcpBaseURLCtxKey struct{}
+
+// WithRequestBaseURL attaches the public HTTP base URL (e.g. "http://127.0.0.1:15230") to ctx
+// so MCP tools such as create_blob_upload_url can construct directly usable upload URLs.
+func WithRequestBaseURL(ctx context.Context, baseURL string) context.Context {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpBaseURLCtxKey{}, trimmed)
+}
+
+// RequestBaseURLFromContext extracts the public HTTP base URL attached to ctx, if any.
+func RequestBaseURLFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mcpBaseURLCtxKey{}).(string)
+	return strings.TrimRight(strings.TrimSpace(v), "/")
+}
+
+func deriveRequestBaseURL(r *http.Request) string {
+	if r == nil || strings.TrimSpace(r.Host) == "" {
+		return ""
+	}
+	scheme := "http"
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		scheme = strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0]))
+	} else if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + strings.TrimSpace(r.Host)
+}
+
 func (h *HTTPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 	if !IsJSONContentType(r.Header.Get("Content-Type")) {
 		writeHTTPJSON(w, http.StatusUnsupportedMediaType, map[string]any{
@@ -247,11 +281,15 @@ func (h *HTTPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		responses := make([]*RPCResponse, 0, len(batch))
+		baseCtx := r.Context()
+		if RequestBaseURLFromContext(baseCtx) == "" {
+			baseCtx = WithRequestBaseURL(baseCtx, deriveRequestBaseURL(r))
+		}
 		for _, req := range batch {
 			if (req.Method == "initialize" || req.Method == "resources/subscribe") && sessionID == "" {
 				sessionID = h.createSession()
 			}
-			reqCtx := WithSessionID(r.Context(), sessionID)
+			reqCtx := WithSessionID(baseCtx, sessionID)
 			if resp := h.engine.HandleRequest(reqCtx, req); resp != nil {
 				responses = append(responses, resp)
 			}
@@ -281,6 +319,9 @@ func (h *HTTPHandler) handlePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqCtx := WithSessionID(r.Context(), sessionID)
+	if RequestBaseURLFromContext(reqCtx) == "" {
+		reqCtx = WithRequestBaseURL(reqCtx, deriveRequestBaseURL(r))
+	}
 	resp := h.engine.HandleRequest(reqCtx, req)
 	if resp == nil {
 		w.WriteHeader(http.StatusAccepted)

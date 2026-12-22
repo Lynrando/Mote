@@ -86,8 +86,8 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 130 {
-		t.Fatalf("expected 130 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != 131 {
+		t.Fatalf("expected 131 MCP tools, got %d", len(toolsPayload.Tools))
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
@@ -538,8 +538,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 130 {
-		t.Fatalf("expected 130 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != 131 {
+		t.Fatalf("expected 131 tools in RunStdioDirect, got %d", len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID
