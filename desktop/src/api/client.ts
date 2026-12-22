@@ -88,7 +88,7 @@ export class MoteApiClient {
 
   blobUrl(sha256: string, thumb?: number): string {
     const params = new URLSearchParams();
-    if (thumb) params.set('thumb', `w${thumb}`);
+    if (thumb && thumb > 0) params.set('thumb', thumb <= 400 ? 'w400' : 'w800');
     if (this.token) params.set('token', this.token);
     const qs = params.toString();
     return `${this.baseUrl}/api/v1/blobs/${encodeURIComponent(sha256)}${qs ? `?${qs}` : ''}`;

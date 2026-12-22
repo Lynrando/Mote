@@ -2131,14 +2131,8 @@ export default function CollectionView({
                     }`}
                   >
                     <div>
-                      {/* Inset Cover image ONLY when record explicitly has a cover */}
-                      {rec.cover_blob_hash && (
-                        <div className="mb-2.5 h-[112px] overflow-hidden rounded-[14px] border-[0.5px] border-[var(--mote-border)]">
-                          <img src={api.blobUrl(rec.cover_blob_hash, 400)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                        </div>
-                      )}
                       <div className="truncate text-[14px] font-semibold text-[var(--mote-fg)]">{rec.title || 'Untitled'}</div>
-                      {!rec.cover_blob_hash && rec.excerpt && (
+                      {rec.excerpt && (
                         <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--mote-muted)]">{rec.excerpt}</p>
                       )}
                       <div className="mt-2 flex flex-wrap gap-1">

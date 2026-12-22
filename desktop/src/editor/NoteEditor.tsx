@@ -126,7 +126,6 @@ export default function NoteEditor({
   const [showDelayedLoading, setShowDelayedLoading] = useState(false);
   const [savingState, setSavingState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
-  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const quickCreateRef = useRef<HTMLDivElement | null>(null);
 
   // Panels, modes & overlays
@@ -1137,29 +1136,6 @@ export default function NoteEditor({
     }
   };
 
-  const handleUploadCover = async (file: File) => {
-    try {
-      const up = await api.uploadBlob(file, file.name);
-      const updated = await api.updateNote(noteId, { cover_blob_hash: up.sha256 });
-      setNote(updated);
-      setNoteCached(updated);
-      await refreshWorkspace();
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Cover upload failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
-  };
-
-  const handleRemoveCover = async () => {
-    try {
-      const updated = await api.updateNote(noteId, { cover_blob_hash: '' });
-      setNote(updated);
-      setNoteCached(updated);
-      await refreshWorkspace();
-    } catch (err) {
-      pushToast({ kind: 'error', message: `Remove cover failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
-  };
-
   const previewDiffLines = useMemo(() => {
     if (!previewRev || !previewDiffMode) return [];
     return computeLineDiff(previewRev.plain_text || '', note?.plain_text || '');
@@ -1586,46 +1562,6 @@ export default function NoteEditor({
           }}
           className={`mx-auto w-full ${maxWidthClass} ${!compact ? 'mote-doc-in' : ''}`}
         >
-          <input
-            ref={coverInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (f) void handleUploadCover(f);
-            }}
-          />
-          {/* Optional Cover Banner (only shown when note explicitly has a cover image) */}
-          {!compact && note?.cover_blob_hash && (
-            <div className="group/cover relative mb-5 h-44 w-full overflow-hidden rounded-[22px] border border-[var(--mote-border)]">
-              <img
-                src={api.blobUrl(note.cover_blob_hash)}
-                alt=""
-                className="h-full w-full object-cover"
-              />
-              {!previewRev && (
-                <div className="mote-no-print absolute right-3 bottom-3 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/cover:opacity-100">
-                  <button
-                    type="button"
-                    onClick={() => coverInputRef.current?.click()}
-                    className="mote-glass rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer"
-                  >
-                    Change cover
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveCover()}
-                    className="mote-glass rounded-full px-3 py-1 text-[11px] font-medium text-[var(--mote-danger)] cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Document Title (auto-wrapping 34px Bold full page; auto-wrapping 24px Bold in Side-Peek) */}
           {compact ? (
             <textarea

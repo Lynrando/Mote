@@ -197,7 +197,7 @@ export const HomeFolderCard = React.memo(function HomeFolderCard({
                         maxBlocks={6}
                         compact
                         isDark={isDark}
-                        blobUrl={(sha) => blobUrl(sha, 240)}
+                        blobUrl={(sha) => blobUrl(sha, 400)}
                       />
                     </div>
                   ) : stats.previewExcerpt ? (
@@ -630,10 +630,6 @@ export const HomeNoteCard = React.memo(function HomeNoteCard({
   const visibleTags = (n.tags || []).slice(0, 2);
   const extraTags = Math.max(0, (n.tags || []).length - 2);
   const previewBlocks = preview?.blocks || [];
-  const coverHash = n.cover_blob_hash || preview?.cover_blob_hash || '';
-  const coverAlreadyInBlocks =
-    Boolean(coverHash) && previewBlocks.some((b) => b.kind === 'image' && b.blob_hash === coverHash);
-  const showCover = Boolean(coverHash && !coverAlreadyInBlocks);
 
   return (
     <div
@@ -672,14 +668,6 @@ export const HomeNoteCard = React.memo(function HomeNoteCard({
           )}
         </div>
 
-        {showCover && (
-          <img
-            src={blobUrl(coverHash, 320)}
-            alt=""
-            loading="lazy"
-            className="h-[54px] w-full shrink-0 rounded-[6px] border-[0.5px] border-[var(--mote-border)] object-cover"
-          />
-        )}
         <div data-mote-card-preview className="mote-card-fade min-h-0 flex-1 overflow-hidden">
           {previewBlocks.length > 0 ? (
             <MiniNotePreview
@@ -687,7 +675,7 @@ export const HomeNoteCard = React.memo(function HomeNoteCard({
               maxBlocks={9}
               compact={false}
               isDark={isDark}
-              blobUrl={(sha) => blobUrl(sha, 320)}
+              blobUrl={(sha) => blobUrl(sha, 400)}
             />
           ) : n.excerpt ? (
             <p className="m-0 text-[9px] leading-[13.5px] text-[var(--mote-muted)]">{n.excerpt}</p>

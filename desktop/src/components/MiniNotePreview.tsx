@@ -700,6 +700,39 @@ export interface MiniNotePreviewProps {
   blobUrl: (sha256: string) => string;
 }
 
+function MiniPreviewImage({
+  blobHash,
+  blobUrl,
+  compact,
+}: {
+  blobHash?: string;
+  blobUrl: (sha256: string) => string;
+  compact: boolean;
+}) {
+  const src = blobHash ? blobUrl(blobHash) : '';
+  const [failedSrc, setFailedSrc] = useState('');
+  const showImage = Boolean(src) && failedSrc !== src;
+  const hCls = compact ? 'h-[30px]' : 'h-[54px]';
+  return (
+    <div
+      className={`flex w-full shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] ${hCls}`}
+    >
+      {showImage ? (
+        <img
+          key={src}
+          src={src}
+          alt=""
+          loading="lazy"
+          onError={() => setFailedSrc(src)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <ImageIcon className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
+      )}
+    </div>
+  );
+}
+
 export const MiniNotePreview = React.memo(function MiniNotePreview({
   blocks,
   maxBlocks = 9,
@@ -889,19 +922,7 @@ export const MiniNotePreview = React.memo(function MiniNotePreview({
           }
 
           case 'image': {
-            const hCls = compact ? 'h-[30px]' : 'h-[54px]';
-            return (
-              <div
-                key={i}
-                className={`flex w-full shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] ${hCls}`}
-              >
-                {b.blob_hash ? (
-                  <img src={blobUrl(b.blob_hash)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                ) : (
-                  <ImageIcon className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-                )}
-              </div>
-            );
+            return <MiniPreviewImage key={i} blobHash={b.blob_hash} blobUrl={blobUrl} compact={compact} />;
           }
 
           case 'math': {
