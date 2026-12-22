@@ -712,23 +712,29 @@ function MiniPreviewImage({
   const src = blobHash ? blobUrl(blobHash) : '';
   const [failedSrc, setFailedSrc] = useState('');
   const showImage = Boolean(src) && failedSrc !== src;
-  const hCls = compact ? 'h-[30px]' : 'h-[54px]';
-  return (
-    <div
-      className={`flex w-full shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] ${hCls}`}
-    >
-      {showImage ? (
-        <img
-          key={src}
-          src={src}
-          alt=""
-          loading="lazy"
-          onError={() => setFailedSrc(src)}
-          className="h-full w-full object-cover"
-        />
-      ) : (
+  if (!showImage) {
+    const fallbackH = compact ? 'h-[28px]' : 'h-[44px]';
+    return (
+      <div
+        className={`flex w-full shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] ${fallbackH}`}
+      >
         <ImageIcon className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
-      )}
+      </div>
+    );
+  }
+  const imgCls = compact
+    ? 'block max-h-[56px] w-auto max-w-full rounded-[4px] border border-[var(--mote-border)] object-contain'
+    : 'block max-h-[120px] w-auto max-w-full rounded-[6px] border border-[var(--mote-border)] object-contain';
+  return (
+    <div className="flex w-full shrink-0 justify-center">
+      <img
+        key={src}
+        src={src}
+        alt=""
+        loading="lazy"
+        onError={() => setFailedSrc(src)}
+        className={imgCls}
+      />
     </div>
   );
 }
