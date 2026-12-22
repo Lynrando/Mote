@@ -1030,4 +1030,127 @@ describe('Mote Electron Frontend Core', () => {
       Object.defineProperty(window, 'moteDesktop', { value: prevDesktop, configurable: true, writable: true });
     }
   });
+
+  it('constrains .mote-collapse grid column width so long sidebar titles truncate cleanly instead of hard-clipping', () => {
+    const moteCss = fs.readFileSync(path.resolve(__dirname, 'styles/mote.css'), 'utf8');
+    const collapseBlock = moteCss.slice(moteCss.indexOf('.mote-collapse {'), moteCss.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(collapseBlock).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(collapseBlock).toContain('min-width: 0');
+    expect(moteCss).toContain('.mote-sidebar-feather-sm');
+    expect(moteCss).toContain('.mote-sidebar-feather-wide');
+
+    const sidebarSrc = fs.readFileSync(path.resolve(__dirname, 'components/Sidebar.tsx'), 'utf8');
+    expect(sidebarSrc).toContain('overflow-x-hidden');
+    expect(sidebarSrc).toContain('setTitleIfTruncated');
+  });
+
+  it('respects Page Width (global and per-note) inside PinnedNoteShell while keeping Side-Peek compact width unchanged', async () => {
+    const mainSrc = fs.readFileSync(path.resolve(__dirname, 'main.tsx'), 'utf8');
+    expect(mainSrc).toContain('<NoteEditor noteId={noteId} compact respectPageWidth onStatusChange={setStatus} />');
+
+    const noteEditorSrc = fs.readFileSync(path.resolve(__dirname, 'editor/NoteEditor.tsx'), 'utf8');
+    expect(noteEditorSrc).toContain('const applyPageWidth = respectPageWidth ?? !compact;');
+
+    const { default: NoteEditor } = await import('./editor/NoteEditor');
+    const { WorkspaceProvider } = await import('./state/useWorkspace');
+
+    let currentPrefs: Record<string, unknown> = {
+      page_width: 'standard',
+      note_page_widths: {},
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/ui-prefs')) {
+        return new Response(JSON.stringify(currentPrefs), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/workspace')) {
+        return new Response(
+          JSON.stringify({
+            folders: [],
+            notes: [{ id: 'n-pin', title: 'Pinned Note', folder_id: null, pinned: false, tags: [], created_at: 1, updated_at: 1 }],
+            databases: [],
+            whiteboards: [],
+            deleted_whiteboards: [],
+            property_values: [],
+            comment_counts: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/notes/n-pin')) {
+        return new Response(
+          JSON.stringify({
+            id: 'n-pin',
+            title: 'Pinned Note',
+            content_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello pinned' }] }] },
+            tags: [],
+            created_at: 1,
+            updated_at: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      // 1. Pinned note with global page_width='standard' -> max-w-[740px]
+      const r1 = render(
+        <WorkspaceProvider apiBaseUrl="http://127.0.0.1:15230">
+          <NoteEditor noteId="n-pin" compact respectPageWidth />
+        </WorkspaceProvider>,
+      );
+      await waitFor(() => {
+        const stage = r1.container.querySelector('[data-page-width]');
+        expect(stage?.getAttribute('data-page-width')).toBe('standard');
+        expect(stage?.className).toContain('max-w-[740px]');
+      });
+      cleanup();
+
+      // 2. Pinned note with per-note override 'wide' -> max-w-[960px]
+      currentPrefs = { page_width: 'standard', note_page_widths: { 'n-pin': 'wide' } };
+      const r2 = render(
+        <WorkspaceProvider apiBaseUrl="http://127.0.0.1:15230">
+          <NoteEditor noteId="n-pin" compact respectPageWidth />
+        </WorkspaceProvider>,
+      );
+      await waitFor(() => {
+        const stage = r2.container.querySelector('[data-page-width]');
+        expect(stage?.getAttribute('data-page-width')).toBe('wide');
+        expect(stage?.className).toContain('max-w-[960px]');
+      });
+      cleanup();
+
+      // 3. Pinned note with per-note override 'full' -> max-w-none
+      currentPrefs = { page_width: 'standard', note_page_widths: { 'n-pin': 'full' } };
+      const r3 = render(
+        <WorkspaceProvider apiBaseUrl="http://127.0.0.1:15230">
+          <NoteEditor noteId="n-pin" compact respectPageWidth />
+        </WorkspaceProvider>,
+      );
+      await waitFor(() => {
+        const stage = r3.container.querySelector('[data-page-width]');
+        expect(stage?.getAttribute('data-page-width')).toBe('full');
+        expect(stage?.className).toContain('max-w-none');
+      });
+      cleanup();
+
+      // 4. Compact without respectPageWidth (Collection Side-Peek) stays max-w-none
+      currentPrefs = { page_width: 'standard', note_page_widths: {} };
+      const r4 = render(
+        <WorkspaceProvider apiBaseUrl="http://127.0.0.1:15230">
+          <NoteEditor noteId="n-pin" compact />
+        </WorkspaceProvider>,
+      );
+      await waitFor(() => {
+        const stage = r4.container.querySelector('[data-page-width]');
+        expect(stage?.getAttribute('data-page-width')).toBe('compact');
+        expect(stage?.className).toContain('max-w-none');
+      });
+    } finally {
+      cleanup();
+      globalThis.fetch = origFetch;
+    }
+  });
 });

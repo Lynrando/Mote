@@ -857,7 +857,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(recalled.items[0]?.title).toBe('Never use sparkles icon in Mote UI');
   });
 
-  test('E2E-14: Workspace Lint Modal via Command Palette & Live MCP 130-Tool Verification', async () => {
+  test('E2E-14: Workspace Lint Modal via Command Palette & Live MCP 131-Tool Verification', async () => {
     // Trigger Lint Workspace via Cmd/Ctrl+K Command Palette
     await page.keyboard.press(`${MOD}+k`);
     const cmdInput = page.locator('input[placeholder*="Search notes"]');
@@ -870,7 +870,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('lint-modal')).toBeHidden();
 
-    // Verify live HTTP MCP endpoint exposes all 130 tools and executes get_workspace_status
+    // Verify live HTTP MCP endpoint exposes all 131 tools and executes get_workspace_status
     const mcpInit = await fetch(`${apiBaseUrl}/mcp`, {
       method: 'POST',
       headers: {
@@ -904,7 +904,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     });
     expect(mcpTools.status).toBe(200);
     const toolsJson = (await mcpTools.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(toolsJson.result.tools.length).toBe(130);
+    expect(toolsJson.result.tools.length).toBe(131);
 
     const mcpStatus = await fetch(`${apiBaseUrl}/mcp`, {
       method: 'POST',
@@ -1224,6 +1224,160 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.waitForTimeout(260);
     const graphFocusShadow = await graphSearchPill.evaluate((el) => getComputedStyle(el).boxShadow);
     expect(graphFocusShadow).not.toEqual(graphRestShadow);
+  });
+
+  test('E2E-17: Sidebar Long-Title Truncation inside Expanded Folders & Pinned Note Window Page Width', async () => {
+    // 1. Seed a folder with long Chinese/English child note titles via API
+    const folderRes = await fetch(`${apiBaseUrl}/api/v1/folders`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ name: 'Agent Architecture & Design Patterns' }),
+    });
+    expect(folderRes.ok).toBe(true);
+    const createdFolder = (await folderRes.json()) as { id: string };
+
+    const longTitle1 = 'AgentKit SDK 与 Agent Framework 的适配方案与评测总结';
+    const longTitle2 = 'agentrun-sdk 与 Agent Framework 的搭配实践与架构思考';
+    const n1Res = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        title: longTitle1,
+        folder_id: createdFolder.id,
+        content_json: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'This paragraph verifies that a pinned desktop note window respects the configured Page Width (standard 740px, wide 960px, or full width) even when resized very wide.',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    });
+    expect(n1Res.ok).toBe(true);
+    const note1 = (await n1Res.json()) as { id: string };
+
+    const n2Res = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({ title: longTitle2, folder_id: createdFolder.id }),
+    });
+    expect(n2Res.ok).toBe(true);
+
+    // Wait for SSE to show the folder, then expand it so child notes mount inside .mote-collapse
+    const folderRow = page.locator(`[data-sidebar-item="true"][data-folder-id="${createdFolder.id}"]`).first();
+    await expect(folderRow).toBeVisible();
+    await folderRow.locator('button').first().click();
+    await expect(folderRow).toHaveAttribute('data-folder-open', 'true');
+
+    const childSpan = page.locator('aside.mote-glass-sidebar span.truncate', { hasText: longTitle1 }).first();
+    await expect(childSpan).toBeVisible();
+    // Wait for .mote-collapse settle (overflow: visible) — this is where the old CSS Grid blowout occurred!
+    await page.waitForTimeout(360);
+
+    const sidebarAside = page.locator('aside.mote-glass-sidebar:not(.mote-glass-sidebar-floating)').first();
+    const asideBox = await sidebarAside.boundingBox();
+    const childRow = childSpan.locator('xpath=ancestor::*[@data-sidebar-item="true"][1]');
+    const rowBox = await childRow.boundingBox();
+    const spanBoxBefore = await childSpan.boundingBox();
+    expect(asideBox).not.toBeNull();
+    expect(rowBox).not.toBeNull();
+    expect(spanBoxBefore).not.toBeNull();
+
+    // Geometry invariants: row & label MUST stay strictly inside the sidebar width (zero right-edge clipping!)
+    expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(asideBox!.x + asideBox!.width + 0.5);
+    expect(spanBoxBefore!.x + spanBoxBefore!.width).toBeLessThanOrEqual(asideBox!.x + asideBox!.width - 6);
+
+    const metricsBefore = await childSpan.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      textOverflow: getComputedStyle(el).textOverflow,
+      overflowX: getComputedStyle(el).overflowX,
+    }));
+    expect(metricsBefore.textOverflow).toBe('ellipsis');
+    expect(metricsBefore.overflowX).toBe('hidden');
+    expect(metricsBefore.scrollWidth).toBeGreaterThan(metricsBefore.clientWidth);
+
+    await auditor.auditFrame(page, 'sidebar-long-titles-rest', {
+      clipSelector: 'aside.mote-glass-sidebar:not(.mote-glass-sidebar-floating)',
+    });
+
+    // Hovering the truncated title reveals full-title native tooltip AND causes 0pt reflow
+    await childSpan.hover();
+    await page.waitForTimeout(160);
+    await expect(childSpan).toHaveAttribute('title', longTitle1);
+    const spanBoxHover = await childSpan.boundingBox();
+    expect(Math.abs(spanBoxHover!.width - spanBoxBefore!.width)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(spanBoxHover!.height - spanBoxBefore!.height)).toBeLessThanOrEqual(0.5);
+
+    await auditor.auditFrame(page, 'sidebar-long-titles-hover', {
+      clipSelector: 'aside.mote-glass-sidebar:not(.mote-glass-sidebar-floating)',
+    });
+
+    // 2. Real Pinned Note floating desktop window — widen to 1200px and verify standard / wide / full Page Width
+    await fetch(`${apiBaseUrl}/api/v1/ui-prefs`, {
+      method: 'PATCH',
+      headers: apiHeaders(),
+      body: JSON.stringify({ page_width: 'standard', note_page_widths: {} }),
+    });
+
+    const pinWinPromise = app.waitForEvent('window');
+    await page.evaluate(async (id) => {
+      await (window as unknown as { moteDesktop: { pinNote: (nid: string) => Promise<void> } }).moteDesktop.pinNote(id);
+    }, note1.id);
+    const pinWin = await pinWinPromise;
+    await pinWin.waitForLoadState('domcontentloaded');
+    await expect(pinWin.locator('.mote-prose')).toContainText('respects the configured Page Width');
+
+    // Widen the real Electron BrowserWindow to 1200x720
+    await app.evaluate(({ BrowserWindow }) => {
+      const target = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('#/pinned/'));
+      if (target) {
+        target.setBounds({ x: 80, y: 80, width: 1200, height: 720 });
+      }
+    });
+    await pinWin.waitForTimeout(260);
+
+    const stage = pinWin.locator('[data-page-width]').first();
+    await expect(stage).toHaveAttribute('data-page-width', 'standard');
+    const stdBox = await stage.boundingBox();
+    expect(stdBox).not.toBeNull();
+    expect(stdBox!.width).toBeGreaterThanOrEqual(720);
+    expect(stdBox!.width).toBeLessThanOrEqual(744);
+    // Optically centered inside 1200px window (left & right margins roughly equal)
+    expect(Math.abs(stdBox!.x - (1200 - (stdBox!.x + stdBox!.width)))).toBeLessThanOrEqual(24);
+    await auditor.auditFrame(pinWin, 'pinned-note-wide-window-standard-width');
+
+    // Live-switch per-note width to 'wide' -> SSE updates pinned window immediately to ~960px
+    await fetch(`${apiBaseUrl}/api/v1/ui-prefs`, {
+      method: 'PATCH',
+      headers: apiHeaders(),
+      body: JSON.stringify({ note_page_widths: { [note1.id]: 'wide' } }),
+    });
+    await expect(stage).toHaveAttribute('data-page-width', 'wide');
+    await pinWin.waitForTimeout(160);
+    const wideBox = await stage.boundingBox();
+    expect(wideBox!.width).toBeGreaterThanOrEqual(940);
+    expect(wideBox!.width).toBeLessThanOrEqual(964);
+
+    // Live-switch per-note width to 'full' -> stretches across window (> 1050px)
+    await fetch(`${apiBaseUrl}/api/v1/ui-prefs`, {
+      method: 'PATCH',
+      headers: apiHeaders(),
+      body: JSON.stringify({ note_page_widths: { [note1.id]: 'full' } }),
+    });
+    await expect(stage).toHaveAttribute('data-page-width', 'full');
+    await pinWin.waitForTimeout(160);
+    const fullBox = await stage.boundingBox();
+    expect(fullBox!.width).toBeGreaterThan(1050);
+
+    await pinWin.close();
 
     // Final global invariants: zero page errors, zero console errors, and zero geometric/visual regressions!
     expect(pageErrors).toEqual([]);

@@ -79,6 +79,7 @@ interface NoteEditorProps {
   noteId: string;
   heading?: string;
   compact?: boolean;
+  respectPageWidth?: boolean;
   scrollTarget?: string;
   useGlobalTopbar?: boolean;
   onStatusChange?: (status: { title: string; savingState: 'saved' | 'saving' | 'error' }) => void;
@@ -88,6 +89,7 @@ export default function NoteEditor({
   noteId,
   heading,
   compact = false,
+  respectPageWidth,
   scrollTarget = 'primary',
   useGlobalTopbar = false,
   onStatusChange,
@@ -206,8 +208,9 @@ export default function NoteEditor({
   }, [onStatusChange, savingState, title]);
 
   const noteWidth = prefs.note_page_widths?.[noteId] || prefs.page_width || 'standard';
+  const applyPageWidth = respectPageWidth ?? !compact;
   const maxWidthClass =
-    compact ? 'max-w-none' : noteWidth === 'full' ? 'max-w-none' : noteWidth === 'wide' ? 'max-w-[960px]' : 'max-w-[740px]';
+    !applyPageWidth || noteWidth === 'full' ? 'max-w-none' : noteWidth === 'wide' ? 'max-w-[960px]' : 'max-w-[740px]';
 
   // Folder breadcrumbs for current note
   const folderBreadcrumbs = useMemo(
@@ -1476,7 +1479,9 @@ export default function NoteEditor({
         data-mote-scroll={scrollTarget}
         className={`relative flex-1 overflow-y-auto ${
           compact
-            ? 'pt-[20px] pr-[30px] pb-[28px] pl-[42px]'
+            ? applyPageWidth
+              ? 'pt-[20px] pr-[30px] pb-[28px] pl-[42px] md:px-[48px]'
+              : 'pt-[20px] pr-[30px] pb-[28px] pl-[42px]'
             : `px-[48px] pb-28 ${useGlobalTopbar ? 'pt-[96px]' : 'pt-5'}`
         }`}
       >
@@ -1573,12 +1578,13 @@ export default function NoteEditor({
 
         <div
           ref={docStageRef}
+          data-page-width={applyPageWidth ? noteWidth : 'compact'}
           onAnimationEnd={(e) => {
             if (e.target === e.currentTarget) {
               e.currentTarget.classList.remove('mote-doc-switch');
             }
           }}
-          className={`mx-auto ${maxWidthClass} ${!compact ? 'mote-doc-in' : ''}`}
+          className={`mx-auto w-full ${maxWidthClass} ${!compact ? 'mote-doc-in' : ''}`}
         >
           <input
             ref={coverInputRef}

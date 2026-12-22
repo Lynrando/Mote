@@ -64,7 +64,7 @@ function PinnedNoteShell({ noteId }: { noteId: string }) {
       </header>
       <div className="mote-stage-veil-prose min-h-0 flex-1 overflow-hidden">
         <Suspense fallback={<div className="p-6 text-xs text-[var(--mote-muted)]">Loading…</div>}>
-          <NoteEditor noteId={noteId} compact onStatusChange={setStatus} />
+          <NoteEditor noteId={noteId} compact respectPageWidth onStatusChange={setStatus} />
         </Suspense>
       </div>
       <ToastHost toasts={toasts} onDismiss={dismissToast} />
