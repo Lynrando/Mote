@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	version = "1.0.9-electron"
+	version = "1.0.10-electron"
 	commit  = "none"
 )
 
@@ -130,6 +130,19 @@ func runSidecar(args []string) error {
 		NoteOps:     ops,
 		BlobService: blobSvc,
 		OnRemoteApplied: func(rep syncfolder.RelayReport) {
+			const maxPerEntityEvents = 50
+			for i, nid := range rep.AppliedNoteIDs {
+				if i >= maxPerEntityEvents {
+					break
+				}
+				broker.Publish(model.ChangeEvent{Entity: "note", ID: nid, Action: "update"})
+			}
+			for i, wbID := range rep.AppliedWhiteboardIDs {
+				if i >= maxPerEntityEvents {
+					break
+				}
+				broker.Publish(model.ChangeEvent{Entity: "whiteboard", ID: wbID, Action: "update"})
+			}
 			evID := "sync"
 			if rep.ConflictsSaved > 0 {
 				if len(rep.ConflictNoteIDs) > 0 {

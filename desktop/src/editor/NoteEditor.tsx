@@ -110,6 +110,7 @@ export default function NoteEditor({
     refreshWorkspace,
     sseTick,
     lastEvent,
+    subscribeChangeEvents,
     getNoteCached,
     setNoteCached,
   } = useWorkspace();
@@ -601,30 +602,65 @@ export default function NoteEditor({
     };
   }, [compact, savingState]);
 
-  // Apply external SSE updates cleanly when not composing, dirty, or previewing
+  // Apply external SSE updates cleanly when not composing, dirty, or previewing.
+  // Uses subscribeChangeEvents so rapid bursts (e.g. note/upsert + workspace/sync) never drop note reloads.
   useEffect(() => {
-    if (!sseTick || !lastEvent || lastEvent.entity !== 'note' || lastEvent.id !== noteId) return;
-    if (composingRef.current || dirtyRef.current || previewingRef.current) return;
-    // Ignore SSE echoes triggered by our own recent save so active typing cursor never jumps
-    if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
-    void api
-      .getNote(noteId)
-      .then((fresh) => {
+    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    let reloadSeq = 0;
+
+    const scheduleReloadIfRelevant = (ev: { entity?: string; id?: string; action?: string } | null) => {
+      if (!ev) return;
+      const relevant =
+        (ev.entity === 'note' && ev.id === noteId) ||
+        (ev.entity === 'workspace' && ev.action === 'sync');
+      if (!relevant) return;
+      if (composingRef.current || dirtyRef.current || previewingRef.current) return;
+      // Ignore SSE echoes triggered by our own recent save so active typing cursor never jumps
+      if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
+
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null;
         if (composingRef.current || dirtyRef.current || previewingRef.current) return;
         if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
-        setNote(fresh);
-        if (fresh.title !== titleRef.current) setTitle(fresh.title || '');
-        setTags(fresh.tags || []);
-        if (editor && !editor.isDestroyed && fresh.content_json) {
-          const incomingJson = JSON.stringify(fresh.content_json);
-          const currentJson = JSON.stringify(editor.getJSON());
-          if (incomingJson !== currentJson) {
-            editor.commands.setContent(fresh.content_json, { emitUpdate: false });
-          }
-        }
-      })
-      .catch(() => {});
-  }, [api, editor, lastEvent, noteId, sseTick]);
+        const seq = ++reloadSeq;
+        void api
+          .getNote(noteId)
+          .then((fresh) => {
+            if (seq !== reloadSeq) return;
+            if (composingRef.current || dirtyRef.current || previewingRef.current) return;
+            if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
+            setNoteCached(fresh);
+            setNote(fresh);
+            if (fresh.title !== titleRef.current) setTitle(fresh.title || '');
+            setTags(fresh.tags || []);
+            if (editor && !editor.isDestroyed && fresh.content_json) {
+              const incomingJson = JSON.stringify(fresh.content_json);
+              const currentJson = JSON.stringify(editor.getJSON());
+              if (incomingJson !== currentJson) {
+                editor.commands.setContent(fresh.content_json, { emitUpdate: false });
+              }
+            }
+          })
+          .catch(() => {});
+      }, 60);
+    };
+
+    if (subscribeChangeEvents) {
+      const unsub = subscribeChangeEvents(scheduleReloadIfRelevant);
+      return () => {
+        unsub();
+        if (reloadTimer) clearTimeout(reloadTimer);
+      };
+    }
+
+    if (sseTick && lastEvent) {
+      scheduleReloadIfRelevant(lastEvent);
+    }
+    return () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+    };
+  }, [api, editor, lastEvent, noteId, setNoteCached, sseTick, subscribeChangeEvents]);
 
   // Apply Find & Replace options onto ProseMirror plugin
   const applyFindOptions = useCallback(

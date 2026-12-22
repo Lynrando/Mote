@@ -46,6 +46,7 @@ import type {
 } from '../types/mote';
 
 export const BLOB_URLS_UPDATED_EVENT = 'mote:blob-urls-updated';
+export const CHANGE_EVENT_NAME = 'mote:change-event';
 
 export class MoteApiError extends Error {
   status: number;
@@ -164,15 +165,23 @@ export class MoteApiClient {
   }
 
   // SSE subscription
-  subscribeEvents(onEvent: (ev: ChangeEvent) => void): () => void {
+  subscribeEvents(onEvent: (ev: ChangeEvent) => void, opts?: { onReconnect?: () => void }): () => void {
     const qs = this.token ? `?token=${encodeURIComponent(this.token)}` : '';
     const es = new EventSource(`${this.baseUrl}/api/v1/events${qs}`);
+    let openedOnce = false;
     const handleMsg = (e: MessageEvent<string>) => {
       try {
         const parsed = JSON.parse(e.data) as ChangeEvent;
         onEvent(parsed);
       } catch {
         // ignore heartbeat/comment lines
+      }
+    };
+    es.onopen = () => {
+      if (openedOnce) {
+        opts?.onReconnect?.();
+      } else {
+        openedOnce = true;
       }
     };
     es.onmessage = handleMsg;

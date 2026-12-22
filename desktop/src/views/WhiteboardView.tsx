@@ -66,7 +66,7 @@ export default function WhiteboardView({
   onCloseModal?: () => void;
   flushRef?: React.MutableRefObject<(() => Promise<void>) | null>;
 }) {
-  const { api, workspace, isDark, pushToast, navigate, refreshWorkspace } = useWorkspace();
+  const { api, workspace, isDark, pushToast, navigate, refreshWorkspace, subscribeChangeEvents } = useWorkspace();
   const apiBase = api.getBaseUrl();
   const initialWb = useMemo(() => {
     const cached = getWarmWhiteboard(apiBase, whiteboardId);
@@ -129,6 +129,9 @@ export default function WhiteboardView({
   const titleRef = useRef(title);
   titleRef.current = title;
   const dirtyRef = useRef(false);
+  const lastLocalSaveAtRef = useRef(0);
+  const editingIdRef = useRef<string | null>(null);
+  editingIdRef.current = editingId;
   const needsInitialFitRef = useRef(
     initialWb.fromCache &&
       initialWb.scene.elements.length > 0 &&
@@ -349,11 +352,13 @@ export default function WhiteboardView({
     }
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
+    lastLocalSaveAtRef.current = Date.now();
     try {
       const saved = await api.updateWhiteboard(whiteboardId, {
         title: titleRef.current,
         scene_json: sceneRef.current,
       });
+      lastLocalSaveAtRef.current = Date.now();
       setWarmWhiteboard(apiBase, saved);
     } catch (err) {
       dirtyRef.current = true;
@@ -393,6 +398,58 @@ export default function WhiteboardView({
       }
     }
   }, [api, apiBase, whiteboardId]);
+
+  // Live-sync remote whiteboard updates via SSE while preserving local pan/zoom viewport
+  useEffect(() => {
+    if (!subscribeChangeEvents) return;
+    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    let reloadSeq = 0;
+
+    const unsub = subscribeChangeEvents((ev) => {
+      const relevant =
+        (ev.entity === 'whiteboard' && ev.id === whiteboardId) ||
+        (ev.entity === 'workspace' && ev.action === 'sync');
+      if (!relevant) return;
+      if (dirtyRef.current || editingIdRef.current || dragRef.current) return;
+      if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
+
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null;
+        if (dirtyRef.current || editingIdRef.current || dragRef.current) return;
+        if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
+        const seq = ++reloadSeq;
+        void api
+          .getWhiteboard(whiteboardId)
+          .then((wb) => {
+            if (seq !== reloadSeq) return;
+            if (dirtyRef.current || editingIdRef.current || dragRef.current) return;
+            if (Date.now() - lastLocalSaveAtRef.current < 1500) return;
+            setWarmWhiteboard(apiBase, wb);
+            if (wb.title !== titleRef.current) setTitle(wb.title || 'Untitled Canvas');
+            setPinned(Boolean(wb.pinned));
+            setHiddenAt(wb.hidden_at ?? null);
+            const parsed = parseScene(wb.scene_json);
+            const curElems = JSON.stringify(sceneRef.current.elements);
+            const nextElems = JSON.stringify(parsed.elements);
+            if (curElems !== nextElems) {
+              const merged: WhiteboardScene = {
+                ...parsed,
+                viewport: viewportRef.current,
+              };
+              setScene(merged);
+              sceneRef.current = merged;
+            }
+          })
+          .catch(() => {});
+      }, 80);
+    });
+
+    return () => {
+      unsub();
+      if (reloadTimer) clearTimeout(reloadTimer);
+    };
+  }, [api, apiBase, subscribeChangeEvents, whiteboardId]);
 
   useEffect(() => {
     void loadWhiteboard();

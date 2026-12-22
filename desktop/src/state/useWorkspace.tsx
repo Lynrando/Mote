@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { MoteApiClient } from '../api/client';
+import { CHANGE_EVENT_NAME, MoteApiClient } from '../api/client';
 import { syncDocumentDark, useDocumentDark } from '../hooks/useDocumentDark';
 import { SYS_COLLECTION_MEMORY_ID, SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
 import type {
@@ -223,6 +223,7 @@ interface WorkspaceContextValue {
   toasts: ToastItem[];
   sseTick: number;
   lastEvent: ChangeEvent | null;
+  subscribeChangeEvents?: (listener: (ev: ChangeEvent) => void) => () => void;
   navigate: (next: AppRoute, opts?: { split?: boolean }) => void;
   closeSplit: () => void;
   toggleSplit: () => void;
@@ -427,6 +428,27 @@ export function WorkspaceProvider({
   const inflightWorkspaceRef = useRef<Promise<WorkspaceSnapshot> | null>(null);
   const lastWorkspaceFetchStartRef = useRef<number>(0);
   const latestSseMutationAtRef = useRef<number>(0);
+  const changeListenersRef = useRef<Set<(ev: ChangeEvent) => void>>(new Set());
+
+  const subscribeChangeEvents = useCallback((listener: (ev: ChangeEvent) => void) => {
+    changeListenersRef.current.add(listener);
+    return () => {
+      changeListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const emitChangeEvent = useCallback((ev: ChangeEvent) => {
+    for (const listener of Array.from(changeListenersRef.current)) {
+      try {
+        listener(ev);
+      } catch {
+        // ignore listener failure
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(CHANGE_EVENT_NAME, { detail: ev }));
+    }
+  }, []);
 
   const setNoteCached = useCallback((detail: NoteDetail) => {
     const cache = noteCacheRef.current;
@@ -481,39 +503,6 @@ export function WorkspaceProvider({
     trimWarmCachesForBackground(36);
     window.moteDesktop?.clearMemoryCache();
   }, []);
-
-  useEffect(() => {
-    let hideTimer: number | null = null;
-    const cancelTimer = () => {
-      if (hideTimer !== null) {
-        window.clearTimeout(hideTimer);
-        hideTimer = null;
-      }
-    };
-    const onVisibilityChange = () => {
-      cancelTimer();
-      if (document.visibilityState === 'hidden') {
-        hideTimer = window.setTimeout(() => {
-          hideTimer = null;
-          trimMemoryForBackground();
-        }, 30_000);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    const offCmd = window.moteDesktop?.onWindowCommand((cmd) => {
-      if (cmd === 'window-hidden') {
-        cancelTimer();
-        trimMemoryForBackground();
-      } else if (cmd === 'privacy-lock') {
-        clearResumedRoute();
-      }
-    });
-    return () => {
-      cancelTimer();
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      offCmd?.();
-    };
-  }, [trimMemoryForBackground]);
 
   const getNoteCached = useCallback((id: string): NoteDetail | undefined => {
     const cache = noteCacheRef.current;
@@ -575,7 +564,22 @@ export function WorkspaceProvider({
     const pending = apiRef.current
       .getWorkspace()
       .then((ws) => {
+        const noteIndex = new Map<string, number>();
+        for (const n of ws.notes) {
+          noteIndex.set(n.id, n.updated_at);
+        }
+        const staleNoteIds: string[] = [];
+        for (const [id, cached] of Array.from(noteCacheRef.current.entries())) {
+          const nextUpdated = noteIndex.get(id);
+          if (nextUpdated === undefined || nextUpdated > cached.updated_at) {
+            noteCacheRef.current.delete(id);
+            if (nextUpdated !== undefined) staleNoteIds.push(id);
+          }
+        }
         setWorkspace(ws);
+        for (const id of staleNoteIds) {
+          emitChangeEvent({ entity: 'note', id, action: 'update' });
+        }
         return ws;
       })
       .finally(() => {
@@ -585,7 +589,50 @@ export function WorkspaceProvider({
       });
     inflightWorkspaceRef.current = pending;
     return pending;
-  }, []);
+  }, [emitChangeEvent]);
+
+  useEffect(() => {
+    let hideTimer: number | null = null;
+    let hiddenAt = 0;
+    const cancelTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      cancelTimer();
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+        hideTimer = window.setTimeout(() => {
+          hideTimer = null;
+          trimMemoryForBackground();
+        }, 30_000);
+      } else if (document.visibilityState === 'visible') {
+        const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
+        hiddenAt = 0;
+        if (awayMs >= 3_000) {
+          void fetchWorkspaceShared().catch(() => {});
+          emitChangeEvent({ entity: 'workspace', id: 'resume', action: 'sync' });
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const offCmd = window.moteDesktop?.onWindowCommand((cmd) => {
+      if (cmd === 'window-hidden') {
+        hiddenAt = Date.now();
+        cancelTimer();
+        trimMemoryForBackground();
+      } else if (cmd === 'privacy-lock') {
+        clearResumedRoute();
+      }
+    });
+    return () => {
+      cancelTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      offCmd?.();
+    };
+  }, [emitChangeEvent, fetchWorkspaceShared, trimMemoryForBackground]);
 
   const refreshWorkspace = useCallback(async () => {
     try {
@@ -875,65 +922,81 @@ export function WorkspaceProvider({
 
     const connectSSE = () => {
       unsubSSE?.();
-      unsubSSE = apiRef.current.subscribeEvents((ev) => {
-        if (cancelled) return;
-        setLastEvent(ev);
-        setSseTick((t) => t + 1);
-        if (ev.entity === 'desktop' && ev.action === 'open_url' && ev.id) {
-          openDeepLink(ev.id);
-          return;
-        }
-        if (ev.entity === 'workspace' && typeof ev.id === 'string' && ev.id.startsWith('sync:conflict:')) {
-          const parts = ev.id.split(':');
-          const count = Number(parts[2] || '1');
-          const firstNoteId = (parts[3] || '').split(',')[0];
-          pushToast({
-            kind: 'undo',
-            message: `Sync saved ${count} conflict ${count === 1 ? 'copy' : 'copies'} in Version History`,
-            onUndo: firstNoteId ? () => navigate({ kind: 'note', noteId: firstNoteId }) : undefined,
-          });
-        }
-        if (ev.entity === 'ui_prefs') {
-          void apiRef.current.getUIPrefs().then((p) => setPrefs((cur) => ({ ...cur, ...p }))).catch(() => {});
-          return;
-        }
-        if (ev.entity === 'desktop_settings') {
-          if (!isNonElectronHost()) {
-            void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
+      unsubSSE = apiRef.current.subscribeEvents(
+        (ev) => {
+          if (cancelled) return;
+          if (ev.entity === 'desktop' && ev.action === 'open_url' && ev.id) {
+            openDeepLink(ev.id);
+            return;
           }
-          return;
-        }
-        if (ev.entity === 'relay') {
-          void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
-          return;
-        }
-        if (ev.entity === 'workspace' && ev.action === 'sync') {
-          void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
-        }
-        if (ev.entity === 'note') {
-          if (ev.id) noteCacheRef.current.delete(ev.id);
-          clearWarmInboxCache();
-          clearWarmNoteRefsCache();
-          markWarmGraphStale();
-          clearWarmSkillsCache();
-        } else if (ev.entity === 'whiteboard') {
-          clearWarmWhiteboardCache();
-          markWarmGraphStale();
-        } else if (ev.entity === 'template') {
-          clearWarmCollectionTemplatesCache();
-        } else if (ev.entity === 'database' || ev.entity === 'folder') {
-          clearWarmInboxCache();
-          markWarmGraphStale();
-        } else if (ev.entity === 'workspace') {
-          clearAllViewWarmCaches();
-        }
-        latestSseMutationAtRef.current = Date.now();
-        if (refreshTimer) clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(() => {
-          if (lastWorkspaceFetchStartRef.current >= latestSseMutationAtRef.current) return;
-          void fetchWorkspaceShared().catch(() => {});
-        }, 90);
-      });
+          if (ev.entity === 'workspace' && typeof ev.id === 'string' && ev.id.startsWith('sync:conflict:')) {
+            const parts = ev.id.split(':');
+            const count = Number(parts[2] || '1');
+            const firstNoteId = (parts[3] || '').split(',')[0];
+            pushToast({
+              kind: 'undo',
+              message: `Sync saved ${count} conflict ${count === 1 ? 'copy' : 'copies'} in Version History`,
+              onUndo: firstNoteId ? () => navigate({ kind: 'note', noteId: firstNoteId }) : undefined,
+            });
+          }
+          if (ev.entity === 'ui_prefs') {
+            void apiRef.current.getUIPrefs().then((p) => setPrefs((cur) => ({ ...cur, ...p }))).catch(() => {});
+            return;
+          }
+          if (ev.entity === 'desktop_settings') {
+            if (!isNonElectronHost()) {
+              void apiRef.current.getDesktopSettings().then(setDesktopSettings).catch(() => {});
+            }
+            return;
+          }
+          if (ev.entity === 'relay') {
+            void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
+            return;
+          }
+          if (ev.entity === 'workspace' && ev.action === 'sync') {
+            void apiRef.current.getRelayStatus().then(setRelayStatus).catch(() => {});
+          }
+          if (ev.entity === 'note') {
+            if (ev.id) noteCacheRef.current.delete(ev.id);
+            clearWarmInboxCache();
+            clearWarmNoteRefsCache();
+            markWarmGraphStale();
+            clearWarmSkillsCache();
+          } else if (ev.entity === 'whiteboard') {
+            clearWarmWhiteboardCache();
+            markWarmGraphStale();
+          } else if (ev.entity === 'template') {
+            clearWarmCollectionTemplatesCache();
+          } else if (ev.entity === 'database' || ev.entity === 'folder') {
+            clearWarmInboxCache();
+            markWarmGraphStale();
+          } else if (ev.entity === 'workspace') {
+            noteCacheRef.current.clear();
+            clearAllViewWarmCaches();
+          }
+          emitChangeEvent(ev);
+          setLastEvent(ev);
+          setSseTick((t) => t + 1);
+          latestSseMutationAtRef.current = Date.now();
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(() => {
+            if (lastWorkspaceFetchStartRef.current >= latestSseMutationAtRef.current) return;
+            void fetchWorkspaceShared().catch(() => {});
+          }, 90);
+        },
+        {
+          onReconnect: () => {
+            if (cancelled) return;
+            noteCacheRef.current.clear();
+            clearAllViewWarmCaches();
+            const ev: ChangeEvent = { entity: 'workspace', id: 'reconnect', action: 'sync' };
+            emitChangeEvent(ev);
+            setLastEvent(ev);
+            setSseTick((t) => t + 1);
+            void fetchWorkspaceShared().catch(() => {});
+          },
+        },
+      );
     };
 
     (async () => {
@@ -1114,6 +1177,7 @@ export function WorkspaceProvider({
     toasts,
     sseTick,
     lastEvent,
+    subscribeChangeEvents,
     navigate,
     closeSplit,
     toggleSplit,

@@ -107,14 +107,16 @@ type RelayStatus struct {
 
 // RelayReport summarizes one bidirectional peer HTTP relay synchronization pass.
 type RelayReport struct {
-	PushedOps       int      `json:"pushed_ops"`
-	PulledOps       int      `json:"pulled_ops"`
-	BlobsPushed     int      `json:"blobs_pushed"`
-	BlobsPulled     int      `json:"blobs_pulled"`
-	BaselineSeeded  int      `json:"baseline_seeded,omitempty"`
-	ConflictsSaved  int      `json:"conflicts_saved,omitempty"`
-	ConflictNoteIDs []string `json:"conflict_note_ids,omitempty"`
-	Cursor          int64    `json:"cursor"`
+	PushedOps            int      `json:"pushed_ops"`
+	PulledOps            int      `json:"pulled_ops"`
+	BlobsPushed          int      `json:"blobs_pushed"`
+	BlobsPulled          int      `json:"blobs_pulled"`
+	BaselineSeeded       int      `json:"baseline_seeded,omitempty"`
+	ConflictsSaved       int      `json:"conflicts_saved,omitempty"`
+	ConflictNoteIDs      []string `json:"conflict_note_ids,omitempty"`
+	AppliedNoteIDs       []string `json:"applied_note_ids,omitempty"`
+	AppliedWhiteboardIDs []string `json:"applied_whiteboard_ids,omitempty"`
+	Cursor               int64    `json:"cursor"`
 }
 
 // RelayConnectResult is returned by pairing/connecting, manual sync, and disconnect actions.
@@ -1314,6 +1316,22 @@ func (r *RelayManager) pullLoopLocked(ctx context.Context, cfg *config.RelayConf
 			rep.ConflictsSaved += stats.conflicts
 			rep.ConflictNoteIDs = appendUniqueStrings(rep.ConflictNoteIDs, stats.conflictNoteIDs)
 			conflictedNoteIDs = appendUniqueStrings(conflictedNoteIDs, stats.conflictNoteIDs)
+			if stats.appliedOps > 0 {
+				var noteIDs, wbIDs []string
+				for _, op := range ops {
+					if op.EntityID == "" {
+						continue
+					}
+					switch op.EntityType {
+					case db.SyncEntityNote:
+						noteIDs = append(noteIDs, op.EntityID)
+					case db.SyncEntityWhiteboard:
+						wbIDs = append(wbIDs, op.EntityID)
+					}
+				}
+				rep.AppliedNoteIDs = appendUniqueStrings(rep.AppliedNoteIDs, noteIDs)
+				rep.AppliedWhiteboardIDs = appendUniqueStrings(rep.AppliedWhiteboardIDs, wbIDs)
+			}
 			if stats.appliedNoteUpserts > 0 {
 				remoteNotesApplied = true
 			}
