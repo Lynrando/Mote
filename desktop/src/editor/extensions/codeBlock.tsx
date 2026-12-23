@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -11,12 +12,16 @@ import {
   Columns2,
   Copy,
   Eye,
+  GitBranch,
   Hash,
   Maximize2,
+  RotateCcw,
   Search,
   Shapes,
   WrapText,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useDocumentDark } from '../../hooks/useDocumentDark';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
@@ -303,6 +308,514 @@ function detectConvertibleMermaid(code: string): { convertible: boolean; title: 
 
 type MermaidMode = 'split' | 'preview' | 'code';
 
+const MERMAID_MIN_ZOOM = 0.25;
+const MERMAID_MAX_FIT_ZOOM = 2.5;
+const MERMAID_MAX_ZOOM = 6;
+const MERMAID_ZOOM_STEP = 1.25;
+const MERMAID_STAGE_PADDING = 48;
+const MERMAID_PAN_OVERSCROLL = 64;
+
+export interface MermaidSvgMetrics {
+  width: number;
+  height: number;
+}
+
+function parseNumericAttr(attrs: string, name: string): number {
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = attrs.match(re);
+  if (!m) return 0;
+  const raw = (m[1] ?? m[2] ?? '').trim();
+  if (!raw || raw.endsWith('%')) return 0;
+  const numMatch = raw.match(/^([0-9]+(?:\.[0-9]+)?)(?:px)?$/i);
+  if (!numMatch) return 0;
+  const v = Number.parseFloat(numMatch[1]);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+export function parseMermaidSvgMetrics(svgHtml: string): MermaidSvgMetrics {
+  const openTag = svgHtml.match(/<svg\b([^>]*)>/i);
+  if (!openTag) {
+    return { width: 800, height: 450 };
+  }
+  const attrs = openTag[1] || '';
+
+  const vbMatch = attrs.match(/(?:^|\s)viewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  if (vbMatch) {
+    const parts = (vbMatch[1] ?? vbMatch[2] ?? '')
+      .trim()
+      .split(/[\s,]+/)
+      .map((p) => Number.parseFloat(p));
+    if (parts.length === 4 && Number.isFinite(parts[2]) && Number.isFinite(parts[3]) && parts[2] > 0 && parts[3] > 0) {
+      return { width: parts[2], height: parts[3] };
+    }
+  }
+
+  const widthAttr = parseNumericAttr(attrs, 'width');
+  const heightAttr = parseNumericAttr(attrs, 'height');
+  if (widthAttr > 0 && heightAttr > 0) {
+    return { width: widthAttr, height: heightAttr };
+  }
+
+  const styleMatch = attrs.match(/(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  if (styleMatch) {
+    const styleVal = styleMatch[1] ?? styleMatch[2] ?? '';
+    const maxWMatch = styleVal.match(/(?:^|;)\s*max-width\s*:\s*([0-9]+(?:\.[0-9]+)?)px\b/i);
+    if (maxWMatch) {
+      const maxW = Number.parseFloat(maxWMatch[1]);
+      if (Number.isFinite(maxW) && maxW > 0) {
+        return {
+          width: maxW,
+          height: heightAttr > 0 ? heightAttr : Math.round(maxW * 0.5),
+        };
+      }
+    }
+  }
+
+  return { width: 800, height: 450 };
+}
+
+export function prepareMermaidLightboxSvg(svgHtml: string, metrics: MermaidSvgMetrics): string {
+  return svgHtml.replace(/<svg\b([^>]*)>/i, (_full, rawAttrs: string) => {
+    let attrs = rawAttrs;
+
+    // Remove inline max-width from style so zooming beyond 100% is never capped
+    attrs = attrs.replace(/(\sstyle\s*=\s*)(?:"([^"]*)"|'([^']*)')/i, (_m, prefix: string, dq?: string, sq?: string) => {
+      const quote = dq !== undefined ? '"' : "'";
+      const rawStyle = dq !== undefined ? dq : sq ?? '';
+      const cleaned = rawStyle
+        .replace(/(?:^|;)\s*max-width\s*:\s*[^;"]*/gi, '')
+        .replace(/^\s*;+\s*|\s*;+\s*$/g, '')
+        .replace(/;\s*;+/g, '; ')
+        .trim();
+      if (!cleaned) {
+        return '';
+      }
+      return `${prefix}${quote}${cleaned}${quote}`;
+    });
+
+    const replaceOrAppendAttr = (input: string, name: string, value: string): string => {
+      const attrRe = new RegExp(`(^|\\s)${name}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i');
+      if (attrRe.test(input)) {
+        return input.replace(attrRe, `$1${name}="${value}"`);
+      }
+      return `${input} ${name}="${value}"`;
+    };
+
+    attrs = replaceOrAppendAttr(attrs, 'width', '100%');
+    attrs = replaceOrAppendAttr(attrs, 'height', '100%');
+
+    if (!/(?:^|\s)viewBox\s*=/i.test(attrs)) {
+      attrs = `${attrs} viewBox="0 0 ${metrics.width} ${metrics.height}"`;
+    }
+
+    return `<svg${attrs}>`;
+  });
+}
+
+export function computeMermaidFitZoom(
+  metrics: MermaidSvgMetrics,
+  stageWidth: number,
+  stageHeight: number,
+): number {
+  const availW = Math.max(240, stageWidth - MERMAID_STAGE_PADDING);
+  const availH = Math.max(180, stageHeight - MERMAID_STAGE_PADDING);
+  const raw = Math.min(availW / Math.max(1, metrics.width), availH / Math.max(1, metrics.height));
+  return Math.min(MERMAID_MAX_FIT_ZOOM, Math.max(MERMAID_MIN_ZOOM, raw));
+}
+
+function clampMermaidZoom(zoom: number): number {
+  return Math.min(MERMAID_MAX_ZOOM, Math.max(MERMAID_MIN_ZOOM, zoom));
+}
+
+function clampMermaidPan(
+  pan: { x: number; y: number },
+  metrics: MermaidSvgMetrics,
+  zoom: number,
+  stage: { width: number; height: number },
+): { x: number; y: number } {
+  const scaledW = metrics.width * zoom;
+  const scaledH = metrics.height * zoom;
+  const maxPanX = scaledW > stage.width ? (scaledW - stage.width) / 2 + MERMAID_PAN_OVERSCROLL : 0;
+  const maxPanY = scaledH > stage.height ? (scaledH - stage.height) / 2 + MERMAID_PAN_OVERSCROLL : 0;
+  return {
+    x: Math.max(-maxPanX, Math.min(maxPanX, pan.x)),
+    y: Math.max(-maxPanY, Math.min(maxPanY, pan.y)),
+  };
+}
+
+function fallbackStageSize(): { width: number; height: number } {
+  if (typeof window === 'undefined') {
+    return { width: 1200, height: 700 };
+  }
+  return {
+    width: Math.max(320, Math.min(1520, window.innerWidth - 56)),
+    height: Math.max(240, window.innerHeight - 100),
+  };
+}
+
+export function MermaidLightbox({
+  svgHtml,
+  title,
+  renderedTheme,
+  onClose,
+}: {
+  svgHtml: string;
+  title: string;
+  renderedTheme: 'light' | 'dark';
+  onClose: () => void;
+}) {
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const hasUserZoomedRef = useRef(false);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  const metrics = useMemo(() => parseMermaidSvgMetrics(svgHtml), [svgHtml]);
+  const lightboxSvg = useMemo(() => prepareMermaidLightboxSvg(svgHtml, metrics), [svgHtml, metrics]);
+
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => fallbackStageSize());
+  const fitZoom = useMemo(
+    () => computeMermaidFitZoom(metrics, stageSize.width, stageSize.height),
+    [metrics, stageSize.width, stageSize.height],
+  );
+  const [zoom, setZoom] = useState<number>(() => computeMermaidFitZoom(metrics, fallbackStageSize().width, fallbackStageSize().height));
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+
+  const zoomRef = useRef(zoom);
+  const panRef = useRef(pan);
+  const fitZoomRef = useRef(fitZoom);
+  const stageSizeRef = useRef(stageSize);
+  const metricsRef = useRef(metrics);
+  zoomRef.current = zoom;
+  panRef.current = pan;
+  fitZoomRef.current = fitZoom;
+  stageSizeRef.current = stageSize;
+  metricsRef.current = metrics;
+
+  const applyZoom = useCallback((nextZoomRaw: number, anchor?: { dx: number; dy: number }, markUser = true) => {
+    const curZoom = zoomRef.current;
+    const curPan = panRef.current;
+    const nextZoom = clampMermaidZoom(nextZoomRaw);
+    const ratio = curZoom > 0 ? nextZoom / curZoom : 1;
+    let nextPan = curPan;
+    if (anchor) {
+      nextPan = {
+        x: anchor.dx - (anchor.dx - curPan.x) * ratio,
+        y: anchor.dy - (anchor.dy - curPan.y) * ratio,
+      };
+    } else {
+      nextPan = { x: curPan.x * ratio, y: curPan.y * ratio };
+    }
+    const clampedPan = clampMermaidPan(nextPan, metricsRef.current, nextZoom, stageSizeRef.current);
+    if (markUser) hasUserZoomedRef.current = true;
+    zoomRef.current = nextZoom;
+    panRef.current = clampedPan;
+    setZoom(nextZoom);
+    setPan(clampedPan);
+  }, []);
+
+  const resetToFit = useCallback(() => {
+    hasUserZoomedRef.current = false;
+    const target = fitZoomRef.current;
+    zoomRef.current = target;
+    panRef.current = { x: 0, y: 0 };
+    setZoom(target);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const handleReadoutClick = useCallback(() => {
+    const curFit = fitZoomRef.current;
+    if (Math.abs(zoomRef.current - curFit) < 0.02 && Math.abs(curFit - 1) >= 0.02) {
+      hasUserZoomedRef.current = true;
+      const clampedPan = clampMermaidPan({ x: 0, y: 0 }, metricsRef.current, 1, stageSizeRef.current);
+      zoomRef.current = 1;
+      panRef.current = clampedPan;
+      setZoom(1);
+      setPan(clampedPan);
+      return;
+    }
+    resetToFit();
+  }, [resetToFit]);
+
+  // Lock body scroll while lightbox is mounted
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  // Measure stage dimensions and snap initial zoom to fit
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const updateSize = (w: number, h: number) => {
+      const next = w > 0 && h > 0 ? { width: w, height: h } : fallbackStageSize();
+      stageSizeRef.current = next;
+      setStageSize(next);
+      const nextFit = computeMermaidFitZoom(metricsRef.current, next.width, next.height);
+      fitZoomRef.current = nextFit;
+      if (!hasUserZoomedRef.current) {
+        zoomRef.current = nextFit;
+        panRef.current = { x: 0, y: 0 };
+        setZoom(nextFit);
+        setPan({ x: 0, y: 0 });
+      } else {
+        const clamped = clampMermaidPan(panRef.current, metricsRef.current, zoomRef.current, next);
+        panRef.current = clamped;
+        setPan(clamped);
+      }
+    };
+
+    const rect = el.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      updateSize(entry.contentRect.width, entry.contentRect.height);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Re-fit if svg metrics change before user manually zooms
+  useEffect(() => {
+    const nextFit = computeMermaidFitZoom(metrics, stageSizeRef.current.width, stageSizeRef.current.height);
+    fitZoomRef.current = nextFit;
+    if (!hasUserZoomedRef.current) {
+      zoomRef.current = nextFit;
+      panRef.current = { x: 0, y: 0 };
+      setZoom(nextFit);
+      setPan({ x: 0, y: 0 });
+    }
+  }, [metrics]);
+
+  // Prevent scroll bleed on scrim and support pinch-zoom / pan on stage
+  useEffect(() => {
+    const scrim = scrimRef.current;
+    const stage = stageRef.current;
+    const onScrimWheel = (e: WheelEvent) => {
+      e.preventDefault();
+    };
+    const onStageWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.ctrlKey || e.metaKey) {
+        const rect = stage?.getBoundingClientRect();
+        const dx = rect && rect.width > 0 ? e.clientX - (rect.left + rect.width / 2) : 0;
+        const dy = rect && rect.height > 0 ? e.clientY - (rect.top + rect.height / 2) : 0;
+        const factor = Math.exp(-e.deltaY * 0.004);
+        applyZoom(zoomRef.current * factor, { dx, dy }, true);
+      } else {
+        const nextPan = clampMermaidPan(
+          { x: panRef.current.x - e.deltaX, y: panRef.current.y - e.deltaY },
+          metricsRef.current,
+          zoomRef.current,
+          stageSizeRef.current,
+        );
+        if (nextPan.x !== panRef.current.x || nextPan.y !== panRef.current.y) {
+          panRef.current = nextPan;
+          setPan(nextPan);
+        }
+      }
+    };
+
+    scrim?.addEventListener('wheel', onScrimWheel, { passive: false });
+    stage?.addEventListener('wheel', onStageWheel, { passive: false });
+    return () => {
+      scrim?.removeEventListener('wheel', onScrimWheel);
+      stage?.removeEventListener('wheel', onStageWheel);
+    };
+  }, [applyZoom]);
+
+  // Capture keyboard shortcuts while open
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        e.stopPropagation();
+        applyZoom(zoomRef.current * MERMAID_ZOOM_STEP);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        e.stopPropagation();
+        applyZoom(zoomRef.current / MERMAID_ZOOM_STEP);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        e.stopPropagation();
+        resetToFit();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [applyZoom, onClose, resetToFit]);
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: panRef.current.x,
+      originY: panRef.current.y,
+    };
+    setDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const nextPan = clampMermaidPan(
+      {
+        x: drag.originX + (e.clientX - drag.startX),
+        y: drag.originY + (e.clientY - drag.startY),
+      },
+      metricsRef.current,
+      zoomRef.current,
+      stageSizeRef.current,
+    );
+    if (nextPan.x !== panRef.current.x || nextPan.y !== panRef.current.y) {
+      panRef.current = nextPan;
+      setPan(nextPan);
+    }
+  };
+
+  const endPointerDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    setDragging(false);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  };
+
+  const handleDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const curFit = fitZoomRef.current;
+    if (Math.abs(zoomRef.current - curFit) < 0.05) {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const dx = rect && rect.width > 0 ? e.clientX - (rect.left + rect.width / 2) : 0;
+      const dy = rect && rect.height > 0 ? e.clientY - (rect.top + rect.height / 2) : 0;
+      const targetZoom = Math.min(MERMAID_MAX_ZOOM, Math.max(curFit * 1.8, 1.5));
+      applyZoom(targetZoom, { dx, dy }, true);
+    } else {
+      resetToFit();
+    }
+  };
+
+  if (typeof document === 'undefined') {
+    return null;
+  }
+
+  return createPortal(
+    <div
+      ref={scrimRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      data-mote-mermaid-lightbox="true"
+      className="mote-scrim mote-fade-in fixed inset-0 z-[85] flex items-center justify-center overscroll-none p-4 sm:p-7"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="mote-glass-sheet mote-sheet-in relative flex h-[calc(100vh-56px)] w-[calc(100vw-56px)] max-w-[1520px] flex-col overflow-hidden rounded-[24px]"
+      >
+        <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--mote-border)] px-[14px]">
+          <div className="flex min-w-0 items-center gap-2">
+            <GitBranch className="h-[15px] w-[15px] shrink-0 text-[var(--mote-muted)]" />
+            <span className="truncate text-[14px] font-semibold text-[var(--mote-fg)]">{title}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="Zoom out"
+              title="Zoom out (-)"
+              onClick={() => applyZoom(zoomRef.current / MERMAID_ZOOM_STEP)}
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Reset zoom"
+              title="Reset zoom (0)"
+              onClick={handleReadoutClick}
+              className="inline-flex h-[24px] min-w-[50px] items-center justify-center rounded-full px-2 text-[12px] font-medium tabular-nums text-[var(--mote-fg)] hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              title="Zoom in (+)"
+              onClick={() => applyZoom(zoomRef.current * MERMAID_ZOOM_STEP)}
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Fit diagram to view"
+              title="Fit to view (0)"
+              onClick={resetToFit}
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <span className="mx-1 h-4 w-px bg-[var(--mote-border)]" aria-hidden="true" />
+            <button
+              type="button"
+              title="Close (Esc)"
+              aria-label="Close diagram preview"
+              onClick={onClose}
+              className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <div
+          ref={stageRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endPointerDrag}
+          onPointerCancel={endPointerDrag}
+          onDoubleClick={handleDoubleClick}
+          className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden select-none bg-[var(--mote-surface-solid)] ${
+            dragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
+          <div
+            data-mote-mermaid-theme={renderedTheme}
+            data-mote-mermaid-stage-content="true"
+            style={{
+              width: `${Math.round(metrics.width * zoom)}px`,
+              height: `${Math.round(metrics.height * zoom)}px`,
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
+            }}
+            className="shrink-0 will-change-transform [&>svg]:block [&>svg]:h-full [&>svg]:w-full [&>svg]:max-w-none"
+            dangerouslySetInnerHTML={{ __html: lightboxSvg }}
+          />
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
   const ws = useOptionalWorkspace();
   const docDark = useDocumentDark();
@@ -379,25 +892,19 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
     };
   }, [isMermaid, mermaidMode, codeText, isDark, diagramId]);
 
-  // Dismiss language picker & zoom lightbox on outside click / Esc
+  // Dismiss language picker on outside click / Esc (MermaidLightbox owns its own Esc handler)
   useEffect(() => {
-    if (!langPickerOpen && !zoomOpen) return;
+    if (!langPickerOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (langPickerOpen && pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setLangPickerOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (zoomOpen) {
-          e.preventDefault();
-          e.stopPropagation();
-          setZoomOpen(false);
-        } else if (langPickerOpen) {
-          e.preventDefault();
-          e.stopPropagation();
-          setLangPickerOpen(false);
-        }
+        e.preventDefault();
+        e.stopPropagation();
+        setLangPickerOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -406,7 +913,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [langPickerOpen, zoomOpen]);
+  }, [langPickerOpen]);
 
   const filteredLangs = useMemo(() => {
     const q = langQuery.trim().toLowerCase();
@@ -437,6 +944,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
   };
 
   const mermaidMeta = useMemo(() => (isMermaid ? detectConvertibleMermaid(codeText) : null), [codeText, isMermaid]);
+  const svgMetrics = useMemo(() => (svgHtml ? parseMermaidSvgMetrics(svgHtml) : null), [svgHtml]);
 
   // Convert Mermaid in-place to an embedded Canvas node (undoable via Cmd+Z!)
   const handleConvertToCanvas = async () => {
@@ -653,7 +1161,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
           </pre>
 
           {mermaidMode !== 'code' && (
-            <div contentEditable={false} className="flex min-h-[120px] items-center justify-center overflow-x-auto p-4 text-center">
+            <div contentEditable={false} className="flex min-h-[120px] w-full items-center justify-center overflow-x-auto p-4 text-center">
               {mmErr ? (
                 <div className="w-full rounded-lg border border-red-500/30 bg-red-500/8 p-2.5 text-left font-mono text-xs text-red-500">
                   {mmErr}
@@ -663,7 +1171,8 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                   data-mote-mermaid-theme={renderedTheme}
                   onClick={() => setZoomOpen(true)}
                   title="Click to zoom diagram"
-                  className="inline-block max-w-full cursor-zoom-in"
+                  style={svgMetrics ? { maxWidth: `${Math.ceil(svgMetrics.width)}px` } : undefined}
+                  className="w-full cursor-zoom-in [&>svg]:mx-auto [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
                   dangerouslySetInnerHTML={{ __html: svgHtml }}
                 />
               ) : (
@@ -697,27 +1206,14 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         </div>
       )}
 
-      {/* Zoom Lightbox for Mermaid */}
+      {/* Portaled Zoom/Pan Lightbox for Mermaid */}
       {zoomOpen && svgHtml && (
-        <div
-          contentEditable={false}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-6"
-          onClick={() => setZoomOpen(false)}
-        >
-          <button
-            type="button"
-            aria-label="Close diagram preview"
-            onClick={() => setZoomOpen(false)}
-            className="absolute top-4 right-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] max-w-[92vw] overflow-auto rounded-2xl bg-[var(--mote-surface-solid)] p-6 shadow-2xl"
-            dangerouslySetInnerHTML={{ __html: svgHtml }}
-          />
-        </div>
+        <MermaidLightbox
+          svgHtml={svgHtml}
+          title={mermaidMeta?.title || 'Mermaid Diagram'}
+          renderedTheme={renderedTheme}
+          onClose={() => setZoomOpen(false)}
+        />
       )}
     </NodeViewWrapper>
   );
