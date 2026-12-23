@@ -117,12 +117,14 @@ describe('MermaidLightbox', () => {
     });
 
     const onClose = vi.fn();
+    const onDownloadSvg = vi.fn();
     const { container, unmount } = render(
       <MermaidLightbox
         svgHtml={WIDE_FLOWCHART_SVG}
         title="Flowchart"
         renderedTheme="light"
         onClose={onClose}
+        onDownloadSvg={onDownloadSvg}
       />,
     );
 
@@ -170,6 +172,9 @@ describe('MermaidLightbox', () => {
       stage.dispatchEvent(stageWheel);
     });
     expect(stageWheel.defaultPrevented).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download SVG' }));
+    expect(onDownloadSvg).toHaveBeenCalledTimes(1);
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);

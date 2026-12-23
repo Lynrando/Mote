@@ -67,6 +67,7 @@ type BlockSpecInput struct {
 	Checked        *bool              `json:"checked,omitempty"`
 	Language       string             `json:"language,omitempty"`
 	Code           string             `json:"code,omitempty"`
+	SVG            string             `json:"svg,omitempty"`
 	Latex          string             `json:"latex,omitempty"`
 	HTML           string             `json:"html,omitempty"`
 	Variant        string             `json:"variant,omitempty"`
@@ -115,6 +116,7 @@ type UpdateBlockInput struct {
 	Latex    *string        `json:"latex,omitempty"`
 	HTML     *string        `json:"html,omitempty"`
 	Code     *string        `json:"code,omitempty"`
+	SVG      *string        `json:"svg,omitempty"`
 	Language *string        `json:"language,omitempty"`
 	Level    *int           `json:"level,omitempty"`
 	Open     *bool          `json:"open,omitempty"`
@@ -1350,6 +1352,8 @@ func normalizeBlockKindAlias(raw string, explicitLevel int) (kind string, level 
 		return "codeBlock", 0, 0
 	case "mermaid", "diagram":
 		return "mermaid", 0, 0
+	case "svg", "svgdiagram", "svg-diagram", "svg_diagram":
+		return "svg", 0, 0
 	case "blockmath", "math", "math-block", "math_block", "equation":
 		return "blockMath", 0, 0
 	case "htmlblock", "html", "html-block", "html_block":
@@ -1575,17 +1579,25 @@ func (s *Service) buildDocBlocksFromSpec(ctx context.Context, ws *workspaceSnaps
 			Children: kids,
 		}}, bodyText, nil
 
-	case "codeBlock", "mermaid":
+	case "codeBlock", "mermaid", "svg":
 		lang := sp.Language
 		if kind == "mermaid" {
 			lang = "mermaid"
+		} else if kind == "svg" {
+			lang = "svg"
 		}
 		normLang := tiptap.NormalizeCodeLanguage(lang)
 		code := sp.Code
+		if kind == "svg" && sp.SVG != "" {
+			code = sp.SVG
+		}
+		if code == "" {
+			code = sp.SVG
+		}
 		if code == "" {
 			code = bodyText
 		}
-		code = unwrapOptionalCodeFence(code, &normLang, sp.Language == "" && kind != "mermaid")
+		code = unwrapOptionalCodeFence(code, &normLang, sp.Language == "" && kind == "codeBlock")
 		var inlines []json.RawMessage
 		if code != "" {
 			b, _ := json.Marshal(map[string]any{"type": "text", "text": code})
@@ -2036,13 +2048,19 @@ func applyUpdateToBlockNode(loc *docBlockLoc, in UpdateBlockInput) (string, erro
 		if in.Language != nil {
 			lang = tiptap.NormalizeCodeLanguage(*in.Language)
 			n.Attrs["language"] = lang
+		} else if in.SVG != nil && (lang == "" || lang == "plaintext") {
+			lang = "svg"
+			n.Attrs["language"] = lang
 		}
-		codeSrc := in.Code
+		codeSrc := in.SVG
+		if codeSrc == nil {
+			codeSrc = in.Code
+		}
 		if codeSrc == nil {
 			codeSrc = textInput
 		}
 		if codeSrc != nil {
-			code := unwrapOptionalCodeFence(*codeSrc, &lang, in.Language == nil)
+			code := unwrapOptionalCodeFence(*codeSrc, &lang, in.Language == nil && in.SVG == nil)
 			n.Attrs["language"] = lang
 			if code == "" {
 				n.Inlines = nil
@@ -2632,10 +2650,12 @@ func convertDocBlockAt(loc *docBlockLoc, targetType string, extraAttrs map[strin
 			Children: kids,
 		}}
 
-	case "codeBlock", "mermaid":
+	case "codeBlock", "mermaid", "svg":
 		lang := "plaintext"
 		if kind == "mermaid" {
 			lang = "mermaid"
+		} else if kind == "svg" {
+			lang = "svg"
 		} else if extraAttrs != nil {
 			if l, _ := extraAttrs["language"].(string); l != "" {
 				lang = tiptap.NormalizeCodeLanguage(l)

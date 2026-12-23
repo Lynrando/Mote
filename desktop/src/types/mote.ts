@@ -195,6 +195,7 @@ export type PreviewBlockKind =
   | 'callout'
   | 'code'
   | 'mermaid'
+  | 'svg'
   | 'table'
   | 'image'
   | 'divider'

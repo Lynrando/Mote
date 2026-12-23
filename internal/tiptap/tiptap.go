@@ -38,6 +38,8 @@ var codeLanguageAliases = map[string]string{
 	"cs":      "csharp",
 	"mermaid": "mermaid",
 	"mmd":     "mermaid",
+	"svg":     "svg",
+	"svg+xml": "svg",
 }
 
 var calloutGFMTags = map[string]string{

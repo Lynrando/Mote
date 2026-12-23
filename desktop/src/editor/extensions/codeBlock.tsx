@@ -10,7 +10,9 @@ import {
   ChevronDown,
   Code,
   Columns2,
+  Contrast,
   Copy,
+  Download,
   Eye,
   GitBranch,
   Hash,
@@ -25,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useDocumentDark } from '../../hooks/useDocumentDark';
 import { useOptionalWorkspace } from '../../state/useWorkspace';
+import { adaptSvgForDarkMode, sanitizeAndScopeSvg } from '../../utils/svg';
 
 interface HastNode {
   value?: string;
@@ -128,12 +131,13 @@ function buildLowlightDecorations(
     if (!text) continue;
     const rawLang = String(block.node.attrs.language || defaultLanguage || '').trim().toLowerCase();
     if (SKIP_HIGHLIGHT_LANGS.has(rawLang)) continue;
+    const highlightLang = rawLang === 'svg' || rawLang === 'svg+xml' ? 'xml' : rawLang;
 
     let result: { children?: HastNode[]; value?: HastNode[] } | null = null;
     try {
-      if (rawLang && (languages.includes(rawLang) || runtime.registered?.(rawLang))) {
-        result = runtime.highlight(rawLang, text);
-      } else if (!rawLang) {
+      if (highlightLang && (languages.includes(highlightLang) || runtime.registered?.(highlightLang))) {
+        result = runtime.highlight(highlightLang, text);
+      } else if (!highlightLang) {
         result = runtime.highlightAuto(text);
       }
     } catch {
@@ -236,7 +240,7 @@ const LANGUAGE_OPTIONS: LanguageOption[] = [
   { id: 'yaml', label: 'YAML', aliases: ['yml'] },
   { id: 'sql', label: 'SQL', aliases: ['sqlite', 'postgres', 'mysql'] },
   { id: 'markdown', label: 'Markdown', aliases: ['md'] },
-  { id: 'html', label: 'HTML / XML', aliases: ['xml', 'svg', 'htm'] },
+  { id: 'html', label: 'HTML / XML', aliases: ['xml', 'htm'] },
   { id: 'css', label: 'CSS', aliases: ['scss', 'less'] },
   { id: 'c', label: 'C', aliases: ['h'] },
   { id: 'cpp', label: 'C++', aliases: ['cc', 'cxx', 'hpp'] },
@@ -249,6 +253,7 @@ const LANGUAGE_OPTIONS: LanguageOption[] = [
   { id: 'diff', label: 'Diff', aliases: ['patch'] },
   { id: 'ini', label: 'TOML / INI', aliases: ['toml', 'conf'] },
   { id: 'mermaid', label: 'Mermaid Diagram', aliases: ['mmd', 'diagram', 'flowchart'] },
+  { id: 'svg', label: 'SVG Diagram', aliases: ['svg+xml'] },
 ];
 
 function resolveLanguageId(raw: string): string {
@@ -458,11 +463,13 @@ export function MermaidLightbox({
   title,
   renderedTheme,
   onClose,
+  onDownloadSvg,
 }: {
   svgHtml: string;
   title: string;
   renderedTheme: 'light' | 'dark';
   onClose: () => void;
+  onDownloadSvg?: () => void;
 }) {
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -775,6 +782,17 @@ export function MermaidLightbox({
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
+            {onDownloadSvg && (
+              <button
+                type="button"
+                aria-label="Download SVG"
+                title="Download SVG"
+                onClick={onDownloadSvg}
+                className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-full text-[var(--mote-muted)] hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            )}
             <span className="mx-1 h-4 w-px bg-[var(--mote-border)]" aria-hidden="true" />
             <button
               type="button"
@@ -822,10 +840,13 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
   const isDark = ws ? ws.isDark : docDark;
   const language = resolveLanguageId(String(node.attrs.language || 'plaintext'));
   const isMermaid = language === 'mermaid';
+  const isSvg = language === 'svg';
+  const isVisualDiagram = isMermaid || isSvg;
   const showLineNumbers = Boolean(node.attrs.lineNumbers);
   const [softWrap, setSoftWrap] = useState(true);
   const [copied, setCopied] = useState(false);
   const [converting, setConverting] = useState(false);
+  const [svgAdaptDark, setSvgAdaptDark] = useState(true);
   const [mermaidMode, setMermaidMode] = useState<MermaidMode>(() =>
     node.attrs.initialMode === 'split' ? 'split' : 'preview',
   );
@@ -930,7 +951,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
     updateAttributes({ language: next });
     setLangPickerOpen(false);
     setLangQuery('');
-    if (next === 'mermaid') {
+    if (next === 'mermaid' || next === 'svg') {
       setMermaidMode('split');
     } else if (next !== 'plaintext' && ws) {
       void ws.updatePrefs({ last_code_language: next });
@@ -944,7 +965,38 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
   };
 
   const mermaidMeta = useMemo(() => (isMermaid ? detectConvertibleMermaid(codeText) : null), [codeText, isMermaid]);
-  const svgMetrics = useMemo(() => (svgHtml ? parseMermaidSvgMetrics(svgHtml) : null), [svgHtml]);
+  const svgSanitized = useMemo(
+    () => (isSvg && codeText.trim() ? sanitizeAndScopeSvg(codeText, `sv_${diagramId}_`) : null),
+    [isSvg, codeText, diagramId],
+  );
+  const displaySvgHtml = useMemo(() => {
+    if (isMermaid) return svgHtml;
+    if (isSvg && svgSanitized?.svg) {
+      return adaptSvgForDarkMode(svgSanitized.svg, isDark && svgAdaptDark);
+    }
+    return '';
+  }, [isMermaid, isSvg, svgHtml, svgSanitized, isDark, svgAdaptDark]);
+  const diagramError = isMermaid ? mmErr : isSvg ? svgSanitized?.error ?? null : null;
+  const diagramTitle = isMermaid ? mermaidMeta?.title || 'Mermaid Diagram' : svgSanitized?.title || 'SVG Diagram';
+  const svgMetrics = useMemo(() => (displaySvgHtml ? parseMermaidSvgMetrics(displaySvgHtml) : null), [displaySvgHtml]);
+
+  const handleDownloadSvg = useCallback(() => {
+    if (!displaySvgHtml || typeof URL === 'undefined' || typeof Blob === 'undefined') return;
+    const blob = new Blob([displaySvgHtml], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const safeName =
+      diagramTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'diagram';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}.svg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [displaySvgHtml, diagramTitle]);
 
   // Convert Mermaid in-place to an embedded Canvas node (undoable via Cmd+Z!)
   const handleConvertToCanvas = async () => {
@@ -983,12 +1035,12 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
 
   const currentLangLabel = LANGUAGE_OPTIONS.find((l) => l.id === language)?.label ?? language;
 
-  const isBorderlessMermaid = isMermaid && mermaidMode === 'preview';
+  const isBorderlessDiagram = isVisualDiagram && mermaidMode === 'preview';
 
   return (
     <NodeViewWrapper
       className={`group relative my-2.5 rounded-[12px] transition-colors ${
-        isBorderlessMermaid
+        isBorderlessDiagram
           ? 'border border-transparent bg-transparent hover:border-[var(--mote-border)]'
           : 'border border-[var(--mote-code-border)] bg-[var(--mote-code-bg)]'
       }`}
@@ -1060,7 +1112,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         </div>
 
         <div className="flex items-center gap-0.5">
-          {isMermaid ? (
+          {isVisualDiagram ? (
             <>
               {/* Tri-mode segmented pill integrated seamlessly inside the glass toolbar */}
               <div className="mr-0.5 inline-flex items-center rounded-full bg-[var(--mote-wash-subtle)] p-[2px] text-[11px]">
@@ -1087,7 +1139,24 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                   </button>
                 ))}
               </div>
-              {svgHtml && (
+              {isSvg && isDark && displaySvgHtml && (
+                <button
+                  type="button"
+                  onClick={() => setSvgAdaptDark((v) => !v)}
+                  aria-label="Toggle dark-mode SVG color adaptation"
+                  title={
+                    svgAdaptDark
+                      ? 'Showing dark-adapted colors (click for original)'
+                      : 'Showing original SVG colors (click to adapt for dark mode)'
+                  }
+                  className={`rounded p-1 hover:bg-[var(--mote-accent-soft)] hover:text-[var(--mote-fg)] cursor-pointer ${
+                    svgAdaptDark ? 'text-[var(--mote-accent)]' : ''
+                  }`}
+                >
+                  <Contrast className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {displaySvgHtml && (
                 <button
                   type="button"
                   onClick={() => setZoomOpen(true)}
@@ -1097,7 +1166,7 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
                   <Maximize2 className="h-3.5 w-3.5" />
                 </button>
               )}
-              {ws && mermaidMeta?.convertible && (
+              {isMermaid && ws && mermaidMeta?.convertible && (
                 <button
                   type="button"
                   disabled={converting}
@@ -1149,8 +1218,8 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         </div>
       </div>
 
-      {/* Body: Mermaid tri-mode OR standard code block (zero resting watermark — 1:1 backup/mygo-0.1.1) */}
-      {isMermaid ? (
+      {/* Body: Mermaid/SVG tri-mode OR standard code block (zero resting watermark — 1:1 backup/mygo-0.1.1) */}
+      {isVisualDiagram ? (
         <div className={mermaidMode === 'split' ? 'grid grid-cols-1 divide-y divide-[var(--mote-border)] md:grid-cols-2 md:divide-x md:divide-y-0' : ''}>
           <pre
             className={`m-0 overflow-x-auto px-[14px] py-[12px] font-mono text-[13px] leading-[1.55] whitespace-pre-wrap break-words ${
@@ -1162,22 +1231,29 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
 
           {mermaidMode !== 'code' && (
             <div contentEditable={false} className="flex min-h-[120px] w-full items-center justify-center overflow-x-auto p-4 text-center">
-              {mmErr ? (
+              {diagramError ? (
                 <div className="w-full rounded-lg border border-red-500/30 bg-red-500/8 p-2.5 text-left font-mono text-xs text-red-500">
-                  {mmErr}
+                  {diagramError}
                 </div>
-              ) : svgHtml ? (
+              ) : displaySvgHtml ? (
                 <div
-                  data-mote-mermaid-theme={renderedTheme}
+                  data-mote-mermaid-theme={isMermaid ? renderedTheme : isDark && svgAdaptDark ? 'dark' : 'light'}
+                  data-mote-diagram-kind={isSvg ? 'svg' : 'mermaid'}
                   onClick={() => setZoomOpen(true)}
                   title="Click to zoom diagram"
                   style={svgMetrics ? { maxWidth: `${Math.ceil(svgMetrics.width)}px` } : undefined}
                   className="w-full cursor-zoom-in [&>svg]:mx-auto [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
-                  dangerouslySetInnerHTML={{ __html: svgHtml }}
+                  dangerouslySetInnerHTML={{ __html: displaySvgHtml }}
                 />
               ) : (
                 <div className="text-xs text-[var(--mote-muted)]">
-                  {codeText.trim() ? 'Rendering Mermaid diagram…' : 'Enter Mermaid syntax to preview'}
+                  {isSvg
+                    ? codeText.trim()
+                      ? 'Unable to render SVG diagram'
+                      : 'Enter SVG markup to preview'
+                    : codeText.trim()
+                      ? 'Rendering Mermaid diagram…'
+                      : 'Enter Mermaid syntax to preview'}
                 </div>
               )}
             </div>
@@ -1206,13 +1282,14 @@ function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewP
         </div>
       )}
 
-      {/* Portaled Zoom/Pan Lightbox for Mermaid */}
-      {zoomOpen && svgHtml && (
+      {/* Portaled Zoom/Pan Lightbox for Mermaid & SVG */}
+      {zoomOpen && displaySvgHtml && (
         <MermaidLightbox
-          svgHtml={svgHtml}
-          title={mermaidMeta?.title || 'Mermaid Diagram'}
-          renderedTheme={renderedTheme}
+          svgHtml={displaySvgHtml}
+          title={diagramTitle}
+          renderedTheme={isMermaid ? renderedTheme : isDark && svgAdaptDark ? 'dark' : 'light'}
           onClose={() => setZoomOpen(false)}
+          onDownloadSvg={handleDownloadSvg}
         />
       )}
     </NodeViewWrapper>

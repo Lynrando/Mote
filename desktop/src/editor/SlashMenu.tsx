@@ -356,6 +356,29 @@ export function buildSlashCommands(opts: {
           })
           .run(),
     },
+    {
+      id: 'svg',
+      section: 'Diagrams & Media',
+      title: 'SVG Diagram',
+      subtitle: 'Split editor & live vector SVG preview',
+      keywords: ['svg', 'vector', 'diagram', 'graphic', 'shiliangtu', '矢量图', '示意图'],
+      icon: <FileCode className="h-4 w-4" />,
+      run: (ed) =>
+        ed
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'codeBlock',
+            attrs: { language: 'svg', initialMode: 'split' },
+            content: [
+              {
+                type: 'text',
+                text: '<svg viewBox="0 0 420 120" xmlns="http://www.w3.org/2000/svg">\n  <title>SVG Diagram</title>\n  <rect x="16" y="24" width="120" height="72" rx="14" fill="#edf3ff" stroke="#3b82f6" stroke-width="2" />\n  <text x="76" y="65" text-anchor="middle" font-size="14" fill="#1e293b">Input</text>\n  <line x1="136" y1="60" x2="274" y2="60" stroke="#64748b" stroke-width="2" />\n  <polygon points="274,54 286,60 274,66" fill="#64748b" />\n  <rect x="286" y="24" width="118" height="72" rx="14" fill="#eaf7f0" stroke="#10b981" stroke-width="2" />\n  <text x="345" y="65" text-anchor="middle" font-size="14" fill="#1e293b">Output</text>\n</svg>',
+              },
+            ],
+          })
+          .run(),
+    },
     ...(opts.onCreateEmbeddedCanvas
       ? [
           {

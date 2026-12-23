@@ -10,6 +10,7 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import type { MoteApiClient } from '../api/client';
+import { isStandaloneSvgMarkup } from '../utils/svg';
 import { MoteCodeBlockExtension } from './extensions/codeBlock';
 import { FindReplaceExtension } from './extensions/findReplace';
 import { HtmlBlockExtension } from './extensions/htmlBlock';
@@ -47,6 +48,8 @@ export function looksLikeMarkdown(text: string): boolean {
     /\$\$[\s\S]+?\$\$/.test(text) ||
     /\[\[[^\]\n]+\]\]/.test(text) ||
     /^>\s+\S/m.test(text) ||
+    isStandaloneSvgMarkup(text.trim()) ||
+    /^<svg\b[\s\S]*<\/svg>\s*$/im.test(text) ||
     (/\n/.test(text) && (/^[-*+]\s+\S/m.test(text) || /^\d+\.\s+\S/m.test(text) || /\*\*[^*\n]+\*\*/.test(text)))
   );
 }
@@ -221,6 +224,26 @@ export function handleRichEditorPaste({
           editor.chain().focus().insertContent(trimmed).run();
         }
       });
+    return true;
+  }
+
+  if (
+    trimmed &&
+    editor &&
+    !editor.isDestroyed &&
+    !editor.isActive('codeBlock') &&
+    isStandaloneSvgMarkup(trimmed)
+  ) {
+    event.preventDefault();
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: 'codeBlock',
+        attrs: { language: 'svg' },
+        content: [{ type: 'text', text: trimmed }],
+      })
+      .run();
     return true;
   }
 

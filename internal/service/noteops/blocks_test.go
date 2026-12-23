@@ -316,3 +316,59 @@ func TestNoteBlocksHTMLBlockLifecycleAndSearch(t *testing.T) {
 		t.Fatalf("expected script content excluded from FTS search; err=%v hits=%+v", err, noiseHits)
 	}
 }
+
+func TestNoteBlocksSVGDiagramLifecycle(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := setupBlocksService(t)
+
+	note, err := svc.CreateNote(ctx, noteops.CreateNoteInput{
+		Title:   "SVG Diagrams",
+		Content: "Intro paragraph.",
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	// Insert svg via "svg" field, "code" field, and fenced markdown
+	insRes, err := svc.InsertNoteBlocks(ctx, note.ID, noteops.InsertBlocksInput{
+		Position: "end",
+		Blocks: []noteops.BlockSpecInput{
+			{Type: "svg", SVG: `<svg viewBox="0 0 100 40"><rect width="100" height="40"/></svg>`},
+			{Type: "svg-diagram", Code: `<svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="30"/></svg>`},
+		},
+		Markdown: "```svg\n<svg viewBox=\"0 0 50 50\"><line x1=\"0\" y1=\"0\" x2=\"50\" y2=\"50\"/></svg>\n```",
+	})
+	if err != nil {
+		t.Fatalf("InsertNoteBlocks(svg): %v", err)
+	}
+	if len(insRes.Inserted) != 3 {
+		t.Fatalf("expected 3 inserted blocks, got %+v", insRes.Inserted)
+	}
+	for i, blk := range insRes.Inserted {
+		if blk.Type != "codeBlock" || blk.Attrs["language"] != "svg" {
+			t.Fatalf("inserted[%d] = type:%q attrs:%+v, want codeBlock(language=svg)", i, blk.Type, blk.Attrs)
+		}
+	}
+
+	// Update in-place using SVG field
+	firstID := insRes.Inserted[0].ID
+	updatedSVG := `<svg viewBox="0 0 160 60"><title>Updated Flow</title><rect width="160" height="60"/></svg>`
+	updRes, err := svc.UpdateNoteBlock(ctx, note.ID, firstID, noteops.UpdateBlockInput{
+		SVG: &updatedSVG,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNoteBlock(svg): %v", err)
+	}
+	if updRes.Block == nil || updRes.Block.Attrs["language"] != "svg" || !strings.Contains(updRes.Block.Text, "Updated Flow") {
+		t.Fatalf("unexpected updated SVG block: %+v", updRes.Block)
+	}
+
+	// Convert paragraph block 0 to svg
+	convRes, err := svc.ConvertNoteBlock(ctx, note.ID, "0", "svg", nil)
+	if err != nil {
+		t.Fatalf("ConvertNoteBlock(svg): %v", err)
+	}
+	if convRes.Block == nil || convRes.Block.Type != "codeBlock" || convRes.Block.Attrs["language"] != "svg" {
+		t.Fatalf("unexpected converted block: %+v", convRes.Block)
+	}
+}

@@ -274,3 +274,73 @@ func TestMCPHTMLBlockInsertAndUpdate(t *testing.T) {
 		t.Fatalf("expected updated htmlBlock text containing Shipped, got %+v", upd)
 	}
 }
+
+func TestMCPToolSVGDescriptionsPromptAndInsert(t *testing.T) {
+	h, _ := setupMCPHandler(t)
+	rec, initResp := postMCP(t, h, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  map[string]any{"protocolVersion": mcp.ProtocolVersionLatest},
+	})
+	if initResp.Error != nil {
+		t.Fatalf("initialize error: %+v", initResp.Error)
+	}
+	initBytes, _ := json.Marshal(initResp.Result)
+	initText := string(initBytes)
+	if !strings.Contains(initText, "```svg") || !strings.Contains(initText, "type='svg'") {
+		t.Fatalf("expected initialize instructions to remind LLMs about direct SVG support: %s", initText)
+	}
+	sid := rec.Header().Get(mcp.HeaderSessionID)
+
+	callRPC := func(id int, method string, params any) string {
+		_, resp := postMCP(t, h, sid, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+		if resp.Error != nil {
+			t.Fatalf("%s error: %+v", method, resp.Error)
+		}
+		raw, _ := json.Marshal(resp.Result)
+		return string(raw)
+	}
+
+	toolsList := callRPC(2, "tools/list", map[string]any{})
+	for _, want := range []string{"```svg", `\"type\": \"svg\"`, `"svg":`, "no htmlBlock wrapper"} {
+		if !strings.Contains(toolsList, want) {
+			t.Fatalf("tools/list missing SVG guidance %q", want)
+		}
+	}
+
+	promptSVG := callRPC(3, "prompts/get", map[string]any{
+		"name":      "diagram-to-canvas-or-mermaid",
+		"arguments": map[string]string{"topic": "Cache Flow", "format": "svg"},
+	})
+	if !strings.Contains(promptSVG, "Option C: Direct Inline SVG Diagram") {
+		t.Fatalf("expected Option C SVG prompt section, got %s", promptSVG)
+	}
+	promptAuto := callRPC(4, "prompts/get", map[string]any{
+		"name":      "diagram-to-canvas-or-mermaid",
+		"arguments": map[string]string{"topic": "Cache Flow", "format": "auto"},
+	})
+	if !strings.Contains(promptAuto, "Option A:") || !strings.Contains(promptAuto, "Option B:") || !strings.Contains(promptAuto, "Option C:") {
+		t.Fatalf("expected all 3 options in auto diagram prompt, got %s", promptAuto)
+	}
+
+	created := callBlocksMCPTool(t, h, sid, 5, "create_note", map[string]any{
+		"title":   "SVG via MCP",
+		"content": "Start",
+	})
+	noteID, _ := created["id"].(string)
+
+	ins := callBlocksMCPTool(t, h, sid, 6, "insert_note_blocks", map[string]any{
+		"note_id":  noteID,
+		"position": "end",
+		"block": map[string]any{
+			"type": "svg",
+			"svg":  `<svg viewBox="0 0 120 60" xmlns="http://www.w3.org/2000/svg"><title>MCP Box</title><rect width="120" height="60"/></svg>`,
+		},
+	})
+	blk, _ := ins["block"].(map[string]any)
+	attrs, _ := blk["attrs"].(map[string]any)
+	if blk == nil || blk["type"] != "codeBlock" || attrs["language"] != "svg" {
+		t.Fatalf("expected codeBlock(language=svg) inserted via MCP, got %+v", ins)
+	}
+}

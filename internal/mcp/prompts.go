@@ -92,7 +92,7 @@ func (e *Engine) promptDefinitions() []promptDefinition {
 				},
 				{
 					Name:        "format",
-					Description: "Preferred visual format: 'mermaid', 'canvas', or 'auto' (default 'auto')",
+					Description: "Preferred visual format: 'mermaid', 'svg', 'canvas', or 'auto' (default 'auto')",
 					Required:    false,
 				},
 			},
@@ -429,9 +429,9 @@ func (e *Engine) buildDiagramPrompt(reqID json.RawMessage, args map[string]strin
 		format = "auto"
 	}
 	switch format {
-	case "auto", "mermaid", "canvas":
+	case "auto", "mermaid", "svg", "canvas":
 	default:
-		return errorResp(reqID, ErrCodeInvalidParams, fmt.Sprintf("invalid format %q (expected mermaid, canvas, or auto)", format))
+		return errorResp(reqID, ErrCodeInvalidParams, fmt.Sprintf("invalid format %q (expected mermaid, svg, canvas, or auto)", format))
 	}
 
 	var b strings.Builder
@@ -457,6 +457,17 @@ func (e *Engine) buildDiagramPrompt(reqID json.RawMessage, args map[string]strin
 		b.WriteString("1. Call `create_whiteboard` to create a standalone or embedded canvas.\n")
 		b.WriteString("2. Add structured shapes (`rectangle`, `ellipse`, `diamond`, `sticky`, `text`, `frame`) with `add_whiteboard_element`, spacing nodes cleanly on a grid (e.g. 240x120px cards with 80px gaps).\n")
 		b.WriteString("3. Link related nodes with `connect_whiteboard_elements` and attach relevant vault notes via `attach_note_to_whiteboard`.\n")
+	}
+
+	if format == "auto" || format == "svg" {
+		if format == "auto" {
+			b.WriteString("\n")
+		}
+		b.WriteString("## Option C: Direct Inline SVG Diagram (inside a Note)\n")
+		b.WriteString("Mote natively renders raw SVG markup directly as crisp, zoomable, dark-mode-adaptive vector diagrams—no image upload or `htmlBlock` wrapper needed.\n")
+		b.WriteString("- Pass raw `<svg viewBox=\"0 0 W H\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>` directly via `insert_note_blocks` with `block: {\"type\": \"svg\", \"svg\": \"...\"}` (or `\"code\"`).\n")
+		b.WriteString("- Or include a ```` ```svg ```` fenced block or a standalone `<svg>...</svg>` block directly in `create_note`, `append_note`, or `update_note_meta`.\n")
+		b.WriteString("- Always include a valid `viewBox`, and avoid `<script>`, inline `on*` event handlers, `<foreignObject>`, or external URLs (stripped automatically for security).\n")
 	}
 
 	return okResp(reqID, map[string]any{

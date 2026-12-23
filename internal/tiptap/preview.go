@@ -3,10 +3,13 @@ package tiptap
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+var svgTitleTagRe = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
 
 // PreviewInlineSeg represents one styled inline run (or inline LaTeX math expression)
 // inside a miniature Home card block preview.
@@ -27,7 +30,7 @@ type PreviewInlineSeg struct {
 // PreviewBlock is a compact, structured representation of a TipTap document block
 // optimized for 5:6 Home gallery Note Cards and Folder Pocket peeking front-sheets.
 type PreviewBlock struct {
-	Kind       string             `json:"kind"` // heading|paragraph|bullet|ordered|task|quote|callout|code|mermaid|table|image|divider|math|whiteboard|attachment|collection|embed|html
+	Kind       string             `json:"kind"` // heading|paragraph|bullet|ordered|task|quote|callout|code|mermaid|svg|table|image|divider|math|whiteboard|attachment|collection|embed|html
 	Level      int                `json:"level,omitempty"`
 	Text       string             `json:"text,omitempty"`
 	Inlines    []PreviewInlineSeg `json:"inlines,omitempty"`
@@ -209,6 +212,15 @@ func collectPreviewBlocks(nodes []rawPreviewNode, out *[]PreviewBlock, firstImg 
 					Kind:    "mermaid",
 					Variant: "mermaid",
 					Text:    truncatePreviewRunes(strings.Join(lines, "\n"), 72),
+				})
+				continue
+			}
+			if normLang == "svg" && strings.TrimSpace(codeTxt) != "" {
+				label := extractSVGPreviewTitle(codeTxt)
+				*out = append(*out, PreviewBlock{
+					Kind:    "svg",
+					Variant: "svg",
+					Text:    truncatePreviewRunes(label, 72),
 				})
 				continue
 			}
@@ -760,4 +772,14 @@ func truncatePreviewRunes(s string, maxRunes int) string {
 		return string(r[:maxRunes])
 	}
 	return strings.TrimRightFunc(string(r[:maxRunes-1]), unicode.IsSpace) + "…"
+}
+
+func extractSVGPreviewTitle(raw string) string {
+	if m := svgTitleTagRe.FindStringSubmatch(raw); len(m) == 2 {
+		cleaned := strings.Join(strings.Fields(m[1]), " ")
+		if cleaned != "" {
+			return cleaned
+		}
+	}
+	return "SVG Diagram"
 }

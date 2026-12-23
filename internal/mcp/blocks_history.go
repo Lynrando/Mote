@@ -14,7 +14,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 		// --- Structured Document Block Tools (7) ---
 		{
 			Name:        "list_note_blocks",
-			Description: "List the structured tree of all top-level and nested ProseMirror document blocks (including columns, toggles, callouts, lists, math, code, mermaid, tables, and embeds) in a note by UUID, prefix, or title.",
+			Description: "List the structured tree of all top-level and nested ProseMirror document blocks (including columns, toggles, callouts, lists, math, code, mermaid, svg, tables, and embeds) in a note by UUID, prefix, or title.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -39,7 +39,7 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "insert_note_blocks",
-			Description: "Insert one or more blocks (parsed from rich Markdown or structured block specs: paragraph, heading, toggleHeading, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, htmlBlock/html, table, horizontalRule, columnList with 2-4 columns & ratios, moteImage/image with sha256 or /api/v1/blobs/<sha256> & optional caption/mime_type/width/height, moteAttachment/file with sha256 & filename/mime_type/size_bytes, moteCollection, moteWhiteboard) at start, end, before, after, or inside a target block. Markdown lines like `![caption](/api/v1/blobs/<sha256>)`, `![caption](assets/<sha256>)`, or `[file.pdf](/api/v1/blobs/<sha256>)` automatically create canonical moteImage/moteAttachment blocks.",
+			Description: "Insert one or more blocks (parsed from rich Markdown or structured block specs: paragraph, heading, toggleHeading, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, svg, blockMath, htmlBlock/html, table, horizontalRule, columnList with 2-4 columns & ratios, moteImage/image with sha256 or /api/v1/blobs/<sha256> & optional caption/mime_type/width/height, moteAttachment/file with sha256 & filename/mime_type/size_bytes, moteCollection, moteWhiteboard) at start, end, before, after, or inside a target block. For vector diagrams, pass raw SVG directly via block: {\"type\": \"svg\", \"svg\": \"<svg viewBox='...'>...</svg>\"} (or \"code\"), or include ```svg / standalone <svg>...</svg> in markdown—no htmlBlock wrapper or image upload required. Markdown lines like `![caption](/api/v1/blobs/<sha256>)`, `![caption](assets/<sha256>)`, or `[file.pdf](/api/v1/blobs/<sha256>)` automatically create canonical moteImage/moteAttachment blocks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -67,7 +67,8 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 					"latex":      map[string]any{"type": "string", "description": "Updated LaTeX expression for blockMath"},
 					"html":       map[string]any{"type": "string", "description": "Updated raw HTML content for rendered htmlBlock"},
 					"code":       map[string]any{"type": "string", "description": "Updated source code for codeBlock"},
-					"language":   map[string]any{"type": "string", "description": "Updated codeBlock language (including 'mermaid')"},
+					"svg":        map[string]any{"type": "string", "description": "Updated raw SVG markup for an svg diagram block"},
+					"language":   map[string]any{"type": "string", "description": "Updated codeBlock language (including 'mermaid' and 'svg')"},
 					"level":      map[string]any{"type": "integer", "minimum": 1, "maximum": 4, "description": "Updated heading or toggleHeading level"},
 					"open":       map[string]any{"type": "boolean", "description": "Updated open/collapsed state for toggleHeading or toggleBlock"},
 					"checked":    map[string]any{"type": "boolean", "description": "Updated checked state for taskItem or taskList"},
@@ -92,13 +93,13 @@ func (e *Engine) blocksAndHistoryToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "convert_note_block",
-			Description: "Convert a block into another Mote block kind (paragraph, h1-h3, toggleH1-toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, htmlBlock, columns2, columns3) while preserving its inline content and marks.",
+			Description: "Convert a block into another Mote block kind (paragraph, h1-h3, toggleH1-toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, svg, blockMath, htmlBlock, columns2, columns3) while preserving its inline content and marks.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"note_id":     map[string]any{"type": "string", "description": "Note UUID, short prefix, or title"},
 					"block_ref":   map[string]any{"type": "string", "description": "Block ID or hierarchical path to convert"},
-					"target_type": map[string]any{"type": "string", "description": "Target block kind (paragraph, h1, h2, h3, toggleH1, toggleH2, toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, blockMath, htmlBlock, columns2, columns3)"},
+					"target_type": map[string]any{"type": "string", "description": "Target block kind (paragraph, h1, h2, h3, toggleH1, toggleH2, toggleH3, toggleBlock, bulletList, orderedList, taskList, blockquote, callout, codeBlock, mermaid, svg, blockMath, htmlBlock, columns2, columns3)"},
 					"attrs":       map[string]any{"type": "object", "description": "Optional target attributes (variant, emoji, language, level, ratios)"},
 				},
 				"required": []string{"note_id", "block_ref", "target_type"},

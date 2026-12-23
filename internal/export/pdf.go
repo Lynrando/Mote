@@ -393,6 +393,13 @@ func (e *pdfLayoutEngine) renderBlock(n exportPMNode, x, width float64) {
 				}
 			}
 		}
+		if lang == "svg" {
+			if cleanSVG, ok := SanitizeSVGForExport(code); ok {
+				if e.drawSVGBlock(cleanSVG, x, width, 460, 0.85, e.pal.bg) {
+					return
+				}
+			}
+		}
 		header := ""
 		if lang != "" && lang != "plaintext" {
 			header = strings.ToUpper(lang)

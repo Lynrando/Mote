@@ -581,6 +581,12 @@ func (r *htmlRenderCtx) renderBlock(sb *strings.Builder, n exportPMNode) {
 				return
 			}
 		}
+		if lang == "svg" {
+			if cleanSVG, ok := SanitizeSVGForExport(code); ok {
+				fmt.Fprintf(sb, `<figure class="mote-mermaid mote-svg-diagram">%s</figure>`+"\n", cleanSVG)
+				return
+			}
+		}
 		sb.WriteString(`<div class="mote-code-block">`)
 		if lang != "" && lang != "plaintext" {
 			fmt.Fprintf(sb, `<div class="mote-code-header">%s</div>`, html.EscapeString(lang))

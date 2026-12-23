@@ -104,6 +104,11 @@ func tryParseRichBlock(lines []string, i int, resolveImage ImageResolver) ([]any
 		}}, j, true
 	}
 
+	// 0b. Standalone raw SVG block: <svg ...>...</svg> (optional leading <?xml ...?>)
+	if svgBlk, nextIdx, ok := tryParseRawSVGBlock(lines, i); ok {
+		return []any{svgBlk}, nextIdx, true
+	}
+
 	// 1. Container directives: ::: columns / ::: toggle / ::: collection / ::: whiteboard
 	if colons := countLeadingChar(trimmed, ':'); colons >= 3 {
 		if blk, nextIdx, ok := tryParseDirectiveBlock(lines, i, colons, resolveImage); ok {
@@ -2066,4 +2071,138 @@ func escapeHTMLCommentJSON(raw string) string {
 
 func unescapeHTMLCommentJSON(raw string) string {
 	return strings.ReplaceAll(bytes.NewBufferString(raw).String(), `\u002d\u002d`, "--")
+}
+
+func isSVGOpenPrefix(s string) bool {
+	if len(s) < 4 || !strings.EqualFold(s[:4], "<svg") {
+		return false
+	}
+	if len(s) == 4 {
+		return false
+	}
+	c := s[4]
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '>' || c == '/'
+}
+
+func tryParseRawSVGBlock(lines []string, i int) (map[string]any, int, bool) {
+	trimmed := strings.TrimSpace(lines[i])
+	svgStart := i
+
+	if strings.HasPrefix(strings.ToLower(trimmed), "<?xml") && strings.Contains(trimmed, "?>") {
+		j := i + 1
+		for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+			j++
+		}
+		if j >= len(lines) || !isSVGOpenPrefix(strings.TrimSpace(lines[j])) {
+			return nil, i, false
+		}
+		svgStart = j
+	} else if !isSVGOpenPrefix(trimmed) {
+		return nil, i, false
+	}
+
+	depth := 0
+	sawOpen := false
+	inComment := false
+	for j := svgStart; j < len(lines); j++ {
+		line := lines[j]
+		k := 0
+		for k < len(line) {
+			if inComment {
+				if end := strings.Index(line[k:], "-->"); end >= 0 {
+					k += end + 3
+					inComment = false
+					continue
+				}
+				break
+			}
+			if strings.HasPrefix(line[k:], "<!--") {
+				inComment = true
+				k += 4
+				continue
+			}
+			rest := line[k:]
+			if len(rest) >= 6 && strings.EqualFold(rest[:6], "</svg>") {
+				if !sawOpen {
+					return nil, i, false
+				}
+				depth--
+				k += 6
+				if depth == 0 {
+					if strings.TrimSpace(line[k:]) != "" {
+						return nil, i, false
+					}
+					svgSource := strings.Join(lines[svgStart:j+1], "\n")
+					return map[string]any{
+						"type":    "codeBlock",
+						"attrs":   map[string]any{"language": "svg"},
+						"content": []any{map[string]any{"type": "text", "text": svgSource}},
+					}, j + 1, true
+				}
+				continue
+			}
+			if isSVGOpenPrefix(rest) {
+				// Find the end of the opening <svg ...> tag (may span multiple lines)
+				sawOpen = true
+				tagClosed := false
+				selfClosing := false
+				quote := byte(0)
+				scanLine := j
+				scanPos := k + 4
+				for scanLine < len(lines) {
+					s := lines[scanLine]
+					for scanPos < len(s) {
+						ch := s[scanPos]
+						if quote != 0 {
+							if ch == quote {
+								quote = 0
+							}
+						} else if ch == '"' || ch == '\'' {
+							quote = ch
+						} else if ch == '>' {
+							prev := scanPos - 1
+							for prev >= 0 && (s[prev] == ' ' || s[prev] == '\t') {
+								prev--
+							}
+							if prev >= 0 && s[prev] == '/' {
+								selfClosing = true
+							}
+							tagClosed = true
+							j = scanLine
+							line = s
+							k = scanPos + 1
+							break
+						}
+						scanPos++
+					}
+					if tagClosed {
+						break
+					}
+					scanLine++
+					scanPos = 0
+				}
+				if !tagClosed {
+					return nil, i, false
+				}
+				if selfClosing {
+					if depth == 0 {
+						if strings.TrimSpace(line[k:]) != "" {
+							return nil, i, false
+						}
+						svgSource := strings.Join(lines[svgStart:j+1], "\n")
+						return map[string]any{
+							"type":    "codeBlock",
+							"attrs":   map[string]any{"language": "svg"},
+							"content": []any{map[string]any{"type": "text", "text": svgSource}},
+						}, j + 1, true
+					}
+				} else {
+					depth++
+				}
+				continue
+			}
+			k++
+		}
+	}
+	return nil, i, false
 }

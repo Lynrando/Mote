@@ -915,6 +915,23 @@ export const MiniNotePreview = React.memo(function MiniNotePreview({
             );
           }
 
+          case 'svg': {
+            return (
+              <div
+                key={i}
+                className="min-w-0 shrink-0 overflow-hidden rounded-[5px] border border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[6px] py-[4px]"
+              >
+                <div className="mb-[2px] flex items-center gap-[3.5px] text-[7.5px] font-medium text-[var(--mote-muted)]">
+                  <Shapes className="h-[8.5px] w-[8.5px] shrink-0 text-[var(--mote-accent)]" />
+                  <span>SVG</span>
+                </div>
+                <div className="line-clamp-2 text-[7.5px] leading-[10.5px] text-[var(--mote-fg)]/75">
+                  {b.text || 'SVG Diagram'}
+                </div>
+              </div>
+            );
+          }
+
           case 'table': {
             return (
               <MiniTable

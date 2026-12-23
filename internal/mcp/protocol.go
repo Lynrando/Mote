@@ -389,7 +389,7 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 			"name":    "mote",
 			"version": e.serverVersion,
 		},
-		"instructions": "Mote local personal notes server. Use tools to search, list, read, inspect backlinks/outlinks, create, append, tag, organize, instantiate templates, manage whiteboards, and delete notes and folders.",
+		"instructions": "Mote local personal notes server. Use tools to search, list, read, inspect backlinks/outlinks, create, append, tag, organize, instantiate templates, manage whiteboards, and delete notes and folders. Notes natively render Mermaid (```mermaid) and raw SVG diagrams (```svg, standalone <svg>...</svg> blocks, or insert_note_blocks with type='svg') directly as scalable vector graphics—no image upload or htmlBlock wrapper needed.",
 	})
 }
 
@@ -497,7 +497,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 				"type": "object",
 				"properties": map[string]any{
 					"title":    map[string]any{"type": "string", "description": "Optional note title"},
-					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, tables, code/mermaid/math blocks, native callouts via > [!TIP] or > 💡 ..., native toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., and [[wikilinks]]; #tokens in body stay literal and are not auto-extracted as tags)"},
+					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, tables, code/mermaid/svg/math blocks (```svg fenced blocks or standalone <svg>...</svg> markup render directly as vector diagrams without image upload), native callouts via > [!TIP] or > 💡 ..., native toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., and [[wikilinks]]; #tokens in body stay literal and are not auto-extracted as tags)"},
 					"folder":   map[string]any{"type": "string", "description": "Optional target folder path or ID (mutually exclusive with database)"},
 					"database": map[string]any{"type": "boolean", "description": "Place note in the default Database (mutually exclusive with folder)"},
 					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit note tags to attach (body #tokens are not auto-extracted)"},
@@ -509,12 +509,12 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "append_note",
-			Description: "Append new paragraphs or Markdown blocks (including native callouts and toggles) to the end of an existing note's Tiptap document (reviving the note if it was in Trash).",
+			Description: "Append new paragraphs or Markdown blocks (including native callouts, toggles, ```mermaid, ```svg, or standalone <svg>...</svg> diagrams) to the end of an existing note's Tiptap document (reviving the note if it was in Trash).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"id":      map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-					"text":    map[string]any{"type": "string", "description": "Text or Markdown blocks to append"},
+					"text":    map[string]any{"type": "string", "description": "Text or Markdown blocks to append (supports ```mermaid, ```svg, or standalone <svg>...</svg> diagrams rendered directly as vector graphics)"},
 					"content": map[string]any{"type": "string", "description": "Alias for text"},
 				},
 				"required": []string{"id"},
@@ -528,7 +528,7 @@ func (e *Engine) toolDefinitions() []toolDefinition {
 				"properties": map[string]any{
 					"id":          map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
 					"title":       map[string]any{"type": "string", "description": "New note title (pass empty string to clear)"},
-					"content":     map[string]any{"type": "string", "description": "Optional replacement Markdown body (updates projections, [[wikilinks]], and auto-snapshot; body #tokens are not auto-extracted as tags)"},
+					"content":     map[string]any{"type": "string", "description": "Optional replacement Markdown body (supports Markdown, ```mermaid, ```svg, and standalone <svg>...</svg> diagrams; updates projections, [[wikilinks]], and auto-snapshot; body #tokens are not auto-extracted as tags)"},
 					"pinned":      map[string]any{"type": "boolean", "description": "Pin or unpin note"},
 					"hidden":      map[string]any{"type": "boolean", "description": "Hide or unhide note in desktop foreground views"},
 					"inbox":       map[string]any{"type": "boolean", "description": "Move note to root (unfoldered)"},
