@@ -34,19 +34,19 @@ Save a memory ONLY when it has durable cross-session value:
 ## 3. Deduplicate & Supersede (Never Accumulate Contradictions)
 
 Before creating a new memory, **always recall first** (`mote memory recall` / `recall_memories`):
-1. If an identical memory already exists and is still accurate → call `mote memory verify <id>` (`verify_memory`) to refresh its active timestamp rather than duplicating it.
+1. If an identical memory already exists and is still accurate → call `mote memory verify <id>` (or MCP `manage_memory(action="verify", id="...")`) to refresh its active timestamp rather than duplicating it.
 2. If an older memory is now outdated or contradicted by a new user correction → call:
    ```bash
    mote memory supersede <old-id> --title "<new concise takeaway>" --kind Rule --project "<repo>" --agent "<your-agent>" --file - --json <<'EOF'
    Context, rationale, and [[related note]] links.
    EOF
    ```
-   (Or MCP `supersede_memory`.) This marks the old entry `Superseded` and cross-links the replacement cleanly.
+   (Or MCP `manage_memory(action="supersede", ...)`.) This marks the old entry `Superseded` and cross-links the replacement cleanly.
 3. Otherwise save via:
    ```bash
    mote memory add "<concise one-line memory>" --kind Preference --agent claude --pin --json
    ```
-   (Or MCP `remember`.) Matching active memories across agents are automatically deduplicated and refreshed in place (`deduplicated: true`, preserving wikilinks, pinned status, and merged tags); pass `--force-new` / `force_new: true` only when you intentionally want a distinct entry. Reserve `--pin` for high-signal core preferences/rules that should always load at session start.
+   (Or MCP `manage_memory(action="remember", ...)`.) Matching active memories across agents are automatically deduplicated and refreshed in place (`deduplicated: true`, preserving wikilinks, pinned status, and merged tags); pass `--force-new` / `force_new: true` only when you intentionally want a distinct entry. Reserve `--pin` for high-signal core preferences/rules that should always load at session start.
 
 ## 4. Optional One-Time Migration from Legacy Agent Files
 

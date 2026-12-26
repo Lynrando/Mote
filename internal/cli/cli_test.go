@@ -586,8 +586,8 @@ func TestCLIMCPDirectZeroServer(t *testing.T) {
 	if len(lines1) != 4 {
 		t.Fatalf("expected 4 JSON-RPC lines, got %d:\n%s", len(lines1), out1)
 	}
-	if !strings.Contains(lines1[1], `"attach_note_to_whiteboard"`) {
-		t.Fatalf("expected attach_note_to_whiteboard in tools/list: %s", lines1[1])
+	if !strings.Contains(lines1[1], `"manage_whiteboards"`) || !strings.Contains(lines1[1], `"attach_note"`) || !strings.Contains(lines1[1], `"get_context_pack"`) {
+		t.Fatalf("expected streamlined MCP tools in tools/list: %s", lines1[1])
 	}
 
 	parseID := func(line string) string {

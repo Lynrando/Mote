@@ -86,125 +86,6 @@ func makeToolAnnotations(readOnly, destructive, idempotent bool) *toolAnnotation
 	}
 }
 
-func annotationsForTool(name string) *toolAnnotations {
-	switch name {
-	// Pure read-only query tools (safe without destructive confirmation prompts).
-	case "search_notes",
-		"list_notes",
-		"get_note",
-		"get_backlinks",
-		"get_unlinked_mentions",
-		"list_folders",
-		"list_tags",
-		"list_templates",
-		"list_whiteboards",
-		"get_whiteboard",
-		"list_whiteboard_elements",
-		"list_collections",
-		"get_collection",
-		"list_collection_records",
-		"collection_template_list",
-		"collection_template_get",
-		"list_comments",
-		"get_comment_thread",
-		"list_note_blocks",
-		"get_note_block",
-		"list_note_revisions",
-		"get_note_revision",
-		"get_template",
-		"list_skills",
-		"get_skill",
-		"get_skill_sync_status",
-		"list_inbox",
-		"get_inbox_policy",
-		"lint_workspace",
-		"list_memories",
-		"recall_memories",
-		"get_graph",
-		"list_trash",
-		"get_sync_status",
-		"get_workspace_config",
-		"list_vaults",
-		"get_workspace_status":
-		return makeToolAnnotations(true, false, true)
-
-	// Destructive delete / clear / overwrite operations.
-	case "delete_note",
-		"delete_folder",
-		"delete_template",
-		"delete_whiteboard",
-		"detach_note_from_whiteboard",
-		"delete_whiteboard_element",
-		"clear_whiteboard_elements",
-		"delete_collection",
-		"delete_collection_property",
-		"delete_collection_view",
-		"delete_collection_record",
-		"collection_template_delete",
-		"delete_comment",
-		"delete_note_block",
-		"restore_note_revision",
-		"delete_skill",
-		"delete_memory",
-		"empty_trash",
-		"delete_tag":
-		return makeToolAnnotations(false, true, false)
-
-	// Non-destructive idempotent updates, upserts, and restores.
-	case "update_note_meta",
-		"attach_note_to_whiteboard",
-		"update_whiteboard",
-		"restore_whiteboard",
-		"update_whiteboard_element",
-		"update_collection",
-		"restore_collection",
-		"update_collection_property",
-		"update_collection_view",
-		"reorder_collection_views",
-		"update_collection_record",
-		"upsert_collection_records",
-		"collection_template_update",
-		"collection_template_set_default",
-		"edit_comment",
-		"resolve_comment",
-		"update_note_block",
-		"convert_note_block",
-		"move_note_block",
-		"update_folder",
-		"restore_folder",
-		"update_template",
-		"link_unlinked_mention",
-		"export_note",
-		"export_whiteboard_mermaid",
-		"seed_demo_workspace",
-		"update_skill",
-		"reset_builtin_skill",
-		"sync_skills",
-		"import_skill",
-		"triage_inbox_item",
-		"snooze_inbox_item",
-		"sweep_inbox",
-		"update_inbox_policy",
-		"apply_lint_fixes",
-		"update_memory",
-		"verify_memory",
-		"import_external_memories",
-		"export_memories",
-		"restore_note",
-		"rename_tag",
-		"export_workspace_zip",
-		"trigger_sync",
-		"run_sync_gc",
-		"update_workspace_config",
-		"open_in_app":
-		return makeToolAnnotations(false, false, true)
-
-	// Non-destructive additive create / append operations.
-	default:
-		return makeToolAnnotations(false, false, false)
-	}
-}
-
 type resourceDefinition struct {
 	URI         string `json:"uri"`
 	Name        string `json:"name"`
@@ -345,7 +226,7 @@ func (e *Engine) HandleRequest(ctx context.Context, req RPCRequest) *RPCResponse
 	case "ping":
 		return okResp(req.ID, map[string]any{})
 	case "tools/list":
-		return okResp(req.ID, map[string]any{"tools": e.toolDefinitions()})
+		return okResp(req.ID, map[string]any{"tools": e.consolidatedToolDefinitions()})
 	case "tools/call":
 		return e.handleToolsCall(ctx, req)
 	case "prompts/list":
@@ -389,308 +270,15 @@ func (e *Engine) handleInitialize(req RPCRequest) *RPCResponse {
 			"name":    "mote",
 			"version": e.serverVersion,
 		},
-		"instructions": "Mote local personal notes server. Use tools to search, list, read, inspect backlinks/outlinks, create, append, tag, organize, instantiate templates, manage whiteboards, and delete notes and folders. Notes natively render Mermaid (```mermaid) and raw SVG diagrams (```svg, standalone <svg>...</svg> blocks, or insert_note_blocks with type='svg') directly as scalable vector graphics—no image upload or htmlBlock wrapper needed.",
+		"instructions": "Mote local-first personal knowledge and Agent Context server (16 streamlined MCP tools). Start tasks with get_context_pack to fetch relevant memories, top hybrid note sections, and matching skills within a single character budget. Use search_notes (hybrid/FTS with matched_heading) and get_note (default compact markdown; view='outline'|'blocks'|'full', heading='...' for section slicing) to minimize tokens. Hidden Space items are excluded by default (pass hidden='all' only when explicitly needed). Notes natively render Mermaid (```mermaid) and raw SVG diagrams (```svg, standalone <svg>...</svg>, or edit_blocks action='insert' with type='svg') directly as scalable vector graphics—no image upload or htmlBlock wrapper needed.",
 	})
 }
 
-func mcpVisibilityFilterSchema() map[string]any {
-	return map[string]any{
-		"type":        "string",
-		"enum":        []string{"all", "only", "exclude"},
-		"default":     "all",
-		"description": "Visibility filter: all (default, includes hidden), only (hidden items only), or exclude (non-hidden items only)",
-	}
-}
-
 func parseMCPVisibility(raw string) (noteops.VisibilityFilter, error) {
+	if strings.TrimSpace(raw) == "" {
+		return noteops.VisibilityExcludeHidden, nil
+	}
 	return noteops.ParseVisibilityFilter(raw)
-}
-
-func (e *Engine) toolDefinitions() []toolDefinition {
-	base := []toolDefinition{
-		{
-			Name:        "search_notes",
-			Description: "Search active notes across title, content, tags, and folder paths with relevance ranking (supports strict FTS5 or hybrid OR-term + TF-IDF cosine reranking).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"query":              map[string]any{"type": "string", "description": "Search query keywords or natural-language phrase"},
-					"mode":               map[string]any{"type": "string", "enum": []string{"fts", "hybrid"}, "default": "fts", "description": "Search mode: 'fts' (strict all-terms FTS5 match) or 'hybrid' (OR-term recall + character-3-gram & word TF-IDF cosine reranking)"},
-					"folder":             map[string]any{"type": "string", "description": "Optional folder path or ID filter"},
-					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
-					"tag":                map[string]any{"type": "string", "description": "Optional tag label filter"},
-					"scope":              map[string]any{"type": "string", "enum": []string{"all", "inbox", "folder", "database", "pinned", "trash"}},
-					"hidden":             mcpVisibilityFilterSchema(),
-					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
-					"offset":             map[string]any{"type": "integer", "minimum": 0, "default": 0},
-				},
-				"required": []string{"query"},
-			},
-		},
-		{
-			Name:        "list_notes",
-			Description: "List notes filtered by scope (all, inbox, folder, database, pinned, trash), folder path/ID, or tag.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"scope":              map[string]any{"type": "string", "enum": []string{"all", "inbox", "folder", "database", "pinned", "trash"}, "default": "all"},
-					"folder":             map[string]any{"type": "string", "description": "Folder path (e.g. Work/Backend) or folder ID"},
-					"include_subfolders": map[string]any{"type": "boolean", "description": "Include nested subfolders when filtering by folder (default true)"},
-					"tag":                map[string]any{"type": "string", "description": "Tag label or option ID"},
-					"hidden":             mcpVisibilityFilterSchema(),
-					"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
-					"offset":             map[string]any{"type": "integer", "minimum": 0, "default": 0},
-				},
-			},
-		},
-		{
-			Name:        "get_note",
-			Description: "Get full metadata, Tiptap content_json, plain_text, rendered Markdown, folder path, tags, custom properties, backlinks, and outlinks of a note by UUID or unique short prefix.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-				},
-				"required": []string{"id"},
-			},
-		},
-		{
-			Name:        "get_backlinks",
-			Description: "Get incoming backlinks (with context snippets from active referring notes) and outgoing wikilinks/mentions for a note by UUID or unique short prefix.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":     map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-					"hidden": mcpVisibilityFilterSchema(),
-				},
-				"required": []string{"id"},
-			},
-		},
-		{
-			Name:        "get_unlinked_mentions",
-			Description: "Find active notes whose plain text mentions a target note's title (word-boundary aware for Latin/ASCII, natural boundary for CJK) without yet linking to it in note_links.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":      map[string]any{"type": "string", "description": "Target note UUID, short prefix, or title"},
-					"note_id": map[string]any{"type": "string", "description": "Alias for id"},
-					"hidden":  mcpVisibilityFilterSchema(),
-				},
-			},
-		},
-		{
-			Name:        "link_unlinked_mention",
-			Description: "Convert unlinked plain-text occurrences of target_note_id's title inside source_note_id into resolved [[wikilink]] noteLink nodes (skipping code blocks, inline code, and existing links), saving a revision snapshot.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"source_note_id": map[string]any{"type": "string", "description": "Source note UUID, short prefix, or title whose prose mentions the target note"},
-					"target_note_id": map[string]any{"type": "string", "description": "Target note UUID, short prefix, or title to link to"},
-				},
-				"required": []string{"source_note_id", "target_note_id"},
-			},
-		},
-		{
-			Name:        "create_note",
-			Description: "Create a new note with native Tiptap ProseMirror JSON content, automatic [[wikilink]] extraction (with concurrent/forward auto-backfill), explicit tags, and container placement (root, folder, or database).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"title":    map[string]any{"type": "string", "description": "Optional note title"},
-					"content":  map[string]any{"type": "string", "description": "Note body (plain text or Markdown; supports #headings, - lists, - [ ] tasks, tables, code/mermaid/svg/math blocks (```svg fenced blocks or standalone <svg>...</svg> markup render directly as vector diagrams without image upload), native callouts via > [!TIP] or > 💡 ..., native toggles via <details><summary>...</summary>...</details>, >+ ..., or ># ..., and [[wikilinks]]; #tokens in body stay literal and are not auto-extracted as tags)"},
-					"folder":   map[string]any{"type": "string", "description": "Optional target folder path or ID (mutually exclusive with database)"},
-					"database": map[string]any{"type": "boolean", "description": "Place note in the default Database (mutually exclusive with folder)"},
-					"tags":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Explicit note tags to attach (body #tokens are not auto-extracted)"},
-					"pinned":   map[string]any{"type": "boolean", "description": "Pin the note"},
-					"hidden":   map[string]any{"type": "boolean", "description": "Hide the note from desktop foreground views (CLI/MCP retain full access)"},
-				},
-				"required": []string{"content"},
-			},
-		},
-		{
-			Name:        "append_note",
-			Description: "Append new paragraphs or Markdown blocks (including native callouts, toggles, ```mermaid, ```svg, or standalone <svg>...</svg> diagrams) to the end of an existing note's Tiptap document (reviving the note if it was in Trash).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":      map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-					"text":    map[string]any{"type": "string", "description": "Text or Markdown blocks to append (supports ```mermaid, ```svg, or standalone <svg>...</svg> diagrams rendered directly as vector graphics)"},
-					"content": map[string]any{"type": "string", "description": "Alias for text"},
-				},
-				"required": []string{"id"},
-			},
-		},
-		{
-			Name:        "update_note_meta",
-			Description: "Update a note's title, Markdown body content, pinned state, container placement (root/folder/database), or add/remove tags.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":          map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-					"title":       map[string]any{"type": "string", "description": "New note title (pass empty string to clear)"},
-					"content":     map[string]any{"type": "string", "description": "Optional replacement Markdown body (supports Markdown, ```mermaid, ```svg, and standalone <svg>...</svg> diagrams; updates projections, [[wikilinks]], and auto-snapshot; body #tokens are not auto-extracted as tags)"},
-					"pinned":      map[string]any{"type": "boolean", "description": "Pin or unpin note"},
-					"hidden":      map[string]any{"type": "boolean", "description": "Hide or unhide note in desktop foreground views"},
-					"inbox":       map[string]any{"type": "boolean", "description": "Move note to root (unfoldered)"},
-					"folder":      map[string]any{"type": "string", "description": "Move note to folder path or ID"},
-					"database":    map[string]any{"type": "boolean", "description": "Move note to the default Database"},
-					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Replace the note's tags with this exact list (body #tokens are not auto-extracted)"},
-					"add_tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to add"},
-					"remove_tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags to remove"},
-				},
-				"required": []string{"id"},
-			},
-		},
-		{
-			Name:        "delete_note",
-			Description: "Soft-delete a note into Trash.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id": map[string]any{"type": "string", "description": "Full note UUID or unique prefix"},
-				},
-				"required": []string{"id"},
-			},
-		},
-		{
-			Name:        "export_note",
-			Description: "Export a single note into a self-contained standalone HTML document (with Light/Dark --mote-* CSS, SVG Mermaid/Math, and base64 images) or a pure-Go multi-page PDF.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":          map[string]any{"type": "string", "description": "Note UUID, short prefix, or title"},
-					"note_id":     map[string]any{"type": "string", "description": "Alias for id"},
-					"format":      map[string]any{"type": "string", "enum": []string{"html", "pdf"}, "default": "html", "description": "Export format: 'html' or 'pdf'"},
-					"theme":       map[string]any{"type": "string", "enum": []string{"auto", "light", "dark"}, "default": "auto", "description": "Color theme: 'auto', 'light', or 'dark'"},
-					"output_path": map[string]any{"type": "string", "description": "Optional destination file path on disk to write the exported HTML/PDF"},
-					"out":         map[string]any{"type": "string", "description": "Alias for output_path"},
-				},
-			},
-		},
-		{
-			Name:        "list_folders",
-			Description: "List all active folders with resolved hierarchical paths and note counts.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"hidden": mcpVisibilityFilterSchema(),
-				},
-			},
-		},
-		{
-			Name:        "create_folder",
-			Description: "Create a folder by name (or nested slash-separated path) with optional parent folder path/ID and icon.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name":   map[string]any{"type": "string", "description": "Folder name or slash-separated path (e.g. Projects/Mote)"},
-					"parent": map[string]any{"type": "string", "description": "Optional parent folder path or ID"},
-					"icon":   map[string]any{"type": "string", "description": "Optional folder emoji/icon"},
-					"hidden": map[string]any{"type": "boolean", "description": "Hide the folder (and its subtree via inheritance) from desktop foreground views"},
-				},
-				"required": []string{"name"},
-			},
-		},
-		{
-			Name:        "list_tags",
-			Description: "List all active global tags and their note counts.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"hidden": mcpVisibilityFilterSchema(),
-				},
-			},
-		},
-		{
-			Name:        "list_templates",
-			Description: "List active reusable note and database templates, optionally filtered by scope (note, database, or any).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"scope": map[string]any{
-						"type":        "string",
-						"enum":        []string{"note", "database", "any"},
-						"description": "Optional applicability scope filter",
-					},
-				},
-			},
-		},
-		{
-			Name:        "create_note_from_template",
-			Description: "Create a new note or database entry from a template (by ID, prefix, or name), automatically expanding {{date}}, {{time}}, {{datetime}}, and {{weekday}} variables.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"template":         map[string]any{"type": "string", "description": "Template ID, short prefix, or name"},
-					"target":           map[string]any{"type": "string", "enum": []string{"note", "database"}, "description": "Target placement (note or database)"},
-					"folder":           map[string]any{"type": "string", "description": "Optional target folder path or ID (when target is note)"},
-					"database":         map[string]any{"type": "boolean", "description": "Shorthand to set target=database (auto-enables default database if needed)"},
-					"title":            map[string]any{"type": "string", "description": "Optional title override (supports @Today/@Now/@Time/@Weekday)"},
-					"extra_tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Extra tags merged with the template's tags"},
-					"extra_properties": map[string]any{"type": "object", "description": "Extra custom properties merged with the template's properties"},
-					"pinned":           map[string]any{"type": "boolean", "description": "Pin the created note"},
-				},
-				"required": []string{"template"},
-			},
-		},
-	}
-	base = append(base, e.collectionToolDefinitions()...)
-	base = append(base, []toolDefinition{
-		{
-			Name:        "list_whiteboards",
-			Description: "List local whiteboards (compact summaries with element counts and optional thumbnail_svg, omitting heavy scene_json).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"include_embedded": map[string]any{"type": "boolean", "description": "Include whiteboards embedded inside notes (default false)", "default": false},
-					"include_deleted":  map[string]any{"type": "boolean", "description": "Include soft-deleted whiteboards in Trash (default false)", "default": false},
-					"hidden":           mcpVisibilityFilterSchema(),
-				},
-			},
-		},
-		{
-			Name:        "create_whiteboard",
-			Description: "Create a new infinite whiteboard with optional title, target folder path or ID, initial scene_json, pinned state, and embedded flag.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"title":       map[string]any{"type": "string", "description": "Whiteboard title"},
-					"folder":      map[string]any{"type": "string", "description": "Optional target folder path or ID"},
-					"folder_id":   map[string]any{"type": "string", "description": "Optional target folder ID"},
-					"scene_json":  map[string]any{"type": "object", "description": "Optional initial scene JSON object"},
-					"pinned":      map[string]any{"type": "boolean", "description": "Pin the whiteboard"},
-					"hidden":      map[string]any{"type": "boolean", "description": "Hide the whiteboard from desktop foreground views"},
-					"is_embedded": map[string]any{"type": "boolean", "description": "Mark whiteboard as embedded inside a note"},
-				},
-			},
-		},
-		{
-			Name:        "attach_note_to_whiteboard",
-			Description: "Idempotently attach a Mote note onto a whiteboard as a noteCard element (auto-placing without overlapping existing elements when x/y are omitted).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"whiteboard_id": map[string]any{"type": "string", "description": "Target whiteboard UUID or unique prefix"},
-					"note_id":       map[string]any{"type": "string", "description": "Note UUID or unique prefix to attach"},
-					"x":             map[string]any{"type": "number", "description": "Optional canvas X coordinate"},
-					"y":             map[string]any{"type": "number", "description": "Optional canvas Y coordinate"},
-					"display_mode":  map[string]any{"type": "string", "enum": []string{"compact", "expanded"}, "default": "compact", "description": "Card display mode (compact=280x160 or expanded=420x360)"},
-				},
-				"required": []string{"whiteboard_id", "note_id"},
-			},
-		},
-	}...)
-	base = append(base, e.whiteboardToolDefinitions()...)
-	base = append(base, e.commentToolDefinitions()...)
-	base = append(base, e.blocksAndHistoryToolDefinitions()...)
-	base = append(base, e.demoToolDefinitions()...)
-	base = append(base, e.workspaceExtToolDefinitions()...)
-	for i := range base {
-		if base[i].Annotations == nil {
-			base[i].Annotations = annotationsForTool(base[i].Name)
-		}
-	}
-	return base
 }
 
 func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCResponse {
@@ -704,6 +292,18 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 	if len(params.Arguments) == 0 {
 		params.Arguments = json.RawMessage("{}")
 	}
+	if resp, handled := e.dispatchConsolidatedTool(ctx, req.ID, params.Name, params.Arguments); handled {
+		return resp
+	}
+	return e.dispatchLegacyToolCall(ctx, req.ID, params.Name, params.Arguments)
+}
+
+func (e *Engine) dispatchLegacyToolCall(ctx context.Context, reqID json.RawMessage, name string, rawArgs json.RawMessage) *RPCResponse {
+	req := RPCRequest{ID: reqID}
+	params := struct {
+		Name      string
+		Arguments json.RawMessage
+	}{Name: name, Arguments: rawArgs}
 
 	if resp, handled := e.handleCollectionToolsCall(ctx, req.ID, params.Name, params.Arguments); handled {
 		return resp
@@ -774,16 +374,6 @@ func (e *Engine) handleToolsCall(ctx context.Context, req RPCRequest) *RPCRespon
 			Limit:             args.Limit,
 			Offset:            args.Offset,
 		})
-		return toolResp(req.ID, res, err)
-
-	case "get_note":
-		var args struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			return errorResp(req.ID, ErrCodeInvalidParams, err.Error())
-		}
-		res, err := e.ops.GetNote(ctx, args.ID)
 		return toolResp(req.ID, res, err)
 
 	case "get_backlinks":
@@ -1332,7 +922,7 @@ func toolResp(id json.RawMessage, payload any, err error) *RPCResponse {
 			IsError: true,
 		})
 	}
-	raw, _ := json.MarshalIndent(payload, "", "  ")
+	raw, _ := json.Marshal(payload)
 	return okResp(id, callToolResult{
 		Content: []toolCallContent{{
 			Type: "text",

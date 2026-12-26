@@ -98,6 +98,7 @@ func (s *Service) SearchDetailedWithMode(ctx context.Context, query string, limi
 			Title:           sum.Title,
 			Excerpt:         sum.Excerpt,
 			Snippet:         buildSearchSnippet(item.note.PlainText, sum.Excerpt, snippetTerms),
+			MatchedHeading:  s.resolveMatchedHeading(ctx, item.note, snippetTerms),
 			FolderID:        sum.FolderID,
 			FolderPath:      sum.FolderPath,
 			DatabaseID:      sum.DatabaseID,

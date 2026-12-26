@@ -275,10 +275,10 @@ func TestMCPWhiteboardOrthogonalRoutingAndMermaidTools(t *testing.T) {
 	}
 	sid := initRec.Header().Get(mcp.HeaderSessionID)
 
-	// Verify tools/list advertises convert_mermaid_to_whiteboard, export_whiteboard_mermaid, and orthogonal routing enum.
+	// Verify tools/list advertises manage_whiteboards with Mermaid actions and orthogonal routing enum.
 	_, toolsResp := postMCP(t, h, sid, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 	rawTools, _ := json.Marshal(toolsResp.Result)
-	for _, want := range []string{`"convert_mermaid_to_whiteboard"`, `"export_whiteboard_mermaid"`, `"orthogonal"`} {
+	for _, want := range []string{`"manage_whiteboards"`, `"from_mermaid"`, `"to_mermaid"`, `"orthogonal"`} {
 		if !strings.Contains(string(rawTools), want) {
 			t.Fatalf("expected %s in tools/list: %s", want, string(rawTools))
 		}

@@ -206,6 +206,8 @@ type NoteSummary struct {
 	DatabaseName        string   `json:"database_name,omitempty"`
 	Title               string   `json:"title"`
 	Excerpt             string   `json:"excerpt"`
+	Snippet             string   `json:"snippet,omitempty"`
+	MatchedHeading      string   `json:"matched_heading,omitempty"`
 	CoverBlobHash       string   `json:"cover_blob_hash"`
 	Pinned              bool     `json:"pinned"`
 	InboxState          string   `json:"inbox_state,omitempty"`
@@ -249,6 +251,7 @@ type SearchHit struct {
 	Title           string   `json:"title"`
 	Excerpt         string   `json:"excerpt"`
 	Snippet         string   `json:"snippet"`
+	MatchedHeading  string   `json:"matched_heading,omitempty"`
 	FolderID        *string  `json:"folder_id"`
 	FolderPath      string   `json:"folder_path,omitempty"`
 	DatabaseID      *string  `json:"database_id"`
@@ -1973,9 +1976,18 @@ func (s *Service) SearchNotes(ctx context.Context, in SearchNotesInput) (*NoteLi
 	start := min(offset, total)
 	end := min(offset+limit, total)
 
+	snippetTerms := strings.Fields(strings.ToLower(query))
+	if mode == SearchModeHybrid {
+		if toks := db.TokenizeHybridQuery(query); len(toks) > 0 {
+			snippetTerms = toks
+		}
+	}
 	summaries := make([]NoteSummary, 0, end-start)
 	for _, item := range scored[start:end] {
-		summaries = append(summaries, ws.buildNoteSummary(item.note))
+		sum := ws.buildNoteSummary(item.note)
+		sum.Snippet = buildSearchSnippet(item.note.PlainText, sum.Excerpt, snippetTerms)
+		sum.MatchedHeading = s.resolveMatchedHeading(ctx, item.note, snippetTerms)
+		summaries = append(summaries, sum)
 	}
 	return &NoteListResult{
 		Notes:   summaries,

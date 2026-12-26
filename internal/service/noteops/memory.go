@@ -397,10 +397,10 @@ func (s *Service) RecallMemories(ctx context.Context, in RecallMemoriesInput) (*
 			if it.Pinned {
 				score += 15
 			}
-			switch it.Confidence {
-			case "high":
+			if it.Status == "active" {
 				score += 6
-			case "medium":
+			}
+			if it.Kind == "rule" {
 				score += 2
 			}
 			itProj := strings.ToLower(strings.TrimSpace(it.Project))
@@ -563,11 +563,8 @@ func (s *Service) RecallMemories(ctx context.Context, in RecallMemoriesInput) (*
 			if it.Pinned {
 				metaScore += 15
 			}
-			switch it.Confidence {
-			case "high":
+			if it.Status == "active" {
 				metaScore += 6
-			case "medium":
-				metaScore += 2
 			}
 			itProj := strings.ToLower(strings.TrimSpace(it.Project))
 			if queryMatched {

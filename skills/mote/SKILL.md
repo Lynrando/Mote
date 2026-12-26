@@ -34,8 +34,8 @@ Operate the user's local Mote knowledge base cleanly via the `mote` CLI (or the 
 - **Always pass tags via `--tag` / top-level `tags` field**: Mote does **not** auto-extract inline `#tags` from Markdown body text (`#tokens` stay literal). Pass tags via `--tag` / `--add-tag` (CLI), the top-level `tags` / `add_tags` array (MCP), YAML frontmatter `tags:` (Markdown import), or the note header tag bar.
 - **Short IDs & human refs work everywhere**: Notes, collections, views, properties, templates, boards, elements, comments, and revisions accept unambiguous short UUID prefixes (e.g. 8 chars); folders accept paths (`"Work/Backend"`); notes (in `open`/mentions/embeds), collections, templates, and boards also resolve by title/name.
 - **Never use `--permanent` without explicit user confirmation**: Default `rm` commands soft-delete to Trash and are reversible via `restore` (`mote restore`, `mote folder restore`, `mote collection restore`, `mote board restore`). Always confirm before passing `--permanent`.
-- **Hidden items are readable and controllable via CLI & MCP**: Desktop Hidden Space (`⌘⇧H`) hides marked folders, notes, canvases, and collections from desktop foreground views and `⌘K` search only. CLI and MCP retain full read access by default (`hidden: "all"`), return `hidden_at`/`hidden`/`effective_hidden` fields, support `--hidden` / `--exclude-hidden` (CLI) and `hidden: "all"|"only"|"exclude"` (MCP), and toggle visibility via `hide`/`unhide` commands or `hidden: true|false`.
-- **MCP vs CLI**: If `mote` MCP tools (`search_notes`, `get_note`, `insert_note_blocks`, `list_collections`, etc.), prompts (`render-html-dashboard`, `address-note-comments`, `summarize-knowledge-topic`, `diagram-to-canvas-or-mermaid`), or resource subscriptions are registered in your session, prefer calling them directly; otherwise run `mote ... --json` via shell.
+- **Hidden items are privacy-isolated in MCP by default**: Desktop Hidden Space (`⌘⇧H`) hides marked folders, notes, canvases, and collections from desktop foreground views and `⌘K` search. MCP discovery tools (`get_context_pack`, `search_notes`, `get_workspace_overview`, etc.) default to `hidden: "exclude"` so private items never leak into agent context automatically (pass `hidden: "all"` or `"only"` only when explicitly requested). Local CLI keeps `hidden: "all"` by default and supports `--hidden` / `--exclude-hidden`.
+- **MCP vs CLI**: If `mote` MCP tools (16 streamlined tools: `get_context_pack`, `search_notes`, `get_note`, `recall_memories`, `get_workspace_overview`, `create_note`, `edit_note`, `edit_blocks`, `manage_memory`, `manage_inbox`, `manage_comments`, `manage_skills`, `manage_collections`, `manage_whiteboards`, `manage_media`, `manage_workspace`), prompts, or resource subscriptions are registered in your session, prefer calling them directly—start tasks with `get_context_pack` and use `get_note(view="outline"|"markdown", heading="...")` to minimize token usage; otherwise run `mote ... --json` via shell.
 
 ## 3. Command Quick Reference
 
@@ -192,8 +192,8 @@ mote mcp [--direct] [--data <dir>]
   1. Wait for feedback via `mote watch --events comment --note <id> --max-events 1 --timeout 10m` (or subscribe via MCP `resources/subscribe` on `mote://notes/<id>`).
   2. Read open threads (`mote comment ls <id> --status open --json` or MCP prompt `address-note-comments`), patch the anchored block via `mote block update`, and call `mote comment resolve <thread-id>`.
 - **Connect knowledge graph edges from unlinked prose**:
-  1. `mote backlinks <note-ref> --unlinked --json` (or MCP `get_unlinked_mentions`) → inspect referring notes and snippets.
-  2. `mote link-mention <source-ref> <target-ref> --json` (or MCP `link_unlinked_mention`) → safely convert plain-text mentions into `[[wikilinks]]`.
+  1. `mote backlinks <note-ref> --unlinked --json` (or MCP `get_note(id, include_unlinked=true)`) → inspect referring notes and snippets.
+  2. `mote link-mention <source-ref> <target-ref> --json` (or MCP `edit_note(action="link_mention", ...)`) → safely convert plain-text mentions into `[[wikilinks]]`.
 - **Add a tracked item to a Collection**:
   1. `mote collection show <col-ref> --json` → inspect exact property names, select option labels, and templates.
   2. Instantiate via `mote collection template new <col-ref> <tpl-ref> --title "..." --prop Key=Val --json` or `mote collection row add <col-ref> --title "..." --set Key=Val --json`.
@@ -203,4 +203,4 @@ mote mcp [--direct] [--data <dir>]
 
 ## 5. Deep Reference
 
-For exhaustive flags (all structured block types, `window.mote` bridge methods & `state=` serialization, 8 GPU Mermaid families, `![[Note#Heading]]` transclusion, `mote://` deep links, `mote watch` NDJSON schema, Collection filter operators, whiteboard routing/Mermaid conversion, `sync gc`, and the complete 84-tool + 4-prompt + subscribable-resource MCP catalog), read [`references/commands.md`](references/commands.md).
+For exhaustive flags (all structured block types, `window.mote` bridge methods & `state=` serialization, 8 GPU Mermaid families, native inline SVG diagrams, `![[Note#Heading]]` transclusion, `mote://` deep links, `mote watch` NDJSON schema, Collection filter operators, whiteboard routing/Mermaid conversion, `sync gc`, and the streamlined 16-tool + 7-prompt + subscribable-resource MCP catalog), read [`references/commands.md`](references/commands.md).

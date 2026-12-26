@@ -221,7 +221,7 @@ func (e *Engine) buildRenderHTMLDashboardPrompt(ctx context.Context, reqID json.
 	b.WriteString("   - `window.mote.navigate(target)` -> opens a `mote://note/<ref>`, `mote://collection/<ref>`, or `mote://board/<ref>` deep link\n")
 	b.WriteString("   - `await window.mote.queryCollection(collectionRef, filterObj)` -> queries live local Collection records\n")
 	b.WriteString("3. **Sandbox & Offline Purity**: No external CDN scripts, stylesheets, or network requests. Use inline `<style>`, semantic HTML, inline `<svg>` / `<canvas>`, and vanilla JavaScript.\n")
-	b.WriteString("4. **Insertion**: Insert or update via `insert_note_blocks` / `update_note_block` with `type: \"htmlBlock\"` and `html: \"...\"` (or wrap in `<!-- mote:html -->` ... `<!-- /mote:html -->` in Markdown).\n")
+	b.WriteString("4. **Insertion**: Insert or update via `edit_blocks` (`action=\"insert\"` or `\"update\"`) with `type: \"htmlBlock\"` and `html: \"...\"` (or wrap in `<!-- mote:html -->` ... `<!-- /mote:html -->` in Markdown).\n")
 
 	if noteRef != "" && e.ops != nil {
 		note, err := e.ops.GetNote(ctx, noteRef)
@@ -297,8 +297,8 @@ func (e *Engine) buildAddressNoteCommentsPrompt(ctx context.Context, reqID json.
 	fmt.Fprintf(&b, "Review and address all open comment threads on note %q (`%s`).\n\n", note.Title, note.ID)
 	b.WriteString("## Workflow\n")
 	b.WriteString("1. Inspect each open comment thread (`inline`, `block`, or `page` scope) and locate its anchored block in the block tree below.\n")
-	b.WriteString("2. Apply precise block edits using `update_note_block`, `insert_note_blocks`, or `delete_note_block` without clobbering unrelated blocks.\n")
-	b.WriteString("3. For each addressed thread, call `resolve_comment` with `thread_id` (or `reply_comment` if user input is required).\n\n")
+	b.WriteString("2. Apply precise block edits using `edit_blocks` (`action=\"update\"`, `\"insert\"`, or `\"delete\"`) without clobbering unrelated blocks.\n")
+	b.WriteString("3. For each addressed thread, call `manage_comments` (`action=\"resolve\"`, `thread_id`) or `action=\"reply\"` if user input is required.\n\n")
 
 	fmt.Fprintf(&b, "## Open Comment Threads (%d)\n", len(openThreads))
 	if len(openThreads) == 0 {
@@ -448,15 +448,15 @@ func (e *Engine) buildDiagramPrompt(reqID json.RawMessage, args map[string]strin
 		b.WriteString("- `mindmap` (indented hierarchical topic tree)\n")
 		b.WriteString("- `gantt` (`title`, `dateFormat YYYY-MM-DD`, `section`, tasks with status/dates)\n")
 		b.WriteString("- `pie` (`pie showData`, `title`, `\"Label\" : value`)\n")
-		b.WriteString("Insert into any note using `insert_note_blocks` with `block: {\"type\": \"codeBlock\", \"language\": \"mermaid\", \"code\": \"...\"}` or a ```mermaid fenced block.\n\n")
+		b.WriteString("Insert into any note using `edit_blocks` (`action=\"insert\"`, `block: {\"type\": \"codeBlock\", \"language\": \"mermaid\", \"code\": \"...\"}`) or a ```mermaid fenced block.\n\n")
 	}
 
 	if format == "auto" || format == "canvas" {
 		b.WriteString("## Option B: Infinite Canvas Scene (Whiteboard)\n")
 		b.WriteString("Use Canvas when spatial freeform layout, sticky notes, frames, or live attached `noteCard` references fit better:\n")
-		b.WriteString("1. Call `create_whiteboard` to create a standalone or embedded canvas.\n")
-		b.WriteString("2. Add structured shapes (`rectangle`, `ellipse`, `diamond`, `sticky`, `text`, `frame`) with `add_whiteboard_element`, spacing nodes cleanly on a grid (e.g. 240x120px cards with 80px gaps).\n")
-		b.WriteString("3. Link related nodes with `connect_whiteboard_elements` and attach relevant vault notes via `attach_note_to_whiteboard`.\n")
+		b.WriteString("1. Call `manage_whiteboards` (`action=\"create\"`) to create a standalone or embedded canvas.\n")
+		b.WriteString("2. Add structured shapes (`rectangle`, `ellipse`, `diamond`, `sticky`, `text`, `frame`) with `manage_whiteboards` (`action=\"add_element\"`), spacing nodes cleanly on a grid (e.g. 240x120px cards with 80px gaps).\n")
+		b.WriteString("3. Link related nodes with `manage_whiteboards` (`action=\"connect_elements\"`) and attach relevant vault notes via `action=\"attach_note\"`.\n")
 	}
 
 	if format == "auto" || format == "svg" {
@@ -465,8 +465,8 @@ func (e *Engine) buildDiagramPrompt(reqID json.RawMessage, args map[string]strin
 		}
 		b.WriteString("## Option C: Direct Inline SVG Diagram (inside a Note)\n")
 		b.WriteString("Mote natively renders raw SVG markup directly as crisp, zoomable, dark-mode-adaptive vector diagrams—no image upload or `htmlBlock` wrapper needed.\n")
-		b.WriteString("- Pass raw `<svg viewBox=\"0 0 W H\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>` directly via `insert_note_blocks` with `block: {\"type\": \"svg\", \"svg\": \"...\"}` (or `\"code\"`).\n")
-		b.WriteString("- Or include a ```` ```svg ```` fenced block or a standalone `<svg>...</svg>` block directly in `create_note`, `append_note`, or `update_note_meta`.\n")
+		b.WriteString("- Pass raw `<svg viewBox=\"0 0 W H\" xmlns=\"http://www.w3.org/2000/svg\">...</svg>` directly via `edit_blocks` (`action=\"insert\"`, `block: {\"type\": \"svg\", \"svg\": \"...\"}` or `\"code\"`).\n")
+		b.WriteString("- Or include a ```` ```svg ```` fenced block or a standalone `<svg>...</svg>` block directly in `create_note` or `edit_note` (`action=\"append\"` / `\"update_meta\"`).\n")
 		b.WriteString("- Always include a valid `viewBox`, and avoid `<script>`, inline `on*` event handlers, `<foreignObject>`, or external URLs (stripped automatically for security).\n")
 	}
 
@@ -498,7 +498,7 @@ func (e *Engine) buildOrganizeInboxPrompt(ctx context.Context, reqID json.RawMes
 	fmt.Fprintf(&b, "Organize the user's Mote Inbox (`%d` active, `%d` stale; policy: stale after %dd, trash after %dd).\n\n",
 		inboxRes.ActiveCount, inboxRes.StaleCount, inboxRes.Policy.StaleAfterDays, inboxRes.Policy.AutoDeleteAfterDays)
 	b.WriteString("## Workflow\n")
-	b.WriteString("1. Review each Inbox memo below and classify it: **Move** to a permanent Folder/Collection, **Merge** into an existing note, **Promote to Memory** (`triage_inbox_item` action=`promote_memory`), **Snooze** (`snooze_inbox_item`), or **Trash**.\n")
+	b.WriteString("1. Review each Inbox memo below and classify it: **Move** to a permanent Folder/Collection, **Merge** into an existing note, **Promote to Memory** (`manage_inbox` action=`promote_memory`), **Snooze** (`manage_inbox` action=`snooze`), or **Trash**.\n")
 	b.WriteString("2. Always present a concise Markdown triage table first and wait for user approval before executing destructive trashing or batch moves unless the user explicitly requested auto-triage.\n\n")
 	if len(folders) > 0 {
 		b.WriteString("### Available Folders\n")
@@ -550,7 +550,7 @@ func (e *Engine) buildLintWorkspacePrompt(ctx context.Context, reqID json.RawMes
 		report.Summary.Total, report.Summary.Errors, report.Summary.Warnings, report.Summary.Suggestions, report.Summary.AutoFixable)
 	b.WriteString("## Instructions\n")
 	b.WriteString("1. Group issues by priority (Errors → Warnings → Suggestions).\n")
-	b.WriteString("2. Offer to run `apply_lint_fixes` (first with `dry_run=true`, then `dry_run=false`) for deterministic safe fixes (unlinked mentions, tag case drift).\n")
+	b.WriteString("2. Offer to run `manage_workspace` (`action=\"apply_lint_fixes\"`, first with `dry_run=true`, then `dry_run=false`) for deterministic safe fixes (unlinked mentions, tag case drift).\n")
 	b.WriteString("3. For broken links, duplicates, and orphan notes, propose concrete edits and execute only after confirmation.\n\n")
 	b.WriteString("## Findings (up to 40)\n")
 	limit := len(report.Findings)
@@ -583,8 +583,8 @@ func (e *Engine) buildConsolidateMemoriesPrompt(ctx context.Context, reqID json.
 	fmt.Fprintf(&b, "Consolidate and verify the user's unified Agent Memory Collection (%d entries).\n\n", len(res.Items))
 	b.WriteString("## Instructions\n")
 	b.WriteString("1. Identify near-duplicates, outdated facts, or contradictions across agents (Claude, Cursor, Codex, Antigravity, Manual).\n")
-	b.WriteString("2. Use `supersede_memory` to replace outdated entries, `verify_memory` for confirmed entries, and `update_memory` to pin durable rules.\n")
-	b.WriteString("3. Optionally call `export_memories` with `dry_run=true` to preview fenced syncing to external agent rule files.\n\n")
+	b.WriteString("2. Use `manage_memory` with `action=\"supersede\"` to replace outdated entries, `action=\"verify\"` for confirmed entries, and `action=\"update\"` to pin durable rules.\n")
+	b.WriteString("3. Optionally call `manage_memory` (`action=\"export\"`, `dry_run=true`) to preview fenced syncing to external agent rule files.\n\n")
 	b.WriteString("## Current Memory Entries\n")
 	for _, m := range res.Items {
 		pin := ""

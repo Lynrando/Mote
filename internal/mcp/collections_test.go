@@ -423,8 +423,8 @@ func TestMCPInlineCollectionSchemaBatchUpsertWikilinksAndRichMarkdown(t *testing
 		t.Fatalf("expected rec2 wikilink resolved to rec1ID=%s in markdown:\n%s", rec1ID, rec2MD)
 	}
 
-	// Verify native Callout & Toggle AST blocks via get_note!
-	note1 := callCollectionMCPTool(t, h, sid, 6, "get_note", map[string]any{"id": rec1ID})
+	// Verify native Callout & Toggle AST blocks via get_note(view="full")!
+	note1 := callCollectionMCPTool(t, h, sid, 6, "get_note", map[string]any{"id": rec1ID, "view": "full"})
 	rawNote1, _ := json.Marshal(note1)
 	if !strings.Contains(string(rawNote1), `"type":"callout"`) || !strings.Contains(string(rawNote1), `"emoji":"💡"`) {
 		t.Fatalf("expected native callout block with 💡 in note1, got %s", string(rawNote1))

@@ -18,7 +18,7 @@ mote collection ls --json
 mote tags ls --json
 ```
 
-(When MCP tools are connected, call `list_inbox`, `list_folders`, `list_collections`, and `list_tags`.)
+(When MCP tools are connected, call `manage_inbox(action="list")`, `get_workspace_overview(action="folders"|"tags")`, and `manage_collections(action="list")`.)
 
 ## 2. Classification & Clustering Rules
 
@@ -26,12 +26,12 @@ For every memo in `active` or `stale` state:
 1. **Search for existing homes**: Run `mote search "<key phrase>" --hybrid --json` (or MCP `search_notes` with `mode: "hybrid"`). If an existing note clearly covers the same topic, prefer **appending/merging** into that note rather than creating near-duplicate fragments.
 2. **Cluster related memos**: Group multiple short captures about the same project/meeting/idea so they graduate into one crisp note instead of scattered stubs.
 3. **Choose the right destination**:
-   - **Move to Folder**: Standalone note worth keeping → assign a clear descriptive title, attach 1–3 existing `#tags`, link related notes with `[[wikilinks]]`, and move out of Inbox (`mote inbox move <id> --folder "<path>"` or MCP `triage_inbox_item`). Moving out of Inbox automatically clears its expiration timer.
-   - **Merge into Existing Note**: Append cleanly with `mote block append <target> --file -` (preserves revision history), then soft-delete the source memo.
-   - **Convert to Collection Record**: Actionable task, roadmap item, or tracked entry → create a row in the matching Collection (`mote collection row add` / `create_collection_record`) with populated properties.
-   - **Promote to Memory**: Durable user preference, architectural decision, rule, or recurring workflow → save into the `Memory` Collection via `mote memory add` (or MCP `remember`), then archive/soft-delete the raw memo.
+   - **Move to Folder**: Standalone note worth keeping → assign a clear descriptive title, attach 1–3 existing `#tags`, link related notes with `[[wikilinks]]`, and move out of Inbox (`mote inbox move <id> --folder "<path>"` or MCP `manage_inbox(action="move", ...)`). Moving out of Inbox automatically clears its expiration timer.
+   - **Merge into Existing Note**: Append cleanly with `mote block append <target> --file -` (or MCP `edit_note(action="append", ...)`, preserving revision history), then soft-delete the source memo.
+   - **Convert to Collection Record**: Actionable task, roadmap item, or tracked entry → create a row in the matching Collection (`mote collection row add` / `manage_collections(action="create_record", ...)`) with populated properties.
+   - **Promote to Memory**: Durable user preference, architectural decision, rule, or recurring workflow → save into the `Memory` Collection via `mote memory add` (or MCP `manage_inbox(action="promote_memory", ...)` / `manage_memory(action="remember", ...)`), then archive/soft-delete the raw memo.
    - **Snooze / Keep**: Still incubating and needs more time → `mote inbox snooze <id> --days 7` (or star it if `exempt_favorites` is enabled).
-   - **Trash**: Obvious scratchpad noise or obsolete reminders → soft-delete ONLY (`mote rm <id>` / `delete_note`). **Never pass `--permanent`** without explicit user approval.
+   - **Trash**: Obvious scratchpad noise or obsolete reminders → soft-delete ONLY (`mote rm <id>` / `edit_note(action="delete", ...)`). **Never pass `--permanent`** without explicit user approval.
 
 ## 3. Execution Protocol
 

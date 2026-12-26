@@ -15,7 +15,7 @@ Never read hundreds of notes linearly when Mote can scan SQLite in milliseconds:
 mote lint --scope all --json
 ```
 
-(Or call MCP tool `lint_workspace` with `scope: "all"`.)
+(Or call MCP tool `get_workspace_overview` with `action: "lint"`, `scope: "all"`.)
 
 Supported scopes: `all`, `links`, `structure`, `hygiene`, `inbox`, `memory`.
 
@@ -42,10 +42,10 @@ Group findings cleanly for the user:
 
 - **Safe automatic fixes** (explicitly confirmed or requested via `--fix`):
   - Run `mote lint --fix --dry-run --json` first to preview deterministic repairs (`unlinked_mention` linking, tag case normalization).
-  - Apply via `mote lint --fix --json` or MCP `apply_lint_fixes`.
+  - Apply via `mote lint --fix --json` or MCP `manage_workspace(action="apply_lint_fixes")`.
 - **Semantic fixes (always confirm before mutating)**:
   - Merging duplicate notes, retargeting broken `[[wikilinks]]`, renaming untitled drafts, or archiving/superseding outdated memories.
-  - Use surgical block operations (`mote block update` / `update_note_block`) so callouts, tables, HTML blocks, and revision history remain intact.
+  - Use surgical block operations (`mote block update` / `edit_blocks(action="update", ...)`) so callouts, tables, HTML blocks, and revision history remain intact.
 - **Guardrails**:
   - Never permanently delete (`--permanent`) any note, folder, collection, or memory during lint.
   - Optionally save a concise `Lint Report — YYYY-MM-DD` summary note with `mote://note/<id>` links if the user asks for an audit log.

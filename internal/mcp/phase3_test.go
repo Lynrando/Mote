@@ -129,7 +129,7 @@ func TestMCPPhase3PromptsSubscriptionsAndTools(t *testing.T) {
 		"arguments": map[string]string{"note_id": noteA.ID},
 	})
 	rawComments, _ := json.Marshal(pComments.Result)
-	if !strings.Contains(string(rawComments), "Add latency benchmark numbers") || !strings.Contains(string(rawComments), "resolve_comment") {
+	if !strings.Contains(string(rawComments), "Add latency benchmark numbers") || !strings.Contains(string(rawComments), "manage_comments") {
 		t.Fatalf("address-note-comments missing comment body or instructions: %s", string(rawComments))
 	}
 

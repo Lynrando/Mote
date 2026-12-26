@@ -86,8 +86,15 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolsPayload)
-	if len(toolsPayload.Tools) != 131 {
-		t.Fatalf("expected 131 MCP tools, got %d", len(toolsPayload.Tools))
+	if len(toolsPayload.Tools) != mcp.ConsolidatedToolCount {
+		t.Fatalf("expected %d streamlined MCP tools, got %d", mcp.ConsolidatedToolCount, len(toolsPayload.Tools))
+	}
+	readOnlyTools := map[string]bool{
+		"get_context_pack":       true,
+		"search_notes":           true,
+		"get_note":               true,
+		"recall_memories":        true,
+		"get_workspace_overview": true,
 	}
 	toolNames := make(map[string]bool, len(toolsPayload.Tools))
 	for _, tl := range toolsPayload.Tools {
@@ -98,14 +105,7 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		if *tl.Annotations.OpenWorldHint {
 			t.Fatalf("local-first tool %q must declare openWorldHint=false", tl.Name)
 		}
-		isReadTool := strings.HasPrefix(tl.Name, "list_") ||
-			strings.HasPrefix(tl.Name, "get_") ||
-			strings.HasPrefix(tl.Name, "search_") ||
-			strings.HasPrefix(tl.Name, "lint_") ||
-			strings.HasPrefix(tl.Name, "recall_") ||
-			strings.HasSuffix(tl.Name, "_list") ||
-			strings.HasSuffix(tl.Name, "_get")
-		if isReadTool {
+		if readOnlyTools[tl.Name] {
 			if !*tl.Annotations.ReadOnlyHint || *tl.Annotations.DestructiveHint {
 				t.Fatalf("read-only tool %q must have readOnlyHint=true, destructiveHint=false (got ro=%v dest=%v)",
 					tl.Name, *tl.Annotations.ReadOnlyHint, *tl.Annotations.DestructiveHint)
@@ -113,21 +113,16 @@ func TestMCPStreamableHTTPAllToolsAndResources(t *testing.T) {
 		} else if *tl.Annotations.ReadOnlyHint {
 			t.Fatalf("mutating tool %q must have readOnlyHint=false", tl.Name)
 		}
-		isDestructiveTool := strings.HasPrefix(tl.Name, "delete_") ||
-			strings.HasPrefix(tl.Name, "clear_") ||
-			strings.HasPrefix(tl.Name, "detach_") ||
-			strings.HasPrefix(tl.Name, "empty_") ||
-			strings.HasSuffix(tl.Name, "_delete") ||
-			tl.Name == "restore_note_revision"
-		if isDestructiveTool && !*tl.Annotations.DestructiveHint {
-			t.Fatalf("destructive tool %q must have destructiveHint=true", tl.Name)
-		}
-		if !isDestructiveTool && *tl.Annotations.DestructiveHint {
-			t.Fatalf("non-destructive tool %q must have destructiveHint=false", tl.Name)
-		}
 	}
-	if !toolNames["upsert_collection_records"] || !toolNames["collection_template_list"] || !toolNames["collection_template_create"] || !toolNames["collection_template_update"] || !toolNames["collection_template_delete"] || !toolNames["collection_template_set_default"] || !toolNames["collection_template_instantiate"] || !toolNames["get_backlinks"] || !toolNames["list_whiteboards"] || !toolNames["create_whiteboard"] || !toolNames["attach_note_to_whiteboard"] || !toolNames["seed_demo_workspace"] {
-		t.Fatalf("expected upsert, collection template, backlink, whiteboard, and demo tools in tools/list, got %v", toolNames)
+	for _, want := range []string{
+		"get_context_pack", "search_notes", "get_note", "recall_memories", "get_workspace_overview",
+		"create_note", "edit_note", "edit_blocks", "manage_memory", "manage_inbox",
+		"manage_comments", "manage_skills", "manage_collections", "manage_whiteboards",
+		"manage_media", "manage_workspace",
+	} {
+		if !toolNames[want] {
+			t.Fatalf("expected streamlined tool %q in tools/list, got %v", want, toolNames)
+		}
 	}
 
 	// 3. create_folder -> create_note -> append_note -> get_note -> resources/read
@@ -538,8 +533,8 @@ func TestMCPStdioDirectZeroServerWorkflow(t *testing.T) {
 		} `json:"tools"`
 	}
 	_ = json.Unmarshal(rawTools, &toolList)
-	if len(toolList.Tools) != 131 {
-		t.Fatalf("expected 131 tools in RunStdioDirect, got %d", len(toolList.Tools))
+	if len(toolList.Tools) != mcp.ConsolidatedToolCount {
+		t.Fatalf("expected %d streamlined tools in RunStdioDirect, got %d", mcp.ConsolidatedToolCount, len(toolList.Tools))
 	}
 
 	// Extract created note ID and whiteboard ID

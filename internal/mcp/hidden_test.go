@@ -116,10 +116,14 @@ func TestMCPHiddenVisibilityReadFilterControlAndSSE(t *testing.T) {
 	hidCol := callHiddenMCPTool(t, h, sid, 10, "create_collection", map[string]any{"name": "Hidden Col", "hidden": true})
 	hidColID, _ := hidCol["id"].(string)
 
-	// 2. Default read access returns ALL items normally (including hidden) with hidden metadata.
-	notesAll := callHiddenMCPTool(t, h, sid, 11, "list_notes", map[string]any{})
+	// 2. Default MCP read access excludes hidden items for privacy; hidden="all" returns everything.
+	notesDefault := callHiddenMCPTool(t, h, sid, 11, "list_notes", map[string]any{})
+	if int(notesDefault["total"].(float64)) != 1 {
+		t.Fatalf("expected list_notes default to exclude hidden notes (1 visible), got %+v", notesDefault["total"])
+	}
+	notesAll := callHiddenMCPTool(t, h, sid, 110, "list_notes", map[string]any{"hidden": "all"})
 	if int(notesAll["total"].(float64)) != 3 {
-		t.Fatalf("expected list_notes default to return all 3 notes, got %+v", notesAll["total"])
+		t.Fatalf("expected list_notes(hidden=all) to return all 3 notes, got %+v", notesAll["total"])
 	}
 	notesOnly := callHiddenMCPTool(t, h, sid, 12, "list_notes", map[string]any{"hidden": "only"})
 	if int(notesOnly["total"].(float64)) != 2 {
@@ -130,15 +134,16 @@ func TestMCPHiddenVisibilityReadFilterControlAndSSE(t *testing.T) {
 		t.Fatalf("expected list_notes(hidden=exclude) to return 1 note, got %+v", notesExcl["total"])
 	}
 
-	// Search notes supports hidden filter.
-	searchAll := callHiddenMCPTool(t, h, sid, 14, "search_notes", map[string]any{"query": "shared_kw"})
+	// Search notes defaults to hidden=exclude and supports explicit all/only/exclude.
+	searchDefault := callHiddenMCPTool(t, h, sid, 140, "search_notes", map[string]any{"query": "shared_kw"})
+	searchAll := callHiddenMCPTool(t, h, sid, 14, "search_notes", map[string]any{"query": "shared_kw", "hidden": "all"})
 	searchOnly := callHiddenMCPTool(t, h, sid, 15, "search_notes", map[string]any{"query": "shared_kw", "hidden": "only"})
 	searchExcl := callHiddenMCPTool(t, h, sid, 16, "search_notes", map[string]any{"query": "shared_kw", "hidden": "exclude"})
-	if int(searchAll["total"].(float64)) != 3 || int(searchOnly["total"].(float64)) != 2 || int(searchExcl["total"].(float64)) != 1 {
-		t.Fatalf("unexpected search_notes totals: all=%v only=%v excl=%v", searchAll["total"], searchOnly["total"], searchExcl["total"])
+	if int(searchDefault["total"].(float64)) != 1 || int(searchAll["total"].(float64)) != 3 || int(searchOnly["total"].(float64)) != 2 || int(searchExcl["total"].(float64)) != 1 {
+		t.Fatalf("unexpected search_notes totals: default=%v all=%v only=%v excl=%v", searchDefault["total"], searchAll["total"], searchOnly["total"], searchExcl["total"])
 	}
 
-	// get_note & resources/read read hidden notes normally and expose hidden flags.
+	// get_note & resources/read read hidden notes by explicit ID and expose hidden flags.
 	gotDirect := callHiddenMCPTool(t, h, sid, 17, "get_note", map[string]any{"id": directNoteID})
 	if gotDirect["hidden"] != true || gotDirect["effective_hidden"] != true {
 		t.Fatalf("get_note missing hidden metadata: %+v", gotDirect)
@@ -154,11 +159,12 @@ func TestMCPHiddenVisibilityReadFilterControlAndSSE(t *testing.T) {
 		t.Fatalf("expected hidden frontmatter in resources/read, got %s", string(resRaw))
 	}
 
-	// Backlinks: default returns hidden backlink from Vault Report; hidden=exclude omits it.
-	blAll := callHiddenMCPTool(t, h, sid, 19, "get_backlinks", map[string]any{"id": pubNoteID})
+	// Backlinks: default omits hidden backlink from Vault Report; hidden=all includes it.
+	blDefault := callHiddenMCPTool(t, h, sid, 190, "get_backlinks", map[string]any{"id": pubNoteID})
+	blAll := callHiddenMCPTool(t, h, sid, 19, "get_backlinks", map[string]any{"id": pubNoteID, "hidden": "all"})
 	blExcl := callHiddenMCPTool(t, h, sid, 20, "get_backlinks", map[string]any{"id": pubNoteID, "hidden": "exclude"})
-	if len(blAll["backlinks"].([]any)) != 1 || len(blExcl["backlinks"].([]any)) != 0 {
-		t.Fatalf("unexpected backlinks filtering: all=%+v excl=%+v", blAll["backlinks"], blExcl["backlinks"])
+	if len(blDefault["backlinks"].([]any)) != 0 || len(blAll["backlinks"].([]any)) != 1 || len(blExcl["backlinks"].([]any)) != 0 {
+		t.Fatalf("unexpected backlinks filtering: default=%+v all=%+v excl=%+v", blDefault["backlinks"], blAll["backlinks"], blExcl["backlinks"])
 	}
 
 	// Folders, Tags, Whiteboards, Collections filtering.
