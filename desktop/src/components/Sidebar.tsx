@@ -93,6 +93,7 @@ export function Sidebar({
     desktopSettings,
     route,
     vaults,
+    relayStatus,
     dataDir,
     updatePrefs,
     navigate,
@@ -934,6 +935,22 @@ export function Sidebar({
 
   const isWorkspaceRootActive =
     route.kind === 'home' && !route.folderId && !route.tag && (!route.filter || route.filter === 'all');
+  const isElectronHost = Boolean(typeof window !== 'undefined' && window.moteDesktop?.isElectron);
+  const isRelayConnected = isElectronHost && Boolean(relayStatus?.enabled);
+  const relayLabel = relayStatus?.endpoint_host || relayStatus?.endpoint || 'Synced';
+  const relayDotClass =
+    relayStatus?.last_error || relayStatus?.state === 'error'
+      ? 'bg-[var(--mote-danger)]'
+      : relayStatus?.state === 'syncing'
+        ? 'bg-[var(--mote-accent)] animate-pulse'
+        : 'bg-[var(--mote-green)]';
+
+  useEffect(() => {
+    if (isRelayConnected && vaultModalOpen) {
+      setVaultModalOpen(false);
+    }
+  }, [isRelayConnected, vaultModalOpen]);
+
   const isDefaultVault = !vaults?.current_name || vaults.current_name === 'vault' || vaults.current_name === '.mote';
   const activeWorkspaceName = isDefaultVault ? 'Default' : vaults!.current_name;
   const allWorkspaces = useMemo(() => {
@@ -1409,24 +1426,41 @@ export function Sidebar({
 
         {/* Bottom 44px Footer: concentric 6px inset on left/right/bottom -> 8px buttons (14 - 6 = 8) */}
         <div className="flex h-[44px] items-center gap-[4px] border-t border-[var(--mote-border)]/60 px-[6px] text-[13px]">
-          <button
-            ref={wsSwitcherBtnRef}
-            type="button"
-            data-testid="sidebar-workspace-switcher"
-            title={`Workspace: ${activeWorkspaceName} — click to switch or create`}
-            onClick={openWorkspaceSwitcher}
-            className={`mote-nav-row flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[8px] px-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
-              vaultModalOpen
-                ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
-                : 'text-[var(--mote-fg)]/85 hover:text-[var(--mote-fg)]'
-            }`}
-          >
-            <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-accent-soft)] text-[11px] font-semibold text-[var(--mote-accent)]">
-              {(activeWorkspaceName[0] || 'M').toUpperCase()}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{activeWorkspaceName}</span>
-            <ChevronsUpDown className="h-[13px] w-[13px] shrink-0 text-[var(--mote-muted)]" />
-          </button>
+          {isRelayConnected ? (
+            <button
+              type="button"
+              data-testid="sidebar-relay-status"
+              title={`Synced via ${relayLabel} — open Sync & Data settings`}
+              onClick={() => navigate({ kind: 'settings', tab: 'sync' })}
+              className={`mote-nav-row flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[8px] px-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
+                route.kind === 'settings' && route.tab === 'sync'
+                  ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-fg)]/85 hover:text-[var(--mote-fg)]'
+              }`}
+            >
+              <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${relayDotClass}`} />
+              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{relayLabel}</span>
+            </button>
+          ) : (
+            <button
+              ref={wsSwitcherBtnRef}
+              type="button"
+              data-testid="sidebar-workspace-switcher"
+              title={`Workspace: ${activeWorkspaceName} — click to switch or create`}
+              onClick={openWorkspaceSwitcher}
+              className={`mote-nav-row flex h-[32px] min-w-0 flex-1 items-center gap-[8px] rounded-[8px] px-[7px] text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--mote-accent)]/50 cursor-pointer ${
+                vaultModalOpen
+                  ? 'mote-nav-row-active font-medium text-[var(--mote-fg)]'
+                  : 'text-[var(--mote-fg)]/85 hover:text-[var(--mote-fg)]'
+              }`}
+            >
+              <span className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-[var(--mote-accent-soft)] text-[11px] font-semibold text-[var(--mote-accent)]">
+                {(activeWorkspaceName[0] || 'M').toUpperCase()}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{activeWorkspaceName}</span>
+              <ChevronsUpDown className="h-[13px] w-[13px] shrink-0 text-[var(--mote-muted)]" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -1561,7 +1595,8 @@ export function Sidebar({
         )}
 
       {/* Anchored Liquid Glass Workspace Switcher Popover (replaces legacy empty modal) */}
-      {vaultModalOpen &&
+      {!isRelayConnected &&
+        vaultModalOpen &&
         wsPopoverPos &&
         createPortal(
           <div

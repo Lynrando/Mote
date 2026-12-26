@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkspaceProvider, parseRelayDeepLink } from './state/useWorkspace';
+import { WorkspaceProvider, parseRelayDeepLink, useWorkspace } from './state/useWorkspace';
 import { RelayPairModal } from './components/RelayPairModal';
+import { Sidebar } from './components/Sidebar';
 import { TopbarProvider } from './components/TopbarSlot';
 import SettingsView from './views/SettingsView';
 import type { RelayPairPreview, RelayStatus } from './types/mote';
@@ -349,6 +350,9 @@ describe('Peer Relay Deep Link, Pairing Modal & Stealth Settings', () => {
     const section = await waitFor(() => getByTestId('peer-relay-section'));
     expect(section.textContent).toContain('Peer relay');
     expect(section.textContent).toContain('relay.example.com');
+    // Option A: single-vault connected mode hides local Workspaces and inactive Sync folder
+    expect(queryByTestId('local-workspaces-section')).toBeNull();
+    expect(queryByTestId('local-workspaces-disclosure')).toBeNull();
 
     fireEvent.click(getByRole('button', { name: /Sync now/i }));
     await waitFor(() => expect(actions).toContain('sync_now'));
@@ -356,6 +360,86 @@ describe('Peer Relay Deep Link, Pairing Modal & Stealth Settings', () => {
     fireEvent.click(getByRole('button', { name: /Disconnect/i }));
     await waitFor(() => expect(actions).toContain('disconnect'));
     await waitFor(() => expect(queryByTestId('peer-relay-section')).toBeNull());
+    // Disconnecting immediately restores local Workspaces section
+    await waitFor(() => expect(getByTestId('local-workspaces-section')).toBeTruthy());
+  });
+
+  it('collapses local workspaces into a quiet disclosure in Settings when connected with multiple local vaults', async () => {
+    mockElectronDesktop(true);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/workspace')) return makeJsonResponse(BASE_WORKSPACE);
+      if (url.endsWith('/api/v1/ui-prefs')) return makeJsonResponse(BASE_PREFS);
+      if (url.endsWith('/api/v1/desktop/settings')) return makeJsonResponse(BASE_DESKTOP_SETTINGS);
+      if (url.endsWith('/api/v1/vaults')) {
+        return makeJsonResponse({
+          current: '/tmp/mote',
+          current_name: 'mote',
+          recent: [
+            { path: '/tmp/mote', name: 'mote', last_opened_at: Date.now() },
+            { path: '/tmp/work-vault', name: 'Work Vault', last_opened_at: Date.now() - 1000 },
+          ],
+        });
+      }
+      if (url.endsWith('/api/v1/meta')) return makeJsonResponse({ data_dir: '/tmp/mote', version: '1.0.1' });
+      if (url.endsWith('/api/v1/sync/status')) return makeJsonResponse({ enabled: false, sync_dir: '', locked: false, state: 'disabled' });
+      if (url.endsWith('/api/v1/sync/relay/status')) {
+        return makeJsonResponse({ enabled: true, endpoint: 'https://relay.example.com', endpoint_host: 'relay.example.com', state: 'idle' });
+      }
+      if (url.endsWith('/api/v1/update/status')) return makeJsonResponse({ state: 'idle', current_version: '1.0.1', update_available: false });
+      return makeJsonResponse({});
+    }) as typeof fetch;
+
+    const { getByTestId, queryByText, getByText } = render(
+      <WorkspaceProvider>
+        <TopbarProvider>
+          <SettingsView initialTab="sync" />
+        </TopbarProvider>
+      </WorkspaceProvider>,
+    );
+
+    const disclosure = await waitFor(() => getByTestId('local-workspaces-disclosure'));
+    expect(disclosure.textContent).toContain('Local workspaces');
+    expect(disclosure.textContent).toContain('2');
+    expect(queryByText('Work Vault')).toBeNull();
+
+    fireEvent.click(disclosure.querySelector('button')!);
+    await waitFor(() => expect(getByText('Work Vault')).toBeTruthy());
+  });
+
+  it('replaces Sidebar local workspace switcher with calm peer relay status pill when connected in Electron', async () => {
+    mockElectronDesktop(true);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/workspace')) return makeJsonResponse(BASE_WORKSPACE);
+      if (url.endsWith('/api/v1/ui-prefs')) return makeJsonResponse({ ...BASE_PREFS, sidebar_collapsed: false });
+      if (url.endsWith('/api/v1/desktop/settings')) return makeJsonResponse(BASE_DESKTOP_SETTINGS);
+      if (url.endsWith('/api/v1/vaults')) return makeJsonResponse({ current: '/tmp/mote', current_name: '.mote', recent: [] });
+      if (url.endsWith('/api/v1/meta')) return makeJsonResponse({ data_dir: '/tmp/mote', version: '1.0.1' });
+      if (url.endsWith('/api/v1/sync/relay/status')) {
+        return makeJsonResponse({ enabled: true, endpoint: 'https://relay.example.com', endpoint_host: 'relay.example.com', state: 'idle' });
+      }
+      return makeJsonResponse({});
+    }) as typeof fetch;
+
+    function RouteProbe() {
+      const { route } = useWorkspace();
+      return <div data-testid="route-probe">{`${route.kind}:${route.kind === 'settings' ? route.tab || '' : ''}`}</div>;
+    }
+
+    const { getByTestId, queryByTestId } = render(
+      <WorkspaceProvider>
+        <Sidebar floating={false} />
+        <RouteProbe />
+      </WorkspaceProvider>,
+    );
+
+    const relayPill = await waitFor(() => getByTestId('sidebar-relay-status'));
+    expect(relayPill.textContent).toContain('relay.example.com');
+    expect(queryByTestId('sidebar-workspace-switcher')).toBeNull();
+
+    fireEvent.click(relayPill);
+    await waitFor(() => expect(getByTestId('route-probe').textContent).toBe('settings:sync'));
   });
 
   it('hides Peer relay section in Settings when outside Electron even if relay status reports enabled', async () => {

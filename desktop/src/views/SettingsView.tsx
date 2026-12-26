@@ -121,8 +121,18 @@ export default function SettingsView({
     setRecentVaults(vaults?.recent || []);
   }, [vaults?.recent]);
 
-  // Developer tools disclosure
+  // Developer tools & connected-mode local workspaces disclosure
   const [devToolsOpen, setDevToolsOpen] = useState(false);
+  const [localWorkspacesOpen, setLocalWorkspacesOpen] = useState(false);
+
+  const uniqueLocalWorkspaceCount = useMemo(() => {
+    const seen = new Set<string>();
+    if (dataDir) seen.add(dataDir);
+    for (const v of recentVaults) {
+      if (v.path) seen.add(v.path);
+    }
+    return seen.size;
+  }, [dataDir, recentVaults]);
 
   // Markdown import busy state
   const [importingMd, setImportingMd] = useState(false);
@@ -526,7 +536,87 @@ export default function SettingsView({
         {/* ================================================================ */}
         {tab === 'sync-data' && (
           <div key="sync-data" className="mote-card mote-view-in divide-y divide-[var(--mote-border)] overflow-hidden rounded-[22px]">
-            {/* Section 1: Sync folder (calm progressive disclosure — 1:1 mygo-0.1.1) */}
+            {showPeerRelay && relayStatus && (
+              <div data-testid="peer-relay-section" className="space-y-[10px] px-[20px] py-[14px]">
+                <div className="flex items-center justify-between gap-[16px]">
+                  <div className="min-w-0 flex-1 space-y-[4px]">
+                    <div className="flex items-center gap-[8px]">
+                      <span className="text-[13.5px] font-medium text-[var(--mote-fg)]">Peer relay</span>
+                      {relayPill && (
+                        <span className="inline-flex h-[20px] items-center gap-[5px] rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[8px] text-[11px] font-medium text-[var(--mote-muted)]">
+                          <span className={`h-[6px] w-[6px] rounded-full ${relayPill.dot}`} />
+                          <span>{relayPill.label}</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-[6px] text-[11.5px] text-[var(--mote-muted)]">
+                      <span className="truncate font-mono text-[11.5px]">
+                        {relayStatus.endpoint_host || relayStatus.endpoint}
+                      </span>
+                      {relayInlineDetail && (
+                        <>
+                          <span className="opacity-50">·</span>
+                          <span>{relayInlineDetail}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-[6px]">
+                    <button
+                      type="button"
+                      disabled={relayBusy}
+                      onClick={async () => {
+                        setRelayBusy(true);
+                        try {
+                          await api.syncRelayNow();
+                          await Promise.all([refreshWorkspace(), refreshRelayStatus()]);
+                          pushToast({ kind: 'success', message: 'Sync completed' });
+                        } catch (err) {
+                          await refreshRelayStatus();
+                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                        } finally {
+                          setRelayBusy(false);
+                        }
+                      }}
+                      className={BTN_OUTLINE_SM}
+                    >
+                      <RotateCw className={`h-[13px] w-[13px] ${relayBusy ? 'animate-spin' : ''}`} />
+                      <span>Sync now</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={relayBusy}
+                      onClick={async () => {
+                        setRelayBusy(true);
+                        try {
+                          await api.disconnectRelay();
+                          await Promise.all([refreshRelayStatus(), loadSyncStatus()]);
+                          pushToast({ kind: 'info', message: 'Peer relay disconnected' });
+                        } catch (err) {
+                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+                        } finally {
+                          setRelayBusy(false);
+                        }
+                      }}
+                      className={BTN_GHOST_SM}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </div>
+                {relayStatus.last_error && (
+                  <div className="flex items-center gap-[8px]">
+                    <AlertTriangle className="h-[13px] w-[13px] shrink-0 text-[var(--mote-danger)]" />
+                    <span className="min-w-0 flex-1 text-[12px] text-[var(--mote-danger)]">
+                      {relayStatus.last_error}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Section 1: Sync folder (hidden when peer relay is connected unless folder sync is already enabled) */}
+            {(!showPeerRelay || Boolean(syncStatus?.enabled)) && (
             <div className="space-y-[10px] px-[20px] py-[14px]">
               <div className="flex items-center justify-between gap-[16px]">
                 <div className="min-w-0 flex-1 space-y-[4px]">
@@ -954,109 +1044,11 @@ export default function SettingsView({
                 </div>
               )}
             </div>
-
-            {showPeerRelay && relayStatus && (
-              <div data-testid="peer-relay-section" className="space-y-[10px] px-[20px] py-[14px]">
-                <div className="flex items-center justify-between gap-[16px]">
-                  <div className="min-w-0 flex-1 space-y-[4px]">
-                    <div className="flex items-center gap-[8px]">
-                      <span className="text-[13.5px] font-medium text-[var(--mote-fg)]">Peer relay</span>
-                      {relayPill && (
-                        <span className="inline-flex h-[20px] items-center gap-[5px] rounded-full border-[0.5px] border-[var(--mote-border)] bg-[var(--mote-surface-subtle)] px-[8px] text-[11px] font-medium text-[var(--mote-muted)]">
-                          <span className={`h-[6px] w-[6px] rounded-full ${relayPill.dot}`} />
-                          <span>{relayPill.label}</span>
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-[6px] text-[11.5px] text-[var(--mote-muted)]">
-                      <span className="truncate font-mono text-[11.5px]">
-                        {relayStatus.endpoint_host || relayStatus.endpoint}
-                      </span>
-                      {relayInlineDetail && (
-                        <>
-                          <span className="opacity-50">·</span>
-                          <span>{relayInlineDetail}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-[6px]">
-                    <button
-                      type="button"
-                      disabled={relayBusy}
-                      onClick={async () => {
-                        setRelayBusy(true);
-                        try {
-                          await api.syncRelayNow();
-                          await Promise.all([refreshWorkspace(), refreshRelayStatus()]);
-                          pushToast({ kind: 'success', message: 'Sync completed' });
-                        } catch (err) {
-                          await refreshRelayStatus();
-                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                        } finally {
-                          setRelayBusy(false);
-                        }
-                      }}
-                      className={BTN_OUTLINE_SM}
-                    >
-                      <RotateCw className={`h-[13px] w-[13px] ${relayBusy ? 'animate-spin' : ''}`} />
-                      <span>Sync now</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={relayBusy}
-                      onClick={async () => {
-                        setRelayBusy(true);
-                        try {
-                          await api.disconnectRelay();
-                          await Promise.all([refreshRelayStatus(), loadSyncStatus()]);
-                          pushToast({ kind: 'info', message: 'Peer relay disconnected' });
-                        } catch (err) {
-                          pushToast({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-                        } finally {
-                          setRelayBusy(false);
-                        }
-                      }}
-                      className={BTN_GHOST_SM}
-                    >
-                      Disconnect
-                    </button>
-                  </div>
-                </div>
-                {relayStatus.last_error && (
-                  <div className="flex items-center gap-[8px]">
-                    <AlertTriangle className="h-[13px] w-[13px] shrink-0 text-[var(--mote-danger)]" />
-                    <span className="min-w-0 flex-1 text-[12px] text-[var(--mote-danger)]">
-                      {relayStatus.last_error}
-                    </span>
-                  </div>
-                )}
-              </div>
             )}
 
-            {/* Section 2: Workspaces */}
-            <div className="space-y-[10px] px-[20px] py-[14px]">
-              <div className="flex items-center justify-between gap-[16px]">
-                <div className="space-y-[3px]">
-                  <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Workspaces</div>
-                  <div className="text-[11.5px] text-[var(--mote-muted)]">
-                    Switch between or create separate local Mote workspace folders.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const chosen = await window.moteDesktop?.pickFolder('Open or Create Workspace Folder', dataDir);
-                    if (chosen) await switchVault(chosen);
-                  }}
-                  className={BTN_OUTLINE_SM}
-                >
-                  <FolderOpen className="h-[14px] w-[14px]" />
-                  <span>Open Folder…</span>
-                </button>
-              </div>
-
-              {recentVaults.length > 0 && (
+            {/* Section 2: Workspaces (hidden on single-vault peer relay; collapsed disclosure when multiple local vaults exist) */}
+            {(!showPeerRelay || uniqueLocalWorkspaceCount > 1) && (() => {
+              const vaultRows = recentVaults.length > 0 && (
                 <div className="space-y-[4px]">
                   {recentVaults.map((v) => {
                     const isCurrent = v.path === dataDir;
@@ -1119,8 +1111,74 @@ export default function SettingsView({
                     );
                   })}
                 </div>
-              )}
-            </div>
+              );
+
+              const openFolderBtn = (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const chosen = await window.moteDesktop?.pickFolder('Open or Create Workspace Folder', dataDir);
+                    if (chosen) await switchVault(chosen);
+                  }}
+                  className={BTN_OUTLINE_SM}
+                >
+                  <FolderOpen className="h-[14px] w-[14px]" />
+                  <span>Open Folder…</span>
+                </button>
+              );
+
+              if (showPeerRelay) {
+                return (
+                  <div data-testid="local-workspaces-disclosure">
+                    <button
+                      type="button"
+                      onClick={() => setLocalWorkspacesOpen((v) => !v)}
+                      className="flex w-full items-center justify-between gap-[16px] px-[20px] py-[14px] text-left transition-colors hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-[8px]">
+                        <span className="text-[13.5px] font-medium text-[var(--mote-fg)]">Local workspaces</span>
+                        <span className="rounded-full bg-[var(--mote-surface-subtle)] px-[7px] py-[1px] text-[11px] font-medium tabular-nums text-[var(--mote-muted)]">
+                          {uniqueLocalWorkspaceCount}
+                        </span>
+                      </div>
+                      <ChevronRight
+                        className={`h-[15px] w-[15px] shrink-0 text-[var(--mote-muted)] transition-transform ${
+                          localWorkspacesOpen ? 'rotate-90' : ''
+                        }`}
+                      />
+                    </button>
+                    <Collapsible open={localWorkspacesOpen}>
+                      {() => (
+                        <div className="space-y-[10px] px-[20px] pb-[14px]">
+                          <div className="flex items-center justify-between gap-[16px]">
+                            <div className="text-[11.5px] text-[var(--mote-muted)]">
+                              Switch between or create separate local Mote workspace folders.
+                            </div>
+                            {openFolderBtn}
+                          </div>
+                          {vaultRows}
+                        </div>
+                      )}
+                    </Collapsible>
+                  </div>
+                );
+              }
+
+              return (
+                <div data-testid="local-workspaces-section" className="space-y-[10px] px-[20px] py-[14px]">
+                  <div className="flex items-center justify-between gap-[16px]">
+                    <div className="space-y-[3px]">
+                      <div className="text-[13.5px] font-medium text-[var(--mote-fg)]">Workspaces</div>
+                      <div className="text-[11.5px] text-[var(--mote-muted)]">
+                        Switch between or create separate local Mote workspace folders.
+                      </div>
+                    </div>
+                    {openFolderBtn}
+                  </div>
+                  {vaultRows}
+                </div>
+              );
+            })()}
 
             {/* Section 3: Data & backup (single row, 3 crisp outline buttons — 1:1 settings_view.go:1485-1524) */}
             <div className="flex flex-wrap items-center justify-between gap-[16px] px-[20px] py-[14px]">
