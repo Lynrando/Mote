@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Brain, Folder, FolderInput, Home, Layers, Search, X } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
 import { SegmentedGlassPill } from '../../components/SegmentedGlassPill';
@@ -79,7 +80,7 @@ export function InboxTriageModal({ title, onSelect, onClose }: { title: string; 
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose, options, sel]);
 
-  return (
+  return createPortal(
     <div data-testid="inbox-triage-modal" className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-[400px] max-sm:max-w-[calc(100vw-24px)] rounded-[24px] p-5 text-xs">
         <div className="mb-3 flex items-center justify-between gap-2">
@@ -123,6 +124,7 @@ export function InboxTriageModal({ title, onSelect, onClose }: { title: string; 
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

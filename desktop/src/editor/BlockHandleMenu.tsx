@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { Editor } from '@tiptap/react';
+import type { Editor, JSONContent } from '@tiptap/react';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
 import {
   ArrowDown,
   ArrowUp,
@@ -22,6 +24,257 @@ interface HoveredBlock {
   blockId: string;
 }
 
+export interface ToggleConversionPlan {
+  from: number;
+  to: number;
+  node: JSONContent;
+}
+
+export function buildToggleConversionPlan(doc: ProseMirrorNode, blockIndex: number): ToggleConversionPlan | null {
+  if (blockIndex < 0 || blockIndex >= doc.childCount) return null;
+  let from = 0;
+  for (let i = 0; i < blockIndex; i++) {
+    from += doc.child(i).nodeSize;
+  }
+  const node = doc.child(blockIndex);
+  if (node.type.name === 'toggleBlock') {
+    return null;
+  }
+  if (node.type.name === 'toggleHeading') {
+    const sumContent = node.childCount >= 1 ? (node.child(0).toJSON().content as JSONContent[] | undefined) : undefined;
+    const bodyContent = node.childCount >= 2 ? (node.child(1).toJSON().content as JSONContent[] | undefined) : undefined;
+    return {
+      from,
+      to: from + node.nodeSize,
+      node: {
+        type: 'toggleBlock',
+        attrs: { open: node.attrs?.open !== false },
+        content: [
+          {
+            type: 'toggleBlockSummary',
+            content: sumContent && sumContent.length > 0 ? sumContent : [{ type: 'text', text: 'Toggle' }],
+          },
+          {
+            type: 'toggleBlockContent',
+            content: bodyContent && bodyContent.length > 0 ? bodyContent : [{ type: 'paragraph' }],
+          },
+        ],
+      },
+    };
+  }
+  if (node.type.name === 'heading') {
+    const rawContent = node.toJSON().content as JSONContent[] | undefined;
+    const summaryContent =
+      rawContent && rawContent.length > 0
+        ? rawContent
+        : node.textContent
+          ? [{ type: 'text', text: node.textContent }]
+          : [{ type: 'text', text: 'Toggle' }];
+    const level = Number(node.attrs?.level || 2);
+    let to = from + node.nodeSize;
+    const bodyContent: JSONContent[] = [];
+    for (let j = blockIndex + 1; j < doc.childCount; j++) {
+      const child = doc.child(j);
+      if (child.type.name === 'horizontalRule') break;
+      if ((child.type.name === 'heading' || child.type.name === 'toggleHeading') && Number(child.attrs?.level || 2) <= level) {
+        break;
+      }
+      bodyContent.push(child.toJSON() as JSONContent);
+      to += child.nodeSize;
+    }
+    return {
+      from,
+      to,
+      node: {
+        type: 'toggleBlock',
+        attrs: { open: true },
+        content: [
+          { type: 'toggleBlockSummary', content: summaryContent },
+          {
+            type: 'toggleBlockContent',
+            content: bodyContent.length > 0 ? bodyContent : [{ type: 'paragraph' }],
+          },
+        ],
+      },
+    };
+  }
+
+  const inlineJson = node.isTextblock ? (node.toJSON().content as JSONContent[] | undefined) : undefined;
+  const summaryContent =
+    inlineJson && inlineJson.length > 0
+      ? inlineJson
+      : node.textContent
+        ? [{ type: 'text', text: node.textContent }]
+        : [{ type: 'text', text: 'Toggle' }];
+  return {
+    from,
+    to: from + node.nodeSize,
+    node: {
+      type: 'toggleBlock',
+      attrs: { open: true },
+      content: [
+        { type: 'toggleBlockSummary', content: summaryContent },
+        { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
+      ],
+    },
+  };
+}
+
+export const TURN_INTO_OPTIONS = [
+  ['paragraph', 'Text'],
+  ['h1', 'Heading 1'],
+  ['h2', 'Heading 2'],
+  ['h3', 'Heading 3'],
+  ['bullet', 'Bullet List'],
+  ['ordered', 'Numbered List'],
+  ['todo', 'Task List'],
+  ['toggle', 'Toggle List'],
+  ['quote', 'Blockquote'],
+  ['callout', 'Callout'],
+  ['code', 'Code Block'],
+] as const;
+
+export type TurnIntoKind = (typeof TURN_INTO_OPTIONS)[number][0];
+
+function getTopLevelBlockRange(
+  doc: ProseMirrorNode,
+  index: number,
+): { pos: number; end: number; node: ProseMirrorNode } | null {
+  if (index < 0 || index >= doc.childCount) return null;
+  let pos = 0;
+  for (let i = 0; i < index; i++) {
+    pos += doc.child(i).nodeSize;
+  }
+  const node = doc.child(index);
+  return { pos, end: pos + node.nodeSize, node };
+}
+
+export function applyBlockTurnInto(editor: Editor, kind: TurnIntoKind, blockIndex?: number): void {
+  const { $from } = editor.state.selection;
+  const isNestedSelection = typeof blockIndex !== 'number' && $from.depth > 1;
+
+  if (isNestedSelection && (kind === 'callout' || kind === 'toggle')) {
+    // Operate only on the active inner textblock so parent containers (columnList, toggleBlock, etc.) are never flattened.
+    const parentDepth = $from.depth - 1;
+    const parentNode = $from.node(parentDepth);
+    const indexInParent = $from.index(parentDepth);
+    const activeNode = $from.parent;
+    const fromPos = $from.before($from.depth);
+    const toPos = $from.after($from.depth);
+
+    if (kind === 'callout') {
+      for (let d = $from.depth; d > 0; d--) {
+        if ($from.node(d).type.name === 'callout') return;
+      }
+      const inlineJson = activeNode.isTextblock ? (activeNode.toJSON().content as JSONContent[] | undefined) : undefined;
+      const calloutNode = editor.schema.nodeFromJSON({
+        type: 'callout',
+        attrs: { variant: 'info', emoji: '💡' },
+        content: [{ type: 'paragraph', content: inlineJson && inlineJson.length > 0 ? inlineJson : undefined }],
+      });
+      if (!parentNode.canReplaceWith(indexInParent, indexInParent + 1, calloutNode.type)) return;
+      const tr = editor.state.tr.replaceWith(fromPos, toPos, calloutNode);
+      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(fromPos + 2, tr.doc.content.size)), 1));
+      editor.view.dispatch(tr.scrollIntoView());
+      editor.view.focus();
+      return;
+    }
+
+    const inlineJson = activeNode.isTextblock ? (activeNode.toJSON().content as JSONContent[] | undefined) : undefined;
+    const toggleNode = editor.schema.nodeFromJSON({
+      type: 'toggleBlock',
+      attrs: { open: true },
+      content: [
+        { type: 'toggleBlockSummary', content: inlineJson && inlineJson.length > 0 ? inlineJson : undefined },
+        { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
+      ],
+    });
+    if (!parentNode.canReplaceWith(indexInParent, indexInParent + 1, toggleNode.type)) return;
+    const tr = editor.state.tr.replaceWith(fromPos, toPos, toggleNode);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(fromPos + 2, tr.doc.content.size)), 1));
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.view.focus();
+    return;
+  }
+
+  const idx =
+    typeof blockIndex === 'number'
+      ? blockIndex
+      : $from.depth >= 1
+        ? $from.index(0)
+        : 0;
+  const range = getTopLevelBlockRange(editor.state.doc, idx);
+  if (!range) return;
+
+  if (kind === 'callout') {
+    if (range.node.type.name === 'callout') return;
+    const inlineJson = range.node.isTextblock ? (range.node.toJSON().content as JSONContent[] | undefined) : undefined;
+    const paraContent =
+      inlineJson && inlineJson.length > 0
+        ? inlineJson
+        : range.node.textContent
+          ? [{ type: 'text', text: range.node.textContent }]
+          : undefined;
+    const calloutNode = editor.schema.nodeFromJSON({
+      type: 'callout',
+      attrs: { variant: 'info', emoji: '💡' },
+      content: [{ type: 'paragraph', content: paraContent }],
+    });
+    const tr = editor.state.tr.replaceWith(range.pos, range.end, calloutNode);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(range.pos + 2, tr.doc.content.size)), 1));
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.view.focus();
+    return;
+  }
+
+  if (kind === 'toggle') {
+    const plan = buildToggleConversionPlan(editor.state.doc, idx);
+    if (plan) {
+      const newNode = editor.schema.nodeFromJSON(plan.node);
+      const tr = editor.state.tr.replaceWith(plan.from, plan.to, newNode);
+      tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(plan.from + 2, tr.doc.content.size)), 1));
+      editor.view.dispatch(tr.scrollIntoView());
+      editor.view.focus();
+    }
+    return;
+  }
+
+  const chain =
+    typeof blockIndex === 'number'
+      ? editor.chain().focus().setTextSelection(Math.min(range.pos + 1, editor.state.doc.content.size))
+      : editor.chain().focus();
+
+  switch (kind) {
+    case 'paragraph':
+      chain.setParagraph().run();
+      break;
+    case 'h1':
+      chain.setHeading({ level: 1 }).run();
+      break;
+    case 'h2':
+      chain.setHeading({ level: 2 }).run();
+      break;
+    case 'h3':
+      chain.setHeading({ level: 3 }).run();
+      break;
+    case 'bullet':
+      chain.toggleBulletList().run();
+      break;
+    case 'ordered':
+      chain.toggleOrderedList().run();
+      break;
+    case 'todo':
+      chain.toggleTaskList().run();
+      break;
+    case 'quote':
+      chain.toggleBlockquote().run();
+      break;
+    case 'code':
+      chain.setCodeBlock().run();
+      break;
+  }
+}
+
 export function BlockHandleMenu({
   editor,
   noteId,
@@ -37,6 +290,7 @@ export function BlockHandleMenu({
   const [hovered, setHovered] = useState<HoveredBlock | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [turnIntoOpen, setTurnIntoOpen] = useState(false);
+  const [submenuFlipLeft, setSubmenuFlipLeft] = useState(false);
   const [dropIndicatorTop, setDropIndicatorTop] = useState<number | null>(null);
   const draggingIndexRef = useRef<number | null>(null);
   const dropTargetIndexRef = useRef<number | null>(null);
@@ -170,121 +424,94 @@ export function BlockHandleMenu({
 
   const moveBlockByIndex = (fromIdx: number, toIdx: number) => {
     if (!editor) return;
-    const count = editor.state.doc.childCount;
-    if (fromIdx < 0 || fromIdx >= count || toIdx < 0 || toIdx >= count || fromIdx === toIdx) return;
-    const json = editor.getJSON();
-    if (!Array.isArray(json.content) || fromIdx >= json.content.length) return;
-    const next = [...json.content];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    editor.commands.setContent({ ...json, content: next });
+    const doc = editor.state.doc;
+    if (fromIdx < 0 || fromIdx >= doc.childCount || toIdx < 0 || toIdx >= doc.childCount || fromIdx === toIdx) return;
+    const src = getTopLevelBlockRange(doc, fromIdx);
+    const dst = getTopLevelBlockRange(doc, toIdx);
+    if (!src || !dst) return;
+    const tr = editor.state.tr;
+    let landingPos: number;
+    if (toIdx < fromIdx) {
+      tr.delete(src.pos, src.end);
+      tr.insert(dst.pos, src.node);
+      landingPos = dst.pos + 1;
+    } else {
+      tr.insert(dst.end, src.node);
+      tr.delete(src.pos, src.end);
+      landingPos = dst.end - src.node.nodeSize + 1;
+    }
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(Math.max(1, landingPos), tr.doc.content.size)), 1));
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.view.focus();
     setMenuOpen(false);
   };
 
   const duplicateBlockAtIndex = (idx: number) => {
     if (!editor) return;
-    const json = editor.getJSON();
-    if (!Array.isArray(json.content) || idx < 0 || idx >= json.content.length) return;
-    const copy = JSON.parse(JSON.stringify(json.content[idx]));
+    const src = getTopLevelBlockRange(editor.state.doc, idx);
+    if (!src) return;
+    const copy = JSON.parse(JSON.stringify(src.node.toJSON())) as JSONContent;
     if (copy.attrs && typeof copy.attrs === 'object' && 'id' in copy.attrs) {
       copy.attrs.id = '';
     }
-    const next = [...json.content];
-    next.splice(idx + 1, 0, copy);
-    editor.commands.setContent({ ...json, content: next });
+    const dupNode = editor.schema.nodeFromJSON(copy);
+    const tr = editor.state.tr.insert(src.end, dupNode);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(src.end + 1, tr.doc.content.size)), 1));
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.view.focus();
     setMenuOpen(false);
   };
 
   const deleteBlockAtIndex = (idx: number) => {
     if (!editor) return;
-    const prevJson = editor.getJSON();
-    if (!Array.isArray(prevJson.content) || idx < 0 || idx >= prevJson.content.length) return;
-    const next = prevJson.content.filter((_, i) => i !== idx);
-    editor.commands.setContent({ ...prevJson, content: next.length ? next : [{ type: 'paragraph' }] });
+    const doc = editor.state.doc;
+    const src = getTopLevelBlockRange(doc, idx);
+    if (!src) return;
+    const deletedJson = JSON.parse(JSON.stringify(src.node.toJSON())) as JSONContent;
+    const deletedPos = src.pos;
+    const tr = editor.state.tr;
+    if (doc.childCount === 1) {
+      tr.replaceWith(src.pos, src.end, editor.schema.nodes.paragraph.create());
+    } else {
+      tr.delete(src.pos, src.end);
+    }
+    editor.view.dispatch(tr);
+    editor.view.focus();
+    const docAfterDelete = editor.state.doc;
     setMenuOpen(false);
     setHovered(null);
     pushToast({
       kind: 'undo',
       message: 'Deleted block',
       onUndo: () => {
-        editor.commands.setContent(prevJson);
+        if (editor.isDestroyed) return;
+        if (editor.state.doc.eq(docAfterDelete) && editor.can().undo()) {
+          editor.commands.undo();
+          return;
+        }
+        const restored = editor.schema.nodeFromJSON(deletedJson);
+        const pos = Math.min(deletedPos, editor.state.doc.content.size);
+        const undoTr = editor.state.tr.insert(pos, restored);
+        undoTr.setSelection(TextSelection.near(undoTr.doc.resolve(Math.min(pos + 1, undoTr.doc.content.size)), 1));
+        editor.view.dispatch(undoTr.scrollIntoView());
       },
     });
   };
 
-  const insertParagraphAfter = (b: HoveredBlock) => {
+  const insertParagraphAndOpenSlash = (b: HoveredBlock, insertAbove = false) => {
     if (!editor) return;
-    const insertPos = b.pos + b.nodeSize;
-    editor.chain().focus().insertContentAt(insertPos, { type: 'paragraph' }).setTextSelection(insertPos + 1).run();
+    const insertPos = insertAbove ? b.pos : b.pos + b.nodeSize;
+    const para = editor.schema.nodes.paragraph.create(null, editor.schema.text('/'));
+    const tr = editor.state.tr.insert(insertPos, para);
+    tr.setSelection(TextSelection.create(tr.doc, insertPos + 2));
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.view.focus();
     setMenuOpen(false);
   };
 
-  const turnBlockInto = (kind: string) => {
+  const turnBlockInto = (kind: TurnIntoKind) => {
     if (!editor || !hovered) return;
-    const pos = hovered.pos + 1;
-    const chain = editor.chain().focus().setTextSelection(pos);
-    switch (kind) {
-      case 'paragraph':
-        chain.setParagraph().run();
-        break;
-      case 'h1':
-        chain.setHeading({ level: 1 }).run();
-        break;
-      case 'h2':
-        chain.setHeading({ level: 2 }).run();
-        break;
-      case 'h3':
-        chain.setHeading({ level: 3 }).run();
-        break;
-      case 'bullet':
-        chain.toggleBulletList().run();
-        break;
-      case 'ordered':
-        chain.toggleOrderedList().run();
-        break;
-      case 'todo':
-        chain.toggleTaskList().run();
-        break;
-      case 'quote':
-        chain.toggleBlockquote().run();
-        break;
-      case 'code':
-        chain.setCodeBlock().run();
-        break;
-      case 'callout': {
-        const node = editor.state.doc.child(hovered.index);
-        const text = node.textContent;
-        editor
-          .chain()
-          .focus()
-          .deleteRange({ from: hovered.pos, to: hovered.pos + hovered.nodeSize })
-          .insertContentAt(hovered.pos, {
-            type: 'callout',
-            attrs: { variant: 'info', emoji: '💡' },
-            content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : undefined }],
-          })
-          .run();
-        break;
-      }
-      case 'toggle': {
-        const node = editor.state.doc.child(hovered.index);
-        const text = node.textContent;
-        editor
-          .chain()
-          .focus()
-          .deleteRange({ from: hovered.pos, to: hovered.pos + hovered.nodeSize })
-          .insertContentAt(hovered.pos, {
-            type: 'toggleBlock',
-            attrs: { open: true },
-            content: [
-              { type: 'toggleBlockSummary', content: text ? [{ type: 'text', text }] : [{ type: 'text', text: 'Toggle' }] },
-              { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
-            ],
-          })
-          .run();
-        break;
-      }
-    }
+    applyBlockTurnInto(editor, kind, hovered.index);
     setMenuOpen(false);
     setTurnIntoOpen(false);
   };
@@ -374,12 +601,13 @@ export function BlockHandleMenu({
 
       <div
         style={{ top: hovered.top, left: Math.max(4, hovered.left) }}
-        className="mote-no-print absolute z-20 flex items-center gap-[1px]"
+        className={`mote-no-print absolute flex items-center gap-[1px] ${menuOpen ? 'z-50' : 'z-20'}`}
       >
         <button
           type="button"
-          title="Insert block below"
-          onClick={() => insertParagraphAfter(hovered)}
+          title="Insert block below (⌥-click above)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => insertParagraphAndOpenSlash(hovered, e.altKey)}
           className="flex h-[22px] w-[16px] items-center justify-center rounded text-[var(--mote-muted)]/55 transition-colors hover:bg-[var(--mote-wash-hover)] hover:text-[var(--mote-fg)] cursor-pointer"
         >
           <Plus className="h-[13px] w-[13px]" />
@@ -400,13 +628,23 @@ export function BlockHandleMenu({
           <div
             ref={menuRef}
             data-mote-child-overlay="true"
-            className="mote-glass-popover mote-pop-in absolute left-0 top-7 z-50 w-52 rounded-[16px] p-1.5 text-xs"
+            onMouseDown={(e) => e.preventDefault()}
+            className={`absolute left-0 top-7 z-50 flex items-start gap-1.5 ${submenuFlipLeft ? 'flex-row-reverse' : ''}`}
           >
-            <div className="relative">
+            <div className="mote-glass-popover mote-pop-in w-52 shrink-0 rounded-[16px] p-1.5 text-xs">
               <button
                 type="button"
-                onClick={() => setTurnIntoOpen((v) => !v)}
-                className="flex w-full items-center justify-between rounded-[9px] px-2.5 py-1.5 hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                onClick={() => {
+                  const next = !turnIntoOpen;
+                  if (next && typeof window !== 'undefined') {
+                    const rect = menuRef.current?.getBoundingClientRect();
+                    setSubmenuFlipLeft(Boolean(rect && rect.left + 208 + 6 + 160 > window.innerWidth - 12));
+                  }
+                  setTurnIntoOpen(next);
+                }}
+                className={`flex w-full items-center justify-between rounded-[9px] px-2.5 py-1.5 cursor-pointer ${
+                  turnIntoOpen ? 'bg-[var(--mote-wash-hover)]' : 'hover:bg-[var(--mote-wash-hover)]'
+                }`}
               >
                 <span className="inline-flex items-center gap-2">
                   <RefreshCw className="h-3.5 w-3.5 text-[var(--mote-muted)]" />
@@ -414,35 +652,6 @@ export function BlockHandleMenu({
                 </span>
                 <span className="text-[10px] text-[var(--mote-muted)]">▸</span>
               </button>
-              {turnIntoOpen && (
-                <div className="mote-glass-popover mote-pop-in absolute left-full top-0 ml-1 w-40 rounded-[16px] p-1.5">
-                  {(
-                    [
-                      ['paragraph', 'Text'],
-                      ['h1', 'Heading 1'],
-                      ['h2', 'Heading 2'],
-                      ['h3', 'Heading 3'],
-                      ['bullet', 'Bullet List'],
-                      ['ordered', 'Numbered List'],
-                      ['todo', 'Task List'],
-                      ['toggle', 'Toggle List'],
-                      ['quote', 'Blockquote'],
-                      ['callout', 'Callout'],
-                      ['code', 'Code Block'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => turnBlockInto(k)}
-                      className="block w-full rounded-lg px-2.5 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
 
             <button
               type="button"
@@ -506,6 +715,24 @@ export function BlockHandleMenu({
             >
               <Trash2 className="h-3.5 w-3.5" /> Delete
             </button>
+            </div>
+            {turnIntoOpen && (
+              <div
+                data-mote-turn-into-submenu="true"
+                className="mote-glass-popover mote-pop-in max-h-[min(360px,calc(100vh-32px))] w-40 shrink-0 overflow-y-auto rounded-[16px] p-1.5 text-xs"
+              >
+                {TURN_INTO_OPTIONS.map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => turnBlockInto(k)}
+                    className="block w-full rounded-[9px] px-2.5 py-1.5 text-left hover:bg-[var(--mote-wash-hover)] cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

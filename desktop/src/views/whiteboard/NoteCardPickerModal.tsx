@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { FilePlus2, FileText, Search, X } from 'lucide-react';
 import { useWorkspace } from '../../state/useWorkspace';
 import { Checkbox } from '../../components/Checkbox';
@@ -89,7 +90,7 @@ export function NoteCardPickerModal({
     });
   };
 
-  return (
+  return createPortal(
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
       <div
         role="dialog"
@@ -224,6 +225,7 @@ export function NoteCardPickerModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

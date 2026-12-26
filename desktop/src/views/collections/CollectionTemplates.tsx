@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Copy, Edit3, Files, MoreHorizontal, Plus, Star, Trash2 } from 'lucide-react';
 import type { PropertyDefinition, Template } from '../../types/mote';
 import { resolveTemplateTitle, unwrapPropValue } from '../../utils/format';
@@ -294,7 +295,7 @@ export function CollectionTemplateEditorDrawer({
     }
   };
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[65] flex justify-end pt-[74px] pr-[10px] pb-[10px]" onClick={onClose}>
       <aside
         onClick={(e) => e.stopPropagation()}
@@ -435,6 +436,7 @@ export function CollectionTemplateEditorDrawer({
           </div>
         </div>
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }

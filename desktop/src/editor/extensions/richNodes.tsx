@@ -10,6 +10,7 @@ import {
   type JSONContent,
   type NodeViewProps,
 } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
 import {
   ChevronRight,
   Download,
@@ -139,6 +140,7 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
 
   return (
     <NodeViewWrapper
+      data-callout="true"
       className={`relative my-2.5 flex items-start gap-[10px] rounded-[12px] border px-[14px] py-[10px] ${styleCls}`}
     >
       <div ref={popRef} contentEditable={false} className="relative">
@@ -228,6 +230,26 @@ function CalloutView({ node, updateAttributes, editor }: NodeViewProps) {
   );
 }
 
+function escapeContainerTrailingEmptyParagraph(
+  editor: NodeViewProps['editor'],
+  $from: import('@tiptap/pm/model').ResolvedPos,
+  containerDepth: number,
+): boolean {
+  const paraPos = $from.before($from.depth);
+  const paraEnd = $from.after($from.depth);
+  const afterContainer = $from.after(containerDepth);
+  const tr = editor.state.tr;
+  tr.delete(paraPos, paraEnd);
+  const mappedAfter = tr.mapping.map(afterContainer);
+  const nextSibling = tr.doc.nodeAt(mappedAfter);
+  if (!(nextSibling && nextSibling.type.name === 'paragraph' && nextSibling.content.size === 0)) {
+    tr.insert(mappedAfter, editor.schema.nodes.paragraph.create());
+  }
+  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(mappedAfter + 1, tr.doc.content.size)), 1));
+  editor.view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
 export const CalloutExtension = Node.create({
   name: 'callout',
   group: 'block',
@@ -254,6 +276,58 @@ export const CalloutExtension = Node.create({
   addNodeView() {
     return ReactNodeViewRenderer(CalloutView);
   },
+
+  addKeyboardShortcuts() {
+    return {
+      Enter: () => {
+        const { selection } = this.editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        let calloutDepth = -1;
+        for (let d = $from.depth; d > 0; d--) {
+          if ($from.node(d).type.name === 'callout') {
+            calloutDepth = d;
+            break;
+          }
+        }
+        if (calloutDepth < 0) return false;
+        const calloutNode = $from.node(calloutDepth);
+        if (
+          calloutNode.childCount >= 2 &&
+          $from.depth === calloutDepth + 1 &&
+          $from.parent.type.name === 'paragraph' &&
+          $from.parent.content.size === 0 &&
+          $from.index(calloutDepth) === calloutNode.childCount - 1
+        ) {
+          return escapeContainerTrailingEmptyParagraph(this.editor, $from, calloutDepth);
+        }
+        return false;
+      },
+      Backspace: () => {
+        const { selection } = this.editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        if ($from.parentOffset !== 0) return false;
+        let calloutDepth = -1;
+        for (let d = $from.depth; d > 0; d--) {
+          if ($from.node(d).type.name === 'callout') {
+            calloutDepth = d;
+            break;
+          }
+        }
+        if (calloutDepth < 0) return false;
+        if ($from.depth === calloutDepth + 1 && $from.index(calloutDepth) === 0) {
+          const calloutPos = $from.before(calloutDepth);
+          const calloutNode = $from.node(calloutDepth);
+          const tr = this.editor.state.tr.replaceWith(calloutPos, calloutPos + calloutNode.nodeSize, calloutNode.content);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(calloutPos + 1, tr.doc.content.size)), 1));
+          this.editor.view.dispatch(tr.scrollIntoView());
+          return true;
+        }
+        return false;
+      },
+    };
+  },
 });
 
 /* -------------------------------------------------------------------------- */
@@ -267,7 +341,15 @@ export const ToggleHeadingSummary = Node.create({
     return [{ tag: 'summary[data-toggle-summary]' }];
   },
   renderHTML({ HTMLAttributes }) {
-    return ['summary', mergeAttributes(HTMLAttributes, { 'data-toggle-summary': 'true', class: 'list-none cursor-pointer' }), 0];
+    return [
+      'summary',
+      mergeAttributes(HTMLAttributes, {
+        'data-toggle-summary': 'true',
+        'data-placeholder': 'Toggle heading',
+        class: 'list-none cursor-pointer',
+      }),
+      0,
+    ];
   },
 });
 
@@ -283,7 +365,160 @@ export const ToggleHeadingContent = Node.create({
   },
 });
 
-function ToggleHeadingView({ node, updateAttributes }: NodeViewProps) {
+function toggleCollapsibleNode(
+  editor: NodeViewProps['editor'],
+  getPos: NodeViewProps['getPos'],
+  updateAttributes: NodeViewProps['updateAttributes'],
+  open: boolean,
+) {
+  const nextOpen = !open;
+  const pos = typeof getPos === 'function' ? getPos() : null;
+  if (typeof pos === 'number' && editor && !editor.isDestroyed) {
+    const curNode = editor.state.doc.nodeAt(pos);
+    if (curNode) {
+      const tr = editor.state.tr.setNodeMarkup(pos, undefined, { ...curNode.attrs, open: nextOpen });
+      if (!nextOpen && curNode.childCount >= 2) {
+        const summaryNode = curNode.child(0);
+        const contentStart = pos + 1 + summaryNode.nodeSize;
+        const contentEnd = pos + curNode.nodeSize - 1;
+        const { from, to } = editor.state.selection;
+        if ((from >= contentStart && from <= contentEnd) || (to >= contentStart && to <= contentEnd)) {
+          const targetPos = Math.min(pos + 2 + summaryNode.content.size, tr.doc.content.size);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos), -1));
+        }
+      }
+      editor.view.dispatch(tr);
+      return;
+    }
+  }
+  updateAttributes({ open: nextOpen });
+}
+
+function buildToggleKeyboardShortcuts(nodeName: 'toggleHeading' | 'toggleBlock') {
+  return function (this: { editor: NodeViewProps['editor'] }) {
+    const findToggleDepth = ($pos: import('@tiptap/pm/model').ResolvedPos) => {
+      for (let d = $pos.depth; d > 0; d--) {
+        if ($pos.node(d).type.name === nodeName) return d;
+      }
+      return -1;
+    };
+    const isSummaryName = (name: string) => name === 'toggleHeadingSummary' || name === 'toggleBlockSummary';
+    const isContentName = (name: string) => name === 'toggleHeadingContent' || name === 'toggleBlockContent';
+
+    return {
+      Enter: () => {
+        const { selection } = this.editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        const toggleDepth = findToggleDepth($from);
+        if (toggleDepth < 0) return false;
+        const togglePos = $from.before(toggleDepth);
+        const toggleNode = $from.node(toggleDepth);
+
+        // Case 1: Enter inside summary -> ensure open and move caret (plus any trailing text) into toggle body
+        if ($from.depth === toggleDepth + 1 && isSummaryName($from.parent.type.name) && toggleNode.childCount >= 2) {
+          const summaryNode = toggleNode.child(0);
+          const contentNode = toggleNode.child(1);
+          const contentStart = togglePos + 1 + summaryNode.nodeSize;
+          const summaryEnd = $from.end($from.depth);
+          const trailingFragment =
+            $from.parentOffset < summaryNode.content.size ? summaryNode.content.cut($from.parentOffset) : null;
+          const tr = this.editor.state.tr;
+          if (toggleNode.attrs.open === false) {
+            tr.setNodeMarkup(togglePos, undefined, { ...toggleNode.attrs, open: true });
+          }
+          if (trailingFragment && trailingFragment.size > 0) {
+            tr.delete($from.pos, summaryEnd);
+            const mappedBodyInsert = tr.mapping.map(contentStart + 1);
+            const newPara = this.editor.schema.nodes.paragraph.create(null, trailingFragment);
+            const onlyEmptyPara =
+              contentNode.childCount === 1 &&
+              contentNode.firstChild?.type.name === 'paragraph' &&
+              contentNode.firstChild.content.size === 0;
+            if (onlyEmptyPara && contentNode.firstChild) {
+              tr.replaceWith(mappedBodyInsert, mappedBodyInsert + contentNode.firstChild.nodeSize, newPara);
+            } else {
+              tr.insert(mappedBodyInsert, newPara);
+            }
+            tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(mappedBodyInsert + 1, tr.doc.content.size)), 1));
+          } else {
+            const firstBodyChildPos = contentStart + 1;
+            tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(firstBodyChildPos, tr.doc.content.size)), 1));
+          }
+          this.editor.view.dispatch(tr.scrollIntoView());
+          return true;
+        }
+
+        // Case 2: Double-Enter escape on trailing empty paragraph inside toggle content
+        if (
+          $from.depth === toggleDepth + 2 &&
+          isContentName($from.node(toggleDepth + 1).type.name) &&
+          $from.parent.type.name === 'paragraph' &&
+          $from.parent.content.size === 0
+        ) {
+          const contentNode = $from.node(toggleDepth + 1);
+          if (contentNode.childCount >= 2 && $from.index(toggleDepth + 1) === contentNode.childCount - 1) {
+            return escapeContainerTrailingEmptyParagraph(this.editor, $from, toggleDepth);
+          }
+        }
+        return false;
+      },
+
+      Backspace: () => {
+        const { selection } = this.editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        if ($from.parentOffset !== 0) return false;
+        const toggleDepth = findToggleDepth($from);
+        if (toggleDepth < 0) return false;
+        if ($from.depth !== toggleDepth + 1 || !isSummaryName($from.parent.type.name)) return false;
+
+        const togglePos = $from.before(toggleDepth);
+        const toggleNode = $from.node(toggleDepth);
+        const summaryNode = toggleNode.childCount >= 1 ? toggleNode.child(0) : null;
+        const contentNode = toggleNode.childCount >= 2 ? toggleNode.child(1) : null;
+
+        const replacementNodes = [];
+        if (nodeName === 'toggleHeading' && this.editor.schema.nodes.heading) {
+          const lvl = Math.max(1, Math.min(3, Number(toggleNode.attrs.level || 2)));
+          replacementNodes.push(
+            this.editor.schema.nodes.heading.create({ level: lvl }, summaryNode?.content),
+          );
+        } else {
+          replacementNodes.push(this.editor.schema.nodes.paragraph.create(null, summaryNode?.content));
+        }
+
+        if (contentNode) {
+          const onlyEmptyPara =
+            contentNode.childCount === 1 &&
+            contentNode.firstChild?.type.name === 'paragraph' &&
+            contentNode.firstChild.content.size === 0;
+          if (!onlyEmptyPara) {
+            contentNode.forEach((child) => {
+              replacementNodes.push(child);
+            });
+          }
+        }
+
+        const tr = this.editor.state.tr.replaceWith(
+          togglePos,
+          togglePos + toggleNode.nodeSize,
+          replacementNodes,
+        );
+        tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(togglePos + 1, tr.doc.content.size)), 1));
+        this.editor.view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+    };
+  };
+}
+
+function toggleStopEvent({ event }: { event: Event }): boolean {
+  const target = event.target;
+  return target instanceof Element && Boolean(target.closest('[data-toggle-trigger="true"]'));
+}
+
+function ToggleHeadingView({ node, editor, getPos, updateAttributes }: NodeViewProps) {
   const open = node.attrs.open !== false;
   const level = Math.max(1, Math.min(3, Number(node.attrs.level || 2)));
 
@@ -297,10 +532,21 @@ function ToggleHeadingView({ node, updateAttributes }: NodeViewProps) {
         <button
           type="button"
           contentEditable={false}
-          onClick={() => updateAttributes({ open: !open })}
+          data-toggle-trigger="true"
+          aria-expanded={open}
+          aria-label={open ? 'Collapse section' : 'Expand section'}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleCollapsibleNode(editor, getPos, updateAttributes, open);
+          }}
           className="mt-1 rounded p-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
         >
-          <ChevronRight className={`h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`} />
+          <ChevronRight className={`pointer-events-none h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`} />
         </button>
         <div className="min-w-0 flex-1">
           <NodeViewContent />
@@ -313,7 +559,7 @@ function ToggleHeadingView({ node, updateAttributes }: NodeViewProps) {
 export const ToggleHeadingExtension = Node.create({
   name: 'toggleHeading',
   group: 'block',
-  content: 'toggleHeadingSummary toggleHeadingContent',
+  content: '(toggleHeadingSummary | toggleBlockSummary) (toggleHeadingContent | toggleBlockContent)',
   defining: true,
 
   addAttributes() {
@@ -332,8 +578,12 @@ export const ToggleHeadingExtension = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(ToggleHeadingView);
+    return ReactNodeViewRenderer(ToggleHeadingView, {
+      stopEvent: toggleStopEvent,
+    });
   },
+
+  addKeyboardShortcuts: buildToggleKeyboardShortcuts('toggleHeading'),
 });
 
 export const ToggleBlockSummary = Node.create({
@@ -344,7 +594,16 @@ export const ToggleBlockSummary = Node.create({
     return [{ tag: 'summary[data-toggle-block-summary]' }];
   },
   renderHTML({ HTMLAttributes }) {
-    return ['summary', mergeAttributes(HTMLAttributes, { 'data-toggle-block-summary': 'true', class: 'list-none font-medium cursor-pointer' }), 0];
+    return [
+      'summary',
+      mergeAttributes(HTMLAttributes, {
+        'data-toggle-block-summary': 'true',
+        'data-toggle-summary': 'true',
+        'data-placeholder': 'Toggle',
+        class: 'list-none font-medium cursor-pointer',
+      }),
+      0,
+    ];
   },
 });
 
@@ -360,7 +619,7 @@ export const ToggleBlockContent = Node.create({
   },
 });
 
-function ToggleBlockView({ node, updateAttributes }: NodeViewProps) {
+function ToggleBlockView({ node, editor, getPos, updateAttributes }: NodeViewProps) {
   const open = node.attrs.open !== false;
   return (
     <NodeViewWrapper
@@ -371,10 +630,21 @@ function ToggleBlockView({ node, updateAttributes }: NodeViewProps) {
         <button
           type="button"
           contentEditable={false}
-          onClick={() => updateAttributes({ open: !open })}
+          data-toggle-trigger="true"
+          aria-expanded={open}
+          aria-label={open ? 'Collapse section' : 'Expand section'}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleCollapsibleNode(editor, getPos, updateAttributes, open);
+          }}
           className="mt-0.5 rounded p-0.5 text-[var(--mote-muted)] hover:bg-[var(--mote-accent-soft)] cursor-pointer"
         >
-          <ChevronRight className={`h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`} />
+          <ChevronRight className={`pointer-events-none h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`} />
         </button>
         <div className="min-w-0 flex-1">
           <NodeViewContent />
@@ -387,7 +657,7 @@ function ToggleBlockView({ node, updateAttributes }: NodeViewProps) {
 export const ToggleBlockExtension = Node.create({
   name: 'toggleBlock',
   group: 'block',
-  content: 'toggleBlockSummary toggleBlockContent',
+  content: '(toggleBlockSummary | toggleHeadingSummary) (toggleBlockContent | toggleHeadingContent)',
   defining: true,
 
   addAttributes() {
@@ -405,8 +675,12 @@ export const ToggleBlockExtension = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(ToggleBlockView);
+    return ReactNodeViewRenderer(ToggleBlockView, {
+      stopEvent: toggleStopEvent,
+    });
   },
+
+  addKeyboardShortcuts: buildToggleKeyboardShortcuts('toggleBlock'),
 });
 
 /* -------------------------------------------------------------------------- */

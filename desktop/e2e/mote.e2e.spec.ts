@@ -857,7 +857,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(recalled.items[0]?.title).toBe('Never use sparkles icon in Mote UI');
   });
 
-  test('E2E-14: Workspace Lint Modal via Command Palette & Live MCP 131-Tool Verification', async () => {
+  test('E2E-14: Workspace Lint Modal via Command Palette & Live Streamlined 16-Tool MCP Verification', async () => {
     // Trigger Lint Workspace via Cmd/Ctrl+K Command Palette
     await page.keyboard.press(`${MOD}+k`);
     const cmdInput = page.locator('input[placeholder*="Search notes"]');
@@ -870,7 +870,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('lint-modal')).toBeHidden();
 
-    // Verify live HTTP MCP endpoint exposes all 131 tools and executes get_workspace_status
+    // Verify live HTTP MCP endpoint exposes the streamlined 16-tool surface and executes get_workspace_overview + get_context_pack
     const mcpInit = await fetch(`${apiBaseUrl}/mcp`, {
       method: 'POST',
       headers: {
@@ -904,7 +904,8 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     });
     expect(mcpTools.status).toBe(200);
     const toolsJson = (await mcpTools.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(toolsJson.result.tools.length).toBe(131);
+    expect(toolsJson.result.tools.length).toBe(16);
+    expect(toolsJson.result.tools.map((t) => t.name)).toContain('get_context_pack');
 
     const mcpStatus = await fetch(`${apiBaseUrl}/mcp`, {
       method: 'POST',
@@ -918,7 +919,7 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
         jsonrpc: '2.0',
         id: 3,
         method: 'tools/call',
-        params: { name: 'get_workspace_status', arguments: {} },
+        params: { name: 'get_workspace_overview', arguments: { action: 'status' } },
       }),
     });
     expect(mcpStatus.status).toBe(200);
@@ -928,6 +929,33 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(stJson.result.isError).toBeFalsy();
     expect(stJson.result.structuredContent.skills_count).toBeGreaterThanOrEqual(5);
     expect(stJson.result.structuredContent.memories_active).toBeGreaterThanOrEqual(1);
+
+    // Verify get_context_pack assembles memories + notes + skills in a single budgeted call
+    const mcpPack = await fetch(`${apiBaseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+        ...apiHeaders(),
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'get_context_pack', arguments: { query: 'sparkles icon Mote UI', max_chars: 6000 } },
+      }),
+    });
+    expect(mcpPack.status).toBe(200);
+    const packJson = (await mcpPack.json()) as {
+      result: {
+        isError?: boolean;
+        structuredContent: { used_chars: number; budget_chars: number; memories: Array<{ title: string }> };
+      };
+    };
+    expect(packJson.result.isError).toBeFalsy();
+    expect(packJson.result.structuredContent.budget_chars).toBe(6000);
+    expect(packJson.result.structuredContent.memories.some((m) => m.title.includes('Never use sparkles icon'))).toBe(true);
   });
 
   test('E2E-15: Home Note Cards Render Structured Miniature Previews (Headings, Code, Tables, Inline Marks)', async () => {
@@ -1378,8 +1406,945 @@ test.describe.serial('Mote Electron + Go Sidecar Full E2E Suite', () => {
     expect(fullBox!.width).toBeGreaterThan(1050);
 
     await pinWin.close();
+  });
 
-    // Final global invariants: zero page errors, zero console errors, and zero geometric/visual regressions!
+  test('E2E-18: Toggle Block/Heading Collapse (incl. Go/MCP Schema), Heading-to-Toggle Conversion & BlockHandleMenu Submenu Glass Isolation', async () => {
+    const noteTitle = 'E2E Toggle & Submenu Glass';
+    const headingText = '思想延伸：与马克思螺旋式发展观的同源与分歧';
+    const bullet1Text = '历史同源：康德拉季耶夫深受马克思固定资本周期性更新启发';
+    const bullet2Text = '核心分歧：长波视作创造性破坏的自我重启机制';
+    const nextHeadingText = '三、多周期嵌套';
+    const trailingText = '后续章节正文保持在折叠块外部';
+    const goToggleSummary = 'Go/MCP 同步折叠块';
+    const goToggleBody = '来自 Go 侧边栏与 MCP 结构的折叠正文';
+    const toggleHeadingSummary = '可折叠三级标题';
+    const toggleHeadingBody = '折叠标题内部正文';
+
+    const seedRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        title: noteTitle,
+        content_json: {
+          type: 'doc',
+          content: [
+            {
+              type: 'heading',
+              attrs: { level: 3 },
+              content: [{ type: 'text', text: headingText }],
+            },
+            {
+              type: 'bulletList',
+              content: [
+                {
+                  type: 'listItem',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: bullet1Text }] }],
+                },
+                {
+                  type: 'listItem',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: bullet2Text }] }],
+                },
+              ],
+            },
+            {
+              type: 'heading',
+              attrs: { level: 2 },
+              content: [{ type: 'text', text: nextHeadingText }],
+            },
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: trailingText }],
+            },
+            {
+              type: 'toggleBlock',
+              attrs: { open: true },
+              content: [
+                {
+                  type: 'toggleHeadingSummary',
+                  content: [{ type: 'text', text: goToggleSummary }],
+                },
+                {
+                  type: 'toggleHeadingContent',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: goToggleBody }] }],
+                },
+              ],
+            },
+            {
+              type: 'toggleHeading',
+              attrs: { level: 3, open: true },
+              content: [
+                {
+                  type: 'toggleHeadingSummary',
+                  content: [{ type: 'text', text: toggleHeadingSummary }],
+                },
+                {
+                  type: 'toggleHeadingContent',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: toggleHeadingBody }] }],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    });
+    expect(seedRes.ok).toBe(true);
+
+    const noteItem = page
+      .locator('aside.mote-glass-sidebar [data-sidebar-item="true"]', { hasText: noteTitle })
+      .first();
+    await expect(noteItem).toBeVisible();
+    await noteItem.click();
+
+    const prose = page.locator('.mote-prose');
+    await expect(prose).toContainText(headingText);
+
+    // 1. Go/MCP-style toggleBlock (toggleHeadingSummary + toggleHeadingContent) collapse & expand
+    const goToggle = prose.locator('.mote-toggle-block', { hasText: goToggleSummary }).first();
+    await expect(goToggle).toHaveAttribute('data-toggle-open', 'true');
+    await expect(goToggle.getByText(goToggleBody)).toBeVisible();
+
+    const goTrigger = goToggle.locator('[data-toggle-trigger="true"]').first();
+    await goTrigger.click();
+    await expect(goToggle).toHaveAttribute('data-toggle-open', 'false');
+    await expect(goTrigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(goToggle.getByText(goToggleBody)).not.toBeVisible();
+
+    await goTrigger.click();
+    await expect(goToggle).toHaveAttribute('data-toggle-open', 'true');
+    await expect(goTrigger).toHaveAttribute('aria-expanded', 'true');
+    await expect(goToggle.getByText(goToggleBody)).toBeVisible();
+
+    // 2. toggleHeading collapse & expand with caret inside collapsible body
+    const headingToggle = prose.locator('.mote-toggle-heading', { hasText: toggleHeadingSummary }).first();
+    await expect(headingToggle).toHaveAttribute('data-toggle-open', 'true');
+    await headingToggle.getByText(toggleHeadingBody).click();
+
+    const headingTrigger = headingToggle.locator('[data-toggle-trigger="true"]').first();
+    await headingTrigger.click();
+    await expect(headingToggle).toHaveAttribute('data-toggle-open', 'false');
+    await expect(headingToggle.getByText(toggleHeadingBody)).not.toBeVisible();
+
+    await headingTrigger.click();
+    await expect(headingToggle).toHaveAttribute('data-toggle-open', 'true');
+    await expect(headingToggle.getByText(toggleHeadingBody)).toBeVisible();
+
+    // 3. BlockHandleMenu "Turn into" submenu glass isolation & Heading-to-Toggle conversion
+    const h3 = prose.locator('h3', { hasText: headingText }).first();
+    await h3.scrollIntoViewIfNeeded();
+    await h3.hover();
+
+    const gripBtn = page.locator('button[title*="Drag to reorder"]').first();
+    await expect(gripBtn).toBeVisible();
+    await gripBtn.click();
+
+    const mainMenu = page
+      .locator('[data-mote-child-overlay="true"] > .mote-glass-popover', { hasText: 'Turn into' })
+      .first();
+    await expect(mainMenu).toBeVisible();
+    await mainMenu.getByRole('button', { name: /Turn into/i }).click();
+
+    const submenu = page.locator('[data-mote-turn-into-submenu="true"]').first();
+    await expect(submenu).toBeVisible();
+    await page.waitForTimeout(180);
+    await auditor.auditFrame(page, 'block-handle-turn-into-submenu');
+
+    const submenuCheck = await submenu.evaluate((el) => {
+      const hasPopoverAncestor = Boolean(el.parentElement?.closest('.mote-glass-popover'));
+      let hasBackdropAncestor = false;
+      let anc = el.parentElement;
+      while (anc && anc !== document.documentElement) {
+        const acs = getComputedStyle(anc);
+        const bf =
+          acs.backdropFilter ||
+          (acs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter ||
+          '';
+        if (bf && bf !== 'none') {
+          hasBackdropAncestor = true;
+          break;
+        }
+        anc = anc.parentElement;
+      }
+      const cs = getComputedStyle(el);
+      const backdropFilter =
+        cs.backdropFilter ||
+        (cs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter ||
+        '';
+      const subRect = el.getBoundingClientRect();
+      const mainEl = el.parentElement?.querySelector('.mote-glass-popover:not([data-mote-turn-into-submenu])');
+      const mainRect = mainEl ? mainEl.getBoundingClientRect() : null;
+      return {
+        hasPopoverAncestor,
+        hasBackdropAncestor,
+        backdropFilter,
+        subBox: { x: subRect.x, y: subRect.y, width: subRect.width, height: subRect.height },
+        mainBox: mainRect ? { x: mainRect.x, y: mainRect.y, width: mainRect.width, height: mainRect.height } : null,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      };
+    });
+
+    expect(submenuCheck.hasPopoverAncestor).toBe(false);
+    expect(submenuCheck.hasBackdropAncestor).toBe(false);
+    expect(submenuCheck.backdropFilter).toMatch(/blur\(/);
+    expect(submenuCheck.mainBox).not.toBeNull();
+    const { subBox, mainBox } = submenuCheck;
+    expect(
+      subBox.x >= mainBox!.x + mainBox!.width - 1 || subBox.x + subBox.width <= mainBox!.x + 1,
+    ).toBe(true);
+    expect(subBox.x).toBeGreaterThanOrEqual(0);
+    expect(subBox.y).toBeGreaterThanOrEqual(0);
+    expect(subBox.x + subBox.width).toBeLessThanOrEqual(submenuCheck.vw);
+    expect(subBox.y + subBox.height).toBeLessThanOrEqual(submenuCheck.vh);
+
+    // Convert H3 + its bulletList section into a Toggle List
+    await submenu.getByRole('button', { name: 'Toggle List', exact: true }).click();
+    await expect(submenu).toBeHidden();
+
+    const convertedToggle = prose.locator('.mote-toggle-block', { hasText: headingText }).first();
+    await expect(convertedToggle).toBeVisible();
+    await expect(convertedToggle).toContainText(bullet1Text);
+    await expect(convertedToggle).toContainText(bullet2Text);
+
+    const outsideH2 = prose.locator('h2', { hasText: nextHeadingText }).first();
+    await expect(outsideH2).toBeVisible();
+    const h2InsideToggle = await outsideH2.evaluate((el) => Boolean(el.closest('.mote-toggle-block')));
+    expect(h2InsideToggle).toBe(false);
+
+    // Click inside converted toggle body so caret sits in content, then collapse & re-expand
+    await convertedToggle.getByText(bullet1Text).click();
+    const convertedTrigger = convertedToggle.locator('[data-toggle-trigger="true"]').first();
+    await convertedTrigger.click();
+    await expect(convertedToggle).toHaveAttribute('data-toggle-open', 'false');
+    await expect(convertedToggle.getByText(bullet1Text)).not.toBeVisible();
+    await expect(convertedToggle.getByText(bullet2Text)).not.toBeVisible();
+    await expect(outsideH2).toBeVisible();
+
+    await convertedTrigger.click();
+    await expect(convertedToggle).toHaveAttribute('data-toggle-open', 'true');
+    await expect(convertedToggle.getByText(bullet1Text)).toBeVisible();
+    await expect(convertedToggle.getByText(bullet2Text)).toBeVisible();
+
+    await page.keyboard.press(`${MOD}+s`);
+  });
+
+  test('E2E-19: Rich Editor Visual Blocks — Mermaid Portal Lightbox, Native SVG Sanitization, Callout Customizer, Table/Column Controls, Block Math & Live HTML Block', async () => {
+    const richTitle = 'E2E Rich Visual Blocks';
+    const seedRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        title: richTitle,
+        content_json: {
+          type: 'doc',
+          content: [
+            {
+              type: 'callout',
+              attrs: { variant: 'info', emoji: '💡' },
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Callout body ready for style customization' }] }],
+            },
+            {
+              type: 'codeBlock',
+              attrs: { language: 'mermaid' },
+              content: [{ type: 'text', text: 'flowchart LR\n  A[Client] --> B[Sidecar]\n  B --> C[(SQLite)]' }],
+            },
+            {
+              type: 'codeBlock',
+              attrs: { language: 'svg' },
+              content: [
+                {
+                  type: 'text',
+                  text: '<svg viewBox="0 0 240 80" xmlns="http://www.w3.org/2000/svg"><script>window.__moteSvgXss = 1;</script><rect x="8" y="8" width="224" height="64" rx="12" fill="#007aff" onclick="window.__moteSvgXss = 2"/><text x="120" y="46" text-anchor="middle" fill="#ffffff" font-size="16">Native SVG Card</text></svg>',
+                },
+              ],
+            },
+            {
+              type: 'table',
+              content: [
+                {
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Metric' }] }] },
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Value' }] }] },
+                  ],
+                },
+                {
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Latency' }] }] },
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '12ms' }] }] },
+                  ],
+                },
+              ],
+            },
+            {
+              type: 'columnList',
+              attrs: { columns: 2 },
+              content: [
+                { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Left column prose' }] }] },
+                { type: 'column', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Right column prose' }] }] },
+              ],
+            },
+            {
+              type: 'blockMath',
+              attrs: { latex: '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}' },
+            },
+            {
+              type: 'htmlBlock',
+              attrs: {
+                html: '<div style="padding:12px;border-radius:10px;border:1px solid var(--mote-border)"><strong id="widget-label">Mote Live Widget</strong> <button id="inc-btn" type="button" onclick="window.__c=(window.__c||0)+1;document.getElementById(\'cnt\').textContent=window.__c;if(window.mote)window.mote.setState({count:window.__c});">Count: <span id="cnt">0</span></button></div>',
+                state: '{}',
+              },
+            },
+          ],
+        },
+      }),
+    });
+    expect(seedRes.ok).toBe(true);
+
+    const noteItem = page.locator('aside.mote-glass-sidebar [data-sidebar-item="true"]', { hasText: richTitle }).first();
+    await expect(noteItem).toBeVisible();
+    await noteItem.click();
+    const prose = page.locator('.mote-prose');
+    await expect(prose).toContainText('Callout body ready for style customization');
+
+    // 1. Callout customizer popover (Style + Tint + Emoji)
+    const calloutBtn = prose.locator('button[title="Customize callout style and icon"]').first();
+    await calloutBtn.click();
+    await expect(page.getByRole('button', { name: 'Tip', exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'callout-customizer-popover');
+    await page.getByRole('button', { name: 'Tip', exact: true }).click();
+    await page.locator('button[title="Green"]').first().click();
+    await page.getByRole('button', { name: '🚀', exact: true }).click();
+    await expect(calloutBtn).toHaveText('🚀');
+
+    // 2. Mermaid diagram renders & Portal Lightbox zooms without clipping
+    const mermaidPreview = prose.locator('[data-mote-diagram-kind="mermaid"]').first();
+    await expect(mermaidPreview).toBeVisible();
+    await expect(mermaidPreview.locator('svg').first()).toBeVisible();
+    await mermaidPreview.click();
+    const mermaidLightbox = page.locator('[data-mote-mermaid-lightbox="true"]').first();
+    await expect(mermaidLightbox).toBeVisible();
+    const isPortalToBody = await mermaidLightbox.evaluate((el) => el.parentElement === document.body);
+    expect(isPortalToBody).toBe(true);
+    const zoomReadout = mermaidLightbox.locator('button[aria-label="Reset zoom"]');
+    const beforeZoomText = (await zoomReadout.textContent()) || '';
+    await mermaidLightbox.locator('button[aria-label="Zoom in"]').click();
+    const afterZoomText = (await zoomReadout.textContent()) || '';
+    expect(parseInt(afterZoomText, 10)).toBeGreaterThan(parseInt(beforeZoomText, 10));
+    await auditor.auditFrame(page, 'mermaid-portal-lightbox');
+    await page.keyboard.press('Escape');
+    await expect(mermaidLightbox).toBeHidden();
+
+    // 3. Native SVG diagram renders, sanitizes <script>/onclick XSS, switches Code/Preview & opens Lightbox
+    const svgPreview = prose.locator('[data-mote-diagram-kind="svg"]').first();
+    await svgPreview.scrollIntoViewIfNeeded();
+    await expect(svgPreview).toBeVisible();
+    await expect(svgPreview.locator('svg').first()).toBeVisible();
+    const svgSecurity = await page.evaluate(() => {
+      const host = document.querySelector('[data-mote-diagram-kind="svg"]');
+      return {
+        xssFlag: (window as unknown as { __moteSvgXss?: number }).__moteSvgXss ?? null,
+        scriptCount: host?.querySelectorAll('script').length ?? -1,
+        onclickCount: host?.querySelectorAll('[onclick]').length ?? -1,
+      };
+    });
+    expect(svgSecurity).toEqual({ xssFlag: null, scriptCount: 0, onclickCount: 0 });
+    await svgPreview.click();
+    const svgLightbox = page.locator('[data-mote-mermaid-lightbox="true"]').first();
+    await expect(svgLightbox).toBeVisible();
+    await auditor.auditFrame(page, 'svg-portal-lightbox');
+    await page.keyboard.press('Escape');
+    await expect(svgLightbox).toBeHidden();
+
+    // 4. Table controls (+ Row below & + Col right)
+    const tableCell = prose.locator('table td', { hasText: 'Latency' }).first();
+    await tableCell.scrollIntoViewIfNeeded();
+    await tableCell.click();
+    await expect(page.getByRole('button', { name: '+ Row below' })).toBeVisible();
+    await auditor.auditFrame(page, 'editor-table-controls');
+    const initialRows = await prose.locator('table tr').count();
+    await page.getByRole('button', { name: '+ Row below' }).click();
+    expect(await prose.locator('table tr').count()).toBe(initialRows + 1);
+    const initialCols = await prose.locator('table tr').first().locator('th, td').count();
+    await page.getByRole('button', { name: '+ Col right' }).click();
+    expect(await prose.locator('table tr').first().locator('th, td').count()).toBe(initialCols + 1);
+
+    // 5. Multi-column controls (+ Column -> 2 to 3 columns)
+    const leftCol = prose.locator('[data-mote-column="true"]', { hasText: 'Left column prose' }).first();
+    await leftCol.scrollIntoViewIfNeeded();
+    await leftCol.click();
+    await expect(page.getByRole('button', { name: 'Equalize', exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'editor-column-controls');
+    expect(await prose.locator('[data-mote-column="true"]').count()).toBe(2);
+    await page.locator('button', { hasText: 'Column' }).first().click();
+    expect(await prose.locator('[data-mote-column="true"]').count()).toBe(3);
+
+    // 6. Block Math renders KaTeX & opens inline LaTeX editor
+    const mathBlock = prose.locator('.katex-display').first();
+    await mathBlock.scrollIntoViewIfNeeded();
+    await expect(mathBlock).toBeVisible();
+    await mathBlock.click();
+    const mathEditor = page.getByTestId('block-math-editor');
+    await expect(mathEditor).toBeVisible();
+    await auditor.auditFrame(page, 'editor-block-math');
+    await page.keyboard.press('Escape');
+    await expect(mathEditor).toBeHidden();
+
+    // 7. Interactive HTML Block sandboxed iframe + window.mote.setState + Lightbox
+    const htmlBlockHost = prose.locator('[data-mote-html-block="true"]').first();
+    await htmlBlockHost.scrollIntoViewIfNeeded();
+    const htmlFrame = htmlBlockHost.frameLocator('iframe').first();
+    await expect(htmlFrame.locator('#widget-label')).toHaveText('Mote Live Widget');
+    await htmlFrame.locator('#inc-btn').click();
+    await expect(htmlFrame.locator('#cnt')).toHaveText('1');
+    await htmlBlockHost.hover();
+    await htmlBlockHost.locator('button[title="Expand preview"]').click();
+    await auditor.auditFrame(page, 'html-block-lightbox');
+    await page.keyboard.press('Escape');
+  });
+
+  test('E2E-20: Bubble Formatting Toolbar (Nested Glass), Note References Footer (Unlinked -> Backlink), Document Info, Move-to-Folder & Block Delete Undo Toast', async () => {
+    const targetTitle = 'E2E Bubble Target';
+    const targetRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        title: targetTitle,
+        content_json: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Select this phrase for bubble formatting' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Removable second block for undo toast check' }] },
+          ],
+        },
+      }),
+    });
+    expect(targetRes.ok).toBe(true);
+    const targetNote = (await targetRes.json()) as { id: string };
+
+    // Seed one linked backlink note and one unlinked mention note
+    const backlinkRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        title: 'E2E Explicit Referrer',
+        content: `Explicit link to [[${targetTitle}]] for footer check.`,
+      }),
+    });
+    expect(backlinkRes.ok).toBe(true);
+
+    const unlinkedRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        title: 'E2E Unlinked Referrer',
+        content: `Plain text mention of ${targetTitle} waiting to be linked.`,
+      }),
+    });
+    expect(unlinkedRes.ok).toBe(true);
+
+    const targetItem = page.locator('aside.mote-glass-sidebar [data-sidebar-item="true"]', { hasText: targetTitle }).first();
+    await expect(targetItem).toBeVisible();
+    await targetItem.click();
+    const prose = page.locator('.mote-prose');
+    await expect(prose).toContainText('Select this phrase for bubble formatting');
+
+    // 1. BubbleFormattingToolbar: select first paragraph text -> open Color popover & Turn-Into dropdown (nested-glass check!)
+    const firstPara = prose.locator('p', { hasText: 'Select this phrase for bubble formatting' }).first();
+    await firstPara.click({ clickCount: 3 });
+    const boldBtn = page.locator('button[title^="Bold"]').first();
+    await expect(boldBtn).toBeVisible();
+    await boldBtn.click();
+    await expect(firstPara.locator('strong')).toBeVisible();
+
+    const colorBtn = page.locator('button[title="Text & Highlight color"]').first();
+    await colorBtn.click();
+    await expect(page.getByText('Text Color', { exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'bubble-toolbar-color-popover');
+    await colorBtn.click();
+
+    const turnBtn = page.locator('.mote-glass button', { hasText: 'Text' }).first();
+    await turnBtn.click();
+    await expect(page.getByRole('button', { name: 'Heading 2', exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'bubble-toolbar-turn-into');
+    await turnBtn.click();
+
+    // 2. NoteReferencesFooter: verify Backlinks (1) + Unlinked (1) -> click Link -> Backlinks (2)
+    const backlinksTab = page.getByRole('button', { name: /Backlinks \(1\)/ });
+    await backlinksTab.scrollIntoViewIfNeeded();
+    await expect(backlinksTab).toBeVisible();
+    await expect(page.getByText('E2E Explicit Referrer').last()).toBeVisible();
+    const unlinkedTab = page.getByRole('button', { name: /Unlinked \(1\)/ });
+    await unlinkedTab.click();
+    await expect(page.getByText('E2E Unlinked Referrer').last()).toBeVisible();
+    await auditor.auditFrame(page, 'note-references-footer-unlinked');
+    await page.getByRole('button', { name: 'Link', exact: true }).click();
+    await expect(page.getByRole('button', { name: /Backlinks \(2\)/ })).toBeVisible();
+
+    // 3. Document Info Modal via Document actions menu
+    await page.getByRole('button', { name: 'Document actions' }).click();
+    await page.getByRole('button', { name: 'Document Info', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Document Info' })).toBeVisible();
+    await auditor.auditFrame(page, 'document-info-modal');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('heading', { name: 'Document Info' })).toBeHidden();
+
+    // 4. MoveToFolderModal via Sidebar row "More actions" -> "Move to…" (must portal to viewport, never trapped in sidebar!)
+    await targetItem.hover();
+    await targetItem.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('button', { name: /Move to…/i }).click();
+    const filterFolderInput = page.locator('input[placeholder="Filter folders…"]');
+    await expect(filterFolderInput).toBeVisible();
+    const moveSheet = page.locator('.mote-glass-sheet', { has: filterFolderInput }).first();
+    const moveBox = await moveSheet.boundingBox();
+    expect(moveBox).not.toBeNull();
+    expect(moveBox!.width).toBeGreaterThanOrEqual(300);
+    expect(moveBox!.x).toBeGreaterThan(240);
+    await auditor.auditFrame(page, 'move-to-folder-modal');
+    await filterFolderInput.fill('Mote Showcase');
+    await moveSheet.getByRole('button', { name: /Mote Showcase/i }).first().click();
+    await expect(filterFolderInput).toBeHidden();
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${apiBaseUrl}/api/v1/notes/${targetNote.id}`, { headers: apiHeaders() });
+        const n = (await res.json()) as { folder_path?: string };
+        return n.folder_path || '';
+      })
+      .toContain('Mote Showcase');
+
+    // 5. BlockHandleMenu Delete + ToastHost Undo restores the deleted block
+    const secondPara = prose.locator('p', { hasText: 'Removable second block for undo toast check' }).first();
+    await secondPara.scrollIntoViewIfNeeded();
+    await secondPara.hover();
+    const grip = page.locator('button[title*="Drag to reorder"]').first();
+    await expect(grip).toBeVisible();
+    await grip.click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(prose).not.toContainText('Removable second block for undo toast check');
+    await expect(page.getByText('Deleted block')).toBeVisible();
+    await auditor.auditFrame(page, 'toast-undo-deleted-block');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(prose).toContainText('Removable second block for undo toast check');
+  });
+
+  test('E2E-21: Collection Deep Controls — Filter, Sort, Properties, Edit Property Modal, View Options & Templates Drawer', async () => {
+    const colRes = await fetch(`${apiBaseUrl}/api/v1/collections`, {
+      method: 'POST',
+      headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'E2E Metrics Board', template: 'tasks' }),
+    });
+    expect(colRes.ok).toBe(true);
+    const col = (await colRes.json()) as { id: string };
+
+    // Add a numeric Score property and 3 records
+    const scorePropRes = await fetch(`${apiBaseUrl}/api/v1/collections/${col.id}/properties`, {
+      method: 'POST',
+      headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Score', type: 'number' }),
+    });
+    expect(scorePropRes.ok).toBe(true);
+
+    for (const rec of [
+      { title: 'Alpha Metric', properties: { Score: 10 } },
+      { title: 'Beta Metric', properties: { Score: 90 } },
+      { title: 'Gamma Metric', properties: { Score: 50 } },
+    ]) {
+      const r = await fetch(`${apiBaseUrl}/api/v1/collections/${col.id}/records`, {
+        method: 'POST',
+        headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(rec),
+      });
+      expect(r.ok).toBe(true);
+    }
+
+    const colItem = page.locator('aside.mote-glass-sidebar [data-sidebar-item="true"]', { hasText: 'E2E Metrics Board' }).first();
+    await expect(colItem).toBeVisible();
+    await colItem.click();
+    await expect(page.getByText('Alpha Metric').first()).toBeVisible();
+    await expect(page.getByText('Beta Metric').first()).toBeVisible();
+
+    // 1. FilterPopover: add a rule filtering Title contains "Beta" -> only Beta Metric visible -> Clear all
+    await page.locator('main').getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.getByRole('button', { name: /Add filter/i }).click();
+    const filterPop = page.locator('.mote-glass-popover', { hasText: 'Filters' }).first();
+    await expect(filterPop).toBeVisible();
+    await filterPop.locator('select').first().selectOption('__title__');
+    const filterValInput = filterPop.locator('input').first();
+    await filterValInput.fill('Beta');
+    await auditor.auditFrame(page, 'collection-filter-popover');
+    await expect(page.getByText('Beta Metric').first()).toBeVisible();
+    await expect(page.getByText('Alpha Metric')).toHaveCount(0);
+    await filterPop.getByRole('button', { name: 'Clear all', exact: true }).click();
+    await expect(page.getByText('Alpha Metric').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 2. SortPopover: add sort by Score descending -> Beta Metric (90) comes before Alpha Metric (10)
+    await page.locator('main').getByRole('button', { name: 'Sort', exact: true }).click();
+    const sortPop = page.locator('.mote-glass-popover', { hasText: 'Add sort' }).first();
+    await expect(sortPop).toBeVisible();
+    await sortPop.getByRole('button', { name: /Add sort/i }).click();
+    const sortSelects = sortPop.locator('select');
+    await sortSelects.nth(0).selectOption({ label: 'Score' });
+    await sortSelects.nth(1).selectOption('desc');
+    await auditor.auditFrame(page, 'collection-sort-popover');
+    await page.keyboard.press('Escape');
+
+    // 3. PropertiesPopover -> EditPropertyModal
+    await page.getByRole('button', { name: 'Properties', exact: true }).click();
+    const propsPop = page.locator('.mote-glass-popover', { hasText: 'Properties in view' }).first();
+    await expect(propsPop).toBeVisible();
+    await auditor.auditFrame(page, 'collection-properties-popover');
+    await propsPop.getByRole('button', { name: 'Score', exact: true }).click();
+    await expect(page.getByText('Edit Property', { exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'collection-edit-property-modal');
+    await page.keyboard.press('Escape');
+
+    // 4. Active View Tab -> ViewOptionsPopover
+    const activeTab = page.locator('button[data-active-view-tab="true"]').first();
+    await activeTab.click();
+    await expect(page.getByText('Layout', { exact: true }).first()).toBeVisible();
+    await auditor.auditFrame(page, 'collection-view-options-popover');
+    await page.keyboard.press('Escape');
+
+    // 5. SplitNewRecordButton -> Templates Dropdown -> CollectionTemplateEditorDrawer
+    await page.getByRole('button', { name: 'Collection templates', exact: true }).click();
+    await expect(page.getByText('Templates', { exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'collection-templates-popover');
+    await page.getByRole('button', { name: /New template/i }).click();
+    await expect(page.getByText('New Collection Template', { exact: true })).toBeVisible();
+    await page.locator('input[placeholder="e.g., Sprint Task, Meeting Notes…"]').fill('Incident Report');
+    await page.locator('input[placeholder="e.g., Standup — @Today"]').fill('Incident — @Today');
+    await auditor.auditFrame(page, 'collection-template-editor-drawer');
+    await page.getByRole('button', { name: 'Save Template', exact: true }).click();
+    await expect(page.getByText('New Collection Template', { exact: true })).toBeHidden();
+  });
+
+  test('E2E-22: Whiteboard Sub-Components — NoteCardPickerModal, Canvas Zoom Controls & Context Menu', async () => {
+    const wbRes = await fetch(`${apiBaseUrl}/api/v1/whiteboards`, {
+      method: 'POST',
+      headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'E2E Canvas Subcomponents' }),
+    });
+    expect(wbRes.ok).toBe(true);
+
+    const wbItem = page.locator('aside.mote-glass-sidebar [data-sidebar-item="true"]', { hasText: 'E2E Canvas Subcomponents' }).first();
+    await expect(wbItem).toBeVisible();
+    await wbItem.click();
+    await expect(page.locator('button[title="Attach note (N)"]')).toBeVisible();
+
+    // 1. Open NoteCardPickerModal, search & attach a note to Canvas
+    await page.locator('button[title="Attach note (N)"]').click();
+    const pickerDialog = page.getByRole('dialog', { name: 'Attach Note to Canvas' });
+    await expect(pickerDialog).toBeVisible();
+    const searchInput = pickerDialog.locator('input[placeholder*="Search notes"]');
+    await searchInput.fill('E2E Architecture Note');
+    await auditor.auditFrame(page, 'whiteboard-note-card-picker');
+    await pickerDialog.locator('input.mote-checkbox').first().click();
+    await pickerDialog.getByRole('button', { name: /Attach/i }).last().click();
+    await expect(pickerDialog).toBeHidden();
+
+    // 2. CanvasZoomPill zoom in & zoom out controls
+    const zoomInBtn = page.locator('button[title="Zoom in"]').first();
+    const zoomOutBtn = page.locator('button[title="Zoom out"]').first();
+    await expect(zoomInBtn).toBeVisible();
+    await zoomInBtn.click();
+    await zoomInBtn.click();
+    await zoomOutBtn.click();
+
+    // 3. Right-click canvas background to open CanvasContextMenu
+    const canvas = page.locator('svg[data-mote-canvas="true"]').first();
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.click(box!.x + box!.width * 0.75, box!.y + box!.height * 0.5, { button: 'right' });
+    await page.waitForTimeout(140);
+    await auditor.auditFrame(page, 'whiteboard-context-menu');
+    await page.keyboard.press('Escape');
+  });
+
+  test('E2E-23: Global Chrome Modals & Lifecycle — QuickCreateMenu, ShortcutsModal, SkillBundleSwitcher & TrashTab AlertDialog', async () => {
+    // 1. QuickCreateMenu triggered from a Sidebar folder hover "+" button
+    const folderRow = page.locator('aside.mote-glass-sidebar [data-sidebar-item="true"][data-folder-id]').first();
+    await expect(folderRow).toBeVisible();
+    const fid = await folderRow.getAttribute('data-folder-id');
+    expect(fid).toBeTruthy();
+    await folderRow.hover();
+    await page.getByTestId(`sidebar-folder-add-${fid}`).click();
+    await expect(page.getByRole('button', { name: /Canvas/i }).first()).toBeVisible();
+    await auditor.auditFrame(page, 'sidebar-quick-create-menu');
+    await page.keyboard.press('Escape');
+
+    // 2. ShortcutsModal via Command Palette
+    await page.keyboard.press(`${MOD}+k`);
+    const cmdInput = page.locator('input[placeholder*="Search notes"]');
+    await expect(cmdInput).toBeVisible();
+    await cmdInput.fill('>Keyboard Shortcuts');
+    await cmdInput.press('Enter');
+    const shortcutsDialog = page.getByRole('dialog', { name: 'Shortcuts' });
+    await expect(shortcutsDialog).toBeVisible();
+    await auditor.auditFrame(page, 'shortcuts-modal');
+    await page.keyboard.press('Escape');
+    await expect(shortcutsDialog).toBeHidden();
+
+    // 3. SkillBundleSwitcher inside multi-file "mote" skill bundle
+    await page.getByTestId('sidebar-skills').click();
+    await expect(page.getByTestId('skill-card-mote')).toBeVisible();
+    await page.getByTestId('skill-card-mote').click();
+    const bundleTrigger = page.getByTestId('skill-bundle-switcher');
+    await expect(bundleTrigger).toBeVisible();
+    await bundleTrigger.click();
+    const bundleMenu = page.getByTestId('skill-bundle-menu');
+    await expect(bundleMenu).toBeVisible();
+    await expect(bundleMenu.getByText('references/commands.md')).toBeVisible();
+    await auditor.auditFrame(page, 'skill-bundle-switcher-menu');
+    await bundleMenu.getByRole('button', { name: /references\/commands\.md/i }).click();
+    await expect(bundleMenu).toBeHidden();
+
+    // 4. TrashTab + AlertDialog: soft-delete 2 notes, restore 1, permanently delete 1 via AlertDialog
+    const trashTitles = ['E2E Trash Restore Me', 'E2E Trash Delete Forever'];
+    const trashIds: string[] = [];
+    for (const t of trashTitles) {
+      const cr = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+        method: 'POST',
+        headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: t, content: `Body for ${t}` }),
+      });
+      expect(cr.ok).toBe(true);
+      const n = (await cr.json()) as { id: string };
+      trashIds.push(n.id);
+      const del = await fetch(`${apiBaseUrl}/api/v1/notes/${n.id}`, {
+        method: 'DELETE',
+        headers: apiHeaders(),
+      });
+      expect(del.ok).toBe(true);
+    }
+
+    const trashBtn = page.locator('aside.mote-glass-sidebar button[aria-label^="Trash"]').first();
+    await expect(trashBtn).toBeVisible();
+    await trashBtn.click();
+    await expect(page.getByText('E2E Trash Restore Me')).toBeVisible();
+    await expect(page.getByText('E2E Trash Delete Forever')).toBeVisible();
+    await auditor.auditFrame(page, 'settings-trash-tab');
+
+    // Restore first item -> disappears from Trash main list and reappears in Sidebar
+    const restoreRow = page.locator('main div.flex.items-center.justify-between', { hasText: 'E2E Trash Restore Me' }).first();
+    await restoreRow.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(page.locator('main').getByText('E2E Trash Restore Me')).toBeHidden();
+    await expect(page.locator('aside.mote-glass-sidebar').getByText('E2E Trash Restore Me')).toBeVisible();
+
+    // Permanently delete second item via AlertDialog (Cancel must be auto-focused for safety!)
+    const permRow = page.locator('main div.flex.items-center.justify-between', { hasText: 'E2E Trash Delete Forever' }).first();
+    await permRow.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    const alertDialog = page.getByRole('alertdialog');
+    await expect(alertDialog).toBeVisible();
+    await expect(alertDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+    await auditor.auditFrame(page, 'trash-delete-alert-dialog');
+    await alertDialog.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    await expect(alertDialog).toBeHidden();
+    await expect(page.locator('main').getByText('E2E Trash Delete Forever')).toBeHidden();
+  });
+
+  test('E2E-24: Notion-grade Editor Flow — Native Block Undo, + Opens Slash Menu, Toggle/Callout Keyboard Flow, Table Tab Auto-Row, Paste-URL Link & Unified Bubble Turn Into', async () => {
+    const p0Title = 'E2E P0 Notion Editor Flow';
+    const seedRes = await fetch(`${apiBaseUrl}/api/v1/notes`, {
+      method: 'POST',
+      headers: { ...apiHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: p0Title,
+        content_json: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Alpha block' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Beta block' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: 'Select linkword to hyperlink' }] },
+            {
+              type: 'table',
+              content: [
+                {
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col A' }] }] },
+                    { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col B' }] }] },
+                  ],
+                },
+                {
+                  type: 'tableRow',
+                  content: [
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'R1C1' }] }] },
+                    { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'R1C2' }] }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    });
+    expect(seedRes.ok).toBe(true);
+
+    // Open seeded note from Sidebar (ensure sidebar is visible if running test in isolation)
+    if (!(await page.locator('aside.mote-glass-sidebar').isVisible())) {
+      await page.keyboard.press(`${MOD}+\\`);
+    }
+    const noteItem = page.locator('aside.mote-glass-sidebar [data-sidebar-item="true"]', { hasText: p0Title }).first();
+    await expect(noteItem).toBeVisible();
+    await noteItem.click();
+    const prose = page.locator('.mote-prose');
+    await expect(prose).toContainText('Alpha block');
+    await expect(prose).toContainText('Beta block');
+
+    // 1. P0-1: BlockHandleMenu Move down & Duplicate preserve native Cmd/Ctrl+Z undo
+    const alphaP = prose.locator(':scope > p', { hasText: 'Alpha block' }).first();
+    await alphaP.hover();
+    const gripBtn = page.locator('button[title*="Drag to reorder"]').first();
+    await expect(gripBtn).toBeVisible();
+    await gripBtn.click();
+    const blockMenu = page.locator('[data-mote-child-overlay="true"] > .mote-glass-popover').first();
+    await expect(blockMenu).toBeVisible();
+    await blockMenu.getByRole('button', { name: /Move down/i }).click();
+    await expect(prose.locator(':scope > p').nth(0)).toHaveText('Beta block');
+    await expect(prose.locator(':scope > p').nth(1)).toHaveText('Alpha block');
+
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(prose.locator(':scope > p').nth(0)).toHaveText('Alpha block');
+    await expect(prose.locator(':scope > p').nth(1)).toHaveText('Beta block');
+
+    await alphaP.hover();
+    await expect(gripBtn).toBeVisible();
+    await gripBtn.click();
+    await expect(blockMenu).toBeVisible();
+    await blockMenu.getByRole('button', { name: /Duplicate/i }).click();
+    await expect(prose.locator(':scope > p', { hasText: 'Alpha block' })).toHaveCount(2);
+
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(prose.locator(':scope > p', { hasText: 'Alpha block' })).toHaveCount(1);
+
+    // 2. P0-3 (+ opens Slash Menu) + P0-2 (Toggle empty summary -> Enter into body -> double-Enter escape -> Backspace unwrap)
+    const betaP = prose.locator(':scope > p', { hasText: 'Beta block' }).first();
+    await betaP.hover();
+    const plusBtn = page.locator('button[title^="Insert block below"]').first();
+    await expect(plusBtn).toBeVisible();
+    await plusBtn.click();
+
+    const slashToggleBtn = page.getByRole('button', { name: /Toggle List/i }).first();
+    await expect(slashToggleBtn).toBeVisible();
+    await auditor.auditFrame(page, 'p0-plus-opens-slash-menu');
+    await slashToggleBtn.click();
+
+    const toggleBlock = prose.locator('.mote-toggle-block').first();
+    await expect(toggleBlock).toBeVisible();
+    await expect(toggleBlock).not.toContainText('Toggle title');
+
+    // Immediate typing goes directly into empty summary
+    await page.keyboard.type('Sprint Toggle');
+    await expect(toggleBlock.locator('[data-toggle-summary]')).toContainText('Sprint Toggle');
+
+    // Enter inside summary jumps into body
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Toggle inner detail');
+    await expect(toggleBlock.locator('[data-toggle-block-content]')).toContainText('Toggle inner detail');
+
+    // Double-Enter on trailing empty line escapes toggle into a sibling paragraph
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Escaped after toggle');
+    const escapedToggleP = prose.locator(':scope > p', { hasText: 'Escaped after toggle' }).first();
+    await expect(escapedToggleP).toBeVisible();
+
+    // Callout double-Enter escape via Slash Menu
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('/callout');
+    const slashCalloutBtn = page.getByRole('button', { name: /Callout/i }).first();
+    await expect(slashCalloutBtn).toBeVisible();
+    await slashCalloutBtn.click();
+    await page.keyboard.type('Callout inner detail');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Escaped after callout');
+    const escapedCalloutP = prose.locator(':scope > p', { hasText: 'Escaped after callout' }).first();
+    await expect(escapedCalloutP).toBeVisible();
+    const calloutStillHasInner = prose.locator('[data-callout="true"]', { hasText: 'Callout inner detail' }).first();
+    await expect(calloutStillHasInner).toBeVisible();
+    await expect(calloutStillHasInner).not.toContainText('Escaped after callout');
+
+    // Backspace at start of toggle summary unwraps toggle while preserving summary + body text
+    const toggleSummary = toggleBlock.locator('[data-toggle-summary]').first();
+    await toggleSummary.click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
+    await page.keyboard.press('Backspace');
+    await expect(prose.locator('.mote-toggle-block')).toHaveCount(0);
+    await expect(prose.locator(':scope > p', { hasText: 'Sprint Toggle' }).first()).toBeVisible();
+    await expect(prose.locator(':scope > p', { hasText: 'Toggle inner detail' }).first()).toBeVisible();
+
+    // 3. P0-2: Table Tab in bottom-right last cell auto-appends a new row
+    const table = prose.locator('table').first();
+    await table.scrollIntoViewIfNeeded();
+    await expect(table.locator('tr')).toHaveCount(2);
+    const lastCell = table.locator('td', { hasText: 'R1C2' }).first();
+    await lastCell.click();
+    await page.keyboard.press('Tab');
+    await expect(table.locator('tr')).toHaveCount(3);
+    await page.keyboard.type('R2C1');
+    await expect(table.locator('tr').nth(2)).toContainText('R2C1');
+
+    // 4. P0-3: Pasting a single URL over selected text wraps it into a hyperlink
+    const linkPara = prose.locator(':scope > p', { hasText: 'Select linkword to hyperlink' }).first();
+    await linkPara.scrollIntoViewIfNeeded();
+    await linkPara.click();
+    await page.evaluate(() => {
+      const p = Array.from(document.querySelectorAll('.mote-prose.ProseMirror > p')).find((el) =>
+        el.textContent?.includes('Select linkword to hyperlink'),
+      );
+      if (!p) throw new Error('linkword paragraph not found');
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+      const tn = walker.nextNode() as Text | null;
+      if (!tn || !tn.textContent) throw new Error('text node not found');
+      const idx = tn.textContent.indexOf('linkword');
+      const range = document.createRange();
+      range.setStart(tn, idx);
+      range.setEnd(tn, idx + 'linkword'.length);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    await page.waitForTimeout(100);
+    await app.evaluate(({ clipboard }) => {
+      clipboard.writeText('https://example.com/p0-spec');
+    });
+    await page.keyboard.press(`${MOD}+v`);
+    const createdLink = linkPara.locator('a[href="https://example.com/p0-spec"]');
+    await expect(createdLink).toBeVisible();
+    await expect(createdLink).toHaveText('linkword');
+
+    // 5. P0-3: Unified Turn into inside BubbleFormattingToolbar includes Toggle List & Callout
+    const betaForBubble = prose.locator(':scope > p', { hasText: 'Beta block' }).first();
+    await betaForBubble.scrollIntoViewIfNeeded();
+    await betaForBubble.click();
+    await page.evaluate(() => {
+      const p = Array.from(document.querySelectorAll('.mote-prose.ProseMirror > p')).find(
+        (el) => el.textContent?.trim() === 'Beta block',
+      );
+      if (!p) throw new Error('Beta block not found');
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    const bubbleTurnBtn = page.locator('div.fixed.z-40.mote-glass button', { hasText: /^Text$/ }).first();
+    await expect(bubbleTurnBtn).toBeVisible();
+    await bubbleTurnBtn.click();
+    const bubbleTurnMenu = bubbleTurnBtn.locator('..').locator('.mote-glass-popover').first();
+    await expect(bubbleTurnMenu).toBeVisible();
+    await expect(bubbleTurnMenu.getByRole('button', { name: 'Toggle List', exact: true })).toBeVisible();
+    await expect(bubbleTurnMenu.getByRole('button', { name: 'Callout', exact: true })).toBeVisible();
+    await auditor.auditFrame(page, 'p0-bubble-turn-into');
+    await bubbleTurnMenu.getByRole('button', { name: 'Callout', exact: true }).click();
+    await expect(prose.locator('[data-callout="true"]', { hasText: 'Beta block' }).first()).toBeVisible();
+
+    await page.keyboard.press(`${MOD}+s`);
+
+    // Final global invariants: zero page errors, zero console errors, and zero geometric/visual regressions across all 24 tests!
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
     expect(auditor.getViolations()).toEqual([]);

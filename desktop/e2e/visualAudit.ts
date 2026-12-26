@@ -331,6 +331,66 @@ export function createVisualAuditor(): VisualAuditor {
         }
       }
 
+      // 7. Nested glass legibility: any visible .mote-glass-popover inside a backdrop-filter ancestor
+      //    must fall back to an opaque solid background (Chromium disables nested backdrop-filter).
+      const parseBgAlpha = (color: string): number => {
+        const s = color.trim();
+        if (!s || s === 'transparent') return 0;
+        const slashMatch = s.match(/\/\s*([\d.]+)(%?)\s*\)$/);
+        if (slashMatch) {
+          const val = Number(slashMatch[1]);
+          return slashMatch[2] === '%' ? val / 100 : val;
+        }
+        const rgbaMatch = s.match(/^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*(?:,\s*([\d.]+)\s*)?\)$/i);
+        if (rgbaMatch) {
+          return rgbaMatch[1] !== undefined ? Number(rgbaMatch[1]) : 1;
+        }
+        return 1;
+      };
+
+      const popovers = Array.from(document.querySelectorAll('.mote-glass-popover'));
+      for (const pop of popovers) {
+        if (!isVisible(pop)) continue;
+        let hasBackdropAncestor = false;
+        let anc = pop.parentElement;
+        while (anc && anc !== document.documentElement) {
+          const acs = getComputedStyle(anc);
+          const bf =
+            acs.backdropFilter ||
+            (acs as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter ||
+            '';
+          if (bf && bf !== 'none') {
+            hasBackdropAncestor = true;
+            break;
+          }
+          anc = anc.parentElement;
+        }
+        if (hasBackdropAncestor) {
+          const pcs = getComputedStyle(pop);
+          const alpha = parseBgAlpha(pcs.backgroundColor);
+          if (pcs.backgroundImage !== 'none' || alpha < 0.95) {
+            issues.push(
+              `[nested-glass] ${frameSlug}: popover "${describeEl(pop)}" is translucent inside a backdrop-filter ancestor (bgImage=${pcs.backgroundImage}, bgColor=${pcs.backgroundColor})`,
+            );
+          }
+        }
+      }
+
+      // 8. Full-viewport modal scrim integrity: fixed .mote-scrim overlays must never be trapped
+      //    inside a smaller backdrop-filter/transform ancestor (e.g., sidebar or animated view container).
+      const scrims = Array.from(document.querySelectorAll('.mote-scrim'));
+      for (const scrim of scrims) {
+        if (!isVisible(scrim)) continue;
+        const scs = getComputedStyle(scrim);
+        if (scs.position !== 'fixed') continue;
+        const sr = scrim.getBoundingClientRect();
+        if (sr.width < vw - 4 || sr.height < vh - 4 || sr.left > 2 || sr.top > 2) {
+          issues.push(
+            `[trapped-modal] ${frameSlug}: fixed scrim "${describeEl(scrim)}" trapped at (${Math.round(sr.left)},${Math.round(sr.top)},${Math.round(sr.width)}x${Math.round(sr.height)}) instead of viewport ${vw}x${vh}`,
+          );
+        }
+      }
+
       return issues;
     }, slug);
 

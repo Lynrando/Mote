@@ -37,6 +37,23 @@ import {
 export const EMPTY_RICH_DOC: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
 
 export const IMAGE_URL_RE = /^https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|svg)(?:\?\S*)?$/i;
+export const SINGLE_URL_RE = /^https?:\/\/[^\s<>"]+$/i;
+
+const MoteTableExtension = Table.extend({
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => {
+        if (!this.editor.isActive('table')) return false;
+        if (this.editor.commands.goToNextCell()) return true;
+        return this.editor.chain().addRowAfter().goToNextCell().run();
+      },
+      'Shift-Tab': () => {
+        if (!this.editor.isActive('table')) return false;
+        return this.editor.commands.goToPreviousCell();
+      },
+    };
+  },
+});
 
 export function looksLikeMarkdown(text: string): boolean {
   if (!text || text.length < 3) return false;
@@ -87,7 +104,7 @@ export function buildMoteEditorExtensions(options: MoteEditorExtensionOptions = 
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
     TaskList,
     TaskItem.configure({ nested: true }),
-    Table.configure({ resizable: true }),
+    MoteTableExtension.configure({ resizable: true }),
     TableRow,
     TableHeader,
     TableCell,
@@ -203,6 +220,21 @@ export function handleRichEditorPaste({
   const plain = event.clipboardData?.getData('text/plain') || '';
   const html = event.clipboardData?.getData('text/html') || '';
   const trimmed = plain.trim();
+
+  // Notion-style paste URL over selected text -> converts selection directly into a hyperlink
+  if (
+    trimmed &&
+    SINGLE_URL_RE.test(trimmed) &&
+    editor &&
+    !editor.isDestroyed &&
+    !editor.isActive('codeBlock') &&
+    !editor.state.selection.empty &&
+    !('node' in editor.state.selection)
+  ) {
+    event.preventDefault();
+    editor.chain().focus().setLink({ href: trimmed }).run();
+    return true;
+  }
 
   if (!html && autoLocalizeImages && IMAGE_URL_RE.test(trimmed) && typeof api.fetchBlobFromUrl === 'function') {
     event.preventDefault();

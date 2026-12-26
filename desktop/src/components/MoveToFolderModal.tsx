@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Folder, FolderInput, Home, Search, X } from 'lucide-react';
 import { useWorkspace } from '../state/useWorkspace';
 import { SYS_FOLDER_INBOX_ID, SYS_FOLDER_SKILLS_ID } from '../types/mote';
@@ -81,9 +82,15 @@ export function MoveToFolderModal({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose, onSelectFolder, options, sel]);
 
-  return (
+  return createPortal(
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[80] flex items-center justify-center p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="mote-glass-sheet mote-sheet-in w-full max-w-sm rounded-[24px] p-5 text-xs">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        className="mote-glass-sheet mote-sheet-in w-full max-w-sm rounded-[24px] p-5 text-xs"
+      >
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 text-[14px] font-semibold">
             <FolderInput className="h-4 w-4 text-[var(--mote-accent)]" />
@@ -145,6 +152,7 @@ export function MoveToFolderModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

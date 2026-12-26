@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { Editor } from '@tiptap/react';
+import type { Editor, JSONContent } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
 import {
   ChevronRight,
   Code,
@@ -35,6 +36,38 @@ export interface SlashCommandItem {
   keywords: string[];
   icon: React.ReactNode;
   run: (editor: Editor) => void;
+}
+
+function insertToggleAndFocusSummary(ed: Editor, node: JSONContent) {
+  ed.chain().focus().insertContent(node).run();
+  const { $from } = ed.state.selection;
+  let togglePos = -1;
+  for (let d = $from.depth; d > 0; d--) {
+    const name = $from.node(d).type.name;
+    if (name === 'toggleHeading' || name === 'toggleBlock') {
+      togglePos = $from.before(d);
+      break;
+    }
+  }
+  if (togglePos < 0 && $from.nodeBefore) {
+    const name = $from.nodeBefore.type.name;
+    if (name === 'toggleHeading' || name === 'toggleBlock') {
+      togglePos = $from.pos - $from.nodeBefore.nodeSize;
+    }
+  }
+  if (togglePos < 0 && $from.depth >= 1 && $from.index(0) > 0) {
+    const prev = ed.state.doc.child($from.index(0) - 1);
+    if (prev.type.name === 'toggleHeading' || prev.type.name === 'toggleBlock') {
+      togglePos = $from.before(1) - prev.nodeSize;
+    }
+  }
+  if (togglePos >= 0) {
+    const summaryInner = togglePos + 2;
+    const tr = ed.state.tr.setSelection(
+      TextSelection.near(ed.state.doc.resolve(Math.min(summaryInner, ed.state.doc.content.size)), 1),
+    );
+    ed.view.dispatch(tr.scrollIntoView());
+  }
 }
 
 export function buildSlashCommands(opts: {
@@ -90,18 +123,14 @@ export function buildSlashCommands(opts: {
       keywords: ['th1', 'toggle', 'heading', 'collapse', '折叠标题'],
       icon: <ChevronRight className="h-4 w-4" />,
       run: (ed) =>
-        ed
-          .chain()
-          .focus()
-          .insertContent({
-            type: 'toggleHeading',
-            attrs: { level: 1, open: true },
-            content: [
-              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: 'Section title' }] },
-              { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
-            ],
-          })
-          .run(),
+        insertToggleAndFocusSummary(ed, {
+          type: 'toggleHeading',
+          attrs: { level: 1, open: true },
+          content: [
+            { type: 'toggleHeadingSummary' },
+            { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
+          ],
+        }),
     },
     {
       id: 'th2',
@@ -111,18 +140,14 @@ export function buildSlashCommands(opts: {
       keywords: ['th2', 'toggle', 'heading', 'collapse', '折叠标题'],
       icon: <ChevronRight className="h-4 w-4" />,
       run: (ed) =>
-        ed
-          .chain()
-          .focus()
-          .insertContent({
-            type: 'toggleHeading',
-            attrs: { level: 2, open: true },
-            content: [
-              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: 'Subsection' }] },
-              { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
-            ],
-          })
-          .run(),
+        insertToggleAndFocusSummary(ed, {
+          type: 'toggleHeading',
+          attrs: { level: 2, open: true },
+          content: [
+            { type: 'toggleHeadingSummary' },
+            { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
+          ],
+        }),
     },
     {
       id: 'th3',
@@ -132,18 +157,14 @@ export function buildSlashCommands(opts: {
       keywords: ['th3', 'toggle', 'heading', 'collapse', '折叠标题'],
       icon: <ChevronRight className="h-4 w-4" />,
       run: (ed) =>
-        ed
-          .chain()
-          .focus()
-          .insertContent({
-            type: 'toggleHeading',
-            attrs: { level: 3, open: true },
-            content: [
-              { type: 'toggleHeadingSummary', content: [{ type: 'text', text: 'Details' }] },
-              { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
-            ],
-          })
-          .run(),
+        insertToggleAndFocusSummary(ed, {
+          type: 'toggleHeading',
+          attrs: { level: 3, open: true },
+          content: [
+            { type: 'toggleHeadingSummary' },
+            { type: 'toggleHeadingContent', content: [{ type: 'paragraph' }] },
+          ],
+        }),
     },
 
     // Lists & Quotes
@@ -182,18 +203,14 @@ export function buildSlashCommands(opts: {
       keywords: ['toggle', 'collapse', 'details', 'zd', 'zhedie', '折叠'],
       icon: <ChevronRight className="h-4 w-4" />,
       run: (ed) =>
-        ed
-          .chain()
-          .focus()
-          .insertContent({
-            type: 'toggleBlock',
-            attrs: { open: true },
-            content: [
-              { type: 'toggleBlockSummary', content: [{ type: 'text', text: 'Toggle title' }] },
-              { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
-            ],
-          })
-          .run(),
+        insertToggleAndFocusSummary(ed, {
+          type: 'toggleBlock',
+          attrs: { open: true },
+          content: [
+            { type: 'toggleBlockSummary' },
+            { type: 'toggleBlockContent', content: [{ type: 'paragraph' }] },
+          ],
+        }),
     },
     {
       id: 'callout',

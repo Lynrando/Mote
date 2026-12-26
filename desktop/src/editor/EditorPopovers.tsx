@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/react';
 import {
   Bold,
@@ -51,6 +52,7 @@ import {
   resolveActiveLinkRange,
   safeEditorCoordsAtPos,
 } from './editorCore';
+import { applyBlockTurnInto, TURN_INTO_OPTIONS } from './BlockHandleMenu';
 import type { FindOptions } from './extensions/findReplace';
 import { FloatingPopover } from '../components/FloatingPopover';
 import { Collapsible } from '../components/Collapsible';
@@ -652,9 +654,12 @@ export function DocumentInfoModal({
     return new Date(ms).toLocaleString();
   };
 
-  return (
+  return createPortal(
     <div className="mote-scrim mote-fade-in fixed inset-0 z-[75] flex items-center justify-center p-4" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Document Info"
         onClick={(e) => e.stopPropagation()}
         className="mote-glass-sheet mote-sheet-in w-full max-w-[520px] rounded-[24px] p-6"
       >
@@ -711,7 +716,8 @@ export function DocumentInfoModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -786,9 +792,15 @@ export function BubbleFormattingToolbar({
             ? 'Numbered'
             : editor.isActive('taskList')
               ? 'Task'
-              : editor.isActive('blockquote')
-                ? 'Quote'
-                : 'Text';
+              : editor.isActive('toggleBlock') || editor.isActive('toggleHeading')
+                ? 'Toggle'
+                : editor.isActive('callout')
+                  ? 'Callout'
+                  : editor.isActive('blockquote')
+                    ? 'Quote'
+                    : editor.isActive('codeBlock')
+                      ? 'Code'
+                      : 'Text';
 
   return (
     <div
@@ -884,24 +896,12 @@ export function BubbleFormattingToolbar({
             </button>
             {turnOpen && (
               <div className="mote-glass-popover mote-pop-in absolute left-0 top-full z-50 mt-1.5 w-36 rounded-[14px] p-1 text-xs">
-                {(
-                  [
-                    ['Text', () => editor.chain().focus().setParagraph().run()],
-                    ['Heading 1', () => editor.chain().focus().setHeading({ level: 1 }).run()],
-                    ['Heading 2', () => editor.chain().focus().setHeading({ level: 2 }).run()],
-                    ['Heading 3', () => editor.chain().focus().setHeading({ level: 3 }).run()],
-                    ['Bullet List', () => editor.chain().focus().toggleBulletList().run()],
-                    ['Numbered List', () => editor.chain().focus().toggleOrderedList().run()],
-                    ['Task List', () => editor.chain().focus().toggleTaskList().run()],
-                    ['Blockquote', () => editor.chain().focus().toggleBlockquote().run()],
-                    ['Code Block', () => editor.chain().focus().setCodeBlock().run()],
-                  ] as const
-                ).map(([label, fn]) => (
+                {TURN_INTO_OPTIONS.map(([kind, label]) => (
                   <button
-                    key={label}
+                    key={kind}
                     type="button"
                     onClick={() => {
-                      fn();
+                      applyBlockTurnInto(editor, kind);
                       setTurnOpen(false);
                     }}
                     className="block w-full rounded-lg px-2 py-1 text-left hover:bg-[var(--mote-accent-soft)] cursor-pointer"

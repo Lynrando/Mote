@@ -412,6 +412,17 @@ a.mote-glass-pill:active {
     var(--mote-shadow-float);
 }
 
+/* Chromium/WebKit disables backdrop-filter inside any ancestor Backdrop Root.
+   Promote nested popovers to opaque solid surface so underlying prose never bleeds through. */
+:is(.mote-glass, .mote-glass-popover, .mote-glass-pill, .mote-glass-drawer, .mote-glass-sheet, .mote-glass-sidebar, .mote-glass-sidebar-floating, .mote-chrome) .mote-glass-popover {
+  background: var(--mote-surface-solid);
+  border-color: rgba(15, 23, 42, 0.10);
+}
+.dark :is(.mote-glass, .mote-glass-popover, .mote-glass-pill, .mote-glass-drawer, .mote-glass-sheet, .mote-glass-sidebar, .mote-glass-sidebar-floating, .mote-chrome) .mote-glass-popover {
+  background: var(--mote-surface-solid);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
 /* Tier 4: Floating Inset Liquid Glass Drawers (24px radius: Side-Peek, Comments, History) */
 .mote-glass-drawer {
   background: linear-gradient(168deg, rgba(253, 254, 255, 0.90) 0%, rgba(245, 250, 255, 0.84) 100%);
@@ -1233,8 +1244,19 @@ a.mote-glass-pill:active {
 }
 
 /* Toggle Heading & Toggle Block open/collapse + summary typography */
-.mote-prose [data-toggle-open="false"] [data-toggle-content] {
+.mote-prose [data-toggle-open="false"] [data-toggle-content],
+.mote-prose [data-toggle-open="false"] [data-toggle-block-content],
+[data-toggle-open="false"] [data-toggle-content],
+[data-toggle-open="false"] [data-toggle-block-content] {
   display: none;
+}
+.mote-prose [data-toggle-summary]:empty::before,
+.mote-prose [data-toggle-summary]:has(> br.ProseMirror-trailingBreak:only-child)::before {
+  content: attr(data-placeholder);
+  color: var(--mote-placeholder);
+  pointer-events: none;
+  float: left;
+  height: 0;
 }
 .mote-prose .mote-toggle-heading[data-toggle-level="1"] [data-toggle-summary] {
   font-size: 1.55em;

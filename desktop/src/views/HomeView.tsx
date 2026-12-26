@@ -327,8 +327,10 @@ export default function HomeView({
       } catch {
         // ignore
       }
-      setCreatingFolder(true);
-      setFolderDraft('');
+      setCreatingFolder((alreadyOpen) => {
+        if (!alreadyOpen) setFolderDraft('');
+        return true;
+      });
     };
     window.addEventListener('mote:start-new-folder', onStartNewFolder);
     return () => window.removeEventListener('mote:start-new-folder', onStartNewFolder);
